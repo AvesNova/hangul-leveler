@@ -147,3 +147,38 @@ def format_fit(points: list[FitPoint], header: str) -> str:
 
 def fit_json(points: list[FitPoint]) -> list[dict]:
     return [asdict(p) for p in points]
+
+
+# --- vocabtest ---------------------------------------------------------------
+
+
+def _interval(d: dict, key: str) -> str:
+    lo, hi = d[f"{key}_90"]
+    return f"{d[key]:,.0f} (90%: {lo:,.0f}-{hi:,.0f})"
+
+
+def format_vocabtest(r: dict) -> str:
+    """Results of `vocabtest.session.results_view`."""
+    out = [
+        f"{r['sessions']} sessions: {r['words']} words, {r['pseudos']} pseudowords, "
+        f"{r['meanings']} meaning checks",
+        f"curve: P(know) = sigmoid({r['fit']['a']:.2f} * ({r['fit']['theta']:.2f} - ln rank))",
+        "",
+        "raw (every 'know' taken at face value):",
+        f"  50% rank                     {_interval(r['raw'], 'rank50')}",
+        f"  known words in top 30k ranks {_interval(r['raw'], 'known')}",
+    ]
+    fa, adj = r["false_alarm_rate"], r["adjusted"]
+    if fa is None:
+        out.append("no pseudowords answered: no false-alarm rate")
+    else:
+        out.append(f"false alarms: 'know' on {100 * fa:.0f}% of {r['pseudos']} pseudowords")
+    if adj:
+        out += [
+            "adjusted for false alarms:",
+            f"  50% rank                     {_interval(adj, 'rank50')}",
+            f"  known words in top 30k ranks {_interval(adj, 'known')}",
+        ]
+    if r["meaning_accuracy"] is not None:
+        out.append(f"meaning checks: {100 * r['meaning_accuracy']:.0f}% of {r['meanings']} correct")
+    return "\n".join(out)
