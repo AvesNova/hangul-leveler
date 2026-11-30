@@ -1,0 +1,3460 @@
+# Grammar patterns for `leveler grammar`.
+#
+# Each [[pattern]] is one grammar point as taught to learners of Korean:
+#
+#   id       stable identifier. The prefix is the kind: p. particle, e. ending,
+#            a. auxiliary verb, s. suffix, x. multi-word or other expression.
+#   form     display form, as a textbook would cite it.
+#   meaning  short English gloss.
+#   level    1-6, roughly the TOPIK level / 국제 통용 한국어 표준 교육과정 등급 at
+#            which the pattern is usually taught. THESE ARE THE AUTHOR'S
+#            JUDGEMENT, not taken from an official list; treat them as +-1.
+#   match    morpheme sequence(s) over Kiwi's analysis; the mini-language is
+#            described in patterns.py.
+#   yes      sentences that must contain the pattern (checked by the tests).
+#   no       sentences that must not (the tricky look-alikes).
+#   priority optional tie-break between equally long matches (default 0).
+#   kimchi   optional key of a Kimchi Reader grammar item. This file does not
+#            use it: the links live in an untracked overlay next to the private
+#            Kimchi data (see kimchi.py).
+#   note     optional remark.
+#
+# Kiwi normalises most allomorphs (았 -> 었, 아서 -> 어서) and writes final
+# consonant endings as ㄴ ㄹ ㅁ ㅂ; the patterns still list all allomorphs.
+
+[macros]
+A = "아|어|여/EC"                       # the -아/어 that links to an auxiliary
+L = "ㄹ|을/ETM"                         # -(으)ㄹ
+N = "ㄴ|은/ETM"                         # -(으)ㄴ
+NN = "ㄴ|은|는/ETM"                     # -는 / -(으)ㄴ
+M = "ㄴ|은|는|ㄹ|을|던/ETM"             # any modifier ending
+GAP = "이|가|은|는|ㄴ|도|만|야|을|를|ㄹ|조차|마저|까지/J?"   # particle that may follow a bound noun
+HA = "하/V|XSV|XSA"                     # 하다 however Kiwi tags it
+# ---------------------------------------------------------------------------
+# Particles (조사)
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "p.이-가"
+form = "이/가"
+meaning = "subject particle"
+level = 1
+match = "이|가/JKS|JKC"
+yes = ["비가 온다.", "책이 많다."]
+no = ["저는 학생이에요."]
+
+[[pattern]]
+id = "p.을-를"
+form = "을/를"
+meaning = "object particle"
+level = 1
+match = "을|를|ㄹ/JKO"
+yes = ["밥을 먹는다.", "저는 사과를 좋아해요."]
+no = ["내일 갈 사람이 없다."]
+
+[[pattern]]
+id = "p.은-는"
+form = "은/는"
+meaning = "topic / contrast particle"
+level = 1
+match = "은|는|ㄴ/JX"
+yes = ["저는 학생입니다.", "오늘은 날씨가 좋다.", "그건 몰라요."]
+no = ["제가 읽는 책이에요."]
+
+[[pattern]]
+id = "p.의"
+form = "의"
+meaning = "possessive particle: of, 's"
+level = 1
+match = "의/JKG"
+yes = ["친구의 가방이 무겁다."]
+
+[[pattern]]
+id = "p.에"
+form = "에"
+meaning = "at, in, to (place, time, target)"
+level = 1
+match = "에/JKB"
+yes = ["학교에 갑니다.", "세 시에 만나요."]
+no = ["학교에서 공부해요."]
+
+[[pattern]]
+id = "p.에서"
+form = "에서"
+meaning = "at, in (place of an action); from"
+level = 1
+match = "에서|서/JKB"
+yes = ["도서관에서 공부해요."]
+
+[[pattern]]
+id = "p.으로"
+form = "(으)로"
+meaning = "to, toward; by means of; as"
+level = 1
+match = "로|으로/JKB"
+yes = ["버스로 갑니다.", "오른쪽으로 가세요."]
+
+[[pattern]]
+id = "p.도"
+form = "도"
+meaning = "also, too, even"
+level = 1
+match = "도/JX"
+yes = ["저도 가고 싶어요."]
+
+[[pattern]]
+id = "p.만"
+form = "만"
+meaning = "only"
+level = 1
+match = "만/JX"
+yes = ["물만 마셨어요."]
+
+[[pattern]]
+id = "p.와-과"
+form = "와/과"
+meaning = "and; with"
+level = 1
+match = "와|과/JC|JKB"
+yes = ["빵과 우유를 샀어요.", "친구와 같이 영화를 봤어요."]
+
+[[pattern]]
+id = "p.하고"
+form = "하고"
+meaning = "and; with (spoken)"
+level = 1
+match = "하고/JC|JKB"
+yes = ["빵하고 우유를 샀어요.", "동생하고 놀았어요."]
+no = ["숙제를 하고 잤어요."]
+
+[[pattern]]
+id = "p.이랑"
+form = "(이)랑"
+meaning = "and; with (casual)"
+level = 2
+match = "랑|이랑/JC|JKB"
+yes = ["친구랑 놀았어요.", "동생이랑 싸웠어요."]
+
+[[pattern]]
+id = "p.에게"
+form = "에게"
+meaning = "to (a person)"
+level = 1
+match = "에게/JKB"
+yes = ["친구에게 편지를 썼어요."]
+
+[[pattern]]
+id = "p.한테"
+form = "한테"
+meaning = "to (a person, spoken)"
+level = 1
+match = "한테/JKB"
+yes = ["동생한테 선물을 줬어요."]
+
+[[pattern]]
+id = "p.에게서-한테서"
+form = "에게서 / 한테서"
+meaning = "from (a person)"
+level = 2
+match = "에게서|한테서/JKB"
+yes = ["친구에게서 편지를 받았어요.", "언니한테서 들었어요."]
+
+[[pattern]]
+id = "p.께"
+form = "께"
+meaning = "to (a person, honorific)"
+level = 2
+match = "께/JKB"
+yes = ["선생님께 인사를 드렸어요."]
+no = ["할머니께서 오셨어요."]
+
+[[pattern]]
+id = "p.께서"
+form = "께서"
+meaning = "honorific subject particle"
+level = 2
+match = "께서/JKS"
+yes = ["할머니께서 오셨어요."]
+
+[[pattern]]
+id = "p.까지"
+form = "까지"
+meaning = "until, up to; even"
+level = 1
+match = "까지/JX"
+yes = ["다섯 시까지 일해요."]
+
+[[pattern]]
+id = "p.부터"
+form = "부터"
+meaning = "from, starting with"
+level = 1
+match = "부터/JX"
+yes = ["내일부터 운동할 거예요."]
+
+[[pattern]]
+id = "p.으로부터"
+form = "(으)로부터"
+meaning = "from (a source)"
+level = 3
+match = "로부터|으로부터/JKB"
+yes = ["친구로부터 소식을 들었다."]
+
+[[pattern]]
+id = "p.이나"
+form = "(이)나"
+meaning = "or; as many as; or something"
+level = 2
+match = "이나|나/JC|JX"
+yes = ["커피나 차를 마셔요.", "빵이나 먹자."]
+no = ["어디 가나?"]
+
+[[pattern]]
+id = "p.처럼"
+form = "처럼"
+meaning = "like, as"
+level = 2
+match = "처럼/J"
+yes = ["가수처럼 노래를 잘해요."]
+
+[[pattern]]
+id = "p.같이"
+form = "같이"
+meaning = "like (particle)"
+level = 2
+match = "같이/J"
+yes = ["얼음같이 차가운 손이었다."]
+no = ["친구와 같이 갔어요."]
+
+[[pattern]]
+id = "p.보다"
+form = "보다"
+meaning = "than"
+level = 2
+match = "보다/J"
+yes = ["형이 저보다 키가 커요."]
+no = ["영화를 보다 잠이 들었다."]
+
+[[pattern]]
+id = "p.마다"
+form = "마다"
+meaning = "every, each"
+level = 2
+match = "마다/J"
+yes = ["날마다 운동해요."]
+
+[[pattern]]
+id = "p.밖에"
+form = "밖에"
+meaning = "only, nothing but (with a negative)"
+level = 2
+match = "밖에/J"
+yes = ["돈이 천 원밖에 없어요."]
+no = ["그는 문 밖에 서 있었다."]
+
+[[pattern]]
+id = "p.만큼"
+form = "만큼"
+meaning = "as much as"
+level = 3
+match = "만큼/J"
+yes = ["저도 형만큼 먹을 수 있어요."]
+
+[[pattern]]
+id = "p.이라도"
+form = "(이)라도"
+meaning = "even, at least (second-best choice)"
+level = 3
+match = ["이라도|라도/JX", "이/VCP 라도/EC"]
+yes = ["물이라도 마셔요.", "잠깐이라도 쉬세요."]
+
+[[pattern]]
+id = "p.조차"
+form = "조차"
+meaning = "even (not even)"
+level = 4
+match = "조차/J"
+yes = ["이름조차 기억하지 못했다."]
+
+[[pattern]]
+id = "p.마저"
+form = "마저"
+meaning = "even (the last one too)"
+level = 4
+match = "마저/J"
+yes = ["너마저 나를 떠나는구나."]
+no = ["남은 일을 마저 끝냈다."]
+
+[[pattern]]
+id = "p.대로"
+form = "대로"
+meaning = "according to, as (noun + 대로)"
+level = 3
+match = "대로/J"
+yes = ["약속대로 왔어요."]
+
+[[pattern]]
+id = "p.뿐"
+form = "뿐"
+meaning = "only, nothing but (noun + 뿐)"
+level = 3
+match = ["뿐/J", "&*/N 뿐/NNB"]
+yes = ["믿을 사람은 너뿐이다."]
+
+[[pattern]]
+id = "p.으로서"
+form = "(으)로서"
+meaning = "as, in the capacity of"
+level = 4
+match = "로서|으로서/J"
+yes = ["교사로서 책임을 느낀다."]
+
+[[pattern]]
+id = "p.으로써"
+form = "(으)로써"
+meaning = "by means of, with"
+level = 4
+match = "로써|으로써/J"
+yes = ["대화로써 문제를 해결했다."]
+
+[[pattern]]
+id = "p.에다가"
+form = "에다(가)"
+meaning = "onto, in addition to"
+level = 3
+match = "에다가|에다/J"
+yes = ["책상 위에다가 놓으세요.", "벽에다 그림을 걸었다."]
+
+[[pattern]]
+id = "p.이야말로"
+form = "(이)야말로"
+meaning = "indeed, this very (emphatic topic)"
+level = 5
+match = "이야말로|야말로/J"
+yes = ["건강이야말로 가장 중요하다.", "너야말로 조심해."]
+
+[[pattern]]
+id = "p.은커녕"
+form = "은/는커녕"
+meaning = "far from, let alone"
+level = 5
+match = ["은커녕|는커녕|커녕/J", "은|는/J 커녕/J"]
+yes = ["밥은커녕 물도 못 마셨다.", "칭찬은커녕 욕만 먹었다."]
+
+[[pattern]]
+id = "p.치고"
+form = "치고"
+meaning = "for a ..., considering; without exception among"
+level = 5
+match = "치고/J"
+yes = ["외국인치고 한국말을 잘한다."]
+
+[[pattern]]
+id = "p.따라"
+form = "따라"
+meaning = "(today, that day) of all days"
+level = 5
+match = "따라/J"
+yes = ["오늘따라 유난히 피곤하다."]
+no = ["저를 따라 오세요."]
+
+[[pattern]]
+id = "p.더러"
+form = "더러"
+meaning = "to, telling (a person)"
+level = 4
+match = "더러/J"
+yes = ["누가 너더러 가라고 했니?"]
+
+[[pattern]]
+id = "p.보고"
+form = "보고"
+meaning = "to, at (a person, spoken)"
+level = 3
+match = "보고/J"
+yes = ["누가 나보고 바보라고 했어?"]
+no = ["영화를 보고 집에 왔다."]
+
+[[pattern]]
+id = "p.요"
+form = "요"
+meaning = "politeness marker added to a word or ending"
+level = 1
+match = "요|이요/JX"
+yes = ["왜요?", "집에 가려고요."]
+
+[[pattern]]
+id = "p.아-야"
+form = "아/야"
+meaning = "vocative particle (calling someone)"
+level = 2
+match = "아|야/JKV"
+yes = ["민수야, 이리 와.", "영숙아, 밥 먹어."]
+
+[[pattern]]
+id = "p.이여"
+form = "(이)여"
+meaning = "vocative particle (literary)"
+level = 6
+match = "이여|여/JKV"
+yes = ["젊은이여, 꿈을 가져라."]
+
+[[pattern]]
+id = "p.이시여"
+form = "(이)시여"
+meaning = "honorific vocative particle (literary)"
+level = 6
+match = "이시여|시여/JKV"
+yes = ["신이시여, 저를 도와주소서."]
+
+[[pattern]]
+id = "p.이든지"
+form = "(이)든지 / (이)든"
+meaning = "any, whether ... or (noun)"
+level = 3
+match = ["이든지|든지|이든|든/J", "이/VCP 든지|든/EC"]
+yes = ["무엇이든지 물어보세요.", "언제든지 오세요."]
+
+[[pattern]]
+id = "p.이나마"
+form = "(이)나마"
+meaning = "even if only, although not enough"
+level = 5
+match = "이나마|나마/J"
+yes = ["잠시나마 행복했다."]
+
+[[pattern]]
+id = "p.이라고"
+form = "(이)라고 / 고 / 하고"
+meaning = "quotation particle"
+level = 3
+match = "라고|이라고|고|하고/JKQ"
+yes = ["그는 \"안녕\"이라고 말했다."]
+
+[[pattern]]
+id = "p.이란"
+form = "(이)란"
+meaning = "as for, the thing called (defining topic)"
+level = 3
+match = "이란|란/JX"
+yes = ["사랑이란 무엇일까?"]
+
+[[pattern]]
+id = "p.야"
+form = "(이)야"
+meaning = "emphatic particle: only, of course"
+level = 4
+match = "이야|야/JX"
+yes = ["이번에야 성공했다.", "너야 걱정이 없겠지."]
+
+[[pattern]]
+id = "p.마따나"
+form = "말마따나"
+meaning = "just as (someone) says"
+level = 6
+match = "마따나/J"
+yes = ["네 말마따나 그건 실수였어."]
+
+[[pattern]]
+id = "p.이며"
+form = "(이)며"
+meaning = "and (listing nouns)"
+level = 4
+match = "이며|며/JC"
+yes = ["사과며 배며 과일이 많다."]
+
+# ---------------------------------------------------------------------------
+# Copula, tense, honorific, modifier and nominal endings
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.이다"
+form = "이다"
+meaning = "to be (copula)"
+level = 1
+match = "이/VCP"
+yes = ["저는 학생입니다.", "이것은 책이다."]
+no = ["책이 많다."]
+
+[[pattern]]
+id = "x.이에요"
+form = "이에요/예요"
+meaning = "is / am / are (polite informal copula)"
+level = 1
+match = "이/VCP 에요|예요/EF"
+yes = ["저는 학생이에요.", "친구가 의사예요."]
+
+[[pattern]]
+id = "x.이야"
+form = "(이)야"
+meaning = "is / am / are (casual copula)"
+level = 2
+match = "이/VCP 야/EF"
+yes = ["이건 내 책이야.", "저 사람은 의사야."]
+
+[[pattern]]
+id = "x.아니다"
+form = "(이/가) 아니다"
+meaning = "to not be"
+level = 1
+match = ["이|가/JKC 아니/VCN", "아니/VCN"]
+yes = ["이것은 책이 아닙니다.", "저는 학생이 아니에요."]
+
+[[pattern]]
+id = "x.이-가-되다"
+form = "이/가 되다"
+meaning = "to become"
+level = 2
+match = "이|가/JKC 되/V"
+yes = ["그는 의사가 되었다."]
+no = ["비가 온다."]
+
+[[pattern]]
+id = "e.았-었"
+form = "-았/었-"
+meaning = "past tense"
+level = 1
+match = "았|었|였/EP"
+yes = ["어제 영화를 봤어요.", "밥을 먹었다."]
+
+[[pattern]]
+id = "e.았었"
+form = "-았었/었었-"
+meaning = "past perfect: had done (and it is no longer so)"
+level = 3
+match = ["았었|었었|였었/EP", "았|었|였/EP 었/EP"]
+yes = ["작년에는 서울에 살았었다."]
+no = ["작년에는 서울에 살았다."]
+
+[[pattern]]
+id = "e.겠"
+form = "-겠-"
+meaning = "intention; supposition; polite softening"
+level = 2
+match = "겠/EP"
+yes = ["내일 비가 오겠습니다.", "잘 모르겠어요."]
+
+[[pattern]]
+id = "e.시"
+form = "-(으)시-"
+meaning = "subject honorific"
+level = 2
+match = "시|으시/EP"
+yes = ["선생님이 오셨어요.", "책을 읽으십니다."]
+
+[[pattern]]
+id = "e.는.etm"
+form = "-는 (관형형)"
+meaning = "present modifier: that is doing"
+level = 2
+match = "는/ETM"
+yes = ["지금 읽는 책이 재미있다."]
+no = ["저는 책을 읽어요."]
+
+[[pattern]]
+id = "e.ㄴ.etm"
+form = "-(으)ㄴ (관형형)"
+meaning = "past (verb) or descriptive (adjective) modifier"
+level = 2
+match = "ㄴ|은/ETM"
+yes = ["어제 본 영화가 재미있었다.", "작은 집에 산다."]
+no = ["밥은 먹었다."]
+
+[[pattern]]
+id = "e.ㄹ.etm"
+form = "-(으)ㄹ (관형형)"
+meaning = "future / prospective modifier"
+level = 2
+match = "ㄹ|을/ETM"
+yes = ["내일 먹을 음식을 샀다.", "할 일이 많다."]
+no = ["밥을 먹었다."]
+
+[[pattern]]
+id = "e.던"
+form = "-던"
+meaning = "retrospective modifier: that used to / was doing"
+level = 3
+match = "던/ETM"
+yes = ["내가 살던 집이다."]
+
+[[pattern]]
+id = "e.았던"
+form = "-았던/었던"
+meaning = "retrospective past modifier: that had (once) done"
+level = 3
+match = "았|었|였/EP 던/ETM"
+yes = ["어제 먹었던 음식이 맛있었다."]
+no = ["내가 살던 집이다."]
+
+[[pattern]]
+id = "e.기"
+form = "-기"
+meaning = "nominaliser: doing, to do"
+level = 2
+match = "기/ETN"
+yes = ["한국어 공부하기가 재미있다."]
+
+[[pattern]]
+id = "e.음"
+form = "-(으)ㅁ"
+meaning = "nominaliser (formal, for facts)"
+level = 4
+match = "음|ㅁ/ETN"
+yes = ["그가 범인임이 밝혀졌다.", "봄이 옴을 느꼈다."]
+
+# ---------------------------------------------------------------------------
+# Sentence-final endings (종결어미)
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "e.아요-어요"
+form = "-아요/어요"
+meaning = "polite informal sentence ending"
+level = 1
+match = "아요|어요|여요/EF"
+yes = ["밥을 먹어요.", "학교에 가요."]
+
+[[pattern]]
+id = "e.아-어.ef"
+form = "-아/어 (반말)"
+meaning = "casual sentence ending"
+level = 2
+match = "아|어|여/EF"
+yes = ["나 지금 밥 먹어.", "빨리 와."]
+
+[[pattern]]
+id = "e.아-어.ec"
+form = "-아/어"
+meaning = "connective: and then, by doing; links a verb to the next verb"
+level = 2
+match = "아|어|여/EC"
+yes = ["사과를 깎아 먹었다."]
+no = ["사과를 다 먹어 버렸다."]
+
+[[pattern]]
+id = "e.습니다"
+form = "-습니다/ㅂ니다"
+meaning = "formal polite statement"
+level = 1
+match = "습니다|ㅂ니다/EF"
+yes = ["저는 학교에 갑니다.", "밥을 먹습니다."]
+
+[[pattern]]
+id = "e.습니까"
+form = "-습니까/ㅂ니까"
+meaning = "formal polite question"
+level = 1
+match = "습니까|ㅂ니까/EF"
+yes = ["어디에 갑니까?", "무엇을 먹습니까?"]
+
+[[pattern]]
+id = "e.다.ef"
+form = "-다 / -ㄴ다/는다"
+meaning = "plain (written) statement"
+level = 2
+match = "다|ㄴ다|는다/EF"
+yes = ["나는 학교에 간다.", "밥을 먹는다.", "날씨가 좋다."]
+
+[[pattern]]
+id = "e.세요"
+form = "-(으)세요"
+meaning = "polite request; honorific polite ending"
+level = 1
+match = ["세요|으세요|셔요|으셔요/EF", "시|으시/EP 어요/EF"]
+yes = ["여기 앉으세요.", "안녕히 가세요."]
+
+[[pattern]]
+id = "e.십시오"
+form = "-(으)십시오"
+meaning = "formal polite command"
+level = 2
+match = ["십시오|으십시오/EF", "시|으시/EP ㅂ시오/EF"]
+yes = ["여기에 앉으십시오.", "안녕히 가십시오."]
+
+[[pattern]]
+id = "e.읍시다"
+form = "-(으)ㅂ시다"
+meaning = "let's (formal)"
+level = 2
+match = "읍시다|ㅂ시다/EF"
+yes = ["같이 갑시다.", "밥 먹읍시다."]
+
+[[pattern]]
+id = "e.자.ef"
+form = "-자"
+meaning = "let's (casual)"
+level = 2
+match = "자/EF"
+yes = ["같이 가자."]
+
+[[pattern]]
+id = "e.자.ec"
+form = "-자"
+meaning = "as soon as, upon (written)"
+level = 4
+match = "!이/VCP 자/EC"
+yes = ["까마귀 날자 배 떨어진다."]
+no = ["같이 가자."]
+
+[[pattern]]
+id = "e.ㄹ까"
+form = "-(으)ㄹ까(요)"
+meaning = "shall we / I?; I wonder"
+level = 2
+match = "ㄹ까(요)|을까(요)/E"
+yes = ["뭘 먹을까요?", "같이 갈까?"]
+
+[[pattern]]
+id = "e.ㄹ게"
+form = "-(으)ㄹ게(요)"
+meaning = "I will (promise, decision made for the listener)"
+level = 2
+match = "ㄹ게(요)|을게(요)/EF"
+yes = ["제가 할게요.", "내가 먹을게."]
+
+[[pattern]]
+id = "e.ㄹ래"
+form = "-(으)ㄹ래(요)"
+meaning = "I want to / will you? (casual intention)"
+level = 2
+match = "ㄹ래(요)|을래(요)/EF"
+yes = ["뭐 먹을래?", "저는 집에 갈래요."]
+
+[[pattern]]
+id = "e.네"
+form = "-네(요)"
+meaning = "mild surprise at something just noticed"
+level = 2
+match = "네(요)/EF"
+yes = ["날씨가 좋네요.", "맛있네."]
+
+[[pattern]]
+id = "e.군"
+form = "-군(요) / -구나"
+meaning = "exclamation at a new realisation"
+level = 3
+match = "군(요)|는군(요)|구나|는구나|구먼|는구먼|구만|는구만/E"
+yes = ["정말 예쁘군요.", "눈이 오는구나.", "그렇군."]
+
+[[pattern]]
+id = "e.지.ef"
+form = "-지(요) / -죠"
+meaning = "isn't it?, of course; seeking agreement"
+level = 2
+match = "지(요)|죠/EF"
+yes = ["날씨가 좋지요?", "같이 가죠."]
+no = ["먹지 않아요."]
+
+[[pattern]]
+id = "e.잖아"
+form = "-잖아(요)"
+meaning = "you know, as you know (reminding)"
+level = 3
+match = "잖아(요)/EF"
+yes = ["내가 말했잖아.", "바쁘잖아요."]
+
+[[pattern]]
+id = "e.거든.ef"
+form = "-거든(요)"
+meaning = "because, you see (giving a reason the listener does not know)"
+level = 3
+match = "거든(요)/EF"
+yes = ["내일 시험이 있거든요."]
+
+[[pattern]]
+id = "e.거든.ec"
+form = "-거든"
+meaning = "if, when (followed by a command or promise)"
+level = 4
+match = "거든/EC"
+yes = ["시간이 있거든 오세요."]
+no = ["내일 시험이 있거든요."]
+
+[[pattern]]
+id = "e.나-ㄴ가"
+form = "-나(요) / -(으)ㄴ가(요)"
+meaning = "soft question; wondering"
+level = 3
+match = ["나(요)/EF", "ㄴ가(요)|은가(요)|는가(요)/E", "나/EC &*/SF"]
+yes = ["어디 가나?", "집에 있나요?", "이게 뭔가?", "바쁜가요?", "보고서는 다 됐나?"]
+
+[[pattern]]
+id = "e.냐"
+form = "-냐 / -니"
+meaning = "casual question"
+level = 3
+match = ["냐|느냐|으냐|니/EF", "니/EC &*/SF"]
+yes = ["뭐 하냐?", "어디 가니?", "\"밥은 먹었니?\""]
+note = "Kiwi often tags a sentence-final -니 / -나 inside quotation marks as EC"
+
+[[pattern]]
+id = "e.아라"
+form = "-아라/어라"
+meaning = "plain command; exclamation (adjectives)"
+level = 3
+match = "아라|어라|여라|라|으라/EF"
+yes = ["빨리 먹어라.", "아이고 추워라."]
+
+[[pattern]]
+id = "e.더라"
+form = "-더라"
+meaning = "I saw / found that (reporting one's own observation)"
+level = 4
+match = "더라/EF"
+yes = ["그 영화 재미있더라."]
+
+[[pattern]]
+id = "e.더라고"
+form = "-더라고(요)"
+meaning = "I found that, you know (reporting an experience)"
+level = 3
+match = "더라고(요)|더라구(요)/EF"
+yes = ["맛있더라고요."]
+
+[[pattern]]
+id = "e.던데"
+form = "-던데(요)"
+meaning = "I saw that ... (so / but); recalled background"
+level = 4
+match = "던데(요)/E"
+yes = ["비가 오던데요.", "아까 보니까 자던데 깨울까요?"]
+
+[[pattern]]
+id = "e.ㄹ걸"
+form = "-(으)ㄹ걸(요)"
+meaning = "I guess, probably"
+level = 4
+match = "ㄹ걸(요)|을걸(요)/EF"
+yes = ["아마 갔을걸."]
+
+[[pattern]]
+id = "e.어야지"
+form = "-아야지/어야지(요)"
+meaning = "should, I'd better"
+level = 3
+match = "아야지(요)|어야지(요)|여야지(요)|아야죠|어야죠/E"
+yes = ["밥은 먹어야지."]
+
+[[pattern]]
+id = "e.다니"
+form = "-다니"
+meaning = "exclamation of surprise or disbelief at a fact"
+level = 4
+match = "다니(요)|ㄴ다니(요)|는다니(요)|라니(요)|냐니(요)|자니(요)|으라니(요)/E"
+yes = ["벌써 가다니!"]
+
+[[pattern]]
+id = "e.다면서"
+form = "-다면서 / -다며"
+meaning = "I heard that ..., right?; saying that"
+level = 4
+match = "다면서(요)|ㄴ다면서(요)|는다면서(요)|라면서(요)|자면서(요)|다며|ㄴ다며|는다며|라며|자며|냐며|으라며/E"
+yes = ["내일 간다면서?", "결혼한다며?", "춥다며 창문을 닫았다."]
+
+[[pattern]]
+id = "e.다니까"
+form = "-다니까(요)"
+meaning = "I told you that (insisting)"
+level = 4
+match = "다니까(요)|ㄴ다니까(요)|는다니까(요)|라니까(요)/E"
+yes = ["내가 했다니까."]
+
+[[pattern]]
+id = "e.거라"
+form = "-거라"
+meaning = "plain command (to a junior, old-fashioned)"
+level = 5
+match = "거라|너라/EF"
+yes = ["조심해서 가거라."]
+
+[[pattern]]
+id = "e.마"
+form = "-(으)마"
+meaning = "I promise I will (to a junior)"
+level = 5
+match = "마|으마/EF"
+yes = ["내가 도와주마."]
+
+[[pattern]]
+id = "e.리라"
+form = "-(으)리라"
+meaning = "will surely; I shall (literary)"
+level = 6
+match = "리라|으리라/E"
+yes = ["그는 꼭 돌아오리라."]
+
+[[pattern]]
+id = "e.리"
+form = "-(으)리"
+meaning = "shall, will (literary)"
+level = 6
+match = "리|으리/EF"
+yes = ["내 반드시 이기리."]
+
+[[pattern]]
+id = "e.도다"
+form = "-도다"
+meaning = "exclamatory statement (archaic, solemn)"
+level = 6
+match = "도다|로다/EF"
+yes = ["참으로 아름답도다."]
+
+[[pattern]]
+id = "e.노라"
+form = "-노라"
+meaning = "solemn declaration (archaic)"
+level = 6
+match = "노라/EF"
+yes = ["나는 이겼노라."]
+
+[[pattern]]
+id = "e.로구나"
+form = "-(이)로구나"
+meaning = "exclamation with the copula"
+level = 5
+match = "로구나|로군(요)|로구먼/EF"
+yes = ["벌써 봄이로구나."]
+
+[[pattern]]
+id = "e.구려"
+form = "-구려"
+meaning = "exclamation (old-fashioned 하오 style)"
+level = 6
+match = "구려|는구려/EF"
+yes = ["날이 참 좋구려."]
+
+[[pattern]]
+id = "e.소서"
+form = "-(으)소서"
+meaning = "prayerful request (archaic)"
+level = 6
+match = "소서|으소서/EF"
+yes = ["부디 살펴 주소서."]
+
+[[pattern]]
+id = "e.나이다"
+form = "-나이다"
+meaning = "humble formal statement (archaic)"
+level = 6
+match = "나이다/EF"
+yes = ["그렇사옵나이다."]
+
+[[pattern]]
+id = "e.자꾸나"
+form = "-자꾸나"
+meaning = "let's (warm, to a junior)"
+level = 5
+match = "자꾸나/EF"
+yes = ["같이 가자꾸나."]
+
+[[pattern]]
+id = "e.게나"
+form = "-게나"
+meaning = "command in the 하게 style (older speaker to a junior)"
+level = 6
+match = "게나/EF"
+yes = ["이리 오게나."]
+
+[[pattern]]
+id = "e.세"
+form = "-(으)세"
+meaning = "let's (하게 style)"
+level = 6
+match = "세|으세/EF"
+yes = ["같이 가세."]
+
+[[pattern]]
+id = "e.ㄹ세"
+form = "-(으)ㄹ세"
+meaning = "statement in the 하게 style"
+level = 6
+match = "ㄹ세|을세|일세/EF"
+yes = ["그럴 걸세."]
+
+[[pattern]]
+id = "e.ㅁ세"
+form = "-(으)ㅁ세"
+meaning = "I promise I will (하게 style)"
+level = 6
+match = "ㅁ세|음세/EF"
+yes = ["내가 함세."]
+
+[[pattern]]
+id = "e.ㄹ꼬"
+form = "-(으)ㄹ꼬"
+meaning = "wondering question (archaic)"
+level = 6
+match = "ㄹ꼬|을꼬/EF"
+yes = ["이 일을 어찌할꼬?"]
+
+[[pattern]]
+id = "e.렷다"
+form = "-(으)렷다"
+meaning = "it must be that; confirming (archaic)"
+level = 6
+match = "렷다|으렷다/EF"
+yes = ["네가 그랬으렷다."]
+
+[[pattern]]
+id = "e.오"
+form = "-(으)오 / -소"
+meaning = "statement, question or command in the 하오 style"
+level = 6
+match = "오|으오|소/E"
+yes = ["나는 모르오.", "어디로 가시오?", "고맙소."]
+
+[[pattern]]
+id = "e.던가"
+form = "-던가(요)"
+meaning = "retrospective question: was it that ...?"
+level = 4
+match = "던가(요)/E"
+yes = ["그 사람이 왔던가?"]
+
+[[pattern]]
+id = "e.더냐"
+form = "-더냐"
+meaning = "retrospective plain question"
+level = 5
+match = "더냐|더니/EF"
+yes = ["그게 사실이더냐?"]
+
+[[pattern]]
+id = "e.ㄴ고"
+form = "-(으)ㄴ고 / -는고"
+meaning = "question (archaic or self-addressed)"
+level = 6
+match = "ㄴ고|은고|는고/EF"
+yes = ["이게 무슨 일인고?"]
+
+[[pattern]]
+id = "e.랴"
+form = "-(으)랴"
+meaning = "rhetorical question: how could ...?"
+level = 6
+match = "랴|으랴/E"
+yes = ["내가 어찌 알랴?"]
+
+[[pattern]]
+id = "e.리오"
+form = "-(으)리오"
+meaning = "rhetorical question (archaic)"
+level = 6
+match = "리오|으리오/EF"
+yes = ["어찌 잊으리오?"]
+
+[[pattern]]
+id = "e.다마다"
+form = "-다마다(요)"
+meaning = "of course (emphatic agreement)"
+level = 6
+match = "다마다(요)/EF"
+yes = ["가다마다."]
+
+[[pattern]]
+id = "e.ㄹ라"
+form = "-(으)ㄹ라"
+meaning = "careful, you might (warning)"
+level = 5
+match = "ㄹ라|을라/EF"
+yes = ["넘어질라."]
+
+[[pattern]]
+id = "e.려나"
+form = "-(으)려나"
+meaning = "I wonder if it will"
+level = 5
+match = "려나|으려나/EF"
+yes = ["비가 오려나?"]
+
+[[pattern]]
+id = "e.으이"
+form = "-(으)이"
+meaning = "statement in the 하게 style (adjectives)"
+level = 6
+match = "으이/EF"
+yes = ["자네 왔으이."]
+
+[[pattern]]
+id = "e.데.ef"
+form = "-데"
+meaning = "I saw that (retrospective, 하게 style)"
+level = 5
+match = "데/EF"
+yes = ["그 사람 참 잘 하데."]
+
+# ---------------------------------------------------------------------------
+# Connective endings (연결어미)
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "e.고"
+form = "-고"
+meaning = "and; and then"
+level = 1
+match = "고/EC"
+yes = ["밥을 먹고 학교에 갔다."]
+
+[[pattern]]
+id = "e.지만"
+form = "-지만"
+meaning = "but, although"
+level = 1
+match = "지만/EC"
+yes = ["비싸지만 맛있어요."]
+
+[[pattern]]
+id = "e.아서-어서"
+form = "-아서/어서"
+meaning = "so, because; and then"
+level = 1
+match = "아서|어서|여서/EC"
+yes = ["배가 아파서 병원에 갔어요."]
+
+[[pattern]]
+id = "e.면"
+form = "-(으)면"
+meaning = "if, when"
+level = 2
+match = "면|으면/EC"
+yes = ["시간이 있으면 오세요."]
+
+[[pattern]]
+id = "e.니까"
+form = "-(으)니까"
+meaning = "because, since; when (I did) I found"
+level = 2
+match = "니까|으니까/EC"
+yes = ["비가 오니까 우산을 가져가세요."]
+
+[[pattern]]
+id = "e.는데"
+form = "-는데 / -(으)ㄴ데"
+meaning = "but, and (background for what follows); soft ending"
+level = 2
+match = "는데(요)|ㄴ데(요)|은데(요)/E"
+yes = ["비가 오는데 우산이 없어요.", "저는 학생인데요."]
+
+[[pattern]]
+id = "e.게"
+form = "-게"
+meaning = "adverbial: -ly, so that"
+level = 2
+match = "게/EC"
+yes = ["크게 말해 주세요."]
+
+[[pattern]]
+id = "e.지.ec"
+form = "-지"
+meaning = "connective used before a negative or a contrast"
+level = 2
+match = "지/EC"
+yes = ["보지도 듣지도 못했다.", "그는 가수지 배우가 아니다."]
+
+[[pattern]]
+id = "e.러"
+form = "-(으)러"
+meaning = "in order to (with verbs of going and coming)"
+level = 1
+match = "러|으러/EC"
+yes = ["책을 사러 서점에 갔어요."]
+
+[[pattern]]
+id = "e.려고"
+form = "-(으)려고"
+meaning = "intending to, in order to"
+level = 2
+match = "려고|으려고|ㄹ려고|을려고/E"
+yes = ["살을 빼려고 운동을 시작했다.", "집에 가려고요."]
+
+[[pattern]]
+id = "e.면서"
+form = "-(으)면서"
+meaning = "while doing; even though"
+level = 2
+match = "면서|으면서/EC"
+yes = ["음악을 들으면서 공부해요."]
+
+[[pattern]]
+id = "e.거나"
+form = "-거나"
+meaning = "or (between verbs)"
+level = 2
+match = "거나/EC"
+yes = ["주말에는 책을 읽거나 영화를 봐요."]
+
+[[pattern]]
+id = "e.아도-어도"
+form = "-아도/어도"
+meaning = "even if, even though"
+level = 2
+match = "아도|어도|여도/EC"
+yes = ["비가 와도 갈 거예요."]
+
+[[pattern]]
+id = "e.아야-어야"
+form = "-아야/어야"
+meaning = "only if, must ... in order to"
+level = 3
+match = "아야|어야|여야/EC"
+yes = ["열심히 해야 성공한다."]
+
+[[pattern]]
+id = "e.며"
+form = "-(으)며"
+meaning = "and; while (written)"
+level = 3
+match = "며|으며/EC"
+yes = ["노래를 부르며 걸었다.", "그는 의사이며 작가이다."]
+
+[[pattern]]
+id = "e.다가"
+form = "-다(가)"
+meaning = "while doing (something else happens); interrupting an action"
+level = 3
+match = "다가|다/EC"
+yes = ["학교에 가다가 친구를 만났다."]
+
+[[pattern]]
+id = "e.아다가"
+form = "-아다(가)/어다(가)"
+meaning = "do and then (take the result elsewhere)"
+level = 3
+match = "아다가|어다가|여다가|아다|어다|여다/EC"
+yes = ["돈을 빌려다 썼다."]
+
+[[pattern]]
+id = "e.도록"
+form = "-도록"
+meaning = "so that; to the extent that; until"
+level = 3
+match = "도록/EC"
+yes = ["잊지 않도록 메모하세요."]
+
+[[pattern]]
+id = "e.니"
+form = "-(으)니"
+meaning = "since; when ... (I found)"
+level = 3
+match = "니|으니/EC !*/SF"
+yes = ["집에 가니 아무도 없었다."]
+no = ["\"밥은 먹었니?\""]
+
+[[pattern]]
+id = "e.으나"
+form = "-(으)나"
+meaning = "but, although (written)"
+level = 4
+match = ["으나/EC", "나/EC !*/SF"]
+yes = ["키는 작으나 힘이 세다."]
+no = ["보고서는 다 됐나?"]
+
+[[pattern]]
+id = "e.든지"
+form = "-든지 / -든"
+meaning = "whether ... or; no matter"
+level = 3
+match = "!이/VCP 든지|든/EC"
+yes = ["무엇을 하든지 열심히 해라."]
+
+[[pattern]]
+id = "e.든가"
+form = "-든가"
+meaning = "either ... or"
+level = 3
+match = "든가/EC"
+yes = ["집에 가든가 여기 있든가 해."]
+
+[[pattern]]
+id = "e.자마자"
+form = "-자마자"
+meaning = "as soon as"
+level = 3
+match = "자마자/EC"
+yes = ["집에 오자마자 잤어요."]
+
+[[pattern]]
+id = "e.ㄹ수록"
+form = "-(으)ㄹ수록"
+meaning = "the more ... the more"
+level = 3
+match = "ㄹ수록|을수록/EC"
+yes = ["나이가 들수록 건강이 중요하다."]
+
+[[pattern]]
+id = "e.느라고"
+form = "-느라(고)"
+meaning = "because of doing (so something else was not possible)"
+level = 3
+match = "느라고|느라/EC"
+yes = ["숙제를 하느라고 못 잤어요.", "자느라 전화를 못 받았다."]
+
+[[pattern]]
+id = "e.더니"
+form = "-더니"
+meaning = "(I saw that) ... and then; contrast between past and now"
+level = 4
+match = "!았|었|였/EP 더니/EC"
+yes = ["아침에는 맑더니 오후에 비가 온다."]
+no = ["약을 먹었더니 나았어요."]
+
+[[pattern]]
+id = "e.았더니"
+form = "-았더니/었더니"
+meaning = "I did ... and (as a result) found"
+level = 4
+match = "았|었|였/EP 더니/EC"
+yes = ["약을 먹었더니 나았어요."]
+
+[[pattern]]
+id = "e.더라도"
+form = "-더라도"
+meaning = "even if (stronger than -아도/어도)"
+level = 4
+match = "더라도/EC"
+yes = ["아무리 바쁘더라도 밥은 먹어야지."]
+
+[[pattern]]
+id = "e.았더라면"
+form = "-았더라면/었더라면"
+meaning = "if only ... had (counterfactual past)"
+level = 5
+match = ["았|었|였/EP 더라면/EC", "더라면/EC"]
+yes = ["조금만 일찍 왔더라면 만났을 텐데."]
+
+[[pattern]]
+id = "e.려면"
+form = "-(으)려면"
+meaning = "if you intend to, in order to"
+level = 3
+match = "려면|으려면/EC"
+yes = ["한국어를 잘하려면 연습해야 해요."]
+
+[[pattern]]
+id = "e.다면"
+form = "-다면 / -ㄴ다면/는다면 / -(이)라면"
+meaning = "if (hypothetical), supposing that"
+level = 3
+match = "다면|ㄴ다면|는다면|라면/EC"
+yes = ["비가 온다면 안 갈 거예요.", "내가 새라면 날아갈 텐데."]
+
+[[pattern]]
+id = "e.ㄴ지"
+form = "-는지 / -(으)ㄴ지"
+meaning = "whether, what / who / how ... (embedded question)"
+level = 3
+match = "ㄴ지|은지|는지/E"
+yes = ["그가 누구인지 몰라요.", "뭐가 좋은지 물어봤다."]
+
+[[pattern]]
+id = "e.ㄹ지"
+form = "-(으)ㄹ지"
+meaning = "whether ... will (uncertain embedded question)"
+level = 3
+match = "ㄹ지|을지/E"
+yes = ["언제 올지 모르겠어요."]
+
+[[pattern]]
+id = "e.듯이"
+form = "-듯(이)"
+meaning = "as if, like, just as"
+level = 4
+match = "듯이|듯/EC"
+yes = ["땀이 비 오듯이 흘렀다.", "물 쓰듯 돈을 쓴다."]
+
+[[pattern]]
+id = "e.기에"
+form = "-기에"
+meaning = "because, since (written)"
+level = 4
+match = "기에/EC"
+yes = ["날씨가 춥기에 옷을 많이 입었다."]
+
+[[pattern]]
+id = "e.길래"
+form = "-길래"
+meaning = "because (I saw / heard that), so I"
+level = 4
+match = "길래/EC"
+yes = ["비가 오길래 우산을 샀다."]
+
+[[pattern]]
+id = "e.고자"
+form = "-고자"
+meaning = "intending to, in order to (formal)"
+level = 4
+match = "고자/EC"
+yes = ["진실을 밝히고자 한다."]
+
+[[pattern]]
+id = "e.으므로"
+form = "-(으)므로"
+meaning = "because, therefore (formal, written)"
+level = 4
+match = "므로|으므로/EC"
+yes = ["비가 많이 왔으므로 길이 미끄럽다."]
+
+[[pattern]]
+id = "e.고서"
+form = "-고서"
+meaning = "after doing, having done"
+level = 3
+match = "고서/EC"
+yes = ["손을 씻고서 밥을 먹어라."]
+
+[[pattern]]
+id = "e.다시피"
+form = "-다시피"
+meaning = "as (you know / see)"
+level = 5
+match = "다시피/EC"
+yes = ["알다시피 나는 바쁘다."]
+
+[[pattern]]
+id = "e.다가는"
+form = "-다가는"
+meaning = "if you keep doing (a bad result follows)"
+level = 5
+match = ["다가|다/EC 는|ㄴ/JX", "다가는|다간/EC"]
+yes = ["그렇게 놀다가는 시험에 떨어진다."]
+no = ["학교에 가다가 친구를 만났다."]
+
+[[pattern]]
+id = "e.게끔"
+form = "-게끔"
+meaning = "so that (emphatic -게)"
+level = 5
+match = "게끔/EC"
+yes = ["알아듣게끔 설명해라."]
+
+[[pattern]]
+id = "e.되"
+form = "-(으)되"
+meaning = "but, although; on condition that (formal)"
+level = 6
+match = "되|으되/EC"
+yes = ["말은 하되 행동은 하지 않는다."]
+
+[[pattern]]
+id = "e.ㄴ들"
+form = "-(으)ㄴ들"
+meaning = "even if, granted that (rhetorical)"
+level = 6
+match = "ㄴ들|은들/EC"
+yes = ["지금 간들 무슨 소용이 있겠는가."]
+
+[[pattern]]
+id = "e.ㄴ지라"
+form = "-는지라 / -(으)ㄴ지라"
+meaning = "because, since (literary)"
+level = 6
+match = "는지라|ㄴ지라|은지라/EC"
+yes = ["날이 추운지라 사람이 없었다."]
+
+[[pattern]]
+id = "e.느니"
+form = "-느니"
+meaning = "rather than (doing)"
+level = 5
+match = "느니/EC"
+yes = ["앉아서 죽느니 싸우다 죽겠다."]
+
+[[pattern]]
+id = "e.거늘"
+form = "-거늘"
+meaning = "given that, although (literary)"
+level = 6
+match = "거늘/EC"
+yes = ["봄이 왔거늘 꽃이 피지 않는다."]
+
+[[pattern]]
+id = "e.건대"
+form = "-건대"
+meaning = "as I (see, think, hope) ..."
+level = 6
+match = "건대/EC"
+yes = ["내가 보건대 그는 정직하다."]
+
+[[pattern]]
+id = "e.ㄹ망정"
+form = "-(으)ㄹ망정 / -(으)ㄹ지언정"
+meaning = "even though, even if it means (would rather)"
+level = 6
+match = "ㄹ망정|을망정|ㄹ지언정|을지언정/EC"
+yes = ["굶을망정 구걸은 안 한다.", "죽을지언정 항복하지 않겠다."]
+
+[[pattern]]
+id = "e.거들랑"
+form = "-거들랑"
+meaning = "if, when (colloquial -거든)"
+level = 6
+match = "거들랑|걸랑/E"
+yes = ["서울에 가거들랑 연락해라."]
+
+[[pattern]]
+id = "e.ㄹ라치면"
+form = "-(으)ㄹ라치면"
+meaning = "whenever one tries to"
+level = 6
+match = "ㄹ라치면|을라치면/EC"
+yes = ["좀 쉴라치면 전화가 온다."]
+
+[[pattern]]
+id = "e.려거든"
+form = "-(으)려거든"
+meaning = "if you intend to"
+level = 5
+match = "려거든|으려거든/EC"
+yes = ["가려거든 빨리 가라."]
+
+[[pattern]]
+id = "e.리만치"
+form = "-(으)리만치 / -(으)리만큼"
+meaning = "to the extent that"
+level = 6
+match = "리만치|으리만치|리만큼|으리만큼/EC"
+yes = ["눈물이 나리만치 고마웠다."]
+
+[[pattern]]
+id = "e.ㄴ답시고"
+form = "-ㄴ답시고/는답시고"
+meaning = "on the pretext of, claiming to (mocking)"
+level = 6
+match = "ㄴ답시고|는답시고|답시고/EC"
+yes = ["돈 좀 번답시고 잘난 척한다."]
+
+[[pattern]]
+id = "x.이랍시고"
+form = "(이)랍시고"
+meaning = "just because one is (mocking)"
+level = 6
+match = ["이/VCP 랍시고/EC", "이랍시고|랍시고/J"]
+yes = ["자기가 사장이랍시고 큰소리친다."]
+
+[[pattern]]
+id = "e.아서인지"
+form = "-아서/어서인지"
+meaning = "maybe because"
+level = 4
+match = "아서|어서|여서/EC 이/VCP ㄴ지/EC"
+yes = ["피곤해서인지 잠이 안 온다."]
+
+[[pattern]]
+id = "e.건"
+form = "-건"
+meaning = "whether ... or (short for -거나)"
+level = 4
+match = "건/EC"
+yes = ["누가 뭐라고 하건 신경 쓰지 마."]
+
+[[pattern]]
+id = "x.이라서"
+form = "(이)라서"
+meaning = "because it is (noun)"
+level = 2
+match = ["이/VCP 라서|라/EC", "아니/VCN 라서/EC"]
+yes = ["학생이라서 돈이 없어요.", "휴일이라 사람이 많다."]
+
+[[pattern]]
+id = "x.이자"
+form = "(이)자"
+meaning = "both ... and (at once)"
+level = 5
+match = "이/VCP 자/EC"
+yes = ["그 사람은 학생이자 가수이다."]
+
+[[pattern]]
+id = "e.습니다만"
+form = "-습니다만/ㅂ니다만"
+meaning = "... but (formal polite)"
+level = 4
+match = ["습니다|ㅂ니다/E 만/JX", "습니다만|ㅂ니다만/EC"]
+yes = ["죄송합니다만 길 좀 묻겠습니다."]
+
+# ---------------------------------------------------------------------------
+# Reported speech (인용)
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "e.다고"
+form = "-다고 / -ㄴ다고/는다고 / -(이)라고"
+meaning = "indirect statement: (says / thinks) that"
+level = 3
+match = ["다고(요)|ㄴ다고(요)|는다고(요)/E", "&이|아니/VC 라고(요)/E"]
+yes = ["내일 온다고 했어요.", "맛있다고 한다.", "학생이라고 했어요."]
+
+[[pattern]]
+id = "e.으라고"
+form = "-(으)라고"
+meaning = "indirect command: (tells someone) to"
+level = 3
+match = "!이|아니/VC 라고(요)|으라고(요)/E"
+yes = ["빨리 오라고 했다.", "먹으라고 했다."]
+no = ["학생이라고 했어요."]
+
+[[pattern]]
+id = "e.냐고"
+form = "-냐고 / -(으)냐고 / -느냐고"
+meaning = "indirect question: (asks) whether / what"
+level = 3
+match = "냐고(요)|으냐고(요)|느냐고(요)/E"
+yes = ["어디 가냐고 물었다."]
+
+[[pattern]]
+id = "e.자고"
+form = "-자고"
+meaning = "indirect suggestion: (suggests) that we"
+level = 3
+match = "자고(요)/E"
+yes = ["같이 가자고 했다."]
+
+[[pattern]]
+id = "e.다는"
+form = "-다는 / -ㄴ다는/는다는 / -(이)라는"
+meaning = "that says / the (news, fact) that; called"
+level = 3
+match = "다는|ㄴ다는|는다는|라는|자는|냐는|으라는/ETM"
+yes = ["간다는 말을 못 했다.", "예쁘다는 말을 들었다.", "친구라는 사람이 왔다."]
+
+[[pattern]]
+id = "e.다든지"
+form = "-다든지 / -ㄴ다든지/는다든지"
+meaning = "such as doing ... or (listing examples)"
+level = 4
+match = ["다든지|ㄴ다든지|는다든지|라든지/E", "다|ㄴ다|는다/EC 든지/J"]
+yes = ["간다든지 온다든지 말을 해라."]
+
+[[pattern]]
+id = "e.다든가"
+form = "-다든가 / -ㄴ다든가/는다든가"
+meaning = "such as doing ... or (listing examples)"
+level = 4
+match = ["다든가|ㄴ다든가|는다든가|라든가/E", "다|ㄴ다|는다/EC 든가/J"]
+yes = ["먹는다든가 잔다든가 해라."]
+
+[[pattern]]
+id = "e.다거나"
+form = "-다거나 / -ㄴ다거나/는다거나"
+meaning = "saying ... or ...; or the like"
+level = 4
+match = "다거나|ㄴ다거나|는다거나|라거나/E"
+yes = ["춥다거나 덥다거나 하지 않다."]
+
+[[pattern]]
+id = "x.다기보다는"
+form = "-다기보다(는) / -ㄴ다기보다(는) / -(이)라기보다(는)"
+meaning = "rather than saying that"
+level = 5
+match = "다기|ㄴ다기|는다기|라기/ETN 보다/J 는|ㄴ/JX?"
+yes = ["그는 천재라기보다는 노력가다.", "먹는다기보다는 마신다."]
+
+# ---------------------------------------------------------------------------
+# Negation
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.안"
+form = "안"
+meaning = "not (short negation)"
+level = 1
+match = "안/MAG"
+yes = ["오늘은 학교에 안 가요."]
+no = ["방 안에 있어요."]
+
+[[pattern]]
+id = "x.못"
+form = "못"
+meaning = "cannot (short negation)"
+level = 1
+match = "못/MAG"
+yes = ["고기를 못 먹는다."]
+
+[[pattern]]
+id = "a.지-않다"
+form = "-지 않다"
+meaning = "not (long negation)"
+level = 1
+match = "지/EC {GAP} 않/VX"
+yes = ["비가 오지 않는다.", "먹지는 않았다."]
+
+[[pattern]]
+id = "a.지-못하다"
+form = "-지 못하다"
+meaning = "cannot, be unable to"
+level = 2
+match = ["지/EC {GAP} 못하/VX", "지/EC {GAP} 못/MAG 하/XSV|VX|VV"]
+yes = ["이름을 기억하지 못했다.", "가지 못한다.", "가지도 못하고 있다."]
+
+[[pattern]]
+id = "a.지-말다"
+form = "-지 말다 (-지 마세요)"
+meaning = "don't (negative command or suggestion)"
+level = 1
+match = "지/EC {GAP} 말/VX"
+yes = ["걱정하지 마세요.", "잊지 말자."]
+
+[[pattern]]
+id = "x.면-안-되다"
+form = "-(으)면 안 되다"
+meaning = "must not, may not"
+level = 2
+match = "면|으면/EC 안/MAG 되/V"
+yes = ["집에 가면 안 돼요."]
+
+[[pattern]]
+id = "x.지-않아도-되다"
+form = "-지 않아도 되다"
+meaning = "do not have to"
+level = 2
+match = "지/EC 않/VX 아도|어도/EC 되|괜찮|좋/V"
+yes = ["가지 않아도 됩니다."]
+
+# ---------------------------------------------------------------------------
+# Auxiliary verbs (보조 용언)
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "a.고-있다"
+form = "-고 있다 / -고 계시다"
+meaning = "be doing (progressive)"
+level = 1
+match = "고/EC {GAP} 있|계시/V"
+yes = ["밥을 먹고 있어요.", "선생님께서 읽고 계십니다."]
+
+[[pattern]]
+id = "a.고-싶다"
+form = "-고 싶다"
+meaning = "want to"
+level = 1
+match = "고/EC {GAP} 싶/VX"
+yes = ["집에 가고 싶어요."]
+
+[[pattern]]
+id = "a.고-싶어-하다"
+form = "-고 싶어 하다"
+meaning = "(someone else) wants to"
+level = 2
+match = "고/EC {GAP} 싶/VX 어/EC 하/V"
+yes = ["동생은 밥을 먹고 싶어 한다."]
+
+[[pattern]]
+id = "a.아-주다"
+form = "-아/어 주다"
+meaning = "do for someone (favour)"
+level = 1
+match = "{A} 주/VX"
+yes = ["책을 읽어 주었다.", "할머니께서 끓여 주신 찌개."]
+
+[[pattern]]
+id = "a.아-드리다"
+form = "-아/어 드리다"
+meaning = "do for someone (humble)"
+level = 2
+match = "{A} 드리/VX"
+yes = ["제가 도와 드릴게요."]
+
+[[pattern]]
+id = "a.아-보다"
+form = "-아/어 보다"
+meaning = "try doing; have the experience of"
+level = 2
+match = "{A} 보/VX"
+yes = ["한번 입어 보세요."]
+no = ["영화를 봤어요."]
+
+[[pattern]]
+id = "a.아-있다"
+form = "-아/어 있다 / -아/어 계시다"
+meaning = "be in the state of (result of an action continues)"
+level = 3
+match = "{A} 있|계시/VX"
+yes = ["문이 닫혀 있다.", "선생님이 서 계신다."]
+
+[[pattern]]
+id = "a.아-지다"
+form = "-아/어지다"
+meaning = "become (adjective); passive (verb)"
+level = 3
+match = "{A} 지/VX"
+yes = ["날씨가 추워졌어요.", "된장찌개가 먹고 싶어졌다."]
+
+[[pattern]]
+id = "a.아-가다"
+form = "-아/어 가다"
+meaning = "keep doing (from now on, moving away)"
+level = 3
+match = "{A} 가/VX"
+yes = ["병이 점점 나아 가요."]
+
+[[pattern]]
+id = "a.아-오다"
+form = "-아/어 오다"
+meaning = "have been doing (up to now)"
+level = 3
+match = "{A} 오/VX"
+yes = ["십 년 동안 여기서 살아 왔다."]
+
+[[pattern]]
+id = "a.아-나가다"
+form = "-아/어 나가다"
+meaning = "keep on doing, carry forward"
+level = 4
+match = "{A} 나가/VX"
+yes = ["계속 써 나가다."]
+
+[[pattern]]
+id = "a.아-버리다"
+form = "-아/어 버리다"
+meaning = "do completely, end up doing (relief or regret)"
+level = 3
+match = "{A} 버리/VX"
+yes = ["다 써 버렸어요.", "게임을 해 버렸다."]
+
+[[pattern]]
+id = "a.아-놓다"
+form = "-아/어 놓다"
+meaning = "do and leave it that way (for later)"
+level = 3
+match = "{A} 놓/VX"
+yes = ["문을 열어 놓았다."]
+
+[[pattern]]
+id = "a.아-두다"
+form = "-아/어 두다"
+meaning = "do in advance and keep"
+level = 3
+match = "{A} 두/VX"
+yes = ["미리 사 뒀다."]
+
+[[pattern]]
+id = "a.아-내다"
+form = "-아/어 내다"
+meaning = "manage to do, accomplish to the end"
+level = 4
+match = "{A} 내/VX"
+yes = ["끝까지 견뎌 냈다."]
+
+[[pattern]]
+id = "a.아-대다"
+form = "-아/어 대다"
+meaning = "keep doing (excessively, annoyingly)"
+level = 5
+match = "{A} 대/VX"
+yes = ["아기가 계속 울어 댔다."]
+
+[[pattern]]
+id = "a.아-빠지다"
+form = "-아/어 빠지다"
+meaning = "be thoroughly (a bad quality)"
+level = 6
+match = "{A} 빠지/VX"
+yes = ["낡아 빠진 옷."]
+
+[[pattern]]
+id = "a.아-마지않다"
+form = "-아/어 마지않다"
+meaning = "cannot help but, truly (formal)"
+level = 6
+match = "{A} 마지않/V"
+yes = ["진심으로 감사해 마지않습니다."]
+
+[[pattern]]
+id = "a.아-보이다"
+form = "-아/어 보이다"
+meaning = "look, seem (adjective)"
+level = 3
+match = "{A} 보이/V"
+yes = ["오늘 슬퍼 보여요."]
+
+[[pattern]]
+id = "a.아-하다"
+form = "-아/어하다"
+meaning = "show the feeling of (turns a feeling adjective into a verb)"
+level = 3
+match = "{A} 하/VX"
+yes = ["아이가 많이 추워한다."]
+note = "common ones are single verbs in Kiwi (좋아하다, 귀여워하다, 기뻐하다) and are not matched"
+
+[[pattern]]
+id = "a.아-가지고"
+form = "-아/어 가지고"
+meaning = "having done, and so (spoken)"
+level = 3
+match = "{A} 가지/VX 고/EC"
+yes = ["빵을 사 가지고 왔다."]
+
+[[pattern]]
+id = "a.아-달라고"
+form = "-아/어 달라고 (하다)"
+meaning = "ask someone to do (for the speaker)"
+level = 3
+match = "{A} 달/VX 라고(요)|라는|란|래(요)|라/E"
+yes = ["친구에게 도와 달라고 부탁했다."]
+
+[[pattern]]
+id = "a.아-달다"
+form = "-아/어 다오 / -아/어 달-"
+meaning = "do for me (plain request)"
+level = 5
+match = "{A} 달/VX"
+yes = ["문 좀 열어 다오."]
+no = ["친구에게 도와 달라고 부탁했다."]
+
+[[pattern]]
+id = "a.게-되다"
+form = "-게 되다"
+meaning = "come to, end up (change beyond one's will)"
+level = 3
+match = "게/EC {GAP} 되/V"
+yes = ["한국에서 살게 되었다."]
+
+[[pattern]]
+id = "a.게-하다"
+form = "-게 하다"
+meaning = "make / let someone do (causative)"
+level = 3
+match = ["게/EC {GAP} 하/VX", "게/EC 만들/V"]
+yes = ["엄마가 아이를 울게 했다.", "그 영화는 나를 울게 만들었다."]
+
+[[pattern]]
+id = "a.도록-하다"
+form = "-도록 하다"
+meaning = "make sure to; see to it that"
+level = 3
+match = "도록/EC 하/V"
+yes = ["내일까지 끝내도록 하세요."]
+
+[[pattern]]
+id = "a.고-나서"
+form = "-고 나서"
+meaning = "after finishing"
+level = 2
+match = "고/EC 나/VX 아서|어서|아|어/EC"
+yes = ["숙제를 하고 나서 놀았다."]
+
+[[pattern]]
+id = "a.고-나면"
+form = "-고 나면"
+meaning = "once (you) have done"
+level = 3
+match = "고/EC 나/VX 면/EC"
+yes = ["밥을 먹고 나면 졸리다."]
+
+[[pattern]]
+id = "a.고-나니까"
+form = "-고 나니(까)"
+meaning = "after doing, (I) found"
+level = 3
+match = "고/EC 나/VX 니까|니/EC"
+yes = ["설명을 듣고 나니까 이해가 됐다."]
+
+[[pattern]]
+id = "a.고-말다"
+form = "-고 말다"
+meaning = "end up doing (against one's wish)"
+level = 4
+match = "고/EC 야/JX? 말/VX !겠/EP"
+yes = ["결국 울고 말았다."]
+no = ["꼭 이기고 말겠다.", "가지 말고 있어."]
+
+[[pattern]]
+id = "a.고-말겠다"
+form = "-고(야) 말겠다"
+meaning = "will do no matter what (strong resolve)"
+level = 4
+match = "고/EC 야/JX? 말/VX 겠/EP"
+yes = ["꼭 이기고 말겠다.", "꼭 성공하고야 말겠다."]
+
+[[pattern]]
+id = "x.고말고"
+form = "-고말고(요)"
+meaning = "of course (emphatic agreement)"
+level = 5
+match = ["고/EC 말/VX 고(요)/EF", "고말고(요)/EF"]
+yes = ["암, 가고말고."]
+
+[[pattern]]
+id = "a.고-보니"
+form = "-고 보니(까) / -고 보면"
+meaning = "after doing, (I) realised"
+level = 4
+match = "고/EC 보/VX 니|니까|면/EC"
+yes = ["알고 보니 그는 학생이었다."]
+
+[[pattern]]
+id = "a.아-보니"
+form = "-아/어 보니(까)"
+meaning = "when (I) tried / did it, I found"
+level = 3
+match = "{A} 보/VX 니|니까/EC"
+yes = ["집에 와 보니 아무도 없었다."]
+
+[[pattern]]
+id = "a.아-봤자"
+form = "-아/어 봤자"
+meaning = "even if you (try to) ..., it is no use"
+level = 5
+match = ["{A} 보/VX 았|었/EP 자/EC", "{A} 보/VX 아야|어야/EC !겠/EP !하/V !되/V"]
+yes = ["지금 해 봤자 소용없다.", "가 봐야 소용없다."]
+no = ["집에 내려가 봐야겠다.", "한번 먹어 봐야 한다."]
+
+[[pattern]]
+id = "a.다가-보니"
+form = "-다(가) 보니(까)"
+meaning = "while doing ..., (I) came to find"
+level = 4
+match = "다가|다/EC 보/VX 니|니까/EC"
+yes = ["하다 보니까 재미있어졌다.", "걷다가 보니 도착했다."]
+
+[[pattern]]
+id = "a.다가-보면"
+form = "-다(가) 보면"
+meaning = "if you keep doing, (eventually)"
+level = 4
+match = "다가|다/EC 보/VX 면/EC"
+yes = ["살다 보면 좋은 날이 온다."]
+
+[[pattern]]
+id = "a.곤-하다"
+form = "-곤 하다 / -고는 하다"
+meaning = "do habitually, from time to time"
+level = 4
+match = ["곤|고는/EC 하/V", "고/EC 는|ㄴ/JX 하/VX"]
+yes = ["주말에는 등산을 하곤 한다.", "책을 읽고는 했다."]
+
+[[pattern]]
+id = "a.고-해서"
+form = "-고 해서"
+meaning = "partly because (one reason among several)"
+level = 4
+match = "고/EC 하/V 아서|어서|여서/EC"
+yes = ["값도 싸고 해서 샀다."]
+
+[[pattern]]
+id = "a.나-보다"
+form = "-나 보다 / -(으)ㄴ가 보다"
+meaning = "it seems, I guess (from what I see)"
+level = 3
+match = "나|ㄴ가|은가|는가/EC 보/VX"
+yes = ["비가 오나 봐요.", "요즘 바쁜가 봐요."]
+
+[[pattern]]
+id = "a.고프다"
+form = "-고프다"
+meaning = "want to (poetic contraction of -고 싶다)"
+level = 5
+match = ["고/EC 프/VX", "{A} 고프/VA"]
+yes = ["엄마가 보고프다."]
+
+# ---------------------------------------------------------------------------
+# Obligation, permission, intention, wish
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.아야-하다"
+form = "-아야/어야 하다 / 되다"
+meaning = "must, have to"
+level = 2
+match = "아야|어야|여야/EC 만/JX? 하|되/V"
+yes = ["집에 가야 한다.", "지금 가야 돼요.", "꼭 해야만 했다."]
+
+[[pattern]]
+id = "x.아야겠다"
+form = "-아야겠다/어야겠다"
+meaning = "I should, I'd better (decision)"
+level = 2
+match = "아야|어야|여야/EC 겠/EP"
+yes = ["좀 쉬어야겠다."]
+
+[[pattern]]
+id = "x.았어야-했다"
+form = "-았어야/었어야 했다"
+meaning = "should have done (regret)"
+level = 4
+match = "았|었|였/EP 아야|어야/EC 하|되/V 았|었/EP"
+yes = ["더 열심히 공부했어야 했다."]
+
+[[pattern]]
+id = "x.아도-되다"
+form = "-아도/어도 되다"
+meaning = "may, it is all right to"
+level = 2
+match = "아도|어도|여도/EC 되|괜찮|좋/V"
+yes = ["여기 앉아도 돼요?", "먹어도 괜찮아요."]
+no = ["비가 와도 갈 거예요."]
+
+[[pattern]]
+id = "x.면-좋겠다"
+form = "-(으)면 좋겠다 / -았으면/었으면 좋겠다"
+meaning = "I wish, it would be nice if"
+level = 2
+match = ["았|었|였/EP 면|으면/EC 좋/VA 겠/EP", "면|으면/EC 좋/VA 겠/EP"]
+yes = ["비가 왔으면 좋겠다.", "내일 날씨가 좋으면 좋겠어요."]
+
+[[pattern]]
+id = "x.려고-하다"
+form = "-(으)려고 하다"
+meaning = "intend to, be about to"
+level = 2
+match = "려고|으려고|ㄹ려고/EC 하/V"
+yes = ["내일 떠나려고 해요."]
+
+[[pattern]]
+id = "x.려다가"
+form = "-(으)려다(가)"
+meaning = "was going to ... but then"
+level = 4
+match = ["려고|으려고/EC 하/V 다가|다/EC", "려다가|으려다가|려다|으려다/EC"]
+yes = ["집에 가려다가 다시 왔다."]
+
+[[pattern]]
+id = "e.려던"
+form = "-(으)려던"
+meaning = "that (I) was about to / intended to"
+level = 4
+match = "려던|으려던/ETM"
+yes = ["내가 하려던 말이 그거야."]
+
+[[pattern]]
+id = "x.려던-참이다"
+form = "-(으)려던 참이다"
+meaning = "was just about to"
+level = 5
+match = "려던|으려던/ETM 참/NNB 이|에/VCP|JKB"
+yes = ["지금 막 나가려던 참이다."]
+
+[[pattern]]
+id = "x.기로-하다"
+form = "-기로 하다"
+meaning = "decide to, agree to"
+level = 2
+match = ["기/ETN 로/JKB 하|되/V", "기/ETN 로/JKB 약속|결정|결심|마음먹/N|V"]
+yes = ["내일 만나기로 했어요.", "담배를 끊기로 결심했다."]
+
+[[pattern]]
+id = "x.기-바라다"
+form = "-기(를) 바라다"
+meaning = "hope that, wish (someone) to"
+level = 3
+match = "기/ETN 를|ㄹ/JKO? 바라/VV"
+yes = ["행복하시기 바랍니다.", "합격하기를 바란다."]
+
+[[pattern]]
+id = "x.ㄹ까-하다"
+form = "-(으)ㄹ까 하다"
+meaning = "be thinking of doing"
+level = 3
+match = "ㄹ까|을까/E 하|싶/V"
+yes = ["주말에 여행을 갈까 해요."]
+
+[[pattern]]
+id = "x.ㄹ까-봐"
+form = "-(으)ㄹ까 봐(서)"
+meaning = "for fear that, in case"
+level = 3
+match = "ㄹ까|을까/E 보/VX 아|어|아서|어서/E"
+yes = ["늦을까 봐 택시를 탔다."]
+
+[[pattern]]
+id = "x.ㄹ까-말까"
+form = "-(으)ㄹ까 말까"
+meaning = "(hesitating) whether or not to"
+level = 5
+match = "ㄹ까|을까/E 말/V ㄹ까/E"
+yes = ["갈까 말까 고민 중이다."]
+
+# ---------------------------------------------------------------------------
+# Nominaliser -기 + ...
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.기-때문에"
+form = "-기 때문에 / -기 때문이다"
+meaning = "because (clause)"
+level = 2
+match = "기/ETN 때문/NNB 에|이/JKB|VCP?"
+yes = ["비가 오기 때문에 안 가요."]
+
+[[pattern]]
+id = "x.때문에"
+form = "때문에 / 때문이다"
+meaning = "because of (noun)"
+level = 2
+match = "때문/NNB 에|이/JKB|VCP?"
+yes = ["너 때문에 울었다."]
+no = ["비가 오기 때문에 안 가요."]
+
+[[pattern]]
+id = "x.기-전에"
+form = "-기 전(에)"
+meaning = "before doing"
+level = 2
+match = "기/ETN 전/NNG 에|까지|부터/J?"
+yes = ["밥을 먹기 전에 손을 씻어요."]
+
+[[pattern]]
+id = "x.전에"
+form = "전에"
+meaning = "before, ago (noun + 전에)"
+level = 2
+match = "전/NNG 에/JKB"
+yes = ["삼 년 전에 한국에 왔어요."]
+
+[[pattern]]
+id = "x.기-위해"
+form = "-기 위해(서) / -기 위한"
+meaning = "in order to"
+level = 3
+match = "기/ETN 위하/VV 아|어|여|아서|어서|여서|ㄴ/E"
+yes = ["살기 위해 먹는다."]
+
+[[pattern]]
+id = "x.을-위해"
+form = "을/를 위해(서) / 위한"
+meaning = "for (the sake of)"
+level = 3
+match = "을|를|ㄹ/JKO 위하/VV 아|어|여|아서|어서|여서|ㄴ/E"
+yes = ["건강을 위해서 운동해요."]
+
+[[pattern]]
+id = "x.기도-하다"
+form = "-기도 하다"
+meaning = "also do; sometimes do; indeed be"
+level = 3
+match = "기/ETN 도/JX 하/V"
+yes = ["가끔 혼자 영화를 보기도 한다."]
+
+[[pattern]]
+id = "x.기는-하다"
+form = "-기는 하다 / -긴 하다"
+meaning = "it is true that ..., but"
+level = 3
+match = "기/ETN 는|ㄴ/JX 하/V"
+yes = ["맛있기는 해요."]
+
+[[pattern]]
+id = "x.긴"
+form = "-긴 (-기는)"
+meaning = "it is so, but; what do you mean (doing)"
+level = 3
+match = "기/ETN ㄴ/JX"
+yes = ["예쁘긴 예쁘다."]
+no = ["한국어 공부하기는 재미있다."]
+note = "only the contracted 긴: uncontracted -기는 is usually a plain nominal + topic particle"
+
+[[pattern]]
+id = "x.기만-하다"
+form = "-기만 하다"
+meaning = "do nothing but"
+level = 3
+match = "기/ETN 만/JX 하/V"
+yes = ["아이가 웃기만 한다."]
+
+[[pattern]]
+id = "x.기-쉽다"
+form = "-기(가) 쉽다 / 어렵다 / 힘들다"
+meaning = "be easy / hard to do"
+level = 2
+match = "기/ETN {GAP} 쉽|어렵|힘들/VA"
+yes = ["이 책은 읽기 쉽다.", "한국어는 배우기가 어렵다."]
+
+[[pattern]]
+id = "x.기-싫다"
+form = "-기(가) 싫다"
+meaning = "do not feel like doing"
+level = 2
+match = "기/ETN {GAP} 싫/VA"
+yes = ["오늘은 학교에 가기 싫어요."]
+
+[[pattern]]
+id = "x.기-시작하다"
+form = "-기 시작하다"
+meaning = "begin to"
+level = 2
+match = "기/ETN 를|ㄹ/JKO? 시작/NNG 하|되/XSV"
+yes = ["비가 오기 시작했다."]
+
+[[pattern]]
+id = "x.기-마련이다"
+form = "-기 마련이다 / -게 마련이다"
+meaning = "be bound to, it is natural that"
+level = 5
+match = "기|게/E 마련/N 이/VCP"
+yes = ["시간이 지나면 잊기 마련이다.", "사람은 실수하게 마련이다."]
+
+[[pattern]]
+id = "x.기-일쑤이다"
+form = "-기 일쑤이다"
+meaning = "be apt to, do (something bad) all the time"
+level = 6
+match = "기/ETN 가/JKS? 일쑤/N 이/VCP"
+yes = ["그는 약속을 잊기 일쑤이다."]
+
+[[pattern]]
+id = "x.기-십상이다"
+form = "-기 십상이다"
+meaning = "be very likely to (something bad)"
+level = 6
+match = "기/ETN 가/JKS? 십상/N 이/VCP"
+yes = ["그렇게 입으면 감기에 걸리기 십상이다."]
+
+[[pattern]]
+id = "x.기-나름이다"
+form = "-기 나름이다"
+meaning = "depend on how one does"
+level = 6
+match = "기/ETN 나름/N 이/VCP"
+yes = ["모든 것은 생각하기 나름이다."]
+
+[[pattern]]
+id = "x.기는커녕"
+form = "-기는커녕"
+meaning = "far from doing, let alone"
+level = 5
+match = ["기/ETN 는커녕|은커녕|커녕/J", "기/ETN 는|ㄴ/JX 커녕/J"]
+yes = ["밥을 먹기는커녕 물도 못 마셨다."]
+
+[[pattern]]
+id = "x.기에-망정이지"
+form = "-기에 망정이지 / -(으)니 망정이지"
+meaning = "luckily ..., otherwise"
+level = 6
+match = "기에|니|니까|아서|어서/EC 망정/N 이/VCP 지/E"
+yes = ["미리 준비했기에 망정이지 큰일 날 뻔했다."]
+
+# ---------------------------------------------------------------------------
+# Modifier + bound noun (의존 명사) expressions
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.ㄹ-수-있다"
+form = "-(으)ㄹ 수 있다"
+meaning = "can, be able to; be possible"
+level = 2
+match = "{L} 수/NNB {GAP} 있/V"
+yes = ["한국어를 할 수 있어요.", "먹을 수는 있다."]
+
+[[pattern]]
+id = "x.ㄹ-수-없다"
+form = "-(으)ㄹ 수 없다"
+meaning = "cannot, be impossible"
+level = 2
+match = "{L} 수/NNB {GAP} 없/V"
+yes = ["지금은 갈 수가 없다.", "믿을 수조차 없다."]
+
+[[pattern]]
+id = "x.ㄹ-수도-있다"
+form = "-(으)ㄹ 수도 있다"
+meaning = "might, it is also possible that"
+level = 3
+match = "{L} 수/NNB 도/JX 있/V"
+yes = ["내일 비가 올 수도 있다."]
+
+[[pattern]]
+id = "x.ㄹ-수밖에-없다"
+form = "-(으)ㄹ 수밖에 없다"
+meaning = "have no choice but to; cannot help but"
+level = 4
+match = "{L} 수/NNB 밖에/J 없/V?"
+yes = ["눈물이 쏟아질 수밖에 없었다.", "이제 갈 수밖에."]
+
+[[pattern]]
+id = "x.는-수가-있다"
+form = "-는 수가 있다"
+meaning = "it can happen that"
+level = 4
+match = "는/ETM 수/NNB 가|도/J? 있/V"
+yes = ["서두르면 넘어지는 수가 있다."]
+
+[[pattern]]
+id = "x.는-것"
+form = "-는 것 / -(으)ㄴ 것 / -(으)ㄹ 것"
+meaning = "the fact / act of doing; the thing that (nominalising)"
+level = 2
+match = "{M} 것|거/NNB"
+yes = ["먹는 것을 좋아한다.", "요리하는 걸 좋아해요."]
+
+[[pattern]]
+id = "x.는-것-같다"
+form = "-는 것 같다 / -(으)ㄴ 것 같다 / -(으)ㄹ 것 같다"
+meaning = "it seems that, I think"
+level = 2
+priority = 1
+match = "{M} 것|거/NNB 만|도|은|는|ㄴ/JX? 같/VA"
+yes = ["비가 오는 것 같아요.", "내일은 추울 것 같습니다.", "발이 얼어 버릴 것만 같았다."]
+
+[[pattern]]
+id = "x.ㄹ-것이다"
+form = "-(으)ㄹ 것이다 (-(으)ㄹ 거예요)"
+meaning = "will; probably (future, supposition)"
+level = 1
+match = "{L} 것|거/NNB 이/VCP"
+yes = ["내일 비가 올 거예요.", "내일 갈 것입니다."]
+no = ["그건 내 거야."]
+
+[[pattern]]
+id = "x.았을-것이다"
+form = "-았을/었을 것(이다)"
+meaning = "must have, probably did"
+level = 3
+match = "았|었|였/EP {L} 것|거/NNB 이/VCP?"
+yes = ["벌써 도착했을 거예요."]
+
+[[pattern]]
+id = "x.ㄹ걸-그랬다"
+form = "-(으)ㄹ걸 그랬다"
+meaning = "I should have (regret)"
+level = 4
+match = "{L} 것|거/NNB 을|ㄹ/JKO 그렇|그러/V 았|었/EP"
+yes = ["좀 더 일찍 올 걸 그랬어요."]
+
+[[pattern]]
+id = "x.ㄴ-적이-있다"
+form = "-(으)ㄴ 적이 있다 / 없다"
+meaning = "have (never) done before (experience)"
+level = 2
+match = "ㄴ|은|던/ETM 적/NNB {GAP} 있|없/V"
+yes = ["한국에 간 적이 있어요.", "그런 말을 한 적 없다."]
+
+[[pattern]]
+id = "x.ㄴ-지"
+form = "-(으)ㄴ 지"
+meaning = "since (doing), it has been (time)"
+level = 2
+match = "{N} 지/NNB"
+yes = ["한국에 온 지 일 년 됐어요."]
+no = ["그가 누구인지 몰라요."]
+
+[[pattern]]
+id = "x.ㄹ-때"
+form = "-(으)ㄹ 때"
+meaning = "when (doing)"
+level = 2
+match = "{L} 때/NNG"
+yes = ["밥을 먹을 때 전화가 왔다.", "어렸을 때 서울에 살았다."]
+
+[[pattern]]
+id = "x.는-동안"
+form = "-는 동안(에)"
+meaning = "while (doing)"
+level = 2
+match = "{NN} 동안/NNG 에/JKB?"
+yes = ["공부하는 동안 음악을 들었다."]
+
+[[pattern]]
+id = "x.동안"
+form = "동안"
+meaning = "during, for (a period)"
+level = 2
+match = "동안/NNG 에/JKB?"
+yes = ["방학 동안 여행했다."]
+
+[[pattern]]
+id = "x.는-중이다"
+form = "-는 중이다 / -는 중에"
+meaning = "be in the middle of doing"
+level = 2
+match = "는/ETM 중/NNB 이|에/VCP|JKB?"
+yes = ["지금 가는 중이에요."]
+
+[[pattern]]
+id = "x.중"
+form = "중(에) / 중이다"
+meaning = "during, in the middle of; among (noun + 중)"
+level = 2
+match = "중/NNB 이|에/VCP|JKB?"
+yes = ["지금 회의 중입니다.", "수업 중에 졸았다."]
+
+[[pattern]]
+id = "x.ㄴ-후에"
+form = "-(으)ㄴ 후(에) / 뒤(에) / 다음(에)"
+meaning = "after doing"
+level = 2
+match = "{N} 후|뒤|다음/NNG 에/JKB?"
+yes = ["밥을 먹은 후에 산책했다.", "숙제를 한 다음에 놀아라."]
+
+[[pattern]]
+id = "x.후에"
+form = "후에"
+meaning = "after, later (noun + 후에)"
+level = 2
+match = "!ㄴ|은/ETM 후/NNG 에/JKB"
+yes = ["식사 후에 약을 드세요."]
+
+[[pattern]]
+id = "x.ㄹ-줄-알다"
+form = "-(으)ㄹ 줄 알다 / 모르다"
+meaning = "know (not know) how to; thought (did not expect) that ... would"
+level = 3
+match = "{L} 줄/NNB {GAP} 알|모르/VV"
+yes = ["운전할 줄 알아요.", "네가 올 줄 몰랐다."]
+
+[[pattern]]
+id = "x.는-줄-알다"
+form = "-는 줄 알다 / -(으)ㄴ 줄 알다 / 모르다"
+meaning = "(wrongly) think that; did not know that"
+level = 3
+match = "{NN} 줄/NNB {GAP} 알|모르/VV"
+yes = ["나는 네가 자는 줄 알았다."]
+
+[[pattern]]
+id = "x.ㄹ지도-모르다"
+form = "-(으)ㄹ지도 모르다"
+meaning = "might, may (I don't know whether)"
+level = 3
+match = "ㄹ지|을지/E 도/JX 모르/VV"
+yes = ["내일 비가 올지도 몰라요."]
+
+[[pattern]]
+id = "x.ㄴ-채로"
+form = "-(으)ㄴ 채(로)"
+meaning = "in the state of having done, while still"
+level = 4
+match = "{NN} 채/NNB 로/JKB?"
+yes = ["신발을 신은 채로 들어갔다.", "옷을 입은 채 잤다."]
+
+[[pattern]]
+id = "x.ㄹ-뿐이다"
+form = "-(으)ㄹ 뿐(이다)"
+meaning = "only, just, nothing more than"
+level = 4
+match = "{L} 뿐/NNB 이/VCP?"
+yes = ["나는 최선을 다했을 뿐이야."]
+
+[[pattern]]
+id = "x.ㄹ-뿐만-아니라"
+form = "-(으)ㄹ 뿐(만) 아니라"
+meaning = "not only ... but also (clause)"
+level = 4
+match = "{L} 뿐/NNB 만/JX? 아니/VCN 라/EC"
+yes = ["소풍을 못 갔을 뿐만 아니라 감기까지 걸렸다.", "값이 쌀 뿐 아니라 맛도 좋다."]
+
+[[pattern]]
+id = "x.뿐만-아니라"
+form = "뿐(만) 아니라"
+meaning = "not only (noun) but also"
+level = 3
+match = "뿐/J|NNB 만/JX? 아니/VCN 라/EC"
+yes = ["영어뿐만 아니라 한국어도 한다.", "공부뿐 아니라 운동도 잘한다."]
+
+[[pattern]]
+id = "x.는-편이다"
+form = "-는 편이다 / -(으)ㄴ 편이다"
+meaning = "tend to, be rather / on the ... side"
+level = 3
+match = "{NN} 편/NNB 이/VCP"
+yes = ["저는 일찍 일어나는 편이에요."]
+
+[[pattern]]
+id = "x.ㄹ-정도로"
+form = "-(으)ㄹ 정도로"
+meaning = "to the extent that, so ... that"
+level = 4
+match = "{L} 정도/NNG 로/JKB"
+yes = ["눈물이 날 정도로 웃었다."]
+
+[[pattern]]
+id = "x.ㄹ-정도이다"
+form = "-(으)ㄹ 정도이다"
+meaning = "be to the extent that"
+level = 4
+match = "{L} 정도/NNG 이/VCP"
+yes = ["너무 아파서 걷기 힘들 정도이다."]
+
+[[pattern]]
+id = "x.ㄹ-텐데"
+form = "-(으)ㄹ 텐데"
+meaning = "it must be / would be ..., so / but (supposition as background)"
+level = 3
+match = ["{L} 터/NNB 이/VCP ㄴ데(요)/E", "{L} 텐데(요)/NNB|E"]
+yes = ["피곤할 텐데 쉬세요."]
+
+[[pattern]]
+id = "x.ㄹ-테니까"
+form = "-(으)ㄹ 테니(까)"
+meaning = "since (I) will / since it is probably ..., (so do)"
+level = 3
+match = "{L} 터/NNB 이/VCP 니까|니/E"
+yes = ["내가 살 테니까 먹어."]
+
+[[pattern]]
+id = "x.ㄹ-테다"
+form = "-(으)ㄹ 테다 / -(으)ㄹ 테지만 / -(으)ㄹ 테고"
+meaning = "intend to; presumably (other forms of 터이다)"
+level = 4
+match = "{L} 터/NNB 이/VCP"
+yes = ["나는 꼭 성공할 테다."]
+no = ["피곤할 텐데 쉬세요."]
+
+[[pattern]]
+id = "x.ㄹ-만하다"
+form = "-(으)ㄹ 만하다"
+meaning = "be worth doing; be able enough to"
+level = 4
+match = "{L} 만/NNB {HA}"
+yes = ["이 영화는 볼 만하다."]
+
+[[pattern]]
+id = "x.ㄹ-뻔하다"
+form = "-(으)ㄹ 뻔하다"
+meaning = "almost did, nearly"
+level = 3
+match = "{L} 뻔/NNB {HA}"
+yes = ["길에서 넘어질 뻔했어요."]
+
+[[pattern]]
+id = "x.ㄹ-리가-없다"
+form = "-(으)ㄹ 리(가) 없다"
+meaning = "there is no way that, it cannot be"
+level = 4
+match = "{L} 리/NNB {GAP} 없|있|만무하/V"
+yes = ["그가 거짓말을 할 리가 없다.", "그럴 리 없다."]
+
+[[pattern]]
+id = "x.는-모양이다"
+form = "-는 모양이다 / -(으)ㄴ 모양이다 / -(으)ㄹ 모양이다"
+meaning = "it looks like, apparently"
+level = 4
+match = "{M} 모양/NNG 이/VCP"
+yes = ["비가 올 모양이다.", "화가 난 모양이에요."]
+
+[[pattern]]
+id = "x.는-셈이다"
+form = "-는 셈이다 / -(으)ㄴ 셈이다"
+meaning = "it amounts to, it is practically"
+level = 5
+match = "{M} 셈/NNB 이|치/VCP|VV"
+yes = ["거의 다 끝난 셈이다."]
+
+[[pattern]]
+id = "x.는-바람에"
+form = "-는 바람에"
+meaning = "because of (an unexpected event, with a bad result)"
+level = 4
+match = "는/ETM 바람/N 에/JKB"
+yes = ["비가 오는 바람에 소풍을 못 갔다."]
+no = ["찬 바람에 감기가 들었다."]
+
+[[pattern]]
+id = "x.는-법이다"
+form = "-는 법이다"
+meaning = "it is the rule that, naturally"
+level = 5
+match = "{NN} 법/NNB 이/VCP"
+yes = ["사람은 누구나 죽는 법이다."]
+
+[[pattern]]
+id = "x.는-길에"
+form = "-는 길에"
+meaning = "on the way to"
+level = 3
+match = "는/ETM 길/NNG 에/JKB"
+yes = ["집에 가는 길에 빵을 샀다."]
+
+[[pattern]]
+id = "x.는-길이다"
+form = "-는 길이다"
+meaning = "be on one's way"
+level = 3
+match = "는/ETM 길/NNG 이/VCP"
+yes = ["지금 집에 가는 길이다."]
+
+[[pattern]]
+id = "x.는-김에"
+form = "-는 김에 / -(으)ㄴ 김에"
+meaning = "while one is at it, since ... anyway"
+level = 4
+match = "{NN} 김/NNB 에/JKB"
+yes = ["시장에 가는 김에 우유도 사 와."]
+
+[[pattern]]
+id = "x.는-반면에"
+form = "-는 반면(에) / -(으)ㄴ 반면(에)"
+meaning = "on the other hand, whereas"
+level = 4
+match = "{NN} 반면/NNG 에/JKB?"
+yes = ["형은 키가 큰 반면에 동생은 작다."]
+
+[[pattern]]
+id = "x.ㄹ-길이-없다"
+form = "-(으)ㄹ 길이 없다"
+meaning = "there is no way to"
+level = 6
+match = "{L} 길/NNG {GAP} 없/V"
+yes = ["그에게 연락할 길이 없다."]
+
+[[pattern]]
+id = "x.ㄹ-바에야"
+form = "-(으)ㄹ 바에(야) / -(으)ㄹ 바에는"
+meaning = "if one has to ... anyway, rather than"
+level = 6
+match = "{L} 바/NNB 에/JKB 야|는|ㄴ/JX?"
+yes = ["이렇게 살 바에야 떠나는 게 낫다."]
+
+[[pattern]]
+id = "x.는-대로"
+form = "-는 대로 / -(으)ㄴ 대로"
+meaning = "as soon as; just as, the way that"
+level = 4
+match = "{M} 대로/NNB"
+yes = ["도착하는 대로 연락하세요.", "본 대로 말해라."]
+
+[[pattern]]
+id = "x.는-데다가"
+form = "-는 데다(가) / -(으)ㄴ 데다(가)"
+meaning = "on top of, in addition to"
+level = 4
+match = "{NN} 데/NNB 다가|다|에다가|에다/J"
+yes = ["노래도 잘하는 데다가 춤도 잘 춘다."]
+
+[[pattern]]
+id = "x.는-데"
+form = "-는 데"
+meaning = "in / for doing; the place where"
+level = 3
+match = "는/ETM 데/NNB"
+yes = ["이 일을 하는 데 시간이 걸린다."]
+no = ["비가 오는데 우산이 없어요."]
+
+[[pattern]]
+id = "x.덕분에"
+form = "덕분에 / -(으)ㄴ 덕분에"
+meaning = "thanks to"
+level = 3
+match = ["{NN} 덕분|덕/NNG 에|이|으로/JKB|VCP", "덕분/NNG 에|이|으로/JKB|VCP"]
+yes = ["도와주신 덕분에 잘 끝났다.", "선생님 덕분입니다."]
+
+[[pattern]]
+id = "x.는-탓에"
+form = "-는 탓에 / -(으)ㄴ 탓에 / 탓이다"
+meaning = "because of, due to (blame)"
+level = 4
+match = ["{NN} 탓/NNG 에|이|으로/JKB|VCP", "탓/NNG 에|이|으로/JKB|VCP"]
+yes = ["늦게 일어난 탓에 지각했다.", "모두 날씨 탓이다."]
+
+[[pattern]]
+id = "x.는-통에"
+form = "-는 통에"
+meaning = "in the commotion of, because of (a disturbance)"
+level = 6
+match = "는/ETM 통/NNB 에/JKB"
+yes = ["옆집에서 싸우는 통에 잠을 못 잤다."]
+
+[[pattern]]
+id = "x.는-척하다"
+form = "-는 척하다 / -(으)ㄴ 척하다 / 체하다"
+meaning = "pretend to"
+level = 4
+match = "{NN} 척|체/NNB 을|를/JKO? {HA}"
+yes = ["그는 모르는 척했다.", "바쁜 척을 했다."]
+
+[[pattern]]
+id = "x.ㄹ-겸"
+form = "-(으)ㄹ 겸"
+meaning = "partly in order to, doing ... as well"
+level = 4
+match = "{L} 겸/NNB"
+yes = ["산책도 할 겸 나왔다."]
+
+[[pattern]]
+id = "x.ㄹ-필요가-있다"
+form = "-(으)ㄹ 필요가 있다 / 없다"
+meaning = "need (not) to"
+level = 3
+match = "{L} 필요/NNG {GAP} 있|없/V"
+yes = ["서두를 필요가 없다.", "더 연습할 필요가 있다."]
+
+[[pattern]]
+id = "x.ㄹ-생각이다"
+form = "-(으)ㄹ 생각이다 / 예정이다 / 계획이다"
+meaning = "plan to, intend to"
+level = 3
+match = "{L} 생각|예정|계획/NNG 이/VCP"
+yes = ["내일 떠날 생각이다.", "다음 달에 이사할 예정입니다."]
+
+[[pattern]]
+id = "x.는-한"
+form = "-는 한"
+meaning = "as long as"
+level = 5
+match = "는/ETM 한/NNG"
+yes = ["내가 살아 있는 한 안 된다."]
+
+[[pattern]]
+id = "x.ㄹ-따름이다"
+form = "-(으)ㄹ 따름이다"
+meaning = "only, nothing but (formal)"
+level = 5
+match = "{L} 따름/NNB 이/VCP"
+yes = ["그저 고마울 따름이다."]
+
+[[pattern]]
+id = "x.ㄹ-지경이다"
+form = "-(으)ㄹ 지경이다"
+meaning = "be on the verge of, to the point of"
+level = 5
+match = "{L} 지경/N 이|에/VCP|JKB"
+yes = ["배가 고파 죽을 지경이다."]
+
+[[pattern]]
+id = "x.ㄹ-듯하다"
+form = "-(으)ㄹ 듯하다 / -는 듯하다 / -(으)ㄴ 듯하다"
+meaning = "seem, look as if"
+level = 4
+match = "{M} 듯/NNB {HA}"
+yes = ["곧 비가 올 듯하다."]
+
+[[pattern]]
+id = "x.는-사이에"
+form = "-는 사이(에) / -(으)ㄴ 사이(에)"
+meaning = "while, in the interval when"
+level = 3
+match = "{NN} 사이/NNG 에/JKB?"
+yes = ["내가 없는 사이에 누가 왔다."]
+
+[[pattern]]
+id = "x.는-가운데"
+form = "-는 가운데 / -(으)ㄴ 가운데"
+meaning = "in the midst of, while"
+level = 5
+match = "{NN} 가운데/NNG"
+yes = ["바쁜 가운데 와 주셨다."]
+
+[[pattern]]
+id = "x.ㄴ-나머지"
+form = "-(으)ㄴ 나머지"
+meaning = "as a result of too much"
+level = 5
+match = "{N} 나머지/NNG"
+yes = ["너무 놀란 나머지 말을 못 했다."]
+
+[[pattern]]
+id = "x.ㄹ-턱이-없다"
+form = "-(으)ㄹ 턱이 없다"
+meaning = "there is no reason / way that"
+level = 6
+match = "{L} 턱/NNB {GAP} 없|있/V"
+yes = ["그가 올 턱이 없다."]
+
+[[pattern]]
+id = "x.는-둥-마는-둥"
+form = "-는 둥 마는 둥"
+meaning = "half-heartedly, barely doing"
+level = 6
+match = "{M} 둥/NNB 말/V {M} 둥/NNB"
+yes = ["밥을 먹는 둥 마는 둥 했다."]
+
+[[pattern]]
+id = "x.는-한편"
+form = "-는 한편"
+meaning = "while, at the same time as"
+level = 5
+match = "는/ETM 한편/N"
+yes = ["연구를 하는 한편 글도 쓴다."]
+
+[[pattern]]
+id = "x.는-대신에"
+form = "-는 대신(에) / -(으)ㄴ 대신(에)"
+meaning = "instead of doing; in return for"
+level = 3
+match = "{NN} 대신/NNG 에/JKB?"
+yes = ["가는 대신 전화를 했다."]
+
+[[pattern]]
+id = "x.대신에"
+form = "대신(에)"
+meaning = "instead of (noun)"
+level = 3
+match = "&*/N 대신/NNG 에/JKB?"
+yes = ["친구 대신에 내가 갔다."]
+
+[[pattern]]
+id = "x.단-말이다"
+form = "-단 말이다 / -(이)란 말이다"
+meaning = "I mean; you mean ...? (emphasis or checking)"
+level = 4
+match = "단|ㄴ단|는단|란|으란|잔|냔/ETM 말/NNG 이/VCP"
+yes = ["정말 간단 말이에요?"]
+
+# ---------------------------------------------------------------------------
+# Particle + verb expressions
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.에-대해"
+form = "에 대해(서) / 에 대한"
+meaning = "about, regarding"
+level = 3
+match = "에/JKB 대하/VV 아|어|여|아서|어서|여서|ㄴ/E"
+yes = ["한국에 대해서 알고 싶어요.", "그 문제에 대한 생각."]
+
+[[pattern]]
+id = "x.에-따라"
+form = "에 따라(서) / 에 따른 / 에 따르면"
+meaning = "according to, depending on"
+level = 4
+match = "에/JKB 따르/VV 아|어|아서|어서|ㄴ|면/E"
+yes = ["계획에 따라 진행한다."]
+
+[[pattern]]
+id = "x.에-비해"
+form = "에 비해(서) / 에 비하면"
+meaning = "compared to"
+level = 4
+match = "에/JKB 비하/VV 아|어|여|아서|어서|여서|면/E"
+yes = ["작년에 비해 물가가 올랐다."]
+
+[[pattern]]
+id = "x.에-의해"
+form = "에 의해(서) / 에 의한 / 에 의하면"
+meaning = "by, due to; according to"
+level = 4
+match = "에/JKB 의하/VV 아|어|여|아서|어서|여서|ㄴ|면/E"
+yes = ["바람에 의해 문이 열렸다.", "뉴스에 의하면 내일 비가 온다."]
+
+[[pattern]]
+id = "x.에-관해"
+form = "에 관해(서) / 에 관한"
+meaning = "concerning, about (formal)"
+level = 4
+match = "에/JKB 관하/VV 아|어|여|아서|어서|여서|ㄴ/E"
+yes = ["환경에 관해 이야기했다."]
+
+[[pattern]]
+id = "x.을-통해"
+form = "을/를 통해(서) / 통한"
+meaning = "through, by way of"
+level = 4
+match = "을|를|ㄹ/JKO 통하/VV 아|어|여|아서|어서|여서|ㄴ/E"
+yes = ["인터넷을 통해 알았다."]
+
+[[pattern]]
+id = "x.으로-인해"
+form = "(으)로 인해(서) / 인한"
+meaning = "due to, owing to (formal)"
+level = 5
+match = "로|으로/JKB 인하/VV 아|어|여|아서|어서|여서|ㄴ/E"
+yes = ["그 사고로 인해 길이 막혔다."]
+
+[[pattern]]
+id = "x.에도-불구하고"
+form = "에도 불구하고 / -(으)ㅁ에도 불구하고"
+meaning = "despite, in spite of"
+level = 5
+match = ["에/JKB 도/JX 불구/N|XR 하/XSV|XSA 고/EC", "에/JKB 도/JX 불구하/V 고/EC"]
+yes = ["많은 나이에도 불구하고 건강하다."]
+
+[[pattern]]
+id = "x.을-비롯해"
+form = "을/를 비롯해(서) / 비롯한"
+meaning = "including, starting with"
+level = 5
+match = ["을|를/JKO 비롯/XR|N 하/XSV 아|어|여|아서|어서|여서|ㄴ/E", "을|를/JKO 비롯하/V 아|어|여|아서|어서|여서|ㄴ/E"]
+yes = ["사장님을 비롯해 모두 왔다."]
+
+[[pattern]]
+id = "x.을-막론하고"
+form = "을/를 막론하고"
+meaning = "regardless of"
+level = 6
+match = ["을|를/JKO 막론하/V 고/EC", "을|를/JKO 막론/N 하/XSV 고/EC"]
+yes = ["남녀노소를 막론하고 좋아한다."]
+
+[[pattern]]
+id = "x.에-불과하다"
+form = "에 불과하다"
+meaning = "be nothing more than"
+level = 5
+match = ["에/JKB 불과/MAG|N|XR 하/XSA|XSV", "에/JKB 불과하/V"]
+yes = ["그것은 변명에 불과하다."]
+
+[[pattern]]
+id = "x.에-달려-있다"
+form = "에 달려 있다"
+meaning = "depend on"
+level = 5
+match = "에|에게|한테/JKB 달리/VV 아|어/EC 있/V"
+yes = ["모든 것은 너에게 달려 있다."]
+
+[[pattern]]
+id = "x.와-달리"
+form = "와/과(는) 달리"
+meaning = "unlike, contrary to"
+level = 4
+match = "와|과/J 는/JX? 달리/MAG"
+yes = ["예상과 달리 시험이 쉬웠다."]
+
+[[pattern]]
+id = "x.만-해도"
+form = "만 해도"
+meaning = "even just; as recently as"
+level = 5
+match = "만/JX 하/V 아도|어도|여도/EC !되/V !괜찮/V !좋/V"
+yes = ["어제만 해도 건강했다."]
+no = ["숙제만 해도 된다."]
+
+# ---------------------------------------------------------------------------
+# Paired and idiomatic clause patterns
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.다시피-하다"
+form = "-다시피 하다"
+meaning = "practically, almost do"
+level = 5
+match = "다시피/EC 하/V"
+yes = ["그는 거의 울다시피 했다."]
+
+[[pattern]]
+id = "x.ㄹ락-말락"
+form = "-(으)ㄹ락 말락 (하다)"
+meaning = "be on the point of, barely"
+level = 6
+match = "ㄹ락|을락/E 말/V ㄹ락/E"
+yes = ["비가 올락 말락 한다."]
+
+[[pattern]]
+id = "x.으나-마나"
+form = "-(으)나 마나"
+meaning = "whether one does it or not (it makes no difference)"
+level = 5
+match = "나|으나/EC 말/V 나/EC"
+yes = ["가나 마나 똑같다."]
+
+[[pattern]]
+id = "x.거나-말거나"
+form = "-거나 말거나"
+meaning = "whether or not (I don't care)"
+level = 5
+match = "거나/EC 말/V 거나/EC"
+yes = ["가거나 말거나 마음대로 해."]
+no = ["책을 읽거나 영화를 봐요."]
+
+[[pattern]]
+id = "x.건-말건"
+form = "-건 말건"
+meaning = "whether or not (I don't care)"
+level = 5
+match = "건/EC 말/V 건/EC"
+yes = ["가건 말건 상관없다."]
+
+[[pattern]]
+id = "x.든지-말든지"
+form = "-든지 말든지 / -든 말든"
+meaning = "whether or not"
+level = 4
+match = "든지|든|든가/EC 말/V 든지|든|든가/EC"
+yes = ["가든지 말든지 마음대로 해라."]
+
+[[pattern]]
+id = "x.다고-치다"
+form = "-다고 치다"
+meaning = "suppose that, let's say that"
+level = 5
+match = "다고|ㄴ다고|는다고|라고|다/EC 치/VV"
+yes = ["다 끝났다고 치자."]
+
+[[pattern]]
+id = "x.지-그래"
+form = "-지 그래(요)"
+meaning = "why don't you (mild suggestion)"
+level = 4
+match = ["지/EC 그래/IC", "지/EC 그렇|그러/V 아(요)|어(요)|었|았/E"]
+yes = ["좀 쉬지 그래?", "좀 쉬지 그래요."]
+
+# ---------------------------------------------------------------------------
+# Derivational suffixes (접미사)
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "s.들"
+form = "-들"
+meaning = "plural"
+level = 1
+match = "들/XSN"
+yes = ["아이들이 놀고 있다."]
+
+[[pattern]]
+id = "s.님"
+form = "-님"
+meaning = "honorific title suffix"
+level = 1
+match = "님/XSN"
+yes = ["선생님께서 오셨다."]
+
+[[pattern]]
+id = "s.씩"
+form = "-씩"
+meaning = "each, at a time"
+level = 2
+match = "씩/XSN"
+yes = ["사과를 두 개씩 먹었다."]
+
+[[pattern]]
+id = "s.쯤"
+form = "-쯤"
+meaning = "about, around"
+level = 2
+match = "쯤/XSN"
+yes = ["세 시쯤 만나요."]
+
+[[pattern]]
+id = "s.짜리"
+form = "-짜리"
+meaning = "worth, of (a given value, size, age)"
+level = 3
+match = "짜리/XSN"
+yes = ["만 원짜리 지폐를 냈다."]
+
+[[pattern]]
+id = "s.째"
+form = "-째"
+meaning = "ordinal: -th; for (a period) running"
+level = 2
+match = "째/XSN"
+yes = ["첫 번째 사람이 들어왔다."]
+
+[[pattern]]
+id = "s.끼리"
+form = "-끼리"
+meaning = "among themselves, in a group of"
+level = 3
+match = "끼리/XSN"
+yes = ["친구끼리 놀러 갔다."]
+
+[[pattern]]
+id = "s.어치"
+form = "-어치"
+meaning = "worth (an amount of money)"
+level = 4
+match = "어치/XSN|NNG|NNB"
+yes = ["사과를 만 원어치 샀다."]
+
+[[pattern]]
+id = "s.당"
+form = "-당"
+meaning = "per"
+level = 4
+match = "당/XSN"
+yes = ["일 인당 만 원이다."]
+
+[[pattern]]
+id = "s.경"
+form = "-경"
+meaning = "around (a time)"
+level = 4
+match = "경/XSN"
+yes = ["10월경에 만나자."]
+
+[[pattern]]
+id = "s.간"
+form = "-간 / 간"
+meaning = "for (a period); between"
+level = 4
+match = "간/XSN|NNB"
+yes = ["이틀간 여행했다.", "한미 간 협상이 시작됐다."]
+
+[[pattern]]
+id = "s.부"
+form = "-부(로)"
+meaning = "as of (a date)"
+level = 5
+match = "부/XSN 로/JKB"
+yes = ["오늘부로 회사를 그만둔다."]
+
+[[pattern]]
+id = "s.네"
+form = "-네"
+meaning = "the family / group of"
+level = 3
+match = "네/XSN"
+yes = ["철수네 집에 갔다."]
+
+[[pattern]]
+id = "s.하다"
+form = "-하다"
+meaning = "makes a verb or adjective from a noun"
+level = 1
+match = "하/XSV|XSA"
+yes = ["매일 공부한다.", "방이 깨끗하다."]
+
+[[pattern]]
+id = "s.되다"
+form = "-되다"
+meaning = "passive / inchoative verb from a noun"
+level = 2
+match = "되/XSV|XSA"
+yes = ["시험이 걱정된다."]
+
+[[pattern]]
+id = "s.시키다"
+form = "-시키다"
+meaning = "causative verb from a noun: make (someone) do"
+level = 3
+match = "시키/XSV"
+yes = ["아이를 공부시켰다."]
+
+[[pattern]]
+id = "s.당하다"
+form = "-당하다"
+meaning = "suffer, be subjected to (adversative passive)"
+level = 4
+match = "당하/XSV"
+yes = ["그는 사기당했다."]
+
+[[pattern]]
+id = "s.스럽다"
+form = "-스럽다"
+meaning = "adjective from a noun: -like, seeming"
+level = 3
+match = "스럽/XSA"
+yes = ["아들이 자랑스럽다."]
+
+[[pattern]]
+id = "s.답다"
+form = "-답다"
+meaning = "be worthy of, be like a true"
+level = 4
+match = "답/XSA"
+yes = ["학생답게 행동해라."]
+
+# ---------------------------------------------------------------------------
+# More 것 patterns and other additions
+# ---------------------------------------------------------------------------
+
+[[pattern]]
+id = "x.것"
+form = "것 / 거"
+meaning = "thing, one (bound noun)"
+level = 1
+match = "것|거/NNB"
+yes = ["그건 내 거야.", "이런 것은 처음이다."]
+no = ["먹는 것이 좋다."]
+
+[[pattern]]
+id = "x.는-것이다"
+form = "-는 것이다 / -(으)ㄴ 것이다 (-는 거야, -는 거예요)"
+meaning = "it is that ...; the thing is (explaining, emphasising)"
+level = 3
+match = "ㄴ|은|는|던/ETM 것|거/NNB 이/VCP"
+yes = ["뭐 하는 거야?", "아직 시간이 필요했던 것이다."]
+no = ["내일 비가 올 거예요."]
+
+[[pattern]]
+id = "x.다는-것"
+form = "-다는 것 / -ㄴ다는/는다는 것 / -(이)라는 것"
+meaning = "the fact that, (the claim) that"
+level = 4
+match = "다는|ㄴ다는|는다는|라는/ETM 것|거/NNB"
+yes = ["아무 소용이 없다는 것을 알았다."]
+
+[[pattern]]
+id = "x.는-게-좋다"
+form = "-는 것이 좋다 / 낫다 (-는 게 좋겠다)"
+meaning = "it is better to, you had better"
+level = 3
+match = "{M} 것|거/NNB 이|은|는|ㄴ/J 좋|낫/VA"
+yes = ["지금 가는 게 좋겠어요.", "쉬는 것이 낫다."]
+
+[[pattern]]
+id = "x.는-편이-낫다"
+form = "-는 편이 좋다 / 낫다"
+meaning = "it is better to (of two options)"
+level = 3
+match = "{NN} 편/NNB 이/JKS 좋|낫/VA"
+yes = ["어차피 가야 한다면 서두르는 편이 나았다."]
+
+[[pattern]]
+id = "x.는-만큼"
+form = "-는 만큼 / -(으)ㄴ 만큼 / -(으)ㄹ 만큼"
+meaning = "as much as; to the extent that; since"
+level = 3
+match = "{M} 만큼/NNB"
+yes = ["노력한 만큼 얻는다.", "골목은 이상할 만큼 조용했다."]
+
+[[pattern]]
+id = "x.는-듯이"
+form = "-는 듯(이) / -(으)ㄴ 듯(이) / -(으)ㄹ 듯(이)"
+meaning = "as if, as though"
+level = 4
+match = "ㄴ|은|는|ㄹ|을|던|다는|ㄴ다는|는다는|라는/ETM 듯이|듯/NNB"
+yes = ["아이는 죽은 듯 잤다.", "고양이는 고맙다는 듯이 꼬리를 흔들었다."]
+no = ["곧 비가 올 듯하다."]
+
+[[pattern]]
+id = "x.ㄹ-뿐더러"
+form = "-(으)ㄹ뿐더러"
+meaning = "not only ... but moreover"
+level = 5
+match = ["{L} 뿐/NNB 더러/J", "ㄹ뿐더러|을뿐더러/EC"]
+yes = ["비가 올 뿐더러 바람도 분다."]
+
+[[pattern]]
+id = "x.이-아니라"
+form = "(이/가) 아니라"
+meaning = "not A but B"
+level = 2
+priority = 1
+match = ["이|가/JKC 아니/VCN 라/EC", "아니/VCN 라/EC"]
+yes = ["그는 학생이 아니라 선생님이다."]
+
+[[pattern]]
+id = "x.았으면-하다"
+form = "-았으면/었으면 하다"
+meaning = "I would like (it) if, I hope"
+level = 3
+match = "았|었|였/EP 면|으면/EC 하|싶/V"
+yes = ["조금이라도 도움이 되었으면 한다."]
+
+[[pattern]]
+id = "x.만에"
+form = "만에 / 만이다"
+meaning = "after (an interval of time), for the first time in"
+level = 3
+match = "만/NNB 에|이/JKB|VCP"
+yes = ["일 년 만에 만났다."]
+
+[[pattern]]
+id = "e.다는데"
+form = "-다는데 / -ㄴ다는데/는다는데 / -(이)라는데"
+meaning = "I hear that ..., and / but"
+level = 4
+match = "다는데(요)|ㄴ다는데(요)|는다는데(요)|라는데(요)|자는데(요)|냐는데(요)/E"
+yes = ["내일 간다는데 정말이야?"]
+
+[[pattern]]
+id = "e.다나"
+form = "-다나 / -ㄴ다나/는다나 / -(이)라나"
+meaning = "or so (someone) says (vague or dismissive report)"
+level = 5
+match = "다나(요)|ㄴ다나(요)|는다나(요)|라나(요)/E"
+yes = ["내일 비가 온다나."]
+
+[[pattern]]
+id = "e.더군"
+form = "-더군(요) / -더구나"
+meaning = "I noticed that (retrospective exclamation)"
+level = 4
+match = "더군(요)|더구나|더구먼/E"
+yes = ["어제 가 보니 사람이 많더군요."]
+
+[[pattern]]
+id = "e.지마는"
+form = "-지마는 / -다마는"
+meaning = "but (full form of -지만)"
+level = 4
+match = ["지마는/EC", "마는/J"]
+yes = ["가고 싶지마는 못 간다.", "좋다마는 비싸다."]
+
+[[pattern]]
+id = "e.옵"
+form = "-(으)옵- / -사옵- / -(으)오-"
+meaning = "humble pre-final ending (archaic)"
+level = 6
+match = "옵|으옵|사옵|자옵|오|으오|사오|자오/EP"
+yes = ["그러하옵니다.", "알겠사옵니다."]
+
+[[pattern]]
+id = "e.거니"
+form = "-거니"
+meaning = "assuming that; now ... now (paired actions)"
+level = 6
+match = "!겠/EP 거니/EC"
+yes = ["주거니 받거니 술을 마셨다."]
+
+[[pattern]]
+id = "x.겠거니"
+form = "-겠거니 (하다)"
+meaning = "assuming / expecting that it will"
+level = 6
+match = "겠/EP 거니/EC"
+yes = ["곧 오겠거니 하고 기다렸다."]
+
+[[pattern]]
+id = "e.나니"
+form = "-나니"
+meaning = "since, as (archaic, solemn)"
+level = 6
+match = "나니/E"
+yes = ["봄이 오나니 꽃이 핀다."]
+
+[[pattern]]
+id = "e.려무나"
+form = "-(으)려무나 / -(으)렴"
+meaning = "go ahead and (gentle permission to a junior)"
+level = 5
+match = "려무나|으려무나|렴|으렴/EF"
+yes = ["푹 쉬려무나."]
+
+[[pattern]]
+id = "e.나이까"
+form = "-나이까"
+meaning = "humble formal question (archaic)"
+level = 6
+match = "나이까/EF"
+yes = ["어디로 가시나이까?"]
+
+[[pattern]]
+id = "e.오이다"
+form = "-(으)오이다 / -사오이다"
+meaning = "humble formal statement (archaic)"
+level = 6
+match = "오이다|으오이다|사오이다/EF"
+yes = ["그러하오이다."]
+
+[[pattern]]
+id = "e.오이까"
+form = "-(으)오이까 / -사오이까"
+meaning = "humble formal question (archaic)"
+level = 6
+match = "오이까|으오이까|사오이까/EF"
+yes = ["무엇이오이까?"]
+
+[[pattern]]
+id = "p.그려"
+form = "그려"
+meaning = "emphatic particle after an ending (old-fashioned)"
+level = 6
+match = "그려/J"
+yes = ["고맙네그려."]
+
+[[pattern]]
+id = "e.으나마"
+form = "-(으)나마"
+meaning = "although (it is not enough)"
+level = 6
+match = "나마|으나마/EC"
+yes = ["적으나마 도움이 되었으면 한다."]
+
+[[pattern]]
+id = "e.노라면"
+form = "-노라면"
+meaning = "if one keeps doing"
+level = 6
+match = "노라면|느라면/EC"
+yes = ["걷노라면 생각이 정리된다."]
+
+[[pattern]]
+id = "s.이"
+form = "-이"
+meaning = "suffix on a given name ending in a consonant"
+level = 2
+match = "&*/NNP 이/XSN"
+yes = ["수진이가 왔다."]
+
+[[pattern]]
+id = "s.받다"
+form = "-받다"
+meaning = "passive verb from a noun: receive, be given"
+level = 3
+match = "&*/NNG +받/XSV|VV"
+yes = ["그는 선생님께 칭찬받았다."]
+no = ["생일에 선물 받았다."]
+
+[[pattern]]
+id = "s.드리다"
+form = "-드리다"
+meaning = "humble verb from a noun (말씀드리다, 부탁드리다)"
+level = 3
+match = "&*/NNG +드리/XSV|VV"
+yes = ["잘 부탁드립니다."]

@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Vocabulary test</title>
+<script>
+// Theme before first paint: "light", "dark" or auto (no attribute: follow the system).
+try {
+  const t = localStorage.getItem("vocabtest-theme");
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+} catch (e) { /* storage blocked: auto */ }
+</script>
 <style>
 :root {
   --bg: #f6f6f4;
@@ -21,8 +28,10 @@
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Apple SD Gothic Neo",
     "Noto Sans KR", "Malgun Gothic", "Nanum Gothic", sans-serif;
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #121212;
     --surface: #1c1c1e;
     --ink: #efefef;
@@ -34,6 +43,18 @@
     --dont: #e76624;
     --press: #2a2a2d;
   }
+}
+:root[data-theme="dark"] {
+  --bg: #121212;
+  --surface: #1c1c1e;
+  --ink: #efefef;
+  --ink-2: #9c9c9c;
+  --line: #2e2e31;
+  --accent: #338ced;
+  --know: #338ced;
+  --unsure: #00a888;
+  --dont: #e76624;
+  --press: #2a2a2d;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -107,6 +128,18 @@ summary { cursor: pointer; color: var(--ink-2); font-size: 0.9rem; }
 table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 6px; }
 td, th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* theme toggle: one button, moved into the header of whichever screen is shown */
+.head { display: flex; align-items: center; gap: 12px; }
+.head h1 { flex: 1; }
+.theme-btn {
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
+  border-radius: 999px; padding: 4px 10px 4px 8px; min-height: 36px; font-size: 0.8rem;
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+}
+.theme-btn:active { background: var(--press); }
+.theme-btn svg { width: 16px; height: 16px; }
+.top .theme-btn { padding: 4px 9px; }
+.top .theme-btn span { display: none; }  /* icon only next to the progress bar */
 .toast {
   position: fixed; left: 16px; right: 16px; bottom: 16px; max-width: 528px; margin: 0 auto;
   background: var(--ink); color: var(--bg); padding: 12px 14px; border-radius: 10px;
@@ -118,7 +151,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 <body>
 
 <section id="start" class="screen">
-  <h1>Vocabulary test</h1>
+  <div class="head"><h1>Vocabulary test</h1><span class="theme-slot"></span></div>
   <p class="muted">One Korean word at a time. Say whether you know it. Answer honestly: some
     words are made up, and some “Know it” answers are followed by a quick meaning check.</p>
   <div class="stack" style="margin-top:16px">
@@ -137,6 +170,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
     <div class="bar"><div id="bar"></div></div>
     <span id="count" class="count"></span>
     <button id="stop" class="btn link">Stop</button>
+    <span class="theme-slot"></span>
   </div>
   <div class="word-area"><div id="word" class="word" lang="ko"></div></div>
   <div class="answers">
@@ -147,7 +181,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 </section>
 
 <section id="meaning" class="screen">
-  <div class="top"><span class="muted small" style="flex:1">Meaning check</span></div>
+  <div class="top"><span class="muted small" style="flex:1">Meaning check</span><span class="theme-slot"></span></div>
   <div class="word-area" style="flex:0;padding:28px 0 20px">
     <div class="muted small">Which is closest to the meaning of</div>
     <div id="m-word" class="word" lang="ko" style="font-size:clamp(2.25rem,12vw,3.5rem)"></div>
@@ -157,7 +191,7 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 </section>
 
 <section id="results" class="screen">
-  <h1>Results</h1>
+  <div class="head"><h1>Results</h1><span class="theme-slot"></span></div>
   <div class="tabs" role="group" aria-label="Which answers">
     <button data-scope="session" aria-pressed="true">This session</button>
     <button data-scope="all" aria-pressed="false">All sessions</button>
@@ -168,7 +202,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
   </div>
 </section>
 
-<section id="loading" class="screen on"><p class="muted">Loading…</p></section>
+<section id="loading" class="screen on">
+  <div class="head"><p class="muted" style="flex:1">Loading…</p><span class="theme-slot"></span></div>
+</section>
+<button id="theme" class="theme-btn" type="button"></button>
 <div id="toast" class="toast" role="status"></div>
 
 <script>
@@ -182,7 +219,40 @@ let resultsAll = null;     // results over all sessions (start screen button)
 
 function show(id) {
   for (const s of document.querySelectorAll(".screen")) s.classList.toggle("on", s.id === id);
+  $(id).querySelector(".theme-slot").append($("theme"));
 }
+
+// --- theme: auto -> light -> dark -> auto; remembered in this browser ----------
+
+const THEMES = ["auto", "light", "dark"];
+const THEME_ICON = {
+  auto: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg>`,
+  light: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="currentColor"/><g stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 1v1.6M8 13.4V15M1 8h1.6M13.4 8H15M3.05 3.05l1.13 1.13M11.82 11.82l1.13 1.13M3.05 12.95l1.13-1.13M11.82 4.18l1.13-1.13"/></g></svg>`,
+  dark: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 10.2A6 6 0 0 1 5.8 2.5a6 6 0 1 0 7.7 7.7z" fill="currentColor"/></svg>`,
+};
+
+function currentTheme() {
+  return document.documentElement.dataset.theme || "auto";
+}
+
+function setTheme(t) {
+  if (t === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  try {
+    if (t === "auto") localStorage.removeItem("vocabtest-theme");
+    else localStorage.setItem("vocabtest-theme", t);
+  } catch (e) { /* storage blocked: the choice lasts until reload */ }
+  const b = $("theme");
+  b.innerHTML = `${THEME_ICON[t]}<span>${t[0].toUpperCase() + t.slice(1)}</span>`;
+  b.setAttribute("aria-label", `Colour theme: ${t}. Tap to change.`);
+  b.title = "Colour theme: auto (follow the system), light or dark";
+}
+
+setTheme(currentTheme());
+show("loading");
+$("theme").addEventListener("click", () => {
+  setTheme(THEMES[(THEMES.indexOf(currentTheme()) + 1) % THEMES.length]);
+});
 
 function toast(msg) {
   const t = $("toast");
@@ -290,7 +360,7 @@ function renderResults() {
     `“Know it” on ${r.pseudos ? Math.round(r.false_alarm_rate * r.pseudos) : 0} of ${r.pseudos}`);
   html += card("Meaning checks correct",
     r.meaning_accuracy === null ? "–" : pct(r.meaning_accuracy),
-    `${r.meanings} checks`);
+    `${r.meanings} check${r.meanings === 1 ? "" : "s"}`);
   html += `</div>`;
   html += `<p class="small muted">${r.words} words${r.sessions > 1 ? ` in ${r.sessions} sessions` : ""}.
     Raw takes every “Know it” at face value. Adjusted assumes you also say “Know it” to unknown
@@ -349,13 +419,13 @@ function chart(r) {
 function answer(a) {
   const p = state && state.session && state.session.pending;
   if (!p || p.kind !== "item") return;
-  send("/api/answer", {index: p.index, answer: a, rt_ms: Math.round(performance.now() - shownAt)});
+  send("/api/answer", {index: p.index, word: p.word, answer: a, rt_ms: Math.round(performance.now() - shownAt)});
 }
 
 function meaning(choice) {
   const p = state && state.session && state.session.pending;
   if (!p || p.kind !== "meaning") return;
-  send("/api/meaning", {index: p.index, choice, rt_ms: Math.round(performance.now() - shownAt)});
+  send("/api/meaning", {index: p.index, word: p.word, choice, rt_ms: Math.round(performance.now() - shownAt)});
 }
 
 for (const b of document.querySelectorAll("[data-answer]")) {

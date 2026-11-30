@@ -263,10 +263,19 @@ def _vt_bank(args: argparse.Namespace) -> None:
     import random
     from collections import Counter
 
+    from .vocabtest import bank
+
     b = _bank(args)
     pos = ", ".join(f"{p} {n}" for p, n in Counter(i.pos for i in b.items).most_common())
     glossed = sum(i.gloss is not None for i in b.items)
     print(f"{len(b.items)} items ({pos}); {glossed} with an English gloss")
+    for row in bank.gloss_coverage(b.items):
+        lo, hi = row["band"]
+        sources = ", ".join(
+            f"{k} {v}" for k, v in row.items() if k not in ("band", "items", "glossed")
+        )
+        share = 100 * row["glossed"] / max(row["items"], 1)
+        print(f"  rank {lo:>6}-{hi:<6} {row['items']:>5} items, {share:5.1f}% glossed  {sources}")
     print(f"{len(b.pseudos)} pseudowords; a random {args.pseudowords}:")
     for p in random.Random(args.seed).sample(b.pseudos, min(args.pseudowords, len(b.pseudos))):
         print(f"  {p['word']:<10} from {p['base']} ({p['base_rank']})")
@@ -376,6 +385,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=0)
     vt_common(p)
     p.set_defaults(handler=_vt_bank)
+
+    from .rewrite.cli import add_parser as add_rewrite_parser
+
+    add_rewrite_parser(sub)
+
+    from .grammar.cli import add_parser as add_grammar_parser
+
+    add_grammar_parser(sub)
     return parser
 
 

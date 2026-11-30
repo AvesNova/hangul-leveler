@@ -4,13 +4,16 @@
   GET  /api/state     the current session (or none) and, when it is done, results
   GET  /api/results   results over all sessions
   POST /api/start     {"n_items": 120}             start a new session
-  POST /api/answer    {"index", "answer", "rt_ms"}  answer the shown word
-  POST /api/meaning   {"index", "choice", "rt_ms"}  answer a meaning check
+  POST /api/answer    {"index", "answer", "rt_ms", "word"}  answer the shown word
+  POST /api/meaning   {"index", "choice", "rt_ms", "word"}  answer a meaning check
   POST /api/stop      {}                            finish early
 
-The server holds the session in memory, and every answer is appended to the
-session's JSONL file first, so a page reload continues where it was and a
-server restart resumes the last unfinished session from its file.
+The server holds the session in memory, and every answer and every question
+shown is appended (and fsynced) to the session's JSONL file before the reply,
+so a page reload continues where it was and a server restart, even after a
+kill -9, resumes the last unfinished session at the same question. `word` is
+the word the page showed; an answer for a different word than the server's
+current one is ignored, and the reply makes the page show the current one.
 """
 
 from __future__ import annotations
@@ -70,13 +73,13 @@ class App:
         n_items = max(5, min(int(n_items), 500))
         self.session = Session.new(self.bank, self.directory, n_items, self._history())
 
-    def answer(self, index: int, answer: str, rt_ms: int) -> None:
+    def answer(self, index: int, answer: str, rt_ms: int, word: str | None = None) -> None:
         if self.session:
-            self.session.answer(int(index), answer, int(rt_ms))
+            self.session.answer(int(index), answer, int(rt_ms), word)
 
-    def meaning(self, index: int, choice: int, rt_ms: int) -> None:
+    def meaning(self, index: int, choice: int, rt_ms: int, word: str | None = None) -> None:
         if self.session:
-            self.session.meaning(int(index), int(choice), int(rt_ms))
+            self.session.meaning(int(index), int(choice), int(rt_ms), word)
 
     def stop(self) -> None:
         if self.session:
@@ -117,9 +120,13 @@ def make_handler(app: App):
                     if self.path == "/api/start":
                         app.start(body.get("n_items", app.default_items))
                     elif self.path == "/api/answer":
-                        app.answer(body["index"], body["answer"], body.get("rt_ms", 0))
+                        app.answer(
+                            body["index"], body["answer"], body.get("rt_ms", 0), body.get("word")
+                        )
                     elif self.path == "/api/meaning":
-                        app.meaning(body["index"], body["choice"], body.get("rt_ms", 0))
+                        app.meaning(
+                            body["index"], body["choice"], body.get("rt_ms", 0), body.get("word")
+                        )
                     elif self.path == "/api/stop":
                         app.stop()
                     else:
