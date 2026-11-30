@@ -17,3 +17,6 @@ dist/
 
 # built from data/sources (+ data/external if present): `leveler lexicon build`
 data/lexicon.csv
+
+# personal test results and caches built from data/external
+data/user/

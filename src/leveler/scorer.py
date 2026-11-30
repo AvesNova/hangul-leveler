@@ -1,9 +1,9 @@
 """Coverage arithmetic.
 
-The known-word model is any callable `Entry | None -> P(known)`. v0 uses a
-hard rank cutoff (P is 0 or 1); a probabilistic model P(known | rank) can be
-dropped in without touching the arithmetic, because coverage is computed as
-an *expected* count:
+The known-word model is any callable `Entry | None -> P(known)`: either a
+hard rank cutoff (`RankCutoff`, P is 0 or 1) or the vocabulary test's fitted
+curve P(known | rank) (`CurveModel`). The arithmetic is the same for both,
+because coverage is computed as an *expected* count:
 
   token coverage = sum over content tokens of P(known) / content tokens
   type coverage  = sum over distinct content units of P(known) / distinct units
@@ -14,6 +14,7 @@ grammar is assumed known in v0, proper nouns and `other` are excluded.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -37,6 +38,30 @@ class RankCutoff:
 
     def __call__(self, entry: Entry | None) -> float:
         return 1.0 if entry is not None and entry.rank is not None and entry.rank <= self.n else 0.0
+
+
+@dataclass
+class CurveModel:
+    """P(known) from the vocabulary test (`leveler vocabtest`).
+
+    Words answered in the test are known or unknown as answered (`observed`,
+    lemma -> known). Every other ranked word gets the fitted curve
+    P = sigmoid(a * (theta - ln rank)). Unranked and out-of-lexicon: unknown.
+    """
+
+    theta: float
+    a: float
+    observed: dict[str, bool] = field(default_factory=dict)
+
+    def __call__(self, entry: Entry | None) -> float:
+        if entry is None:
+            return 0.0
+        if entry.lemma in self.observed:
+            return 1.0 if self.observed[entry.lemma] else 0.0
+        if entry.rank is None:
+            return 0.0
+        z = self.a * (self.theta - math.log(entry.rank))
+        return 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))
 
 
 @dataclass

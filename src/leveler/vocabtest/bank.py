@@ -1,0 +1,192 @@
+"""The item bank: lexicon words the test may show, their glosses, and a pool
+of pseudowords.
+
+A lexicon lemma becomes a test item if
+  - it has a rank <= MAX_RANK,
+  - no source spells it with a hyphen (Kimchi's 교수-님, 소-곱창: a word plus
+    a suffix or compound tail, not a dictionary headword) and no source
+    calls it a proper noun,
+  - it has two or more syllables, or is a TOPIK word (otherwise single
+    syllables are mostly particles and fragments: 가, 도, 만),
+  - Kiwi reads the bare lemma as exactly one content unit whose preferred
+    form is the lemma itself, built only from a common noun, a verb or
+    adjective stem, or an adverb (+ 하다/되다-type suffixes, + a prefix).
+    That excludes proper nouns, pronouns, numerals, bound nouns, bare roots
+    (깨끗) and noun + suffix forms (사람들, 교수님).
+The item's POS is the one Kiwi gives (most Kimchi words have none in the list).
+
+Building runs Kiwi over ~30k words and takes about half a minute, so the
+bank is cached as JSON next to the session logs and rebuilt when the
+lexicon or any word list changes.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .. import tags
+from ..lexicon.sources import _read_pipe, import_rank_word, import_topik, normalise_headword
+from ..lexicon.table import Lexicon
+from . import pseudo
+
+BANK_VERSION = 2
+MAX_RANK = 30000
+TEST_POS = (tags.NOUN, tags.PRED, tags.ADV)
+_ALLOWED_TAGS = {"XPN", "NNG", "XR", "MAG", "MAJ", "VV", "VA", "XSV", "XSA"}
+
+# Every word list we have, relative to the data directory. Used to reject
+# pseudowords that are real words; missing files are skipped.
+LIST_FILES = (
+    "external/kimchi_words.csv",
+    "external/kimchi_community_words.csv",
+    "sources/kimchi_from_master.csv",
+    "sources/topik_words.csv",
+    "sources/master_words.csv",
+)
+
+
+@dataclass(frozen=True)
+class Item:
+    word: str
+    pos: str
+    rank: int
+    gloss: str | None = None
+
+
+@dataclass
+class Bank:
+    items: list[Item]  # sorted by rank
+    pseudos: list[dict] = field(default_factory=list)  # word, pos, base, base_rank
+
+    def to_json(self) -> dict:
+        return {"items": [asdict(i) for i in self.items], "pseudos": self.pseudos}
+
+    @classmethod
+    def from_json(cls, d: dict) -> Bank:
+        return cls([Item(**i) for i in d["items"]], d["pseudos"])
+
+
+def testable_pos(lemma: str, analyser) -> str | None:
+    """The coarse POS if Kiwi reads `lemma` as one clean content unit, else None."""
+    units = [u for u in analyser.analyse(lemma) if u.candidates]
+    if len(units) != 1:
+        return None
+    unit = units[0]
+    form, pos = unit.candidates[0]
+    unit_tags = {tags.base_tag(m.tag) for m in unit.morphs}
+    if form != lemma or pos not in TEST_POS or not unit_tags <= _ALLOWED_TAGS:
+        return None
+    if pos == tags.NOUN and "NNG" not in unit_tags:
+        return None  # a bare root such as 깨끗
+    return pos
+
+
+def list_words(paths: list[Path]) -> set[str]:
+    """Every headword (hyphens and homograph numbers removed) in the lists."""
+    words: set[str] = set()
+    for path in paths:
+        if path.name.startswith("topik"):
+            words.update(r.lemma for r in import_topik(path))
+        elif path.name.startswith("master"):
+            words.update(normalise_headword(row["Word"]) for row in _read_pipe(path))
+        else:
+            words.update(r.lemma for r in import_rank_word(path))
+    return words
+
+
+def load_glosses(master_path: Path) -> dict[str, str]:
+    """lemma -> English gloss from master_words.csv (LLM-generated). For
+    homographs (눈 eye / snow) the gloss of the most frequent one is kept.
+
+    TOPIK 풀이 is not used: it is a Korean usage cue (밥을 ~) or hanja (問題),
+    not a meaning, and mixing it with English options would give the answer away.
+    """
+    best: dict[str, tuple[float, str]] = {}
+    if not master_path.exists():
+        return {}
+    for row in _read_pipe(master_path):
+        gloss = (row.get("English") or "").strip()
+        if not gloss:
+            continue
+        rank = float(row["Kimchi Rank"] or "inf")
+        word = normalise_headword(row["Word"])
+        if word not in best or rank < best[word][0]:
+            best[word] = (rank, gloss)
+    return {w: g for w, (_, g) in best.items()}
+
+
+def select_items(lex: Lexicon, analyser, glosses: dict[str, str], max_rank: int) -> list[Item]:
+    items = []
+    for lemma, entries in lex.by_lemma.items():
+        ranks = [e.rank for e in entries if e.rank is not None]
+        if not ranks or min(ranks) > max_rank:
+            continue
+        if any("-" in e.headwords or e.pos == tags.PROPN for e in entries):
+            continue
+        in_topik = any(e.ranks.get("topik") or e.levels.get("topik") for e in entries)
+        if len(lemma) < 2 and not in_topik:
+            continue
+        pos = testable_pos(lemma, analyser)
+        if pos:
+            items.append(Item(lemma, pos, min(ranks), glosses.get(lemma)))
+    items.sort(key=lambda i: (i.rank, i.word))
+    return items
+
+
+def make_pseudos(items: list[Item], known: set[str], kiwi, n: int, seed: int = 0) -> list[dict]:
+    """`n` pseudowords, made from bases spread evenly over log rank, so that
+    a pseudoword can be shown among real words of similar difficulty."""
+    strata = 10
+    bottom = math.log(pseudo.MIN_BASE_RANK)
+    top = math.log(max(i.rank for i in items) + 1)
+    common = pseudo.common_syllables(i.word for i in items)
+    out: list[dict] = []
+    for s in range(strata):
+        lo = bottom + (top - bottom) * s / strata
+        hi = bottom + (top - bottom) * (s + 1) / strata
+        bases = [(i.word, i.pos, i.rank) for i in items if lo <= math.log(i.rank) < hi]
+        if bases:
+            out += pseudo.generate(bases, known, kiwi, n // strata, common, seed + s)
+    return out
+
+
+def build(
+    lexicon_path: Path,
+    list_paths: list[Path],
+    master_path: Path,
+    analyser,
+    max_rank: int = MAX_RANK,
+    n_pseudo: int = 1500,
+    seed: int = 0,
+) -> Bank:
+    lex = Lexicon.load(lexicon_path)
+    items = select_items(lex, analyser, load_glosses(master_path), max_rank)
+    known = list_words(list_paths) | set(lex.by_lemma)
+    return Bank(items, make_pseudos(items, known, analyser.kiwi, n_pseudo, seed))
+
+
+def _stamp(paths: list[Path]) -> list:
+    return [[str(p), p.stat().st_mtime_ns, p.stat().st_size] for p in paths]
+
+
+def load_or_build(lexicon_path: Path, data_dir: Path, cache_path: Path, log=print) -> Bank:
+    list_paths = [data_dir / f for f in LIST_FILES if (data_dir / f).exists()]
+    key = {"version": BANK_VERSION, "files": _stamp([lexicon_path, *list_paths])}
+    if cache_path.exists():
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        if cached.get("key") == key:
+            return Bank.from_json(cached["bank"])
+    from ..analyser import Analyser
+
+    log("building the vocabulary-test item bank (runs Kiwi over ~30k words) ...")
+    bank = build(lexicon_path, list_paths, data_dir / "sources/master_words.csv", Analyser())
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(
+        json.dumps({"key": key, "bank": bank.to_json()}, ensure_ascii=False), encoding="utf-8"
+    )
+    glossed = sum(i.gloss is not None for i in bank.items)
+    log(f"{len(bank.items)} items ({glossed} with a gloss), {len(bank.pseudos)} pseudowords")
+    return bank

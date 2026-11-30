@@ -16,6 +16,21 @@ uv sync
 uv run leveler --help
 ```
 
+### Optional: the full frequency list
+
+Out of the box the lexicon is built from the small lists in `data/sources/`.
+A much better frequency source (a 100,000-word rank list) is kept outside this
+repository because it is not ours to redistribute. If you have access to the
+private data repository, check it out as `data/external/`:
+
+```bash
+git clone https://github.com/AvesNova/hangul-leveler-data data/external
+```
+
+`data/external/`, the built `data/lexicon.csv` and everything under
+`data/user/` (test results, caches) are gitignored. Delete `data/lexicon.csv`
+after adding or changing sources so it is rebuilt.
+
 ## Commands
 
 ```bash
@@ -25,6 +40,8 @@ leveler lexicon kimchi-from-master       # regenerate data/sources/kimchi_from_m
 leveler score FILE --known-rank 5000     # coverage, unknown / out-of-lexicon / proper nouns
 leveler fit FILE                         # coverage for N = 500 ... 20000
 leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다."
+leveler vocabtest serve --host 0.0.0.0   # vocabulary test in a browser (see below)
+leveler score FILE --vocabtest           # use the test result instead of --known-rank
 ```
 
 Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
@@ -72,6 +89,41 @@ Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 To add a frequency list, write an importer that yields `Record`s and register
 it in `SOURCES`. The data files and their provenance are listed in
 [data/DATA.md](data/DATA.md).
+
+## Vocabulary test
+
+`--known-rank N` is a guess. `leveler vocabtest` measures it instead: a yes/no
+test of single words, chosen adaptively, that fits
+P(know | rank) = sigmoid(a · (θ − ln rank)) to your answers.
+
+```bash
+leveler vocabtest serve --host 0.0.0.0   # then open the printed http://192.168.x.x:8765/ on your phone
+leveler vocabtest results                # 50% rank, known words in the top 30k, false alarms
+leveler vocabtest simulate               # how accurate is it after 40 / 80 / 120 / 200 items?
+leveler vocabtest bank                   # item bank size and sample pseudowords
+```
+
+The phone must be on the same Wi-Fi as the computer, and the firewall must allow
+the port. There is no login: anyone on the network can open the page while it runs.
+The first start runs Kiwi over the lexicon to build the item bank (a few seconds;
+cached in `data/user/cache/`).
+
+- **Items** are content words (nouns, verbs and adjectives, adverbs) from the
+  lexicon that Kiwi reads back as exactly one unit, shown in dictionary form. No word
+  is shown twice, across all sessions. Answers: *Know it*, *Not sure*, *Don't know*;
+  only *Know it* counts as known.
+- **Selection** (`vocabtest/session.py`): a short sweep from rank 50 to 30,000, then
+  mostly words where the current fit gives P between 0.2 and 0.8, with some
+  exploration everywhere else.
+- **Overclaiming checks**: about 1 item in 6 is a made-up word (a real word with one
+  jamo or syllable changed, in no word list and not readable by Kiwi;
+  `vocabtest/pseudo.py`). About 1 in 5 *Know it* answers on a word with an English
+  gloss is followed by a four-option meaning check.
+- **Results**: the raw curve takes every *Know it* at face value. The adjusted curve
+  is refitted assuming you say *Know it* to unknown words as often as to made-up ones.
+- **Storage**: one append-only JSONL file per session in `data/user/vocabtest/`
+  (gitignored). `--vocabtest` on `score`, `fit` and `explain` merges all sessions:
+  words you answered count as answered, every other word gets the adjusted curve's P.
 
 ## Development
 
