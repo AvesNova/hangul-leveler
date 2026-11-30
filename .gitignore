@@ -1,0 +1,19 @@
+# secrets / local config
+.env
+hanbox.toml
+
+# generated output and downloaded data
+output/
+data/external/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+dist/
+*.egg-info/
+
+# built from data/sources (+ data/external if present): `leveler lexicon build`
+data/lexicon.csv
