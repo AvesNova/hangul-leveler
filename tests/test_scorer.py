@@ -2,7 +2,7 @@
 
 import pytest
 
-from leveler.analyser import Morph, Unit
+from leveler.analyser import Candidate, Morph, Unit, units_from_morphs
 from leveler.lexicon.table import Entry, Lexicon
 from leveler.scorer import RankCutoff, fit, score
 
@@ -18,13 +18,18 @@ LEX = Lexicon(
         _entry("고양이", "NOUN", 2000),
         _entry("사료", "NOUN", 9000),
         _entry("서울", "PROPER", None),
+        _entry("확정", "NOUN", 900),
+        _entry("사람", "NOUN", 40),
+        _entry("사람들", "NOUN", 700),
+        _entry("학생님", "NOUN", 30000),
+        _entry("학생", "NOUN", 400),
     ]
 )
 
 
-def _unit(lemma, pos, category):
-    m = Morph(lemma, "X", 0, len(lemma))
-    cands = ((lemma, pos),) if category != "grammar" else ()
+def _unit(lemma, pos, category, tag="X"):
+    m = Morph(lemma, tag, 0, len(lemma))
+    cands = (Candidate(lemma, pos),) if category == "content" or pos == "PROPER" else ()
     return Unit((m,), category, cands, 0)
 
 
@@ -43,7 +48,7 @@ TEXT = _text(
     ("을", "JKO", "grammar"),
     ("었", "EP", "grammar"),
     ("서울", "PROPER", "proper"),
-    (".", "SF", "other"),
+    (".", "SF", "other", "SF"),
 )
 
 
@@ -56,6 +61,14 @@ def test_counts_and_coverage():
     assert [u.lemma for u in s.unknown] == ["쿠키", "사료", "고양이"]  # ties: rarest first
     assert [u.lemma for u in s.out_of_lexicon] == ["쿠키"]
     assert [u.lemma for u in s.proper] == ["서울"]
+
+
+def test_ranked_and_out_of_lexicon_unknowns_are_disjoint():
+    """Item 9."""
+    s = score(TEXT, RankCutoff(1000))
+    assert [u.lemma for u in s.ranked_unknown] == ["사료", "고양이"]
+    assert [u.lemma for u in s.out_of_lexicon] == ["쿠키"]
+    assert len(s.ranked_unknown) + len(s.out_of_lexicon) == len(s.unknown)
 
 
 def test_cutoff_is_inclusive():
@@ -81,6 +94,82 @@ def test_fit_is_monotonic():
     assert covs[0] == 0.0 and covs[-1] == pytest.approx(5 / 6)
 
 
-def test_empty_text():
+def test_no_content_tokens_has_no_coverage():
+    """Item 1: an empty text is not 100% readable."""
     s = score([], RankCutoff(1000))
-    assert s.content_tokens == 0 and s.token_coverage == 1.0
+    assert s.content_tokens == 0
+    assert s.token_coverage is None and s.type_coverage is None
+    assert s.validity.content_tokens == 0
+    assert s.validity.warnings == ["no content tokens: coverage is undefined"]
+    assert fit([], [1000])[0].token_coverage is None
+
+
+def test_validity_counts_excluded_tokens():
+    """Item 1: names-only text has no coverage and a 100% excluded share."""
+    resolved = _text(("서울", "PROPER", "proper"), ("3", "SN", "other", "SN"))
+    s = score(resolved, RankCutoff(1000))
+    assert s.token_coverage is None
+    v = s.validity
+    assert v.tokens_by_kind["proper"] == 1 and v.tokens_by_kind["number"] == 1
+    assert v.excluded_share == 1.0
+
+
+def _group(*pairs):
+    morphs, pos = [], 0
+    for form, tag in pairs:
+        morphs.append(Morph(form, tag, pos, pos + len(form)))
+        pos += len(form)
+    (unit,) = units_from_morphs(morphs)
+    return LEX.resolve(unit)
+
+
+def test_partial_match_is_never_known():
+    """Item 7: 불확정성 found only as 확정 is reported, not counted known."""
+    r = _group(("불", "XPN"), ("확정", "NNG"), ("성", "XSN"))
+    assert (r.lemma, r.match, r.rank) == ("확정", "partial", 900)
+    assert r.scored_entry is None
+    s = score([r], RankCutoff(10**6))
+    assert s.token_coverage == 0.0
+    assert [u.lemma for u in s.out_of_lexicon] == ["확정"]
+    assert s.validity.partial_tokens == 1
+
+
+def test_compound_split_by_kiwi_gets_its_own_rank(analyser):
+    """Item 5: 구조조정 (17704) is not scored as 구조 + 조정."""
+    lex = Lexicon(
+        [
+            _entry("정부", "NOUN", 200),
+            _entry("구조", "NOUN", 1500),
+            _entry("조정", "NOUN", 2500),
+            _entry("구조조정", "", 17704),
+            _entry("발표", "NOUN", 900),
+            _entry("발표하다", "PRED", 1200),
+        ]
+    )
+    text = "정부는 구조조정을 발표했다."
+    resolved = [lex.resolve(u) for u in analyser.analyse(text, known_noun=lex.has_noun)]
+    s = score(resolved, RankCutoff(5000))
+    assert s.content_tokens == 3 and s.token_coverage == pytest.approx(2 / 3)
+    assert [u.lemma for u in s.ranked_unknown] == ["구조조정"]
+    unjoined = [lex.resolve(u) for u in analyser.analyse(text)]
+    assert score(unjoined, RankCutoff(5000)).token_coverage == 1.0  # the old behaviour
+
+
+def test_spaced_syllables_are_flagged(analyser, lexicon):
+    """Item 5: spaced-out syllables score well but the validity record flags them."""
+    units = analyser.analyse("철 학 을 공 부 한 다", known_noun=lexicon.has_noun)
+    s = score([lexicon.resolve(u) for u in units], RankCutoff(5000))
+    assert s.validity.one_syllable_share == 1.0
+    assert any("one syllable" in w for w in s.validity.warnings)
+    units = analyser.analyse(
+        "그는 아침 일찍 일어나서 학교에 걸어갔다.", known_noun=lexicon.has_noun
+    )
+    assert score([lexicon.resolve(u) for u in units], RankCutoff(5000)).validity.warnings == []
+
+
+def test_plural_and_honorific_take_the_better_rank():
+    """Item 7: 사람들 (700) vs 사람 (40) -> 사람; 학생님 (30000) vs 학생 (400) -> 학생."""
+    r = _group(("사람", "NNG"), ("들", "XSN"))
+    assert (r.lemma, r.rank, r.match) == ("사람", 40, "exact")
+    r = _group(("학생", "NNG"), ("님", "XSN"), ("들", "XSN"))
+    assert (r.lemma, r.rank) == ("학생", 400)

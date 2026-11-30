@@ -436,8 +436,15 @@ def results_view(results: storage.Results) -> dict:
     """Headline numbers, the curves and the answered words, for the results page."""
     raw = results.fit()
     fa = results.false_alarm_rate
-    adjusted = results.fit(floor=fa) if fa else None
+    invalid = results.invalid()  # too many false alarms: report, do not adjust
+    floor = results.floor()  # 0 below storage.MIN_PSEUDOS pseudoword answers
+    adjusted = results.fit(floor=floor) if floor and not invalid else None
+    note = None
+    if fa and not floor:
+        note = f"not adjusted: fewer than {storage.MIN_PSEUDOS} pseudoword answers"
     return {
+        "invalid": invalid,
+        "adjustment_note": note,
         "words": len(results.words),
         "pseudos": len(results.pseudos),
         "meanings": len(results.meanings),

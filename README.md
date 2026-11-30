@@ -28,8 +28,11 @@ git clone https://github.com/AvesNova/hangul-leveler-data data/external
 ```
 
 `data/external/`, the built `data/lexicon.csv` and everything under
-`data/user/` (test results, caches) are gitignored. Delete `data/lexicon.csv`
-after adding or changing sources so it is rebuilt.
+`data/user/` (test results, caches) are gitignored. The built table records a
+fingerprint of the source files it came from and is rebuilt automatically
+when they change. Without the full list every command prints a warning that
+ranks are unreliable, and `score` shows it in the report header and in the
+`lexicon` field of `--json`.
 
 ## Commands
 
@@ -37,9 +40,10 @@ after adding or changing sources so it is rebuilt.
 leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
 leveler lexicon kimchi-from-master       # regenerate data/sources/kimchi_from_master.csv
-leveler score FILE --known-rank 5000     # coverage, unknown / out-of-lexicon / proper nouns
+leveler names FILE > FILE.names          # propose a names list; edit it by hand
+leveler score FILE --known-rank 5000 --names FILE.names   # coverage, unknowns, validity
 leveler fit FILE                         # coverage for N = 500 ... 20000
-leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다."
+leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다." --names names.txt
 leveler vocabtest serve --host 0.0.0.0   # vocabulary test in a browser (see below)
 leveler score FILE --vocabtest           # use the test result instead of --known-rank
 ```
@@ -49,27 +53,73 @@ Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 
 ## How a text is scored
 
-1. **Analyse** (`analyser.py`). [Kiwi](https://github.com/bab2min/kiwipiepy) splits
+The scorer decides whether a rewrite is accepted and may become an RL reward,
+so every rule below is written to close a way of getting high coverage without
+a good rewrite. Each rule is documented again where it lives.
+
+1. **Clean up** (`names.py`). The text is NFC-normalised (decomposed Hangul
+   would otherwise analyse as unknown proper nouns) and zero-width characters
+   are removed.
+2. **Names** (`names.py`). Proper nouns are excluded from coverage only if they
+   are on the names list passed with `--names FILE` (one term per line, `#`
+   starts a comment): the names and invented terms of *this* text. Each term is
+   matched as a whole string at the start of an eojeol before Kiwi runs and
+   forced to one token, so Kiwi cannot split an invented word into real ones
+   (숨돌 is not 숨 + 돌) and every occurrence is treated alike. Particles and
+   endings may follow it. `leveler names FILE` proposes a list (what Kiwi tags
+   NNP and nouns outside the lexicon, occurring twice or more) for you to edit.
+3. **Analyse** (`analyser.py`). [Kiwi](https://github.com/bab2min/kiwipiepy) splits
    the text into morphemes. The analyser groups them into *lexical units*, which
    use the same dictionary form as the word lists:
+   - adjacent nouns in one eojeol are joined when the joined form is a lexicon
+     noun: Kiwi's `구조/NNG 조정/NNG` is scored as 구조조정 (rank 17,704), not as
+     two common words.
    - verb and adjective stems get 다: `먹/VV` → 먹다.
    - a root followed directly by derivational suffixes becomes one unit with
      several candidate forms, longest first: `공부/NNG 하/XSV` → [공부하다, 공부].
      The same applies to `깨끗/XR 하/XSA`, `사람/NNG 들/XSN` and `잘/MAG 하/XSV`.
    - every other morpheme is its own unit.
-2. **Categorise** (`tags.py`). Each unit falls into one category:
-   - `content`: nouns, pronouns, numerals, verbs, adjectives, adverbs, determiners, interjections, roots. Counted.
-   - `grammar`: particles, endings, affixes, auxiliary verbs (VX), copula, bound nouns. Assumed known in v0.
-   - `proper`: NNP. Reported but not counted.
-   - `other`: numbers, foreign script, symbols. Ignored.
-3. **Look up** (`lexicon/table.py`). Candidates are tried in order. Each candidate
+4. **Categorise** (`tags.py`), see the table below.
+5. **Look up** (`lexicon/table.py`). Candidates are tried in order. Each candidate
    is looked up as (lemma, POS), then (lemma, no POS), then (lemma, any POS). The
-   first match wins. `explain` shows which lookup matched.
-4. **Score** (`scorer.py`). A known-word model maps a lexicon entry to P(known).
-   v0 uses `RankCutoff(N)`: known iff rank ≤ N. Coverage is the expected number
-   of known tokens divided by the number of content tokens. Because it is an
-   expected value, a probabilistic model can replace the cutoff without changing
-   the arithmetic.
+   first match wins, with two exceptions. For noun + 들/님 the better rank of the
+   joined form and the root wins (사람들 / 사람). A match found only by dropping
+   a prefix or a suffix that makes a new word (불확정성 found as 확정; 성, 화, 적,
+   스럽, ...) is marked `partial` and never counts as known. Dropping a purely
+   grammatical suffix (하다, 되다, 들, 님, 쯤, 씩, 째, 끼리, ...) keeps a full match.
+   `explain` shows which lookup matched.
+6. **Score** (`scorer.py`). A known-word model maps a lexicon entry to P(known):
+   `RankCutoff(N)` (known iff rank ≤ N) or the vocabulary test's curve. Coverage
+   is the expected number of known content tokens divided by the number of
+   content tokens. **With no content tokens coverage is `null`, not 100%.**
+7. **Validity** (`validity.py`). Every score carries a record a gate can reject
+   on: content tokens; counts and shares of names, foreign script, hanja, jamo
+   runs, numbers and symbols; partial matches; the share of one-syllable content
+   units (spaced-out syllables, gibberish split into short nouns); content units
+   per eojeol; and warnings when loose thresholds are crossed. It does not
+   change the score.
+
+### What is counted
+
+| Tokens | Example | Treatment | Why |
+|---|---|---|---|
+| Nouns, pronouns, numerals, verbs, adjectives, adverbs, determiners, interjections, roots | 학교, 먹다, 빨리 | **counted**, looked up | the words the reader must know |
+| Proper nouns *not* on the names list | 구글, 웹툰, 뷁뛇 (Kiwi: NNP) | **counted**, lexicon rank if any, else unknown | Kiwi tags anything unfamiliar NNP; trusting it let any word leave the count |
+| Proper noun + 하다/되다 | 구글하다 | **counted** even if the name is listed | it is a predicate |
+| Foreign script (SL), hanja (SH) | epistemology, 學校, TV | **counted as unknown**, never looked up | replacing a hard word with English or hanja must not raise coverage |
+| Bound nouns outside the grammatical list | 킬로그램, 발짝, 움큼 | **counted**, looked up | they are vocabulary |
+| Partial matches | 불확정성 → 확정 | **counted as unknown** | the reader does not know the derived word from its root |
+| Names list terms | 민지, 숨돌 (invented) | excluded, listed under "excluded names" | the text's own names and terms are taught by the text |
+| Grammatical bound nouns and common counters | 것, 수, 줄, 때문, 개, 명, 번, 시 | assumed known | part of grammar patterns (`tags.GRAMMATICAL_BOUND_NOUNS`) |
+| Particles, endings, affixes, auxiliary verbs (VX), copula | 을, 었, 주다 in 끓여 주다 | assumed known | grammar is scored separately |
+| Numbers, punctuation, symbols, emoji, URLs | 123, !, 😀 | excluded | not words |
+| Jamo runs | ㅋㅋ, ㅠㅠ | excluded, counted separately in validity | not words, but a gate should see them |
+
+Unknown words are reported in two lists: ranked unknowns (in the lexicon, rarer
+than the learner knows) and unknowns with no usable rank (not in the lexicon,
+unranked, partial, foreign script or hanja). `score --json` also reports the
+lexicon used: its sources, row count, source fingerprint and whether the full
+frequency list was present.
 
 ## The lexicon
 
@@ -134,13 +184,22 @@ cached in `data/user/cache/`).
   common words. Options in one check always come from the same source.
 - **Results**: the raw curve takes every *Know it* at face value. The adjusted curve
   is refitted assuming you say *Know it* to unknown words as often as to made-up ones.
+  A *Know it* followed by a failed meaning check counts as not known in both.
+- **Statistics rules** (`vocabtest/storage.py`): the false-alarm rate is not used
+  below 5 pseudoword answers. If more than 40% of them (counted against at least
+  5) are *Know it*, the result is marked invalid and `--vocabtest` refuses it.
+  The curve needs at least 20 real-word answers. A truncated last line in a
+  session log (a crash mid-write) is skipped.
 - **Storage**: one append-only JSONL file per session in `data/user/vocabtest/`
   (gitignored). Every answer, and every question before it is shown, is fsynced
   before the server replies, so killing the server (or the machine) loses nothing
   the page showed as accepted: start it again and reload the page, and the session
-  continues at the same question, including a pending meaning check. `--vocabtest`
-  on `score`, `fit` and `explain` merges all sessions: words you answered count as
-  answered, every other word gets the adjusted curve's P.
+  continues at the same question, including a pending meaning check. `--vocabtest` on `score`, `fit` and `explain` merges all sessions.
+  Every untested word gets the adjusted curve's P. A word answered *Don't know* or
+  *Not sure*, or whose meaning check failed, counts as unknown. A word answered
+  *Know it* counts as known if its meaning check passed or the false-alarm rate is
+  below 5%; otherwise it gets P(known | said *Know it*) =
+  curve / (rate + (1 − rate) · curve).
 - **Theme**: the page follows the system's light or dark mode; the button at the
   top right of every screen switches between auto, light and dark, and the choice is
   remembered in that browser.

@@ -85,7 +85,7 @@ def testable_pos(lemma: str, analyser) -> str | None:
     if len(units) != 1:
         return None
     unit = units[0]
-    form, pos = unit.candidates[0]
+    form, pos = unit.candidates[0][:2]
     unit_tags = {tags.base_tag(m.tag) for m in unit.morphs}
     if form != lemma or pos not in TEST_POS or not unit_tags <= _ALLOWED_TAGS:
         return None

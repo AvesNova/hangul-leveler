@@ -8,7 +8,7 @@ from dataclasses import asdict
 from . import tags
 from .analyser import Analyser
 from .lexicon.table import Resolved
-from .scorer import FitPoint, KnownModel, Score, UnitStat
+from .scorer import FitPoint, KnownModel, Score, UnitStat, p_known
 
 
 def width(s: str) -> int:
@@ -20,15 +20,42 @@ def pad(s: str, n: int) -> str:
     return s + " " * max(n - width(s), 0)
 
 
-def _pct(x: float) -> str:
-    return f"{100 * x:5.1f}%"
+def _pct(x: float | None) -> str:
+    return "  n/a " if x is None else f"{100 * x:5.1f}%"
 
 
 def _rank(rank: int | None, source: str | None) -> str:
     return f"{rank} ({source})" if rank is not None else "-"
 
 
+def lexicon_header(identity: dict) -> list[str]:
+    """One line naming the lexicon, plus its warning if it has one."""
+    if identity.get("sources"):
+        srcs = ", ".join(f"{n} ({s['file']})" for n, s in identity["sources"].items())
+        fp = identity["fingerprint"][:12]
+        line = f"lexicon: {identity['rows']} rows from {srcs}; fingerprint {fp}"
+    else:
+        line = f"lexicon: {identity['rows']} rows, {identity['path']}"
+    out = [line]
+    if identity.get("warning"):
+        out.append(f"WARNING: {identity['warning']}")
+    return out
+
+
 # --- explain ---------------------------------------------------------------
+
+
+def _known_label(r: Resolved, model: KnownModel) -> str:
+    cat = r.unit.category
+    if cat == tags.CONTENT:
+        if r.match == "partial":
+            return "UNKNOWN (partial match)"
+        return "known" if p_known(r, model) >= 0.5 else "UNKNOWN"
+    if cat == tags.GRAMMAR:
+        return "assumed"
+    if cat == tags.PROPER:
+        return "excluded (name)"
+    return "-"
 
 
 def explain_rows(text: str, resolved: list[Resolved], model: KnownModel) -> list[dict]:
@@ -36,27 +63,21 @@ def explain_rows(text: str, resolved: list[Resolved], model: KnownModel) -> list
     rows = []
     for r in resolved:
         u = r.unit
-        if u.category == tags.CONTENT:
-            known = "known" if model(r.entry) >= 0.5 else "UNKNOWN"
-        elif u.category == tags.GRAMMAR:
-            known = "assumed"
-        elif u.category == tags.PROPER:
-            known = "excluded"
-        else:
-            known = "-"
         rows.append(
             {
                 "word": words[u.word] if u.word < len(words) else "",
                 "word_index": u.word,
                 "morphemes": u.morph_str,
-                "candidates": [f"{lemma}/{pos}" for lemma, pos in u.candidates],
+                "candidates": [
+                    f"{c.lemma}/{c.pos}" + (" (partial)" if c.partial else "") for c in u.candidates
+                ],
                 "unit": r.lemma,
                 "pos": r.pos,
                 "category": u.category,
                 "rank": r.rank,
                 "rank_source": r.entry.rank_source if r.entry else None,
                 "match": r.match,
-                "known": known,
+                "known": _known_label(r, model),
             }
         )
     return rows
@@ -105,30 +126,47 @@ def _stat_lines(stats: list[UnitStat], limit: int | None) -> list[str]:
     return lines
 
 
-def format_score(s: Score, header: str, limit: int | None) -> str:
+def _validity_lines(s: Score) -> list[str]:
+    v = s.validity
+    kinds = ", ".join(f"{k} {n}" for k, n in v.tokens_by_kind.items() if n)
+    out = [
+        f"validity: {v.word_tokens} word tokens, excluded {_pct(v.excluded_share).strip()}"
+        f" ({kinds or 'nothing excluded'}); partial matches {v.partial_tokens}; "
+        f"one-syllable {_pct(v.one_syllable_share).strip()}; "
+        f"units per eojeol {v.units_per_eojeol or 0:.2f}",
+    ]
+    out += [f"WARNING: {w}" for w in v.warnings]
+    return out
+
+
+def format_score(s: Score, header: list[str], limit: int | None) -> str:
     cats = ", ".join(f"{c} {n}" for c, n in s.category_tokens.items())
     out = [
-        header,
+        *header,
         f"tokens by category: {cats}",
         f"content tokens: {s.content_tokens}   distinct content units: {s.content_types}",
         f"token coverage: {_pct(s.token_coverage)}   type coverage: {_pct(s.type_coverage)}",
+        *_validity_lines(s),
         "",
-        f"unknown units ({len(s.unknown)}), most frequent first:",
-        *_stat_lines(s.unknown, limit),
+        f"unknown units in the lexicon ({len(s.ranked_unknown)}), most frequent first:",
+        *_stat_lines(s.ranked_unknown, limit),
         "",
-        f"out-of-lexicon units ({len(s.out_of_lexicon)}):",
+        f"unknown units with no usable rank ({len(s.out_of_lexicon)}): not in the lexicon,"
+        " unranked, partial match, foreign script or hanja:",
         *_stat_lines(s.out_of_lexicon, limit),
         "",
-        f"proper nouns ({len(s.proper)}); rank shown when the lemma is also in the lexicon:",
+        f"excluded names ({len(s.proper)}), from the names list:",
         *_stat_lines(s.proper, limit),
     ]
     return "\n".join(out)
 
 
-def score_json(s: Score) -> dict:
+def score_json(s: Score, lexicon: dict | None = None) -> dict:
     d = asdict(s)
     d["token_coverage"] = s.token_coverage
     d["type_coverage"] = s.type_coverage
+    if lexicon is not None:
+        d["lexicon"] = lexicon
     return d
 
 
@@ -173,6 +211,10 @@ def format_vocabtest(r: dict) -> str:
         out.append("no pseudowords answered: no false-alarm rate")
     else:
         out.append(f"false alarms: 'know' on {100 * fa:.0f}% of {r['pseudos']} pseudowords")
+    if r.get("invalid"):
+        out.append(f"INVALID: {r['invalid']}")
+    elif r.get("adjustment_note"):
+        out.append(r["adjustment_note"])
     if adj:
         out += [
             "adjusted for false alarms:",

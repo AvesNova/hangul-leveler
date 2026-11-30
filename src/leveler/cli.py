@@ -27,10 +27,12 @@ def _read_text(path: str) -> str:
     return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
 
 
-def _source_paths(overrides: list[str], only: str | None = None) -> dict[str, Path]:
+def _source_paths(
+    overrides: list[str], only: str | None = None, data_dir: Path = DATA_DIR
+) -> dict[str, Path]:
     from .lexicon.sources import SOURCES, default_paths
 
-    paths = default_paths(DATA_DIR)
+    paths = default_paths(data_dir)
     for item in overrides:
         name, sep, path = item.partition("=")
         if not sep or name not in SOURCES:
@@ -48,31 +50,72 @@ def _load_records(paths: dict[str, Path]):
     return {name: list(SOURCES[name].importer(path)) for name, path in paths.items()}
 
 
-def build_lexicon(
-    out: Path, overrides: list[str] = (), priority: str | None = None, only: str | None = None
-) -> str:
-    """Build the lexicon table; returns a one-line summary."""
-    from .lexicon.build import build_rows, write_table
+def _priority(paths: dict[str, Path], priority: str | None) -> list[str]:
     from .lexicon.sources import default_priority
 
-    paths = _source_paths(list(overrides), only)
     order = priority.split(",") if priority else default_priority(paths)
+    return [s for s in order if s]
+
+
+def build_lexicon(
+    out: Path,
+    overrides: list[str] = (),
+    priority: str | None = None,
+    only: str | None = None,
+    data_dir: Path = DATA_DIR,
+) -> str:
+    """Build the lexicon table with its provenance line; returns a one-line summary."""
+    from .lexicon.build import build_rows, write_table
+    from .lexicon.provenance import make_meta
+
+    paths = _source_paths(list(overrides), only, data_dir)
+    order = _priority(paths, priority)
     records = _load_records(paths)
-    columns, rows = build_rows(records, [s for s in order if s])
-    write_table(columns, rows, out)
+    columns, rows = build_rows(records, order)
+    counts = {n: len(r) for n, r in records.items()}
+    write_table(columns, rows, out, make_meta(paths, order, counts, len(rows)))
     used = ", ".join(f"{n} {len(r)} ({paths[n].name})" for n, r in records.items())
     return f"read {used} -> {len(rows)} rows in {out}; rank priority {','.join(order)}"
 
 
-def _resolve(text: str, lexicon_path: Path):
-    from .analyser import Analyser
-    from .lexicon.table import Lexicon
+def load_lexicon(path: Path, data_dir: Path = DATA_DIR):
+    """Load a lexicon table. The default table (`<data_dir>/lexicon.csv`) is
+    built when missing and rebuilt when its recorded source fingerprint no
+    longer matches the source files on disk."""
+    from .lexicon.provenance import FALLBACK_WARNING, fingerprint
+    from .lexicon.table import Lexicon, read_meta
 
-    if not lexicon_path.exists() and lexicon_path == DEFAULT_LEXICON:
-        print(build_lexicon(lexicon_path), file=sys.stderr)
-    lex = Lexicon.load(lexicon_path)
-    units = Analyser().analyse(text)
+    if path == data_dir / "lexicon.csv":
+        paths = _source_paths([], None, data_dir)
+        expected = fingerprint(paths, _priority(paths, None))
+        meta = read_meta(path) if path.exists() else None
+        if meta is None or meta.get("fingerprint") != expected:
+            why = "missing" if not path.exists() else "stale (sources changed)"
+            print(f"lexicon {why}: " + build_lexicon(path, data_dir=data_dir), file=sys.stderr)
+    lex = Lexicon.load(path)
+    if lex.meta and not lex.meta.get("full_list"):
+        print(f"warning: {FALLBACK_WARNING}", file=sys.stderr)
+    return lex
+
+
+def _names(args: argparse.Namespace) -> frozenset[str]:
+    from .names import load
+
+    return load(args.names) if getattr(args, "names", None) else frozenset()
+
+
+def _resolve(text: str, lexicon_path: Path, names: frozenset[str] = frozenset()):
+    from .analyser import Analyser
+
+    lex = load_lexicon(lexicon_path)
+    units = Analyser().analyse(text, names, lex.has_noun)
     return lex, [lex.resolve(u) for u in units]
+
+
+def _identity(lex, path: Path) -> dict:
+    from .lexicon.provenance import identity
+
+    return identity(lex.meta, path, len(lex))
 
 
 # --- lexicon -----------------------------------------------------------------
@@ -140,9 +183,12 @@ def _lexicon_match(args: argparse.Namespace) -> None:
 
 
 def _test_model(directory: Path):
-    from .vocabtest.storage import known_model
+    from .vocabtest.storage import InvalidTest, known_model
 
-    found = known_model(directory)
+    try:
+        found = known_model(directory)
+    except InvalidTest as e:
+        raise SystemExit(f"vocabulary test cannot be used: {e}") from None
     if found is None:
         raise SystemExit(
             f"no vocabulary-test answers in {directory}; run `leveler vocabtest serve`"
@@ -159,18 +205,23 @@ def _known_model(args: argparse.Namespace):
 
 
 def _score(args: argparse.Namespace) -> None:
-    lex, resolved = _resolve(_read_text(args.file), args.lexicon)
+    lex, resolved = _resolve(_read_text(args.file), args.lexicon, _names(args))
     model, desc = _known_model(args)
     s = score(resolved, model)
+    identity = _identity(lex, args.lexicon)
     if args.json:
-        _print_json(report.score_json(s))
+        _print_json(report.score_json(s, identity))
         return
-    header = f"{args.file}: {desc}, lexicon {len(lex)} entries"
+    header = [f"{args.file}: {desc}", *report.lexicon_header(identity)]
     print(report.format_score(s, header, args.top or None))
 
 
+def _fmt_cov(x: float | None) -> str:
+    return "n/a" if x is None else f"{100 * x:.1f}%"
+
+
 def _fit(args: argparse.Namespace) -> None:
-    _, resolved = _resolve(_read_text(args.file), args.lexicon)
+    _, resolved = _resolve(_read_text(args.file), args.lexicon, _names(args))
     grid = [int(x) for x in args.grid.split(",")] if args.grid else list(DEFAULT_GRID)
     points = fit(resolved, grid)
     test = None
@@ -190,14 +241,14 @@ def _fit(args: argparse.Namespace) -> None:
     print(report.format_fit(points, f"{args.file}: coverage by known-rank N"))
     if test:
         print(
-            f"\n{test['model']}:\n  token coverage {100 * test['token_coverage']:.1f}%, "
-            f"type coverage {100 * test['type_coverage']:.1f}%, "
+            f"\n{test['model']}:\n  token coverage {_fmt_cov(test['token_coverage'])}, "
+            f"type coverage {_fmt_cov(test['type_coverage'])}, "
             f"{test['unknown_types']} unknown types"
         )
 
 
 def _explain(args: argparse.Namespace) -> None:
-    _, resolved = _resolve(args.text, args.lexicon)
+    _, resolved = _resolve(args.text, args.lexicon, _names(args))
     model, desc = _known_model(args)
     rows = report.explain_rows(args.text, resolved, model)
     if args.json:
@@ -207,14 +258,25 @@ def _explain(args: argparse.Namespace) -> None:
     print(report.format_explain(args.text, rows))
 
 
+def _propose_names(args: argparse.Namespace) -> None:
+    from .analyser import Analyser
+    from .names import format_proposal, propose
+
+    lex = load_lexicon(args.lexicon)
+    rows = propose(_read_text(args.file), Analyser(), lex, args.min_count)
+    if args.json:
+        _print_json([{"term": t, "count": n, "reason": why} for t, n, why in rows])
+        return
+    print(format_proposal(rows))
+
+
 # --- vocabtest ---------------------------------------------------------------------
 
 
 def _bank(args: argparse.Namespace):
     from .vocabtest import bank
 
-    if not args.lexicon.exists() and args.lexicon == DEFAULT_LEXICON:
-        print(build_lexicon(args.lexicon), file=sys.stderr)
+    load_lexicon(args.lexicon)  # builds or refreshes the default table
     return bank.load_or_build(args.lexicon, DATA_DIR, BANK_CACHE)
 
 
@@ -321,9 +383,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(handler=_lexicon_match)
 
-    def common(p: argparse.ArgumentParser) -> None:
+    def common(p: argparse.ArgumentParser, names: bool = True) -> None:
         p.add_argument("--lexicon", type=Path, default=DEFAULT_LEXICON)
         p.add_argument("--json", action="store_true", help="Machine-readable output")
+        if names:
+            p.add_argument(
+                "--names",
+                type=Path,
+                metavar="FILE",
+                help="Names and invented terms of this text, one per line; only these "
+                "proper nouns are excluded from coverage (see `leveler names`)",
+            )
 
     def vocabtest(p: argparse.ArgumentParser) -> None:
         p.add_argument(
@@ -354,6 +424,12 @@ def build_parser() -> argparse.ArgumentParser:
     vocabtest(p)
     common(p)
     p.set_defaults(handler=_explain)
+
+    p = sub.add_parser("names", help="Propose a names list for a text (edit it, then --names)")
+    p.add_argument("file", help="UTF-8 text file, or - for stdin")
+    p.add_argument("--min-count", type=int, default=2, help="Minimum occurrences")
+    common(p, names=False)
+    p.set_defaults(handler=_propose_names)
 
     vt = sub.add_parser("vocabtest", help="Measure your vocabulary with an adaptive yes/no test")
     vsub = vt.add_subparsers(dest="vocabtest_command", required=True, metavar="<action>")
