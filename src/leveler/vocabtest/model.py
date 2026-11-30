@@ -81,16 +81,29 @@ def _claim_p(z: float, floor: float) -> tuple[float, float]:
     return floor + (1 - floor) * s, (1 - floor) * s * (1 - s)
 
 
+LOG_FLOOR = -1e4  # clamp per observation: finite even if z overflows to inf
+
+
 def _log_post(obs, theta: float, b: float, floor: float) -> float:
+    """Log posterior. Both terms are computed without forming 1 - p, which
+    rounds to 0 once sigmoid(z) rounds to 1 (z > ~37) and made log(0) fail:
+      y = 1: log(floor + (1 - floor) * s)
+      y = 0: log(1 - p) = log((1 - floor)(1 - s)) = log1p(-s) + log(1 - floor),
+             with log1p(-s) = log(1 - sigmoid(z)) = -softplus(z) exactly.
+    Each term is clamped at LOG_FLOOR."""
     a = math.exp(b)
+    log_keep = math.log1p(-floor)
     ll = 0.0
     for x, y in obs:
         z = a * (theta - x)
-        if floor == 0:  # the exact form avoids log(0) far out in the tails
-            ll += y * z - _softplus(z)
+        if y:
+            if floor == 0:
+                term = z - _softplus(z)  # log sigmoid(z)
+            else:
+                term = math.log(max(_claim_p(z, floor)[0], 1e-300))
         else:
-            p, _ = _claim_p(z, floor)
-            ll += math.log(p) if y else math.log(1 - p)
+            term = -_softplus(z) + log_keep
+        ll += max(term, LOG_FLOOR)
     (m0, s0), (m1, s1) = PRIOR_THETA, PRIOR_LOG_A
     return ll - 0.5 * ((theta - m0) / s0) ** 2 - 0.5 * ((b - m1) / s1) ** 2
 

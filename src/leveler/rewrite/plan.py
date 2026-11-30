@@ -37,20 +37,26 @@ def level_size(model: KnownModel) -> int:
 
 
 def _allowed(r: Resolved, allowed: frozenset[str]) -> bool:
-    return r.lemma in allowed or any(lemma in allowed for lemma, _ in r.unit.candidates)
+    return r.lemma in allowed or any(c.lemma in allowed for c in r.unit.candidates)
 
 
 class TextScorer:
     """Analyser + lexicon + known model; scores any text, optionally ignoring
     a set of allowed lemmas (teach and keep words)."""
 
-    def __init__(self, analyser, lexicon: Lexicon, model: KnownModel):
+    def __init__(
+        self, analyser, lexicon: Lexicon, model: KnownModel, names: frozenset[str] = frozenset()
+    ):
         self.analyser = analyser
         self.lexicon = lexicon
         self.model = model
+        # the names list: names and invented terms, matched whole and excluded
+        # from coverage (every other proper noun counts as a word; see names.py)
+        self.names = frozenset(names)
 
     def resolve(self, text: str) -> list[Resolved]:
-        return [self.lexicon.resolve(u) for u in self.analyser.analyse(text)]
+        units = self.analyser.analyse(text, self.names, self.lexicon.has_noun)
+        return [self.lexicon.resolve(u) for u in units]
 
     def score(
         self, text: str, allowed: frozenset[str] = frozenset(), resolved=None

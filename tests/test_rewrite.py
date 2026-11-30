@@ -88,7 +88,8 @@ def test_chunk_text_rejects_bad_sizes():
 
 @pytest.fixture(scope="module")
 def scorer(analyser, lexicon):
-    return TextScorer(analyser, lexicon, RankCutoff(3000))
+    # names now have to be listed (the scorer no longer trusts Kiwi's NNP guesses)
+    return TextScorer(analyser, lexicon, RankCutoff(3000), frozenset({"민지"}))
 
 
 @pytest.fixture(scope="module")

@@ -32,7 +32,7 @@ def classify(rec: Record, units: list[Unit]) -> str:
     lex = _lexical(units)
     if len(lex) != 1:
         return "fail"
-    cands = lex[0].candidates
+    cands = lex[0].lemmas
     if any(lemma == rec.lemma and (rec.pos is None or pos == rec.pos) for lemma, pos in cands):
         return "exact"
     if any(lemma == rec.lemma for lemma, _ in cands):

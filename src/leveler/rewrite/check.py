@@ -104,7 +104,8 @@ def check(
     missing = [t for t in plan.must_keep if t not in output]
     share = hangul_share(output)
     failed = []
-    if s.token_coverage < criteria.target_coverage or not output.strip():
+    coverage = s.token_coverage if s.token_coverage is not None else 0.0
+    if coverage < criteria.target_coverage or not output.strip():
         failed.append("coverage")
     if not criteria.min_length_ratio <= ratio <= criteria.max_length_ratio:
         failed.append("length")
@@ -116,8 +117,8 @@ def check(
     accepted = not failed
     return Verdict(
         accepted=accepted,
-        score=ranking_score(accepted, s.token_coverage, ratio, len(missing), korean, criteria),
-        coverage=s.token_coverage,
+        score=ranking_score(accepted, coverage, ratio, len(missing), korean, criteria),
+        coverage=coverage,
         raw_coverage=raw.token_coverage,
         length_ratio=ratio,
         eojeol=n,

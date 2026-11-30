@@ -30,9 +30,10 @@ def _print_json(obj) -> None:
 
 def _keep_terms(args: argparse.Namespace) -> list[str]:
     terms = [t.strip() for item in args.keep for t in item.split(",") if t.strip()]
-    if args.keep_file:
-        lines = Path(args.keep_file).read_text(encoding="utf-8").splitlines()
-        terms += [t.strip() for t in lines if t.strip() and not t.startswith("#")]
+    for path in (args.keep_file, args.names):
+        if path:
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+            terms += [t.strip() for t in lines if t.strip() and not t.startswith("#")]
     return list(dict.fromkeys(terms))
 
 
@@ -46,9 +47,10 @@ def _setup(args: argparse.Namespace):
     if not args.lexicon.exists() and args.lexicon == base.DEFAULT_LEXICON:
         print(base.build_lexicon(args.lexicon), file=sys.stderr)
     model, desc = base._known_model(args)
-    scorer = TextScorer(Analyser(), Lexicon.load(args.lexicon), model)
+    keep = _keep_terms(args)
+    scorer = TextScorer(Analyser(), Lexicon.load(args.lexicon), model, frozenset(keep))
     chunks = chunk_text(text, args.chunk_size, args.hard_cap)
-    plans = build_plans(chunks, scorer, args.teach_per_1000, _keep_terms(args))
+    plans = build_plans(chunks, scorer, args.teach_per_1000, keep)
     criteria = Criteria(args.target_coverage, args.min_length, args.max_length)
     return {
         "text": text,
@@ -281,6 +283,11 @@ def add_parser(sub) -> None:
             help="Invented/fantasy terms to keep exactly (repeatable)",
         )
         p.add_argument("--keep-file", help="File with one keep term per line")
+        p.add_argument(
+            "--names",
+            metavar="FILE",
+            help="Names list (one per line, e.g. from `leveler names`); kept exactly like --keep",
+        )
         p.add_argument("--target-coverage", type=float, default=0.95)
         p.add_argument("--min-length", type=float, default=0.7, help="Min length ratio (eojeol)")
         p.add_argument("--max-length", type=float, default=1.5, help="Max length ratio (eojeol)")

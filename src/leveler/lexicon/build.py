@@ -19,12 +19,14 @@ Rules, in order:
 from __future__ import annotations
 
 import csv
+import json
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .sources import Record
+from .table import META_PREFIX
 
 
 @dataclass
@@ -97,9 +99,14 @@ def build_rows(
     return columns, rows
 
 
-def write_table(columns: list[str], rows: list[dict[str, str]], path: Path) -> None:
+def write_table(
+    columns: list[str], rows: list[dict[str, str]], path: Path, meta: dict | None = None
+) -> None:
+    """Write the table; `meta` (see `provenance.py`) goes on a first comment line."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="") as f:
+        if meta is not None:
+            f.write(META_PREFIX + json.dumps(meta, ensure_ascii=False) + "\n")
         w = csv.DictWriter(f, fieldnames=columns, delimiter="|", lineterminator="\n")
         w.writeheader()
         w.writerows(rows)

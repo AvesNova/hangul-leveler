@@ -177,7 +177,7 @@ def test_storage_round_trip_and_resume(tmp_path):
     observed = results.observed()
     for e in results.words:
         failed = any(m["word"] == e["word"] for m in results.meanings)
-        assert observed[e["word"]] is (e["answer"] == "know" and not failed)
+        assert observed[e["word"]] == (e["answer"] == "know" and not failed)
 
 
 # --- pseudowords and the bank --------------------------------------------------------
@@ -298,6 +298,132 @@ def test_cli_score_with_vocabtest(tmp_path, capsys, lexicon_path):
     assert 0.3 < s["token_coverage"] < 1.0
     with pytest.raises(SystemExit):
         main(["score", sample, "--vocabtest", "--vocabtest-dir", str(tmp_path / "none")])
+
+
+# --- statistics hardening ----------------------------------------------------------------
+
+
+def _results(n_words=40, pseudo_answers=(), meanings=()):
+    """Words w0..w(n-1) at ranks 100..; "know" below rank 2000."""
+    r = storage.Results()
+    events = []
+    for i in range(n_words):
+        rank = 100 + 100 * i
+        ans = "know" if rank < 2000 else "dont"
+        events.append(
+            {
+                "type": "word",
+                "ts": f"{i:04}",
+                "session": "s",
+                "word": f"w{i}",
+                "rank": rank,
+                "answer": ans,
+            }  # fmt: skip
+        )
+    for j, ans in enumerate(pseudo_answers):
+        events.append({"type": "pseudo", "ts": f"5{j:03}", "word": f"p{j}", "answer": ans})
+    for k, (word, correct) in enumerate(meanings):
+        events.append(
+            {
+                "type": "meaning",
+                "ts": f"{word[1:]:0>4}x{k}",
+                "session": "s",
+                "word": word,
+                "correct": correct,
+            }  # fmt: skip
+        )
+    r.add(events)
+    return r
+
+
+def test_false_alarms_need_five_pseudowords():
+    """Item 10: fewer than 5 pseudoword answers: no adjustment."""
+    r = _results(pseudo_answers=["know", "dont", "dont", "dont"])
+    assert r.false_alarm_rate == 0.25 and r.floor() == 0.0 and r.invalid() is None
+    view = session.results_view(r)
+    assert view["adjusted"] is None and "fewer than 5" in view["adjustment_note"]
+    r = _results(pseudo_answers=["know"] + ["dont"] * 4)
+    assert r.floor() == pytest.approx(0.2) and session.results_view(r)["adjusted"]
+
+
+def test_too_many_false_alarms_is_invalid(tmp_path, capsys, lexicon_path):
+    """Item 10: above 0.4 the result is reported invalid and the scorer refuses it."""
+    r = _results(pseudo_answers=["know", "know", "know", "dont", "dont", "dont"])
+    assert "overclaim" in r.invalid()
+    view = session.results_view(r)
+    assert view["invalid"] and view["adjusted"] is None
+    assert "INVALID" in report_format(view)
+    assert _results(pseudo_answers=["know"] * 3).invalid()  # 3 of at least 5 is already > 0.4
+    for e in r.words + r.pseudos:
+        storage.append(tmp_path / "s.jsonl", e)
+    with pytest.raises(storage.InvalidTest, match="overclaim"):
+        storage.known_model(tmp_path)
+    sample = str(ROOT / "tests/data/sample_passage.txt")
+    with pytest.raises(SystemExit, match="cannot be used"):
+        main(["score", sample, "--lexicon", str(lexicon_path), "--vocabtest",
+              "--vocabtest-dir", str(tmp_path)])  # fmt: skip
+
+
+def report_format(view):
+    from leveler.report import format_vocabtest
+
+    return format_vocabtest(view)
+
+
+def test_log_post_with_floor_survives_saturated_sigmoid():
+    """Item 11: a 'dont' where sigmoid(z) rounds to 1 used to hit log(0)."""
+    value = model._log_post([(0.0, 0.0)], theta=20.0, b=math.log(5.0), floor=0.1)
+    assert math.isfinite(value)
+    assert value == pytest.approx(
+        -100.0 + math.log(0.9) + model._log_post([], 20.0, math.log(5.0), 0.1)
+    )
+    f = model.fit([(1, False)] * 5 + [(30000, True)] * 5, floor=0.3)
+    assert math.isfinite(f.theta) and math.isfinite(f.a)
+
+
+def test_failed_meaning_check_is_not_known_in_the_fit():
+    """Item 12."""
+    plain = _results()
+    checked = _results(meanings=[(f"w{i}", False) for i in range(10, 19)])
+    assert [k for _, k in checked.word_obs()].count(True) == 10
+    assert checked.fit().rank50 < plain.fit().rank50
+    assert checked.observed()["w12"] == 0.0 and checked.observed()["w2"] == 1.0
+
+
+def test_known_model_needs_twenty_word_answers(tmp_path):
+    """Item 13."""
+    for e in _results(n_words=19).words:
+        storage.append(tmp_path / "s.jsonl", e)
+    with pytest.raises(storage.InvalidTest, match="at least 20"):
+        storage.known_model(tmp_path)
+
+
+def test_truncated_last_line_is_skipped(tmp_path):
+    """Item 14."""
+    path = tmp_path / "s.jsonl"
+    storage.append(path, {"type": "start", "ts": "0"})
+    storage.append(path, {"type": "word", "ts": "1", "word": "w", "rank": 5, "answer": "know"})
+    with open(path, "a", encoding="utf-8") as f:
+        f.write('{"type": "word", "ts": "2", "wo')
+    assert [e["type"] for e in storage.read(path)] == ["start", "word"]
+    # append() starts the next event on a new line, so the damaged line can end
+    # up mid-file; it is still skipped (with a warning) rather than fatal
+    storage.append(path, {"type": "end", "ts": "3"})
+    assert [e["type"] for e in storage.read(path)] == ["start", "word", "end"]
+
+
+def test_observed_know_is_discounted_under_overclaiming():
+    """Item 15: unchecked 'know' is P(known | said know) unless false alarms are rare."""
+    pseudos = ["know"] + ["dont"] * 4  # 20% false alarms
+    r = _results(pseudo_answers=pseudos, meanings=[("w3", True)])
+    f = r.fit(r.floor())
+    obs = r.observed(f, r.floor())
+    assert obs["w3"] == 1.0  # meaning check passed
+    c = f.p(100 + 100 * 15)
+    assert obs["w15"] == pytest.approx(c / (0.2 + 0.8 * c)) and obs["w15"] < 1.0
+    assert obs["w30"] == 0.0
+    honest = _results(pseudo_answers=["dont"] * 25)
+    assert honest.observed(honest.fit(), 0.0)["w15"] == 1.0  # false alarms below 5%
 
 
 # --- simulation and server -------------------------------------------------------------

@@ -42,36 +42,47 @@ def test_irregular_marker_is_ignored():
 
 def test_noun_plus_hada_has_joined_then_root_candidate():
     (u, _) = units_from_morphs(_morphs(("공부", "NNG"), ("하", "XSV"), ("기", "ETN")))
-    assert u.candidates == (("공부하다", "PRED"), ("공부", "NOUN"))
+    assert u.lemmas == (("공부하다", "PRED"), ("공부", "NOUN"))
     assert u.category == "content"
     assert [m.form for m in u.morphs] == ["공부", "하"]
 
 
 def test_root_plus_xsa():
     (u, _) = units_from_morphs(_morphs(("깨끗", "XR"), ("하", "XSA"), ("ᆫ", "ETM")))
-    assert u.candidates == (("깨끗하다", "PRED"), ("깨끗", "NOUN"))
+    assert u.lemmas == (("깨끗하다", "PRED"), ("깨끗", "NOUN"))
 
 
 def test_adverb_plus_xsv():
     (u,) = units_from_morphs(_morphs(("잘", "MAG"), ("하", "XSV")))
-    assert u.candidates == (("잘하다", "PRED"), ("잘", "ADV"))
+    assert u.lemmas == (("잘하다", "PRED"), ("잘", "ADV"))
 
 
 def test_suffix_chain_and_prefix():
     (u,) = units_from_morphs(_morphs(("합리", "NNG"), ("화", "XSN"), ("하", "XSV")))
     assert [c[0] for c in u.candidates] == ["합리화하다", "합리화", "합리"]
+    assert [c.partial for c in u.candidates] == [False, False, True]  # 화 is not transparent
     (u,) = units_from_morphs(_morphs(("맨", "XPN"), ("손", "NNG")))
-    assert u.candidates == (("맨손", "NOUN"), ("손", "NOUN"))
+    assert u.lemmas == (("맨손", "NOUN"), ("손", "NOUN"))
+    assert [c.partial for c in u.candidates] == [False, True]  # prefix dropped
 
 
 def test_plural_suffix_falls_back_to_noun():
     (u,) = units_from_morphs(_morphs(("사람", "NNG"), ("들", "XSN")))
-    assert u.candidates == (("사람들", "NOUN"), ("사람", "NOUN"))
+    assert u.lemmas == (("사람들", "NOUN"), ("사람", "NOUN"))
+    assert [(c.group, c.partial) for c in u.candidates] == [(0, False), (0, False)]
+
+
+def test_prefix_and_other_suffix_dropped_are_partial():
+    """Item 7: 불확정성 must not fall back to 확정 as a full match."""
+    (u,) = units_from_morphs(_morphs(("불", "XPN"), ("확정", "NNG"), ("성", "XSN")))
+    assert u.candidates[0].lemma == "불확정성" and not u.candidates[0].partial
+    assert all(c.partial for c in u.candidates[1:])
+    assert ("확정", "NOUN") in u.lemmas
 
 
 def test_no_join_across_a_space():
     units = units_from_morphs(_morphs(("공부", "NNG"), ("하", "XSV"), spaces=(1,)))
-    assert [u.candidates for u in units] == [(("공부", "NOUN"),), ()]
+    assert [u.lemmas for u in units] == [(("공부", "NOUN"),), ()]
     assert units[1].category == "grammar"
 
 
@@ -90,17 +101,25 @@ def test_categories_of_single_morphemes():
         )
     )
     assert [u.category for u in units] == [
-        "proper",
+        "content",  # an NNP not on the names list is content
         "grammar",
         "grammar",
         "grammar",
         "other",
-        "other",
+        "content",  # foreign script counts (as unknown)
         "other",
         "content",
         "content",
     ]
     assert units[2].lemma == "주다" and units[3].lemma == "이다"
+    assert units[5].candidates == ()  # foreign script is never looked up
+
+
+def test_names_list_decides_proper():
+    m = _morphs(("철수", "NNP"), ("는", "JX"), ("구글", "NNP"), ("하", "XSV"), spaces=(2,))
+    units = units_from_morphs(m, names={"철수", "구글"})
+    assert [u.category for u in units] == ["proper", "grammar", "content"]
+    assert units[2].lemmas[0] == ("구글하다", "PRED")  # NNP + 하다 is never excluded
 
 
 def test_word_index():
@@ -119,7 +138,7 @@ def _by_cat(units, cat):
 
 
 def test_sentence_1(analyser):
-    units = analyser.analyse("그는 아침 일찍 일어나서 서울역으로 걸어갔다.")
+    units = analyser.analyse("그는 아침 일찍 일어나서 서울역으로 걸어갔다.", names={"서울역"})
     assert _by_cat(units, "content") == ["그", "아침", "일찍", "일어나다", "걸어가다"]
     assert _by_cat(units, "proper") == ["서울역"]
     assert _by_cat(units, "grammar") == ["는", "어서", "으로", "었", "다"]
@@ -135,12 +154,12 @@ def test_sentence_2_auxiliaries_are_grammar(analyser):
 
 
 def test_sentence_3_hada_derivation(analyser):
-    units = analyser.analyse("철수는 공부하기 싫어서 컴퓨터 게임을 해 버렸다.")
+    units = analyser.analyse("철수는 공부하기 싫어서 컴퓨터 게임을 해 버렸다.", names={"철수"})
     assert _by_cat(units, "content") == ["공부하다", "싫다", "컴퓨터", "게임", "하다"]
     assert _by_cat(units, "proper") == ["철수"]
     assert "버리다" in _by_cat(units, "grammar")
     (study,) = [u for u in units if u.lemma == "공부하다"]
-    assert study.candidates == (("공부하다", "PRED"), ("공부", "NOUN"))
+    assert study.lemmas == (("공부하다", "PRED"), ("공부", "NOUN"))
 
 
 def test_sentence_4_bound_noun_and_determiner(analyser):
@@ -154,3 +173,77 @@ def test_main_verb_juda_is_content(analyser):
     units = analyser.analyse("친구에게 책을 주었다.")
     (give,) = [u for u in units if u.lemma == "주다"]
     assert give.category == "content"
+
+
+# --- hardening: input clean-up, names, compounds ----------------------------------
+
+
+def test_nfd_and_zero_width_are_normalised(analyser):
+    """Item 2: decomposed Hangul and zero-width characters analyse like clean text."""
+    import unicodedata
+
+    clean = [(u.lemma, u.category) for u in analyser.analyse("학교에 갔다")]
+    nfd = unicodedata.normalize("NFD", "학교에 갔다")
+    assert [(u.lemma, u.category) for u in analyser.analyse(nfd)] == clean
+    assert [(u.lemma, u.category) for u in analyser.analyse("학​교에 갔‍다")] == clean
+    assert analyser.words(nfd) == ["학교에", "갔다"]
+
+
+def test_foreign_hanja_and_jamo(analyser):
+    """Item 3: SL/SH are unknown content; jamo runs are excluded as their own kind."""
+    units = analyser.analyse("나는 epistemology를 學校에서 공부한다 ㅋㅋ")
+    by_lemma = {u.lemma: u for u in units}
+    assert by_lemma["epistemology"].category == "content"
+    assert by_lemma["學校"].category == "content"
+    assert by_lemma["ㅋㅋ"].category == "other" and by_lemma["ㅋㅋ"].kind == "jamo"
+
+
+def test_kiwi_proper_noun_guesses_are_content(analyser):
+    """Item 4: without a names list, nothing Kiwi calls NNP is excluded."""
+    units = analyser.analyse("나는 구글에서 뷁뛇을 검색했다. 웹툰을 봤다. 구글했다.")
+    assert _by_cat(units, "proper") == []
+    assert {"구글", "뷁뛇", "웹툰", "구글하다"} <= set(_by_cat(units, "content"))
+
+
+def test_listed_names_are_matched_whole_before_kiwi(analyser):
+    """Item 4: an invented word is one excluded unit at every occurrence."""
+    text = "그는 숨돌을 들었다. 숨돌은 빛났다. 잔향술을 배웠다. 숨돌처럼 잔향술이었다."
+    plain = analyser.analyse(text)
+    assert "숨" in _by_cat(plain, "content")  # what Kiwi does on its own: 숨 + 돌
+    units = analyser.analyse(text, names={"숨돌", "잔향술"})
+    assert _by_cat(units, "proper") == ["숨돌", "숨돌", "잔향술", "숨돌", "잔향술"]
+    assert not {"숨", "돌", "잔", "향", "술", "잔향"} & set(_by_cat(units, "content"))
+
+
+def test_listed_name_inside_a_longer_word_is_not_the_name(analyser):
+    units = analyser.analyse("철수는 철수세미를 샀다.", names={"철수"})
+    assert _by_cat(units, "proper") == ["철수"]
+    assert "철수" not in _by_cat(units, "content")
+
+
+def test_listed_name_with_hada_is_content(analyser):
+    units = analyser.analyse("구글에서 찾았다. 구글했다.", names={"구글"})
+    assert _by_cat(units, "proper") == ["구글"]
+    assert "구글하다" in _by_cat(units, "content")
+
+
+def test_only_grammatical_bound_nouns_are_assumed_known(analyser):
+    """Item 6: units and rare counters are content; 수, 것, 개 stay grammar."""
+    units = analyser.analyse("쌀 두 킬로그램과 한 움큼의 소금, 세 발짝. 사과 두 개를 먹을 수 있다.")
+    content, grammar = _by_cat(units, "content"), _by_cat(units, "grammar")
+    assert {"킬로그램", "움큼", "발짝"} <= set(content)
+    assert {"개", "수"} <= set(grammar)
+
+
+def test_compound_join_uses_the_lexicon(analyser):
+    """Item 5: Kiwi's 구조 + 조정 is joined when 구조조정 is a lexicon noun."""
+    known = {"구조조정", "폴짝"}
+    units = analyser.analyse(
+        "정부는 구조조정을 발표했다. 구조조정한다.", known_noun=known.__contains__
+    )
+    content = _by_cat(units, "content")
+    assert content.count("구조조정") == 1 and "구조조정하다" in content
+    assert "구조" not in content and "조정" not in content
+    # not joined when the joined form is unknown, or across a space
+    units = analyser.analyse("학교애 갔다. 구조 조정", known_noun=known.__contains__)
+    assert {"학교", "애", "구조", "조정"} <= set(_by_cat(units, "content"))
