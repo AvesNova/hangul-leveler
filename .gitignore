@@ -20,3 +20,6 @@ data/lexicon.csv
 
 # personal test results and caches built from data/external
 data/user/
+
+# agent worktrees
+.claude/worktrees/

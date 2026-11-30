@@ -26,8 +26,10 @@ import bisect
 import datetime as dt
 import math
 import random
+from dataclasses import asdict
 from pathlib import Path
 
+from ..lexicon.glosses import content_words
 from . import model, storage
 from .bank import Bank, Item
 
@@ -38,6 +40,7 @@ BAND = (0.8, 0.2)
 PSEUDO_SHARE = 0.17
 MEANING_SHARE = 0.2
 NEAREST = 6  # pick among this many unused words nearest the target
+DISTRACTOR_POOL = 40  # meaning-check distractors come from this many words nearest in rank
 DEFAULT_ITEMS = 120
 
 
@@ -57,10 +60,10 @@ class Selector:
         self.rng = rng
         self.sweep_order = list(range(SWEEP))
         rng.shuffle(self.sweep_order)
-        self.glossed: dict[str, list[Item]] = {}
+        self.glossed: dict[tuple, list[Item]] = {}  # (POS, gloss source) -> items
         for item in self.items:
             if item.gloss:
-                self.glossed.setdefault(item.pos, []).append(item)
+                self.glossed.setdefault((item.pos, item.gloss_source), []).append(item)
 
     def target_rank(self, k: int, fit: model.Fit) -> float:
         """Target rank for the k-th item (0-based) of the session."""
@@ -98,16 +101,34 @@ class Selector:
         return self._near(self.pseudo_ranks, self.pseudos, rank, lambda p: p["word"])
 
     def meaning_options(self, item: Item) -> list[str] | None:
-        """The gloss and three distractors from words of similar rank and the
-        same POS, shuffled; None if there are not enough distractors."""
-        pool = [i for i in self.glossed.get(item.pos, []) if i.word != item.word]
+        """The gloss and three distractors, shuffled; None if there are not
+        enough distractors. Distractors are glosses of words of the same POS,
+        of similar rank and from the same gloss source, preferring ones of the
+        same style (same source POS, such as 형용사; "be ..." or not; one or two
+        parts), so that the wording gives nothing away. A distractor is
+        skipped if it shares a content word with any meaning of the word (눈 is
+        "eye" and "snow": "snowman" must not be a wrong answer) or with another
+        option, or if the word's own gloss is one of the distractor word's
+        meanings."""
+        pool = self.glossed.get((item.pos, item.gloss_source), [])
+        pool = [i for i in pool if i.word != item.word]
         pool.sort(key=lambda i: abs(math.log(i.rank / item.rank)))
+        near = pool[:DISTRACTOR_POOL]
+        taken = content_words(item.gloss) | set().union(*map(content_words, item.senses))
+        mine = content_words(item.gloss)
         glosses: list[str] = []
-        seen = {item.gloss.lower()}
-        for cand in self.rng.sample(pool[:15], min(15, len(pool))):
-            if cand.gloss.lower() not in seen:
-                seen.add(cand.gloss.lower())
-                glosses.append(cand.gloss)
+        # same-style words may come from a wider rank window than the rest
+        same = [c for c in pool[: 3 * DISTRACTOR_POOL] if _style(c) == _style(item)]
+        same = self.rng.sample(same, len(same))[: DISTRACTOR_POOL // 2]
+        rest = [c for c in self.rng.sample(near, len(near)) if _style(c) != _style(item)]
+        for cand in same + rest:
+            words = content_words(cand.gloss)
+            if not words or words & taken:
+                continue
+            if mine & set().union(*map(content_words, cand.senses)):
+                continue
+            taken |= words
+            glosses.append(cand.gloss)
             if len(glosses) == 3:
                 break
         if len(glosses) < 3:
@@ -118,8 +139,9 @@ class Selector:
 
 
 class Session:
-    """State of one session. Every change is appended to its JSONL file
-    first, so `resume` can rebuild the state after a server restart."""
+    """State of one session. Every change, including what is being shown, is
+    appended to its JSONL file first, so `resume` can rebuild exactly the same
+    state after a server crash or restart."""
 
     def __init__(self, bank: Bank, path: Path | None, history: storage.Results, start: dict):
         self.bank = bank
@@ -191,7 +213,27 @@ class Session:
         session.rng.seed(events[0]["seed"] + len(events))  # fresh but reproducible
         if any(e["type"] == "end" for e in events):
             session.done = True
-        else:
+            return session
+        shown = _unanswered_show(events)
+        if shown and shown["kind"] == "meaning" and shown["index"] == session.answered - 1:
+            # the "know" is logged; ask the same meaning check again
+            item = Item(**shown["item"])
+            session.pending = {
+                "kind": "meaning",
+                "index": shown["index"],
+                "item": item,
+                "options": shown["options"],
+            }
+        elif shown and shown["kind"] == "item" and shown["index"] == session.answered:
+            item = Item(**shown["item"]) if shown["item"] else None
+            session.pending = {
+                "kind": "item",
+                "index": shown["index"],
+                "word": shown["word"],
+                "item": item,
+                "pseudo": shown["pseudo"],
+            }
+        else:  # written before show events existed, or cut off between two events
             session._advance()
         return session
 
@@ -208,11 +250,19 @@ class Session:
             (e["rank"], e["answer"] == storage.KNOW) for e in self.events if e["type"] == "word"
         ]
 
-    def answer(self, index: int, answer: str, rt_ms: int) -> None:
-        """Record an answer to item `index`. A stale or repeated submission
-        (double tap, retried request) is ignored."""
+    def _stale(self, kind: str, index: int, word: str | None) -> bool:
         p = self.pending
-        if self.done or p is None or p["kind"] != "item" or p["index"] != index:
+        if self.done or p is None or p["kind"] != kind or p["index"] != index:
+            return True
+        shown = p["word"] if kind == "item" else p["item"].word
+        return word is not None and word != shown
+
+    def answer(self, index: int, answer: str, rt_ms: int, word: str | None = None) -> None:
+        """Record an answer to item `index`. A stale or repeated submission
+        (double tap, retried request, or a page still showing another word
+        than the server's: `word` is what the page showed) is ignored."""
+        p = self.pending
+        if self._stale("item", index, word):
             return
         if answer not in storage.ANSWERS:
             raise ValueError(f"answer must be one of {storage.ANSWERS}")
@@ -251,6 +301,16 @@ class Session:
             if answer == storage.KNOW and item.gloss and self.rng.random() < MEANING_SHARE:
                 options = self.selector.meaning_options(item)
                 if options:
+                    self._log(
+                        {
+                            "type": "show",
+                            "kind": "meaning",
+                            "index": index,
+                            "word": item.word,
+                            "item": _item_json(item),
+                            "options": options,
+                        }
+                    )
                     self.pending = {
                         "kind": "meaning",
                         "index": index,
@@ -260,10 +320,10 @@ class Session:
                     return
         self._advance()
 
-    def meaning(self, index: int, choice: int, rt_ms: int) -> None:
+    def meaning(self, index: int, choice: int, rt_ms: int, word: str | None = None) -> None:
         """`choice` indexes the options; -1 means "I don't actually know"."""
         p = self.pending
-        if self.done or p is None or p["kind"] != "meaning" or p["index"] != index:
+        if self._stale("meaning", index, word):
             return
         item: Item = p["item"]
         chosen = p["options"][choice] if 0 <= choice < len(p["options"]) else None
@@ -303,6 +363,16 @@ class Session:
             return
         word = pw["word"] if pw else item.word
         self.selector.used.add(word)
+        self._log(
+            {
+                "type": "show",
+                "kind": "item",
+                "index": k,
+                "word": word,
+                "item": _item_json(item) if item else None,
+                "pseudo": pw,
+            }
+        )
         self.pending = {"kind": "item", "index": k, "word": word, "item": item, "pseudo": pw}
 
     # --- for the web page ------------------------------------------------------
@@ -327,6 +397,27 @@ class Session:
                 "options": p["options"],
             }
         return out
+
+
+def _style(item: Item) -> tuple:
+    return (item.gloss_pos, item.gloss.startswith("be "), item.gloss.count(";"))
+
+
+def _item_json(item: Item) -> dict:
+    return {**asdict(item), "senses": list(item.senses)}  # as it reads back from JSON
+
+
+def _unanswered_show(events: list[dict]) -> dict | None:
+    """The last `show` event if nothing answered it, else None."""
+    shown = None
+    for e in events:
+        if e["type"] == "show":
+            shown = e
+        elif e["type"] in ("word", "pseudo", "meaning") and shown:
+            answered_kind = "meaning" if e["type"] == "meaning" else "item"
+            if shown["kind"] == answered_kind and shown["index"] == e.get("index"):
+                shown = None
+    return shown
 
 
 # --- results ---------------------------------------------------------------------

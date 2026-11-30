@@ -10,6 +10,7 @@ import pytest
 
 from conftest import ROOT
 from leveler.cli import main
+from leveler.lexicon import glosses
 from leveler.lexicon.table import Entry
 from leveler.scorer import CurveModel
 from leveler.vocabtest import bank, model, pseudo, session, simulate, storage
@@ -69,9 +70,19 @@ def test_summary_interval_contains_estimate():
 # --- selection and sessions --------------------------------------------------------
 
 
+def _letters(n):
+    """1 -> "b", 27 -> "bb": a distinct English-looking token per number."""
+    out = ""
+    while True:
+        n, r = divmod(n, 26)
+        out = chr(97 + r) + out
+        if not n:
+            return out
+
+
 def _bank(n=3000, glossed=False):
     items = [
-        Item(f"w{r}", "NOUN", r, f"gloss {r}" if glossed and r % 2 else None)
+        Item(f"w{r}", "NOUN", r, f"the {_letters(r)}" if glossed and r % 2 else None)
         for r in range(1, n + 1)
     ]
     pseudos = [
@@ -138,7 +149,8 @@ def test_meaning_check(tmp_path, monkeypatch):
     assert item.gloss in p["options"] and len(set(p["options"])) == 4
     assert s.view()["pending"]["options"] == p["options"]
     s.meaning(p["index"], p["options"].index(item.gloss), 900)
-    assert s.events[-1]["type"] == "meaning" and s.events[-1]["correct"]
+    check = [e for e in s.events if e["type"] == "meaning"][-1]
+    assert check["correct"] and s.events[-1]["type"] == "show"  # then the next item
 
 
 def test_storage_round_trip_and_resume(tmp_path):
@@ -156,8 +168,8 @@ def test_storage_round_trip_and_resume(tmp_path):
 
     resumed = session.Session.resume(b, s.path, storage.Results())
     assert resumed.answered == s.answered and not resumed.done
-    shown = {e["word"] for e in events if "word" in e}
-    assert resumed.pending["word"] not in shown
+    answered = {e["word"] for e in events if e["type"] in ("word", "pseudo")}
+    assert resumed.pending["word"] not in answered
 
     resumed.stop()
     results = storage.load_all(tmp_path)
@@ -197,6 +209,13 @@ def test_pseudoword_filter(analyser):
     assert pseudo.is_pseudoword("깨꼿하다", "PRED", set(), kiwi)
 
 
+def test_pseudowords_next_to_another_common_word_are_rejected():
+    assert "원래" in set(pseudo.one_jamo_away("워래"))
+    assert pseudo.near_common_word("워래", "오래", {"오래", "원래"})
+    assert not pseudo.near_common_word("워래", "오래", {"오래"})  # only its own base
+    assert not pseudo.near_common_word("갈벙", "갈비", {"오래", "원래"})
+
+
 def test_testable_pos(analyser):
     pos = {w: bank.testable_pos(w, analyser) for w in
            ["공부하다", "학교", "빨리", "먹다", "서울", "사람들", "것", "깨끗"]}  # fmt: skip
@@ -214,9 +233,8 @@ def test_testable_pos(analyser):
 
 def test_build_bank_from_committed_data(analyser, lexicon_path):
     paths = [ROOT / "data" / f for f in bank.LIST_FILES if f.startswith("sources/")]
-    b = bank.build(
-        lexicon_path, paths, ROOT / "data/sources/master_words.csv", analyser, n_pseudo=60
-    )
+    master = glosses.load_master(ROOT / "data/sources/master_words.csv")
+    b = bank.build(lexicon_path, paths, master, analyser, n_pseudo=60)
     words = {i.word for i in b.items}
     assert {"공부하다", "학교", "먹다"} <= words
     assert not words & {"서울", "것"}
@@ -320,3 +338,129 @@ def test_server_smoke(tmp_path):
         server.server_close()
     files = list(tmp_path.glob("*.jsonl"))
     assert len(files) == 1 and storage.read(files[0])[-1]["type"] == "end"
+
+
+# --- crash safety ------------------------------------------------------------------------
+
+
+def _until(s, kind, min_answered=0):
+    """Answer "know" until the pending question is of `kind`."""
+    while not (s.pending["kind"] == kind and s.answered >= min_answered):
+        p = s.pending
+        if p["kind"] == "meaning":
+            s.meaning(p["index"], 0, 100)
+        else:
+            s.answer(p["index"], "know", 100)
+
+
+def test_resume_asks_the_same_question_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(session, "MEANING_SHARE", 1.0)
+    b = _bank(glossed=True)
+    s = session.Session.new(b, tmp_path, 40, storage.Results(), seed=7)
+    _until(s, "meaning", 5)
+    view = s.view()
+    resumed = session.Session.resume(b, s.path, storage.Results())
+    assert resumed.view() == view  # the pending meaning check is not dropped
+    p = resumed.pending
+    resumed.meaning(p["index"], p["options"].index(p["item"].gloss), 100)
+    assert resumed.events[-2]["type"] == "meaning" and resumed.events[-2]["correct"]
+
+    _until(resumed, "item", resumed.answered)
+    view = resumed.view()
+    again = session.Session.resume(b, s.path, storage.Results())
+    assert again.view() == view  # the same word, not a new pick
+    answered = [e for e in storage.read(s.path) if e["type"] in ("word", "pseudo")]
+    assert len(answered) == again.answered
+
+
+def test_answer_for_another_word_is_ignored(tmp_path):
+    s = session.Session.new(_bank(), tmp_path, 10, storage.Results(), seed=8)
+    p = s.pending
+    s.answer(p["index"], "know", 100, word="not what the server shows")
+    assert s.answered == 0
+    s.answer(p["index"], "know", 100, word=p["word"])
+    assert s.answered == 1
+
+
+def test_torn_last_line_is_skipped(tmp_path):
+    b = _bank()
+    s = session.Session.new(b, tmp_path, 10, storage.Results(), seed=9)
+    for _ in range(3):
+        s.answer(s.pending["index"], "dont", 100)
+    with open(s.path, "ab") as f:
+        f.write('{"type": "word", "word": "반쯤'.encode())  # cut off by a crash
+    resumed = session.Session.resume(b, s.path, storage.Results())
+    assert resumed.answered == 3
+    resumed.answer(resumed.pending["index"], "know", 100)
+    events = storage.read(s.path)  # the new event starts on its own line
+    assert sum(e["type"] == "word" for e in events) == 4
+
+
+_SERVER = """
+import sys
+from leveler.vocabtest.bank import Bank, Item
+from leveler.vocabtest.server import App, make_server
+def gloss(r):
+    return "the " + "".join(chr(97 + int(d)) for d in str(r))  # 12 -> "the bc"
+items = [Item(f"w{r}", "NOUN", r, gloss(r)) for r in range(1, 3001)]
+pseudos = [{"word": f"p{i}", "pos": "NOUN", "base": "", "base_rank": 10 * i} for i in range(300)]
+server = make_server(App(Bank(items, pseudos), __import__("pathlib").Path(sys.argv[1]), 50),
+                     "127.0.0.1", 0)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+"""
+
+
+def test_kill_9_loses_nothing(tmp_path):
+    """A real server process, killed with SIGKILL in the middle of a session."""
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _SERVER, str(tmp_path)], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        base = f"http://127.0.0.1:{proc.stdout.readline().strip()}"
+
+        def post(path, body):
+            req = urllib.request.Request(base + path, json.dumps(body).encode(), method="POST")
+            with urllib.request.urlopen(req) as r:
+                return json.loads(r.read())
+
+        st = post("/api/start", {"n_items": 50})["session"]
+        for i in range(30):
+            p = st["pending"]
+            if p["kind"] == "meaning":
+                st = post("/api/meaning", {"index": p["index"], "choice": 0, "word": p["word"]})
+            else:
+                body = {"index": p["index"], "answer": "know" if i % 2 else "dont"}
+                st = post("/api/answer", {**body, "word": p["word"]})
+            st = st["session"]
+    finally:
+        proc.kill()  # SIGKILL: no cleanup, no flush
+        proc.wait()
+
+    app = App(_bank(glossed=True), tmp_path, 50)  # what a restarted server sees
+    assert app.session.view() == st
+    events = storage.read(next(tmp_path.glob("*.jsonl")))
+    assert sum(e["type"] in ("word", "pseudo") for e in events) == st["answered"]
+
+
+def test_meaning_options_avoid_overlap_and_mixed_sources():
+    items = [Item("눈", "NOUN", 100, "snow", "krdict", ("eye", "eyesight", "snow"), "명사")]
+    items += [
+        Item("눈삽", "NOUN", 101, "snow shovel", "krdict", (), "명사"),  # overlaps snow
+        Item("안경", "NOUN", 102, "glasses; eyeglasses", "krdict", (), "명사"),  # overlaps eye
+        Item("시력", "NOUN", 103, "vision", "krdict", ("vision", "snow"), "명사"),  # its sense
+        Item("학교", "NOUN", 104, "school", "master", ("school",), ""),  # other source
+    ]
+    items += [
+        Item(f"w{i}", "NOUN", 105 + i, f"the {_letters(i + 1000)}", "krdict", (), "명사")
+        for i in range(10)
+    ]
+    sel = session.Selector(Bank(items), set(), random.Random(0))
+    for seed in range(20):
+        sel.rng.seed(seed)
+        options = sel.meaning_options(items[0])
+        assert "snow" in options and len(set(options)) == 4
+        assert not {"snow shovel", "glasses; eyeglasses", "vision", "school"} & set(options)

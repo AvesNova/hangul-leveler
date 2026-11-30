@@ -160,3 +160,69 @@ def test_sources_outside_priority_do_not_set_rank():
     }
     row = _rows(recs, ["topik"])[("곱창", "")]
     assert row["rank"] == "" and row["kimchi_community_rank"] == "10"
+
+
+# --- glosses ---------------------------------------------------------------------------
+
+# Hand-written rows in the format of the private KRDict gloss table
+# (glosses/krdict_glosses.csv in the data repository); not copied from it.
+_KRDICT_ROWS = """lemma,pos,homonym,sense,equivalent,definition,level,krdict_id,source
+눈,명사,1,1,eye,The organ you see with.,초급,1,test
+눈,명사,1,2,eyesight; vision,How well you see.,초급,1,test
+눈,명사,2,1,snow,Frozen rain.,초급,2,test
+연필,명사,0,1,pencil,A thing to write with.,초급,3,test
+가다,동사,1,1,go; travel; head for,To move somewhere.,초급,4,test
+가다,보조 동사,2,1,keep doing,An auxiliary verb.,고급,5,test
+김밥,명사,0,1,gimbap; rice rolled in laver,Rice rolled in seaweed.,초급,6,test
+태권도,명사,0,1,taegwondo; taekwondo,A martial art.,중급,7,test
+그냥,부사,0,1,(no equivalent expression),Just as it is.,초급,8,test
+-가,접사,0,1,-ga,A suffix.,중급,9,test
+"""
+
+
+def _glosses(tmp_path, master_text=None):
+    from leveler.lexicon import glosses
+
+    (tmp_path / "external/glosses").mkdir(parents=True)
+    (tmp_path / glosses.KRDICT_FILE).write_text(_KRDICT_ROWS, encoding="utf-8")
+    if master_text is not None:
+        (tmp_path / "sources").mkdir()
+        (tmp_path / glosses.MASTER_FILE).write_text(master_text, encoding="utf-8")
+    return glosses.load(tmp_path)
+
+
+def test_krdict_glosses(tmp_path):
+    g = _glosses(tmp_path)
+    assert g[("연필", "NOUN")].text == "pencil" and g[("연필", "NOUN")].source == "krdict"
+    assert g[("가다", "PRED")].text == "go; travel"  # two parts at most; 초급 homograph
+    assert g[("가다", "PRED")].pos == "동사"
+    assert g[("김밥", "NOUN")].text == "rice rolled in laver"  # romanisation dropped
+    assert ("태권도", "NOUN") not in g  # nothing but romanisations
+    assert ("그냥", "ADV") not in g  # no equivalent
+    assert ("눈", "NOUN") not in g  # eye / snow: equally basic homographs, no tiebreak
+    assert not any(lemma.startswith("-") for lemma, _ in g)  # affixes have no test POS
+
+
+def test_master_breaks_homograph_ties_and_fills_gaps(tmp_path):
+    master = "Word|Kimchi Rank|English\n눈01|300|snow\n학교|200|school\n눈02|900|eye\n"
+    g = _glosses(tmp_path, master)
+    assert g[("눈", "NOUN")].text == "snow" and g[("눈", "NOUN")].source == "krdict"
+    assert {"eye", "eyesight", "vision", "snow"} <= set(g[("눈", "NOUN")].senses)
+    assert g[("학교", "NOUN")].text == "school" and g[("학교", "NOUN")].source == "master"
+
+
+def test_gloss_helpers():
+    from leveler.lexicon import glosses
+
+    assert glosses.romanise("부대찌개") == "budaejjigae"
+    assert glosses.is_romanisation("sausage jjigae", "부대찌개")
+    assert not glosses.is_romanisation("school", "학교")
+    assert glosses.content_words("to put something in") == {"put"}
+    assert glosses.content_words("houses; cooked rice") == {"house", "cook", "rice"}
+    assert glosses.display("나라", "country; nation; state") == "country; nation"
+
+
+def test_no_gloss_files(tmp_path):
+    from leveler.lexicon import glosses
+
+    assert glosses.load(tmp_path) == {}

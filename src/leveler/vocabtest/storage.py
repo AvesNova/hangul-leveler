@@ -7,16 +7,23 @@ Every line is one event, a JSON object with a `type`:
            and `fit`: the curve fitted to this session's word answers so far
   pseudo   a pseudoword: word, base (the real word it came from), answer, rt_ms
   meaning  a meaning check after a "know": word, options, choice, correct, rt_ms
+  show     what the page is now showing (an item, or a meaning check with its
+           options), written before it is shown, so that after a server
+           restart exactly the same question is asked again
   end      the session was finished or stopped
 
-Nothing is ever rewritten. `load_all` merges every session into what the
-scorer needs: one curve fitted to all word answers, and the words that were
-answered directly (latest answer wins; a failed meaning check means unknown).
+Every event is fsynced before the server replies, so an answer the page
+saw accepted is on disk. Nothing is ever rewritten. `load_all` merges
+every session into what the scorer needs: one curve fitted to all word
+answers, and the words that were answered directly (latest answer wins; a
+failed meaning check means unknown).
 """
 
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,14 +35,35 @@ ANSWERS = (KNOW, UNSURE, DONT)
 
 
 def append(path: Path, event: dict) -> None:
+    """Append one event and fsync it, so an answer the page saw accepted
+    survives a crash of the server or of the machine. If the file ends in a
+    torn line (a write cut off by a crash), the event starts on a new line."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+    with open(path, "a+b") as f:
+        if f.seek(0, os.SEEK_END) > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = b"\n" + line
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def read(path: Path) -> list[dict]:
-    with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+    """Every event in the file. A line that is not valid JSON can only be a
+    write cut off by a crash; it is skipped (with a warning) rather than
+    making the whole session unreadable."""
+    events = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                print(f"warning: {path}:{n}: skipping a damaged line", file=sys.stderr)
+    return events
 
 
 def session_files(directory: Path) -> list[Path]:

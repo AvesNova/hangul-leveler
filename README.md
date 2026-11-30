@@ -100,7 +100,7 @@ P(know | rank) = sigmoid(a · (θ − ln rank)) to your answers.
 leveler vocabtest serve --host 0.0.0.0   # then open the printed http://192.168.x.x:8765/ on your phone
 leveler vocabtest results                # 50% rank, known words in the top 30k, false alarms
 leveler vocabtest simulate               # how accurate is it after 40 / 80 / 120 / 200 items?
-leveler vocabtest bank                   # item bank size and sample pseudowords
+leveler vocabtest bank                   # item bank size, gloss coverage, sample pseudowords
 ```
 
 The phone must be on the same Wi-Fi as the computer, and the firewall must allow
@@ -116,14 +116,102 @@ cached in `data/user/cache/`).
   mostly words where the current fit gives P between 0.2 and 0.8, with some
   exploration everywhere else.
 - **Overclaiming checks**: about 1 item in 6 is a made-up word (a real word with one
-  jamo or syllable changed, in no word list and not readable by Kiwi;
+  jamo or syllable changed, in no word list, not readable by Kiwi, and not one jamo
+  away from another top-10,000 word, which would read as a typo of it;
   `vocabtest/pseudo.py`). About 1 in 5 *Know it* answers on a word with an English
-  gloss is followed by a four-option meaning check.
+  gloss is followed by a four-option meaning check: the gloss and three glosses of
+  words of the same POS and similar rank that share no content word with any meaning
+  of the word.
+- **Glosses** (`lexicon/glosses.py`, meanings only, never ranks): with the private data
+  checkout, `data/external/glosses/krdict_glosses.csv`, built from the
+  [한국어기초사전 (KRDict)](https://krdict.korean.go.kr) dump of the National Institute
+  of Korean Language (CC BY-SA 2.0 KR; provenance and rebuild steps are in the data
+  repository's README). It glosses about 85% of the items, at every rank (98% of the
+  top 1,000, 79% of ranks 20k-30k). Words whose homographs are equally basic
+  (연기 smoke / acting / delay) get no gloss unless `master_words.csv` says which one
+  is meant, because a learner who knows the other one would fail the check. Without
+  the checkout, the LLM-generated glosses in `master_words.csv` cover about 3,000
+  common words. Options in one check always come from the same source.
 - **Results**: the raw curve takes every *Know it* at face value. The adjusted curve
   is refitted assuming you say *Know it* to unknown words as often as to made-up ones.
 - **Storage**: one append-only JSONL file per session in `data/user/vocabtest/`
-  (gitignored). `--vocabtest` on `score`, `fit` and `explain` merges all sessions:
-  words you answered count as answered, every other word gets the adjusted curve's P.
+  (gitignored). Every answer, and every question before it is shown, is fsynced
+  before the server replies, so killing the server (or the machine) loses nothing
+  the page showed as accepted: start it again and reload the page, and the session
+  continues at the same question, including a pending meaning check. `--vocabtest`
+  on `score`, `fit` and `explain` merges all sessions: words you answered count as
+  answered, every other word gets the adjusted curve's P.
+- **Theme**: the page follows the system's light or dark mode; the button at the
+  top right of every screen switches between auto, light and dark, and the choice is
+  remembered in that browser.
+
+## Rewriting (v0, experimental)
+
+`leveler rewrite` asks an LLM to rewrite a text chunk by chunk and checks every
+attempt with the scorer. It exists to answer: how close does prompting alone get,
+at which model tier, and how much does scorer feedback help?
+
+```bash
+leveler rewrite plan FILE --known-rank 3000                  # chunks + plans, no model calls
+leveler rewrite plan FILE --known-rank 3000 --prompt plan    # ... and the exact prompts
+leveler rewrite run FILE --provider anthropic --model claude-sonnet-5-5 \
+    --condition feedback --known-rank 3000 --label sonnet-fb
+leveler rewrite run FILE --provider openai-compatible --base-url http://localhost:11434/v1 \
+    --model qwen3:14b --condition plan --known-rank 3000
+leveler rewrite run FILE --provider fake --condition best-of-n   # offline: echoes the source
+leveler rewrite report data/user/runs/*                          # compare runs side by side
+```
+
+- **Chunks** (`rewrite/chunking.py`): paragraphs packed to about `--chunk-size` eojeol
+  (default 200). Dialogue paragraphs stay with the paragraph before them. A paragraph
+  is split only if it alone exceeds `--hard-cap` (default 400).
+- **Plan** (`rewrite/plan.py`): per chunk, the unknown words (to avoid), proper nouns
+  and baseline coverage. `--teach-per-1000 X` allows the X most frequent unknown words
+  per 1000 content tokens of the whole text; `--keep` / `--keep-file` list invented
+  terms. Teach and keep words are not counted for coverage.
+- **Conditions** (`rewrite/prompts.py`, all prompts are in this one file):
+  `level-only` (the level as "the N most common words", no lists), `plan` (+ word
+  lists), `feedback` (plan, then up to `--rounds` revisions told the scorer's verdict),
+  `best-of-n` (`--samples` plan attempts, best kept).
+- **Check** (`rewrite/check.py`): accepted if coverage ≥ `--target-coverage` (0.95),
+  length ratio in eojeol within `--min-length`/`--max-length` (0.7-1.5), every source
+  proper noun present, and the output is Korean. The ranking score is documented there.
+- **Providers**: `anthropic` needs `uv sync --extra anthropic` and `ANTHROPIC_API_KEY`;
+  `openai-compatible` talks to any `/v1/chat/completions` server; `fake` is for tests.
+- **Run log**: `data/user/runs/<timestamp>-<label>/` (gitignored) holds `config.json`,
+  `attempts.jsonl` (every call: prompt hash, raw output, full score report, verdict,
+  tokens, latency), `chunks.jsonl` (the chosen attempt per chunk) and `output.txt`.
+  Pass `--run-dir DIR` to resume a run: finished chunks are skipped.
+
+## Grammar patterns (v0)
+
+The scorer treats all grammar as known. `leveler grammar` reports which grammar
+points a text uses and roughly how advanced they are. It does not change scores.
+
+```bash
+leveler grammar FILE                     # inventory: count, level, first example of each pattern
+leveler grammar FILE --level 4           # only patterns of level 4 and above
+leveler grammar explain "눈물이 쏟아질 수밖에 없었다."   # matches of each sentence, with spans
+leveler grammar coverage                 # Kimchi grammar items with / without a pattern
+```
+
+- **Patterns** are data: `src/leveler/grammar/patterns.toml`. Each has a display
+  form, an English gloss, a level 1-6 and one or more morpheme sequences such as
+  `ㄹ|을/ETM 수/NNB 밖에/J 없/V`. The file header and `grammar/patterns.py`
+  describe the format. The levels are the pattern author's estimate of the TOPIK
+  level at which a pattern is taught, not an official list.
+- **Matching** (`grammar/matcher.py`) runs on Kiwi's morphemes, sentence by
+  sentence. Where patterns overlap, the one covering more morphemes wins, so
+  -(으)ㄹ 수밖에 없다 is not also reported as -(으)ㄹ 수 없다 or 밖에. Particles and
+  endings are reported on their own where no longer pattern claimed them.
+- **Examples are tests**: every pattern lists sentences that must match (`yes`)
+  and look-alikes that must not (`no`); `tests/test_grammar.py` runs them all.
+- **Kimchi ranks** are shown when the private list `data/external/kimchi_grammar.csv`
+  is present, together with a links file (`Pattern|Item`) at
+  `data/external/kimchi_grammar_links.csv` or `data/user/grammar/kimchi_links.csv`.
+  Neither is committed here.
+- From code: `leveler.grammar.find_patterns(morphs)` returns the matches for a
+  list of analyser morphemes.
 
 ## Development
 

@@ -11,6 +11,10 @@ dependencies = [
     "kiwipiepy==0.25.1",
 ]
 
+[project.optional-dependencies]
+# `leveler rewrite run --provider anthropic`
+anthropic = ["anthropic>=2.14"]
+
 [project.scripts]
 leveler = "leveler.cli:main"
 
