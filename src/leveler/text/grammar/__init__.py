@@ -7,7 +7,7 @@ analyser's morpheme stream and never changes it, so the scorer is unaffected.
 
 For callers that already hold morphemes (the scorer holds `Unit`s):
 
-    from leveler import grammar
+    from leveler.text import grammar
     morphs = [m for u in units for m in u.morphs]
     for match in grammar.find_patterns(morphs):
         match.pattern.id, match.pattern.level, match.start, match.end
@@ -21,11 +21,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 from functools import lru_cache
 
-from ..analyser import Morph
-from .kimchi import KimchiRanks
-from .matcher import GrammarMatcher, Match, Sentence, match_text, split_sentences
-from .patterns import Pattern, PatternError, load_patterns
-from .report import above_level, inventory
+from leveler.text.analyser import Morph
+from leveler.text.grammar.kimchi import KimchiRanks
+from leveler.text.grammar.matcher import (
+    GrammarMatcher,
+    Match,
+    Sentence,
+    match_text,
+    split_sentences,
+)
+from leveler.text.grammar.patterns import Pattern, PatternError, load_patterns
+from leveler.text.grammar.report import above_level, inventory
 
 __all__ = [
     "GrammarMatcher",

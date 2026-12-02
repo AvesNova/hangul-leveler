@@ -30,9 +30,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from . import tags
-from .lexicon.table import Entry, Resolved
-from .validity import Validity, check
+from leveler.text import tags
+from leveler.text.lexicon.table import Entry, Resolved
+from leveler.text.validity import Validity, check
 
 DEFAULT_GRID = (500, 1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000)
 

@@ -2,9 +2,9 @@
 
 import pytest
 
-from leveler.analyser import Candidate, Morph, Unit, units_from_morphs
-from leveler.lexicon.table import Entry, Lexicon
-from leveler.scorer import RankCutoff, fit, score
+from leveler.text.analyser import Candidate, Morph, Unit, units_from_morphs
+from leveler.text.lexicon.table import Entry, Lexicon
+from leveler.text.scorer import RankCutoff, fit, score
 
 
 def _entry(lemma, pos, rank):

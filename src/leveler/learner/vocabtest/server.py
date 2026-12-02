@@ -24,9 +24,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import storage
-from .bank import Bank
-from .session import Session, results_view
+from leveler.learner.vocabtest import storage
+from leveler.learner.vocabtest.bank import Bank
+from leveler.learner.vocabtest.session import Session, results_view
 
 PAGE = Path(__file__).parent / "static" / "index.html"
 

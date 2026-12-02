@@ -17,8 +17,15 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..analyser import Morph
-from .patterns import CONSUME, FORBID, Element, Pattern, load_patterns, normalise_form
+from leveler.text.analyser import Morph
+from leveler.text.grammar.patterns import (
+    CONSUME,
+    FORBID,
+    Element,
+    Pattern,
+    load_patterns,
+    normalise_form,
+)
 
 
 @dataclass(frozen=True)

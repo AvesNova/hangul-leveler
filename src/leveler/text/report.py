@@ -5,10 +5,10 @@ from __future__ import annotations
 import unicodedata
 from dataclasses import asdict
 
-from . import tags
-from .analyser import Analyser
-from .lexicon.table import Resolved
-from .scorer import FitPoint, KnownModel, Score, UnitStat, p_known
+from leveler.text import tags
+from leveler.text.analyser import Analyser
+from leveler.text.lexicon.table import Resolved
+from leveler.text.scorer import FitPoint, KnownModel, Score, UnitStat, p_known
 
 
 def width(s: str) -> int:

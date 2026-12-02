@@ -6,13 +6,13 @@ import json
 import pytest
 
 from conftest import DATA
-from leveler import grammar
-from leveler.analyser import Morph
 from leveler.cli import main
-from leveler.grammar import report
-from leveler.grammar.kimchi import KimchiRanks
-from leveler.grammar.matcher import GrammarMatcher, match_text, split_sentences
-from leveler.grammar.patterns import (
+from leveler.text import grammar
+from leveler.text.analyser import Morph
+from leveler.text.grammar import report
+from leveler.text.grammar.kimchi import KimchiRanks
+from leveler.text.grammar.matcher import GrammarMatcher, match_text, split_sentences
+from leveler.text.grammar.patterns import (
     CONSUME,
     FORBID,
     REQUIRE,

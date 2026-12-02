@@ -20,8 +20,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from ..analyser import Analyser, Unit
-from .sources import Record
+from leveler.text.analyser import Analyser, Unit
+from leveler.text.lexicon.sources import Record
 
 
 def _lexical(units: list[Unit]) -> list[Unit]:

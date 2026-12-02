@@ -73,7 +73,7 @@ def propose(text: str, analyser, lexicon, min_count: int = 2) -> list[tuple[str,
     invented word Kiwi splits, 숨/NNG 돌/NNG, is proposed as 숨돌). It is
     proposed when Kiwi tagged it as one NNP, or when the joined form is not
     a lexicon noun."""
-    from . import tags
+    from leveler.text import tags
 
     text = normalise(text)
     morphs = analyser.morphs(text)

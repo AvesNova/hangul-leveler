@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import tags
+from leveler.text import tags
 
 _HOMOGRAPH = re.compile(r"^(.*?\D)\d+$")
 

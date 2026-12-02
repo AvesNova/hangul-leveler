@@ -98,10 +98,12 @@ src/leveler/
   cli.py
 ```
 
-Today's code maps onto this as: `analyser.py`, `names.py`, `tags.py`, `scorer.py`, `validity.py`,
-`lexicon/`, `grammar/` → `text/`; `vocabtest/` → `learner/` (its statistics are superseded by §3);
-`rewrite/` → `rewrite/` (its word-swap prompts and single-pass structure are replaced by §5; its
-providers, run logs and chunking are reused).
+M1 moved today's code onto this layout: `analyser.py`, `names.py`, `tags.py`, `scorer.py`,
+`validity.py`, `report.py`, `lexicon/` and `grammar/` are now under `text/`; `vocabtest/` is under
+`learner/vocabtest/` (its statistics are superseded by §3); `rewrite/` stays (its word-swap prompts
+and single-pass structure are replaced by §5; its providers, run logs and chunking are reused).
+`books/` and `app/` do not exist yet. `leveler.paths` holds the repository root and the data
+directory (`LEVELER_DATA_DIR` overrides `data/`).
 
 ### Data model (first cut)
 

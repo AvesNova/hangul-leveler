@@ -30,7 +30,8 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field
 
-from ..report import score_json
+from leveler.text.report import score_json
+
 from .chunking import eojeol
 from .plan import ChunkPlan, TextScorer
 

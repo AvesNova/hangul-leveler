@@ -43,8 +43,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from . import names as names_mod
-from . import tags
+from leveler.text import names as names_mod
+from leveler.text import tags
 
 # MAG is a root too: Kiwi splits 잘하다, 분명하다, 가득하다, 오래되다 as MAG + XSV/XSA.
 _ROOTS = {"NNG", "NNP", "NNB", "NR", "NP", "XR", "MAG"}

@@ -30,11 +30,16 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .. import tags
-from ..lexicon import glosses as gloss_sources
-from ..lexicon.sources import _read_pipe, import_rank_word, import_topik, normalise_headword
-from ..lexicon.table import Lexicon
-from . import pseudo
+from leveler.learner.vocabtest import pseudo
+from leveler.text import tags
+from leveler.text.lexicon import glosses as gloss_sources
+from leveler.text.lexicon.sources import (
+    _read_pipe,
+    import_rank_word,
+    import_topik,
+    normalise_headword,
+)
+from leveler.text.lexicon.table import Lexicon
 
 BANK_VERSION = 5
 MAX_RANK = 30000
@@ -196,7 +201,7 @@ def load_or_build(lexicon_path: Path, data_dir: Path, cache_path: Path, log=prin
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
         if cached.get("key") == key:
             return Bank.from_json(cached["bank"])
-    from ..analyser import Analyser
+    from leveler.text.analyser import Analyser
 
     log("building the vocabulary-test item bank (runs Kiwi over ~30k words) ...")
     bank = build(lexicon_path, list_paths, gloss_sources.load(data_dir), Analyser())

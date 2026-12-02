@@ -19,9 +19,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .patterns import Pattern
+from leveler.paths import DATA_DIR
+from leveler.text.grammar.patterns import Pattern
 
-DATA_DIR = Path(__file__).resolve().parents[3] / "data"
 DEFAULT_RANKS = DATA_DIR / "external" / "kimchi_grammar.csv"
 DEFAULT_LINKS = (
     DATA_DIR / "external" / "kimchi_grammar_links.csv",

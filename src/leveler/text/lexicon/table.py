@@ -25,8 +25,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import tags
-from ..analyser import Unit
+from leveler.text import tags
+from leveler.text.analyser import Unit
 
 META_PREFIX = "# leveler-lexicon "
 _NOUN_POS = {tags.NOUN, ""}

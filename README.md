@@ -36,6 +36,9 @@ when they change. Without the full list every command prints a warning that
 ranks are unreliable, and `score` shows it in the report header and in the
 `lexicon` field of `--json`.
 
+The data directory defaults to `data/` in the checkout; set `LEVELER_DATA_DIR` to use another
+(see `src/leveler/paths.py`).
+
 ## Commands
 
 ```bash
@@ -59,10 +62,10 @@ The scorer decides whether a rewrite is accepted and may become an RL reward,
 so every rule below is written to close a way of getting high coverage without
 a good rewrite. Each rule is documented again where it lives.
 
-1. **Clean up** (`names.py`). The text is NFC-normalised (decomposed Hangul
+1. **Clean up** (`text/names.py`). The text is NFC-normalised (decomposed Hangul
    would otherwise analyse as unknown proper nouns) and zero-width characters
    are removed.
-2. **Names** (`names.py`). Proper nouns are excluded from coverage only if they
+2. **Names** (`text/names.py`). Proper nouns are excluded from coverage only if they
    are on the names list passed with `--names FILE` (one term per line, `#`
    starts a comment): the names and invented terms of *this* text. Each term is
    matched as a whole string at the start of an eojeol before Kiwi runs and
@@ -70,7 +73,7 @@ a good rewrite. Each rule is documented again where it lives.
    (숨돌 is not 숨 + 돌) and every occurrence is treated alike. Particles and
    endings may follow it. `leveler names FILE` proposes a list (what Kiwi tags
    NNP and nouns outside the lexicon, occurring twice or more) for you to edit.
-3. **Analyse** (`analyser.py`). [Kiwi](https://github.com/bab2min/kiwipiepy) splits
+3. **Analyse** (`text/analyser.py`). [Kiwi](https://github.com/bab2min/kiwipiepy) splits
    the text into morphemes. The analyser groups them into *lexical units*, which
    use the same dictionary form as the word lists:
    - adjacent nouns in one eojeol are joined when the joined form is a lexicon
@@ -81,8 +84,8 @@ a good rewrite. Each rule is documented again where it lives.
      several candidate forms, longest first: `공부/NNG 하/XSV` → [공부하다, 공부].
      The same applies to `깨끗/XR 하/XSA`, `사람/NNG 들/XSN` and `잘/MAG 하/XSV`.
    - every other morpheme is its own unit.
-4. **Categorise** (`tags.py`), see the table below.
-5. **Look up** (`lexicon/table.py`). Candidates are tried in order. Each candidate
+4. **Categorise** (`text/tags.py`), see the table below.
+5. **Look up** (`text/lexicon/table.py`). Candidates are tried in order. Each candidate
    is looked up as (lemma, POS), then (lemma, no POS), then (lemma, any POS). The
    first match wins, with two exceptions. For noun + 들/님 the better rank of the
    joined form and the root wins (사람들 / 사람). A match found only by dropping
@@ -90,11 +93,11 @@ a good rewrite. Each rule is documented again where it lives.
    스럽, ...) is marked `partial` and never counts as known. Dropping a purely
    grammatical suffix (하다, 되다, 들, 님, 쯤, 씩, 째, 끼리, ...) keeps a full match.
    `explain` shows which lookup matched.
-6. **Score** (`scorer.py`). A known-word model maps a lexicon entry to P(known):
+6. **Score** (`text/scorer.py`). A known-word model maps a lexicon entry to P(known):
    `RankCutoff(N)` (known iff rank ≤ N) or the vocabulary test's curve. Coverage
    is the expected number of known content tokens divided by the number of
    content tokens. **With no content tokens coverage is `null`, not 100%.**
-7. **Validity** (`validity.py`). Every score carries a record a gate can reject
+7. **Validity** (`text/validity.py`). Every score carries a record a gate can reject
    on: content tokens; counts and shares of names, foreign script, hanja, jamo
    runs, numbers and symbols; partial matches; the share of one-syllable content
    units (spaced-out syllables, gibberish split into short nouns); content units
@@ -125,8 +128,8 @@ frequency list was present.
 
 ## The lexicon
 
-`lexicon/sources.py` has one small importer per word list, plus a registry
-(`SOURCES`). `lexicon/build.py` merges them into one table keyed by
+`text/lexicon/sources.py` has one small importer per word list, plus a registry
+(`SOURCES`). `text/lexicon/build.py` merges them into one table keyed by
 (lemma, coarse POS). Each source keeps its own `<source>_rank` and
 `<source>_level` columns. The resolved `rank` comes from the first source in
 `--priority` that has a rank for the word.
@@ -164,17 +167,17 @@ cached in `data/user/cache/`).
   lexicon that Kiwi reads back as exactly one unit, shown in dictionary form. No word
   is shown twice, across all sessions. Answers: *Know it*, *Not sure*, *Don't know*;
   only *Know it* counts as known.
-- **Selection** (`vocabtest/session.py`): a short sweep from rank 50 to 30,000, then
+- **Selection** (`learner/vocabtest/session.py`): a short sweep from rank 50 to 30,000, then
   mostly words where the current fit gives P between 0.2 and 0.8, with some
   exploration everywhere else.
 - **Overclaiming checks**: about 1 item in 6 is a made-up word (a real word with one
   jamo or syllable changed, in no word list, not readable by Kiwi, and not one jamo
   away from another top-10,000 word, which would read as a typo of it;
-  `vocabtest/pseudo.py`). About 1 in 5 *Know it* answers on a word with an English
+  `learner/vocabtest/pseudo.py`). About 1 in 5 *Know it* answers on a word with an English
   gloss is followed by a four-option meaning check: the gloss and three glosses of
   words of the same POS and similar rank that share no content word with any meaning
   of the word.
-- **Glosses** (`lexicon/glosses.py`, meanings only, never ranks): with the private data
+- **Glosses** (`text/lexicon/glosses.py`, meanings only, never ranks): with the private data
   checkout, `data/external/glosses/krdict_glosses.csv`, built from the
   [한국어기초사전 (KRDict)](https://krdict.korean.go.kr) dump of the National Institute
   of Korean Language (CC BY-SA 2.0 KR; provenance and rebuild steps are in the data
@@ -187,7 +190,7 @@ cached in `data/user/cache/`).
 - **Results**: the raw curve takes every *Know it* at face value. The adjusted curve
   is refitted assuming you say *Know it* to unknown words as often as to made-up ones.
   A *Know it* followed by a failed meaning check counts as not known in both.
-- **Statistics rules** (`vocabtest/storage.py`): the false-alarm rate is not used
+- **Statistics rules** (`learner/vocabtest/storage.py`): the false-alarm rate is not used
   below 5 pseudoword answers. If more than 40% of them (counted against at least
   5) are *Know it*, the result is marked invalid and `--vocabtest` refuses it.
   The curve needs at least 20 real-word answers. A truncated last line in a
@@ -256,12 +259,12 @@ leveler grammar explain "눈물이 쏟아질 수밖에 없었다."   # matches o
 leveler grammar coverage                 # Kimchi grammar items with / without a pattern
 ```
 
-- **Patterns** are data: `src/leveler/grammar/patterns.toml`. Each has a display
+- **Patterns** are data: `src/leveler/text/grammar/patterns.toml`. Each has a display
   form, an English gloss, a level 1-6 and one or more morpheme sequences such as
-  `ㄹ|을/ETM 수/NNB 밖에/J 없/V`. The file header and `grammar/patterns.py`
+  `ㄹ|을/ETM 수/NNB 밖에/J 없/V`. The file header and `text/grammar/patterns.py`
   describe the format. The levels are the pattern author's estimate of the TOPIK
   level at which a pattern is taught, not an official list.
-- **Matching** (`grammar/matcher.py`) runs on Kiwi's morphemes, sentence by
+- **Matching** (`text/grammar/matcher.py`) runs on Kiwi's morphemes, sentence by
   sentence. Where patterns overlap, the one covering more morphemes wins, so
   -(으)ㄹ 수밖에 없다 is not also reported as -(으)ㄹ 수 없다 or 밖에. Particles and
   endings are reported on their own where no longer pattern claimed them.
@@ -271,7 +274,7 @@ leveler grammar coverage                 # Kimchi grammar items with / without a
   is present, together with a links file (`Pattern|Item`) at
   `data/external/kimchi_grammar_links.csv` or `data/user/grammar/kimchi_links.csv`.
   Neither is committed here.
-- From code: `leveler.grammar.find_patterns(morphs)` returns the matches for a
+- From code: `leveler.text.grammar.find_patterns(morphs)` returns the matches for a
   list of analyser morphemes.
 
 ## Development

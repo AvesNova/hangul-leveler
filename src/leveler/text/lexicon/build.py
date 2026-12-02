@@ -25,8 +25,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .sources import Record
-from .table import META_PREFIX
+from leveler.text.lexicon.sources import Record
+from leveler.text.lexicon.table import META_PREFIX
 
 
 @dataclass

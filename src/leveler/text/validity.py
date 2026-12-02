@@ -30,8 +30,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 
-from . import tags
-from .lexicon.table import Resolved
+from leveler.text import tags
+from leveler.text.lexicon.table import Resolved
 
 MAX_EXCLUDED_SHARE = 0.25
 MAX_FOREIGN_SHARE = 0.10  # foreign + hanja, of content tokens

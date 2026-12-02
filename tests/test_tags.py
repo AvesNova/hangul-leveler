@@ -1,6 +1,6 @@
 import pytest
 
-from leveler import tags
+from leveler.text import tags
 
 
 @pytest.mark.parametrize(

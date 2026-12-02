@@ -8,9 +8,9 @@ import json
 import sys
 from pathlib import Path
 
-from . import report
-from .kimchi import DEFAULT_RANKS, KimchiRanks
-from .matcher import GrammarMatcher, match_text
+from leveler.text.grammar import report
+from leveler.text.grammar.kimchi import DEFAULT_RANKS, KimchiRanks
+from leveler.text.grammar.matcher import GrammarMatcher, match_text
 
 
 def _print_json(obj) -> None:
@@ -23,7 +23,7 @@ def _ranks(args: argparse.Namespace) -> KimchiRanks:
 
 
 def _sentences(text: str, args: argparse.Namespace):
-    from ..analyser import Analyser
+    from leveler.text.analyser import Analyser
 
     return match_text(text, Analyser(), GrammarMatcher.load(args.patterns))
 

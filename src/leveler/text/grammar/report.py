@@ -6,10 +6,10 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
-from .. import tags
-from .kimchi import KimchiRanks
-from .matcher import Match, Sentence
-from .patterns import normalise_form
+from leveler.text import tags
+from leveler.text.grammar.kimchi import KimchiRanks
+from leveler.text.grammar.matcher import Match, Sentence
+from leveler.text.grammar.patterns import normalise_form
 
 LEVELS = (1, 2, 3, 4, 5, 6)
 
