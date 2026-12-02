@@ -1,6 +1,6 @@
 # hangul-leveler: specification (V0)
 
-Status: agreed design as of 2026-12-02; M1 done, M2 next. Nothing here is fixed: we build simple
+Status: agreed design as of 2026-12-02; M1 and M2 done, M3 next. Nothing here is fixed: we build simple
 versions, log, measure and revise, goals included. Decisions are recorded with their reasons so
 they can be revisited; open questions are listed at the end. Personal results (test answers,
 vocabulary estimates) and book texts live in the private data repository, not here.
@@ -54,8 +54,8 @@ early (M3) so every later step can be tried on the phone as it will be used.
 | Milestone | Done when | Status |
 |---|---|---|
 | M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green | done |
-| M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns P(known) and the total-known estimate with a range; the one P(known) used by the scorer, reports and rewrite plan, old models and the old test server deleted | in progress |
-| M3 App skeleton + quiz | FastAPI + htmx app on the phone over Tailscale (HTTPS via `tailscale serve`); the general vocabulary quiz writes to the observation log; a results page shows the estimate and range | |
+| M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns P(known) and the total-known estimate with a range; the one P(known) used by the scorer, reports and rewrite plan, old models and the old test server deleted | done |
+| M3 App skeleton + quiz | FastAPI + htmx app on the phone over Tailscale (HTTPS via `tailscale serve`); the general vocabulary quiz writes to the observation log; a results page shows the estimate and range; a developer validation set (below) collected | next |
 | M4 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced and viewable in the app | |
 | M5 Rewriter | Provider layer and keys (§5); chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); runs browsable in the app; the owner reads three sample beats and approves the style | |
 | M6 Reader | Reader with tap-for-meaning, pre-chapter quiz and comprehension questions on the phone, including offline reading of a downloaded chapter | |
@@ -105,8 +105,9 @@ src/leveler/
 ```
 
 M1 moved today's code onto this layout: `analyser.py`, `names.py`, `tags.py`, `scorer.py`,
-`validity.py`, `report.py`, `lexicon/` and `grammar/` are now under `text/`; `vocabtest/` is under
-`learner/vocabtest/` (its statistics are superseded by §3); `rewrite/` stays (its word-swap prompts
+`validity.py`, `report.py`, `lexicon/` and `grammar/` are now under `text/`; M2 replaced the old
+`vocabtest/` with the learner model in `learner/` (keeping its made-up word and item-bank
+generation); `rewrite/` stays (its word-swap prompts
 and single-pass structure are replaced by §5; its providers, run logs and chunking are reused).
 `books/` and `app/` do not exist yet.
 
@@ -149,10 +150,25 @@ rewrite plan, quiz selection, total estimate, later flashcards).
     added no reliable gain at this data size (`hangul-leveler-data/analysis/`).
 - **Observations are noisy evidence, combined in a latent-class model.** Each word is known or
   not; each observation has its own error rates, estimated from data by EM:
-  P(answer | known), P(answer | not known) for "know / not sure / don't know"; for meaning checks
+  P(answer | not known) for "know / not sure / don't know"; for meaning checks
   P(right | known) = 1 − slip and P(right | not known) = guess (estimated per check version).
   Made-up words are "not known" by construction and calibrate overclaiming. A "don't know" on a
   very common word therefore leaves real doubt, and a "know" on a rare word is discounted.
+- **Answers given "known" depend on how easy the word is:** P(don't know | known) is a small
+  constant, and the rest is split between "know" and "not sure" by a logistic function of the
+  word's prior logit (a known hard word draws "not sure" far more often than a known easy one).
+  With a constant split the model could not predict above ~0.86 "know" even for the easiest
+  words; letting all three rates vary made the latent state relabel itself (known words "mostly
+  answered don't know"), so the "don't know" share is held fixed. Chosen by held-out answer
+  likelihood and calibration (`leveler learner compare`).
+- **Assumption to verify:** P("not sure" | not known) is anchored mainly by made-up words. If real
+  unknown words feel more familiar than made-up ones, "not sure" is over-read as knowledge and the
+  total is overestimated; the more conservative constant-split variant gives a clearly lower
+  total. The M3 validation set settles it.
+- **Only ln(rank) is standardised;** one-hot fact columns stay 0/1, so L2 shrinks rare categories
+  fully (standardising them multiplied a 1-in-765 column by ~28 and nearly removed its penalty).
+- **Fitting and use:** the fitted model is cached and refitted automatically when the observation
+  log, facts or lexicon change; every command asks the same `LearnerModel.probability_known`.
 - **Words without a KRDict entry** get an explicit "no dictionary entry" category whose weight is
   learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000):
   derived 하다/되다/시키다 verbs borrow their base noun's facts; the general quiz includes some
@@ -186,6 +202,11 @@ rewrite plan, quiz selection, total estimate, later flashcards).
   Pre-chapter value = occurrences ahead × uncertainty (p(1 − p), widened when there is little
   direct evidence). Short: 20–40 items. **V0 builds the pre-chapter quiz** (and keeps the existing
   general test); pre-book comes later.
+- **Developer validation set (M3):** a quiz mode that asks a meaning check on every word, with
+  words drawn at random within frequency bands (not by uncertainty, which would skew the set
+  towards hard cases). Its answers are marked and kept out of all model choices until those
+  choices are tested on them: calibration of P(known), the "not sure" assumption (§3), the check
+  formula. The normal quiz keeps choosing the most informative words.
 - **Quiz timing:** in V0, before each chapter. Chapters range from two pages to dozens, so later
   quiz breaks should not be tied to chapters: each break interrupts reading, but each stretch
   without one is rewritten on older information about the learner, and reading speed matters
@@ -418,6 +439,8 @@ A hybrid of open guidance and specific rules, each where it works best:
   session stores a new copy each time and can't be diffed; the log is small, readable and pushes
   as tiny changes.
 - No backwards compatibility in code: replaced code is deleted; old data is converted once.
+- Learner model variant: difficulty-dependent "not sure" rate for known words (held-out likelihood
+  and calibration both better than a constant rate); to be re-checked on the M3 validation set.
 - App skeleton moved to M3 (was last) so each later step is tried on the phone as it will be used.
 - Fact list and held-out questions from separate calls: same-call questions restate the facts the
   rewriter is repaired against, so they would stop being an independent test.
@@ -455,10 +478,10 @@ uv run pytest -q
 
 What exists and where:
 - This repo: text analysis, lexicon, hardened coverage scorer and grammar matcher (`text/`); the
-  first vocabulary test with its laptop web server (`learner/vocabtest/`, statistics to be replaced
-  in M2); a word-swap rewrite pipeline v0 (`rewrite/`; providers, run logs and chunking reusable).
-- `data/external/` (private): frequency lists, KRDict exports (`glosses/`), the owner's answers
-  (`vocabtest/phone_answers.jsonl`), the first target book (`books/`), experiments and analysis
+  learner model, made-up words and item bank (`learner/`; `leveler learner fit` / `compare` /
+  `crossval`); a word-swap rewrite pipeline v0 (`rewrite/`; providers, run logs and chunking reusable).
+- `data/external/` (private): frequency lists, KRDict exports (`glosses/`), the observation log
+  (`learner/observations.jsonl`), the first target book (`books/`), experiments and analysis
   scripts (`scripts/`, `analysis/`). Its `README.md` indexes everything.
 - Earlier prototype pages (vocabulary test, chapter quiz, reader) ran on claude.ai and are kept in
   the private repo for reference; the app replaces them. Served locally they render badly (no

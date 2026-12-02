@@ -46,12 +46,17 @@ leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
 leveler lexicon kimchi-from-master       # regenerate data/sources/kimchi_from_master.csv
 leveler names FILE > FILE.names          # propose a names list; edit it by hand
-leveler score FILE --known-rank 5000 --names FILE.names   # coverage, unknowns, validity
-leveler fit FILE                         # coverage for N = 500 ... 20000
+leveler score FILE --names FILE.names    # coverage, unknowns, validity
 leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다." --names names.txt
-leveler vocabtest serve --host 0.0.0.0   # vocabulary test in a browser (see below)
-leveler score FILE --vocabtest           # use the test result instead of --known-rank
+leveler learner fit                      # the learner model: estimated known words, error rates
+leveler learner crossval                 # does the dictionary-feature prior beat frequency alone?
+leveler learner compare                  # held-out comparison of latent-model variants, calibration
 ```
+
+`score`, `explain`, `rewrite` and `learner fit` need the learner model, which is fitted to the
+observation log `data/external/learner/observations.jsonl` (private data repository) and the
+KRDict facts in `data/external/glosses/`. The fit takes a few seconds and is cached in
+`data/user/cache/`; it is refitted automatically when the log changes.
 
 Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 `-` to read from stdin.
@@ -93,8 +98,9 @@ a good rewrite. Each rule is documented again where it lives.
    스럽, ...) is marked `partial` and never counts as known. Dropping a purely
    grammatical suffix (하다, 되다, 들, 님, 쯤, 씩, 째, 끼리, ...) keeps a full match.
    `explain` shows which lookup matched.
-6. **Score** (`text/scorer.py`). A known-word model maps a lexicon entry to P(known):
-   `RankCutoff(N)` (known iff rank ≤ N) or the vocabulary test's curve. Coverage
+6. **Score** (`text/scorer.py`). The learner model gives P(known) for each unit's lemma
+   (the posterior for words the learner was tested on, the dictionary-feature prior for
+   all others; 0 for a partial match or an unranked word). Coverage
    is the expected number of known content tokens divided by the number of
    content tokens. **With no content tokens coverage is `null`, not 100%.**
 7. **Validity** (`text/validity.py`). Every score carries a record a gate can reject
@@ -145,38 +151,26 @@ To add a frequency list, write an importer that yields `Record`s and register
 it in `SOURCES`. The data files and their provenance are listed in
 [data/DATA.md](data/DATA.md).
 
-## Vocabulary test
+## The learner model
 
-`--known-rank N` is a guess. `leveler vocabtest` measures it instead: a yes/no
-test of single words, chosen adaptively, that fits
-P(know | rank) = sigmoid(a · (θ − ln rank)) to your answers.
+`leveler.learner` estimates P(the learner knows word w) for any word. One function serves every
+command: `LearnerModel.probability_known(word)`.
 
-```bash
-leveler vocabtest serve --host 0.0.0.0   # then open the printed http://192.168.x.x:8765/ on your phone
-leveler vocabtest results                # 50% rank, known words in the top 30k, false alarms
-leveler vocabtest simulate               # how accurate is it after 40 / 80 / 120 / 200 items?
-leveler vocabtest bank                   # item bank size, gloss coverage, sample pseudowords
-```
-
-The phone must be on the same Wi-Fi as the computer, and the firewall must allow
-the port. There is no login: anyone on the network can open the page while it runs.
-The first start runs Kiwi over the lexicon to build the item bank (a few seconds;
-cached in `data/user/cache/`).
-
-- **Items** are content words (nouns, verbs and adjectives, adverbs) from the
-  lexicon that Kiwi reads back as exactly one unit, shown in dictionary form. No word
-  is shown twice, across all sessions. Answers: *Know it*, *Not sure*, *Don't know*;
-  only *Know it* counts as known.
-- **Selection** (`learner/vocabtest/session.py`): a short sweep from rank 50 to 30,000, then
-  mostly words where the current fit gives P between 0.2 and 0.8, with some
-  exploration everywhere else.
-- **Overclaiming checks**: about 1 item in 6 is a made-up word (a real word with one
-  jamo or syllable changed, in no word list, not readable by Kiwi, and not one jamo
-  away from another top-10,000 word, which would read as a typo of it;
-  `learner/vocabtest/pseudo.py`). About 1 in 5 *Know it* answers on a word with an English
-  gloss is followed by a four-option meaning check: the gloss and three glosses of
-  words of the same POS and similar rank that share no content word with any meaning
-  of the word.
+- **Observations** (`learner/observations.py`): an append-only JSONL log, one line per question
+  asked (the word, what was pressed, an optional meaning check, any manual correction). It lives
+  in the private data repository.
+- **Prior** (`learner/features.py`): logistic regression on ln(frequency rank) plus one-hot
+  KRDict facts (origin, part of speech, level, topic; "no entry" is its own category, and a
+  하다/되다/시키다 word with a noun stem borrows the stem's facts).
+- **Latent classes** (`learner/latent.py`): each word is known or not; the answers and meaning
+  checks are noisy evidence with error rates estimated by EM, and made-up words (never known)
+  anchor the "not known" rates. `leveler learner fit` prints the estimate of known words with a
+  90% bootstrap range; `leveler learner compare` scores the model on held-out words.
+- **Item generation** for the coming quiz: made-up words (`learner/made_up_words.py`, one jamo
+  or syllable of a real word changed, in no word list, not readable by Kiwi, and not one jamo away
+  from another top-10,000 word) and the item bank (`learner/item_bank.py`: testable words,
+  glosses, and four-option meaning checks whose wrong options share no content word with any
+  meaning of the word).
 - **Glosses** (`text/lexicon/glosses.py`, meanings only, never ranks): with the private data
   checkout, `data/external/glosses/krdict_glosses.csv`, built from the
   [한국어기초사전 (KRDict)](https://krdict.korean.go.kr) dump of the National Institute
@@ -187,27 +181,6 @@ cached in `data/user/cache/`).
   is meant, because a learner who knows the other one would fail the check. Without
   the checkout, the LLM-generated glosses in `master_words.csv` cover about 3,000
   common words. Options in one check always come from the same source.
-- **Results**: the raw curve takes every *Know it* at face value. The adjusted curve
-  is refitted assuming you say *Know it* to unknown words as often as to made-up ones.
-  A *Know it* followed by a failed meaning check counts as not known in both.
-- **Statistics rules** (`learner/vocabtest/storage.py`): the false-alarm rate is not used
-  below 5 pseudoword answers. If more than 40% of them (counted against at least
-  5) are *Know it*, the result is marked invalid and `--vocabtest` refuses it.
-  The curve needs at least 20 real-word answers. A truncated last line in a
-  session log (a crash mid-write) is skipped.
-- **Storage**: one append-only JSONL file per session in `data/user/vocabtest/`
-  (gitignored). Every answer, and every question before it is shown, is fsynced
-  before the server replies, so killing the server (or the machine) loses nothing
-  the page showed as accepted: start it again and reload the page, and the session
-  continues at the same question, including a pending meaning check. `--vocabtest` on `score`, `fit` and `explain` merges all sessions.
-  Every untested word gets the adjusted curve's P. A word answered *Don't know* or
-  *Not sure*, or whose meaning check failed, counts as unknown. A word answered
-  *Know it* counts as known if its meaning check passed or the false-alarm rate is
-  below 5%; otherwise it gets P(known | said *Know it*) =
-  curve / (rate + (1 − rate) · curve).
-- **Theme**: the page follows the system's light or dark mode; the button at the
-  top right of every screen switches between auto, light and dark, and the choice is
-  remembered in that browser.
 
 ## Rewriting (v0, experimental)
 
@@ -216,12 +189,12 @@ attempt with the scorer. It exists to answer: how close does prompting alone get
 at which model tier, and how much does scorer feedback help?
 
 ```bash
-leveler rewrite plan FILE --known-rank 3000                  # chunks + plans, no model calls
-leveler rewrite plan FILE --known-rank 3000 --prompt plan    # ... and the exact prompts
+leveler rewrite plan FILE                  # chunks + plans, no model calls
+leveler rewrite plan FILE --prompt plan    # ... and the exact prompts
 leveler rewrite run FILE --provider anthropic --model claude-sonnet-5-5 \
-    --condition feedback --known-rank 3000 --label sonnet-fb
+    --condition feedback --label sonnet-fb
 leveler rewrite run FILE --provider openai-compatible --base-url http://localhost:11434/v1 \
-    --model qwen3:14b --condition plan --known-rank 3000
+    --model qwen3:14b --condition plan
 leveler rewrite run FILE --provider fake --condition best-of-n   # offline: echoes the source
 leveler rewrite report data/user/runs/*                          # compare runs side by side
 ```

@@ -2,6 +2,7 @@
 
 import io
 import json
+from pathlib import Path
 
 import pytest
 
@@ -19,13 +20,13 @@ def _json(capsys, argv):
     return json.loads(capsys.readouterr().out)
 
 
-def test_score_sample_passage(capsys, lexicon_path):
-    args = ["score", SAMPLE, "--known-rank", "5000", "--lexicon", str(lexicon_path)]
+def test_score_sample_passage(capsys, lexicon_path, learner_args):
+    args = ["score", SAMPLE, "--lexicon", str(lexicon_path), *learner_args]
     s = _json(capsys, args + ["--names", NAMES])
     cats = s["category_tokens"]
     assert cats["content"] > 150 and cats["grammar"] > 150
     assert 0.5 < s["token_coverage"] < 1.0
-    assert s["known_tokens"] == round(s["token_coverage"] * s["content_tokens"], 6)
+    assert s["known_tokens"] == pytest.approx(s["token_coverage"] * s["content_tokens"])
     proper = {u["lemma"] for u in s["proper"]}
     assert proper == {"민지"}
     unknown = {u["lemma"] for u in s["unknown"]}
@@ -40,14 +41,14 @@ def test_score_sample_passage(capsys, lexicon_path):
     assert plain["token_coverage"] < s["token_coverage"]
 
 
-def test_score_reports_lexicon_identity(capsys, lexicon_path):
+def test_score_reports_lexicon_identity(capsys, lexicon_path, learner_args):
     """Item 8: --json names the lexicon; fallback mode carries a warning."""
-    s = _json(capsys, ["score", SAMPLE, "--lexicon", str(lexicon_path)])
+    s = _json(capsys, ["score", SAMPLE, "--lexicon", str(lexicon_path), *learner_args])
     lex = s["lexicon"]
     assert lex["rows"] > 5000 and len(lex["fingerprint"]) == 64
     assert set(lex["sources"]) == {"topik", "kimchi"}
     assert lex["full_list"] is False and "unreliable" in lex["warning"]
-    main(["score", SAMPLE, "--lexicon", str(lexicon_path)])
+    main(["score", SAMPLE, "--lexicon", str(lexicon_path), *learner_args])
     out = capsys.readouterr()
     assert "fingerprint" in out.out and "WARNING" in out.out and "unreliable" in out.err
 
@@ -56,12 +57,16 @@ def test_score_reports_lexicon_identity(capsys, lexicon_path):
     "text, coverage",
     [("", None), ("123 ... !!", None), ("Hello world", 0.0), ("學校", 0.0)],
 )
-def test_score_without_readable_content(capsys, monkeypatch, lexicon_path, text, coverage):
+def test_score_without_readable_content(
+    capsys, monkeypatch, lexicon_path, learner_args, text, coverage
+):
     """Items 1 and 3: no content -> null coverage; English or hanja is unknown content."""
     monkeypatch.setattr("sys.stdin", io.StringIO(text))
-    s = _json(capsys, ["score", "-", "--lexicon", str(lexicon_path)])
+    s = _json(capsys, ["score", "-", "--lexicon", str(lexicon_path), *learner_args])
     assert s["token_coverage"] == coverage
-    main(["score", "-", "--lexicon", str(lexicon_path)])  # human report copes with None
+    main(
+        ["score", "-", "--lexicon", str(lexicon_path), *learner_args]
+    )  # human report copes with None
     assert "coverage" in capsys.readouterr().out
 
 
@@ -104,20 +109,11 @@ def test_default_lexicon_is_rebuilt_when_sources_change(tmp_path, capsys):
     assert len(load_lexicon(path, data_dir=tmp_path).meta["sources"]) == 2  # no record: rebuilt
 
 
-def test_fit_sample_passage(capsys, lexicon_path):
-    points = _json(
-        capsys, ["fit", SAMPLE, "--grid", "500,2000,5000,20000", "--lexicon", str(lexicon_path)]
-    )
-    assert [p["n"] for p in points] == [500, 2000, 5000, 20000]
-    covs = [p["token_coverage"] for p in points]
-    assert covs == sorted(covs)
-
-
-def test_explain(capsys, tmp_path, lexicon_path):
+def test_explain(capsys, tmp_path, lexicon_path, learner_args):
     names = tmp_path / "names.txt"
     names.write_text("철수  # the boy\n", encoding="utf-8")
     sentence = "철수는 공부하기 싫어서 컴퓨터 게임을 해 버렸다."
-    args = ["explain", sentence, "--lexicon", str(lexicon_path)]
+    args = ["explain", sentence, "--lexicon", str(lexicon_path), *learner_args]
     rows = _json(capsys, args + ["--names", str(names)])
     study = next(r for r in rows if r["unit"] == "공부하다")
     assert study["category"] == "content" and study["known"] == "known"
@@ -132,6 +128,7 @@ def test_explain(capsys, tmp_path, lexicon_path):
             "그 소식을 듣자마자 눈물이 쏟아질 수밖에 없었다.",
             "--lexicon",
             str(lexicon_path),
+            *learner_args,
         ]
     )
     assert "쏟아지다" in capsys.readouterr().out
@@ -145,3 +142,29 @@ def test_roundtrip_classify(analyser):
     assert classify(rec("좋다", None), analyser.analyse("좋다")) == "exact"
     # Kiwi splits -어지다 verbs into stem + ending + auxiliary 지다
     assert classify(rec("좋아지다", "PRED"), analyser.analyse("좋아지다")) == "fail"
+
+
+def test_learner_model_is_cached_and_refitted_when_the_log_changes(
+    capsys, lexicon, lexicon_path, learner_args, tmp_path
+):
+    from leveler.learner.current import current_model
+    from leveler.learner.observations import Observation, append_observations
+
+    log, facts, cache = (Path(learner_args[i]) for i in (1, 3, 5))
+    cache = tmp_path / "cache"
+    first = current_model(lexicon, log, facts, cache)
+    assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
+    again = current_model(lexicon, log, facts, cache)
+    assert "fitting" not in capsys.readouterr().err
+    assert again.probability_known("먹다") == first.probability_known("먹다")
+    extra = Observation("extra", "2026-01-02T00:00:00+00:00", "synthetic", "vocabulary_answer",
+                        "밥", None, True, "know", None)  # fmt: skip
+    append_observations(log, [extra])
+    current_model(lexicon, log, facts, cache)
+    assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
+
+
+def test_learner_fit_reports_the_estimate(capsys, lexicon_path, learner_args):
+    main(["learner", "fit", "--lexicon", str(lexicon_path), *learner_args, "--bootstrap", "3"])
+    out = capsys.readouterr().out
+    assert "Known KRDict" in out and "EM:" in out and "slip" in out

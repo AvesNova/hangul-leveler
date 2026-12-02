@@ -4,12 +4,13 @@ import json
 
 import pytest
 
-from conftest import DATA
+from conftest import DATA, cutoff_model
 from leveler.cli import main
+from leveler.learner.model import level_size
 from leveler.rewrite.check import Criteria, check, hangul_share, ranking_score
 from leveler.rewrite.chunking import chunk_text, is_dialogue, paragraph_separator, paragraphs
 from leveler.rewrite.pipeline import Pipeline, Settings
-from leveler.rewrite.plan import AVOID, TEACH, TextScorer, build_plans, level_size, select_teach
+from leveler.rewrite.plan import AVOID, TEACH, TextScorer, build_plans, select_teach
 from leveler.rewrite.prompts import (
     FEEDBACK,
     LEVEL_ONLY,
@@ -22,7 +23,6 @@ from leveler.rewrite.prompts import (
 from leveler.rewrite.providers import FakeProvider, source_of
 from leveler.rewrite.report import attempt_cost, summarise
 from leveler.rewrite.runlog import RunLog
-from leveler.text.scorer import CurveModel, RankCutoff
 
 SAMPLE = DATA / "sample_passage.txt"
 SAMPLE_TEXT = SAMPLE.read_text(encoding="utf-8")
@@ -89,7 +89,7 @@ def test_chunk_text_rejects_bad_sizes():
 @pytest.fixture(scope="module")
 def scorer(analyser, lexicon):
     # names now have to be listed (the scorer no longer trusts Kiwi's NNP guesses)
-    return TextScorer(analyser, lexicon, RankCutoff(3000), frozenset({"민지"}))
+    return TextScorer(analyser, lexicon, cutoff_model(lexicon, 3000), frozenset({"민지"}))
 
 
 @pytest.fixture(scope="module")
@@ -98,9 +98,9 @@ def sample(scorer):
     return chunks, build_plans(chunks, scorer)
 
 
-def test_level_size():
-    assert level_size(RankCutoff(4000)) == 4000
-    assert level_size(CurveModel(theta=8.0, a=1.0)) == 2981
+def test_level_size(lexicon):
+    """The rank where P(known) drops below one half, to within the width of a ln-rank bin."""
+    assert 3000 <= level_size(cutoff_model(lexicon, 4000)) <= 5500
 
 
 def test_plans_list_unknown_words_and_names(sample):
@@ -298,11 +298,11 @@ def test_attempt_cost():
 # --- CLI -----------------------------------------------------------------------------
 
 
-def test_cli_plan_run_report(tmp_path, capsys, lexicon_path):
-    common = ["--known-rank", "3000", "--lexicon", str(lexicon_path), "--chunk-size", "80"]
+def test_cli_plan_run_report(tmp_path, capsys, lexicon_path, learner_args):
+    common = ["--lexicon", str(lexicon_path), "--chunk-size", "80", *learner_args]
     main(["rewrite", "plan", str(SAMPLE), *common, "--json"])
     plan = json.loads(capsys.readouterr().out)
-    assert plan["level_n"] == 3000 and len(plan["chunks"]) == 4
+    assert 2000 <= plan["level_n"] <= 5000 and len(plan["chunks"]) == 4
     assert "\n\n".join(c["text"] for c in plan["chunks"]) == SAMPLE_TEXT.strip()
 
     main(["rewrite", "plan", str(SAMPLE), *common, "--prompt", "plan"])
@@ -316,7 +316,7 @@ def test_cli_plan_run_report(tmp_path, capsys, lexicon_path):
         runs.append(d)
         cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
         assert cfg["condition"] == cond and cfg["n_chunks"] == 4
-        assert cfg["system_prompt"] == system_prompt(3000)
+        assert cfg["system_prompt"] == system_prompt(plan["level_n"])
         assert (d / "output.txt").read_text(encoding="utf-8").strip() == SAMPLE_TEXT.strip()
     capsys.readouterr()
 

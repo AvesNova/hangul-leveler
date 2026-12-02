@@ -9,6 +9,8 @@ dependencies = [
     # Pinned exactly: unit derivation depends on Kiwi's tagging, so a model
     # upgrade can change scores. Bump deliberately and re-run the tests.
     "kiwipiepy==0.25.1",
+    "numpy>=2.5.5",
+    "scikit-learn>=1.9.1",
 ]
 
 [project.optional-dependencies]
