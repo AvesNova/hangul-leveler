@@ -15,26 +15,17 @@ proper nouns already are, so a teach word neither helps nor hurts coverage.
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 
+from leveler.learner.model import LearnerModel
 from leveler.text import tags
 from leveler.text.lexicon.table import Lexicon, Resolved
-from leveler.text.scorer import CurveModel, KnownModel, RankCutoff, Score, score
+from leveler.text.scorer import Score, score
 
 from .chunking import Chunk, eojeol
 
 AVOID, TEACH, KEEP = "avoid", "teach", "keep"
-
-
-def level_size(model: KnownModel) -> int:
-    """Roughly how many of the most frequent words the reader knows."""
-    if isinstance(model, RankCutoff):
-        return model.n
-    if isinstance(model, CurveModel):
-        return round(math.exp(model.theta))  # rank at which P(known) = 0.5
-    raise TypeError(f"no level size for {type(model).__name__}")
 
 
 def _allowed(r: Resolved, allowed: frozenset[str]) -> bool:
@@ -42,15 +33,19 @@ def _allowed(r: Resolved, allowed: frozenset[str]) -> bool:
 
 
 class TextScorer:
-    """Analyser + lexicon + known model; scores any text, optionally ignoring
+    """Analyser + lexicon + learner model; scores any text, optionally ignoring
     a set of allowed lemmas (teach and keep words)."""
 
     def __init__(
-        self, analyser, lexicon: Lexicon, model: KnownModel, names: frozenset[str] = frozenset()
+        self,
+        analyser,
+        lexicon: Lexicon,
+        learner: LearnerModel,
+        names: frozenset[str] = frozenset(),
     ):
         self.analyser = analyser
         self.lexicon = lexicon
-        self.model = model
+        self.learner = learner
         # the names list: names and invented terms, matched whole and excluded
         # from coverage (every other proper noun counts as a word; see names.py)
         self.names = frozenset(names)
@@ -64,13 +59,13 @@ class TextScorer:
     ) -> tuple[Score, Score]:
         """(score without allowed words, raw score)."""
         resolved = resolved if resolved is not None else self.resolve(text)
-        raw = score(resolved, self.model)
+        raw = score(resolved, self.learner)
         if not allowed:
             return raw, raw
         kept = [
             r for r in resolved if not (r.unit.category == tags.CONTENT and _allowed(r, allowed))
         ]
-        return score(kept, self.model), raw
+        return score(kept, self.learner), raw
 
 
 @dataclass

@@ -39,18 +39,20 @@ def _keep_terms(args: argparse.Namespace) -> list[str]:
 
 
 def _setup(args: argparse.Namespace):
+    from leveler.learner.model import level_size
     from leveler.text.analyser import Analyser
     from leveler.text.lexicon.table import Lexicon
 
-    from .plan import TextScorer, build_plans, level_size
+    from .plan import TextScorer, build_plans
 
     base = _base()
     text = base._read_text(args.file)
     if not args.lexicon.exists() and args.lexicon == base.DEFAULT_LEXICON:
         print(base.build_lexicon(args.lexicon), file=sys.stderr)
-    model, desc = base._known_model(args)
+    lexicon = Lexicon.load(args.lexicon)
+    learner, desc = base._learner_model(args, lexicon)
     keep = _keep_terms(args)
-    scorer = TextScorer(Analyser(), Lexicon.load(args.lexicon), model, frozenset(keep))
+    scorer = TextScorer(Analyser(), lexicon, learner, frozenset(keep))
     chunks = chunk_text(text, args.chunk_size, args.hard_cap)
     plans = build_plans(chunks, scorer, args.teach_per_1000, keep)
     criteria = Criteria(args.target_coverage, args.min_length, args.max_length)
@@ -59,7 +61,7 @@ def _setup(args: argparse.Namespace):
         "chunks": chunks,
         "plans": plans,
         "scorer": scorer,
-        "level_n": level_size(model),
+        "level_n": level_size(learner),
         "known_desc": desc,
         "criteria": criteria,
     }
@@ -245,22 +247,16 @@ def _report(args: argparse.Namespace) -> None:
 
 
 def add_parser(sub) -> None:
+    from leveler.learner.cli import model_arguments
+
     base = _base()
     rw = sub.add_parser("rewrite", help="Rewrite a text to a vocabulary level with an LLM")
     rsub = rw.add_subparsers(dest="rewrite_command", required=True, metavar="<action>")
 
     def source(p: argparse.ArgumentParser) -> None:
         p.add_argument("file", help="UTF-8 text file, or - for stdin")
-        p.add_argument("--known-rank", type=int, default=base.DEFAULT_KNOWN_RANK, metavar="N")
-        p.add_argument(
-            "--vocabtest",
-            action="store_true",
-            help="Use the vocabulary-test curve and answers instead of --known-rank",
-        )
-        p.add_argument(
-            "--vocabtest-dir", type=Path, default=base.VOCABTEST_DIR, help=argparse.SUPPRESS
-        )
         p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
+        model_arguments(p)
         p.add_argument(
             "--chunk-size", type=int, default=DEFAULT_TARGET, help="Target eojeol per chunk"
         )

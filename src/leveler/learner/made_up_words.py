@@ -1,4 +1,4 @@
-"""Pseudowords: real words with one jamo or one syllable changed.
+"""Made-up words: real words with one jamo or one syllable changed.
 
 A candidate is made from a real test word by changing one syllable of its
 stem (so length and shape match); a 하다/다 ending is kept so a verb still

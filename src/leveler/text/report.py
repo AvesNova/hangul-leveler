@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import unicodedata
 from dataclasses import asdict
+from typing import TYPE_CHECKING
 
 from leveler.text import tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon.table import Resolved
-from leveler.text.scorer import FitPoint, KnownModel, Score, UnitStat, p_known
+from leveler.text.scorer import Score, UnitStat, p_known
+
+if TYPE_CHECKING:
+    from leveler.learner.model import LearnerModel
 
 
 def width(s: str) -> int:
@@ -45,12 +49,12 @@ def lexicon_header(identity: dict) -> list[str]:
 # --- explain ---------------------------------------------------------------
 
 
-def _known_label(r: Resolved, model: KnownModel) -> str:
+def _known_label(r: Resolved, learner: LearnerModel) -> str:
     cat = r.unit.category
     if cat == tags.CONTENT:
         if r.match == "partial":
             return "UNKNOWN (partial match)"
-        return "known" if p_known(r, model) >= 0.5 else "UNKNOWN"
+        return "known" if p_known(r, learner) >= 0.5 else "UNKNOWN"
     if cat == tags.GRAMMAR:
         return "assumed"
     if cat == tags.PROPER:
@@ -58,7 +62,7 @@ def _known_label(r: Resolved, model: KnownModel) -> str:
     return "-"
 
 
-def explain_rows(text: str, resolved: list[Resolved], model: KnownModel) -> list[dict]:
+def explain_rows(text: str, resolved: list[Resolved], learner: LearnerModel) -> list[dict]:
     words = Analyser.words(text)
     rows = []
     for r in resolved:
@@ -77,7 +81,7 @@ def explain_rows(text: str, resolved: list[Resolved], model: KnownModel) -> list
                 "rank": r.rank,
                 "rank_source": r.entry.rank_source if r.entry else None,
                 "match": r.match,
-                "known": _known_label(r, model),
+                "known": _known_label(r, learner),
             }
         )
     return rows
@@ -168,59 +172,3 @@ def score_json(s: Score, lexicon: dict | None = None) -> dict:
     if lexicon is not None:
         d["lexicon"] = lexicon
     return d
-
-
-# --- fit -------------------------------------------------------------------
-
-
-def format_fit(points: list[FitPoint], header: str) -> str:
-    out = [header, f"  {'N':>6}  {'token cov':>9}  {'type cov':>8}  {'unknown types':>13}"]
-    for p in points:
-        out.append(
-            f"  {p.n:>6}  {_pct(p.token_coverage):>9}  {_pct(p.type_coverage):>8}  "
-            f"{p.unknown_types:>13}"
-        )
-    return "\n".join(out)
-
-
-def fit_json(points: list[FitPoint]) -> list[dict]:
-    return [asdict(p) for p in points]
-
-
-# --- vocabtest ---------------------------------------------------------------
-
-
-def _interval(d: dict, key: str) -> str:
-    lo, hi = d[f"{key}_90"]
-    return f"{d[key]:,.0f} (90%: {lo:,.0f}-{hi:,.0f})"
-
-
-def format_vocabtest(r: dict) -> str:
-    """Results of `vocabtest.session.results_view`."""
-    out = [
-        f"{r['sessions']} sessions: {r['words']} words, {r['pseudos']} pseudowords, "
-        f"{r['meanings']} meaning checks",
-        f"curve: P(know) = sigmoid({r['fit']['a']:.2f} * ({r['fit']['theta']:.2f} - ln rank))",
-        "",
-        "raw (every 'know' taken at face value):",
-        f"  50% rank                     {_interval(r['raw'], 'rank50')}",
-        f"  known words in top 30k ranks {_interval(r['raw'], 'known')}",
-    ]
-    fa, adj = r["false_alarm_rate"], r["adjusted"]
-    if fa is None:
-        out.append("no pseudowords answered: no false-alarm rate")
-    else:
-        out.append(f"false alarms: 'know' on {100 * fa:.0f}% of {r['pseudos']} pseudowords")
-    if r.get("invalid"):
-        out.append(f"INVALID: {r['invalid']}")
-    elif r.get("adjustment_note"):
-        out.append(r["adjustment_note"])
-    if adj:
-        out += [
-            "adjusted for false alarms:",
-            f"  50% rank                     {_interval(adj, 'rank50')}",
-            f"  known words in top 30k ranks {_interval(adj, 'known')}",
-        ]
-    if r["meaning_accuracy"] is not None:
-        out.append(f"meaning checks: {100 * r['meaning_accuracy']:.0f}% of {r['meanings']} correct")
-    return "\n".join(out)

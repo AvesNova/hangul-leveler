@@ -1,7 +1,10 @@
+import math
 from pathlib import Path
 
 import pytest
 
+from leveler.learner.features import WordFeatureSource
+from leveler.learner.model import LearnerModel
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon.table import Lexicon
 
@@ -33,3 +36,48 @@ def lexicon_path(tmp_path_factory) -> Path:
 @pytest.fixture(scope="session")
 def lexicon(lexicon_path) -> Lexicon:
     return Lexicon.load(lexicon_path)
+
+
+def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:
+    """A learner model that knows (P about 1) words ranked up to `rank` and not the rest."""
+    steepness = 100.0
+    return LearnerModel.from_parameters(
+        WordFeatureSource(lexicon, {}), steepness * math.log(rank + 0.5), -steepness
+    )
+
+
+@pytest.fixture(scope="session")
+def learner_args(lexicon, tmp_path_factory) -> list[str]:
+    """Command-line arguments that make the CLI fit a learner model from a synthetic answer log:
+    every 7th ranked lemma of the small test lexicon is "known" if its rank is at most 3000."""
+    from leveler.learner.observations import Observation, append_observations
+
+    directory = tmp_path_factory.mktemp("learner")
+
+    def row(identifier, word, answer, real=True):
+        return Observation(
+            id=identifier,
+            time="2026-01-01T00:00:00+00:00",
+            source="synthetic",
+            kind="vocabulary_answer",
+            word=word,
+            part_of_speech=None,
+            is_real_word=real,
+            answer=answer,
+            response_ms=None,
+        )
+
+    ranked = sorted((min(e.rank for e in es if e.rank), w) for w, es in lexicon.by_lemma.items()
+                    if any(e.rank for e in es))  # fmt: skip
+    rows = [
+        row(f"r{i}", word, "know" if rank <= 3000 else "dont_know")
+        for i, (rank, word) in enumerate(ranked[::7])
+    ]
+    rows += [row(f"m{i}", f"fake{i}", "dont_know", real=False) for i in range(40)]
+    log = directory / "observations.jsonl"
+    append_observations(log, rows)
+    facts = directory / "facts.json"
+    facts.write_text("{}", encoding="utf-8")
+    return [
+        "--observations", str(log), "--facts", str(facts), "--cache-dir", str(directory / "cache")
+    ]  # fmt: skip

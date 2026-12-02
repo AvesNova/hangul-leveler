@@ -2,9 +2,12 @@
 
 import pytest
 
+from conftest import cutoff_model
+from leveler.learner.features import WordFeatureSource
+from leveler.learner.model import LearnerModel
 from leveler.text.analyser import Candidate, Morph, Unit, units_from_morphs
 from leveler.text.lexicon.table import Entry, Lexicon
-from leveler.text.scorer import RankCutoff, fit, score
+from leveler.text.scorer import score
 
 
 def _entry(lemma, pos, rank):
@@ -53,7 +56,7 @@ TEXT = _text(
 
 
 def test_counts_and_coverage():
-    s = score(TEXT, RankCutoff(1000))
+    s = score(TEXT, cutoff_model(LEX, 1000))
     assert s.category_tokens == {"content": 6, "grammar": 2, "proper": 1, "other": 1}
     assert s.content_tokens == 6 and s.content_types == 5
     assert s.token_coverage == pytest.approx(3 / 6)  # 먹다 x2 + 밥
@@ -65,49 +68,40 @@ def test_counts_and_coverage():
 
 def test_ranked_and_out_of_lexicon_unknowns_are_disjoint():
     """Item 9."""
-    s = score(TEXT, RankCutoff(1000))
+    s = score(TEXT, cutoff_model(LEX, 1000))
     assert [u.lemma for u in s.ranked_unknown] == ["사료", "고양이"]
     assert [u.lemma for u in s.out_of_lexicon] == ["쿠키"]
     assert len(s.ranked_unknown) + len(s.out_of_lexicon) == len(s.unknown)
 
 
-def test_cutoff_is_inclusive():
-    assert RankCutoff(300)(_entry("밥", "NOUN", 300)) == 1.0
-    assert RankCutoff(299)(_entry("밥", "NOUN", 300)) == 0.0
-    assert RankCutoff(10**6)(_entry("x", "NOUN", None)) == 0.0  # unranked = unknown
-    assert RankCutoff(10**6)(None) == 0.0
+def test_cutoff_model_is_inclusive_and_unranked_is_unknown():
+    assert cutoff_model(LEX, 300).probability_known("밥") > 0.5  # rank 300: known
+    assert cutoff_model(LEX, 299).probability_known("밥") < 0.5
+    model = cutoff_model(LEX, 300)
+    assert model.probability_known("고양이") < 0.01  # rank 2000
+    assert model.probability_known("서울") is None  # unranked: no probability at all
 
 
 def test_probabilistic_model_gives_expected_coverage():
-    def half_known(entry):
-        return 0.5 if entry else 0.0
-
+    half_known = LearnerModel.from_parameters(WordFeatureSource(LEX, {}), 0.0, 0.0)  # P = 0.5
     s = score(TEXT, half_known)
     assert s.token_coverage == pytest.approx(0.5 * 5 / 6)
     assert s.type_coverage == pytest.approx(0.5 * 4 / 5)
 
 
-def test_fit_is_monotonic():
-    points = fit(TEXT, [10, 100, 1000, 5000, 10000])
-    covs = [p.token_coverage for p in points]
-    assert covs == sorted(covs)
-    assert covs[0] == 0.0 and covs[-1] == pytest.approx(5 / 6)
-
-
 def test_no_content_tokens_has_no_coverage():
     """Item 1: an empty text is not 100% readable."""
-    s = score([], RankCutoff(1000))
+    s = score([], cutoff_model(LEX, 1000))
     assert s.content_tokens == 0
     assert s.token_coverage is None and s.type_coverage is None
     assert s.validity.content_tokens == 0
     assert s.validity.warnings == ["no content tokens: coverage is undefined"]
-    assert fit([], [1000])[0].token_coverage is None
 
 
 def test_validity_counts_excluded_tokens():
     """Item 1: names-only text has no coverage and a 100% excluded share."""
     resolved = _text(("서울", "PROPER", "proper"), ("3", "SN", "other", "SN"))
-    s = score(resolved, RankCutoff(1000))
+    s = score(resolved, cutoff_model(LEX, 1000))
     assert s.token_coverage is None
     v = s.validity
     assert v.tokens_by_kind["proper"] == 1 and v.tokens_by_kind["number"] == 1
@@ -128,7 +122,7 @@ def test_partial_match_is_never_known():
     r = _group(("불", "XPN"), ("확정", "NNG"), ("성", "XSN"))
     assert (r.lemma, r.match, r.rank) == ("확정", "partial", 900)
     assert r.scored_entry is None
-    s = score([r], RankCutoff(10**6))
+    s = score([r], cutoff_model(LEX, 10**6))
     assert s.token_coverage == 0.0
     assert [u.lemma for u in s.out_of_lexicon] == ["확정"]
     assert s.validity.partial_tokens == 1
@@ -148,23 +142,26 @@ def test_compound_split_by_kiwi_gets_its_own_rank(analyser):
     )
     text = "정부는 구조조정을 발표했다."
     resolved = [lex.resolve(u) for u in analyser.analyse(text, known_noun=lex.has_noun)]
-    s = score(resolved, RankCutoff(5000))
+    s = score(resolved, cutoff_model(lex, 5000))
     assert s.content_tokens == 3 and s.token_coverage == pytest.approx(2 / 3)
     assert [u.lemma for u in s.ranked_unknown] == ["구조조정"]
     unjoined = [lex.resolve(u) for u in analyser.analyse(text)]
-    assert score(unjoined, RankCutoff(5000)).token_coverage == 1.0  # the old behaviour
+    assert score(unjoined, cutoff_model(lex, 5000)).token_coverage == 1.0  # the old behaviour
 
 
 def test_spaced_syllables_are_flagged(analyser, lexicon):
     """Item 5: spaced-out syllables score well but the validity record flags them."""
     units = analyser.analyse("철 학 을 공 부 한 다", known_noun=lexicon.has_noun)
-    s = score([lexicon.resolve(u) for u in units], RankCutoff(5000))
+    s = score([lexicon.resolve(u) for u in units], cutoff_model(lexicon, 5000))
     assert s.validity.one_syllable_share == 1.0
     assert any("one syllable" in w for w in s.validity.warnings)
     units = analyser.analyse(
         "그는 아침 일찍 일어나서 학교에 걸어갔다.", known_noun=lexicon.has_noun
     )
-    assert score([lexicon.resolve(u) for u in units], RankCutoff(5000)).validity.warnings == []
+    assert (
+        score([lexicon.resolve(u) for u in units], cutoff_model(lexicon, 5000)).validity.warnings
+        == []
+    )
 
 
 def test_plural_and_honorific_take_the_better_rank():

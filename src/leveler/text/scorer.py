@@ -1,16 +1,16 @@
 """Coverage arithmetic.
 
-The known-word model is any callable `Entry | None -> P(known)`: either a
-hard rank cutoff (`RankCutoff`, P is 0 or 1) or the vocabulary test's fitted
-curve P(known | rank) (`CurveModel`). The arithmetic is the same for both,
-because coverage is computed as an *expected* count:
+P(known) for every word comes from the learner model (`LearnerModel.probability_known`: the
+posterior for words the learner answered, the dictionary-feature prior for the rest). Coverage
+is computed as an *expected* count:
 
   token coverage = sum over content tokens of P(known) / content tokens
   type coverage  = sum over distinct content units of P(known) / distinct units
 
 Only `content` units count (see `tags.py` for what that includes); grammar is
 assumed known, listed names and `other` tokens are excluded. A partial match
-(`lexicon.table`) is scored as no match: P(known) = model(None) = 0.
+(`lexicon.table`) is scored as no match: P(known) = 0, as is a word the lexicon
+does not rank.
 
 With no content tokens, coverage is None, not 1.0: an empty, English-only
 or names-only text has not shown that it is readable. `Score.validity`
@@ -24,60 +24,25 @@ partial match, foreign script or hanja).
 
 from __future__ import annotations
 
-import math
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import TYPE_CHECKING
 
 from leveler.text import tags
-from leveler.text.lexicon.table import Entry, Resolved
+from leveler.text.lexicon.table import Resolved
 from leveler.text.validity import Validity, check
 
-DEFAULT_GRID = (500, 1000, 2000, 3000, 5000, 7500, 10000, 15000, 20000)
+if TYPE_CHECKING:
+    from leveler.learner.model import LearnerModel
 
 
-class KnownModel(Protocol):
-    def __call__(self, entry: Entry | None) -> float: ...
-
-
-@dataclass(frozen=True)
-class RankCutoff:
-    """Known iff the resolved rank is <= n. Unranked and out-of-lexicon: unknown."""
-
-    n: int
-
-    def __call__(self, entry: Entry | None) -> float:
-        return 1.0 if entry is not None and entry.rank is not None and entry.rank <= self.n else 0.0
-
-
-@dataclass
-class CurveModel:
-    """P(known) from the vocabulary test (`leveler vocabtest`).
-
-    Words answered in the test get the probability stored in `observed`
-    (lemma -> P; see `vocabtest.storage.known_model`). Every other ranked
-    word gets the fitted curve P = sigmoid(a * (theta - ln rank)).
-    Unranked and out-of-lexicon: unknown.
-    """
-
-    theta: float
-    a: float
-    observed: dict[str, float] = field(default_factory=dict)
-
-    def __call__(self, entry: Entry | None) -> float:
-        if entry is None:
-            return 0.0
-        if entry.lemma in self.observed:
-            return float(self.observed[entry.lemma])
-        if entry.rank is None:
-            return 0.0
-        z = self.a * (self.theta - math.log(entry.rank))
-        return 1.0 / (1.0 + math.exp(-z)) if z >= 0 else math.exp(z) / (1.0 + math.exp(z))
-
-
-def p_known(r: Resolved, model: KnownModel) -> float:
-    return model(r.scored_entry)
+def p_known(r: Resolved, learner: LearnerModel) -> float:
+    """P(known) of a resolved unit: 0 if it has no usable entry or no frequency rank."""
+    entry = r.scored_entry
+    if entry is None:
+        return 0.0
+    return learner.probability_known(entry.lemma) or 0.0
 
 
 @dataclass
@@ -121,7 +86,7 @@ def _key(r: Resolved) -> tuple[str, str]:
     return (r.lemma, r.pos)
 
 
-def _stats(units: list[Resolved], model: KnownModel) -> list[UnitStat]:
+def _stats(units: list[Resolved], learner: LearnerModel) -> list[UnitStat]:
     counts = Counter(_key(r) for r in units)
     first: dict[tuple[str, str], Resolved] = {}
     for r in units:
@@ -132,7 +97,13 @@ def _stats(units: list[Resolved], model: KnownModel) -> list[UnitStat]:
         e = r.entry
         stats.append(
             UnitStat(
-                r.lemma, r.pos, n, r.rank, e.rank_source if e else None, r.match, p_known(r, model)
+                r.lemma,
+                r.pos,
+                n,
+                r.rank,
+                e.rank_source if e else None,
+                r.match,
+                p_known(r, learner),
             )
         )
     # most frequent first; ties: rarer word first, then alphabetical
@@ -140,11 +111,11 @@ def _stats(units: list[Resolved], model: KnownModel) -> list[UnitStat]:
     return stats
 
 
-def score(resolved: Iterable[Resolved], model: KnownModel) -> Score:
+def score(resolved: Iterable[Resolved], learner: LearnerModel) -> Score:
     resolved = list(resolved)
     cat_tokens = Counter(r.unit.category for r in resolved)
     content = [r for r in resolved if r.unit.category == tags.CONTENT]
-    stats = _stats(content, model)
+    stats = _stats(content, learner)
     unknown = [s for s in stats if s.p_known < 0.5]
     return Score(
         category_tokens={c: cat_tokens.get(c, 0) for c in tags.CATEGORIES},
@@ -156,23 +127,5 @@ def score(resolved: Iterable[Resolved], model: KnownModel) -> Score:
         unknown=unknown,
         ranked_unknown=[s for s in unknown if s.ranked],
         out_of_lexicon=[s for s in unknown if not s.ranked],
-        proper=_stats([r for r in resolved if r.unit.category == tags.PROPER], model),
+        proper=_stats([r for r in resolved if r.unit.category == tags.PROPER], learner),
     )
-
-
-@dataclass
-class FitPoint:
-    n: int
-    token_coverage: float | None
-    type_coverage: float | None
-    unknown_types: int
-
-
-def fit(resolved: Iterable[Resolved], grid: Iterable[int] = DEFAULT_GRID) -> list[FitPoint]:
-    """Coverage of one text as a function of the known-rank cutoff N."""
-    resolved = list(resolved)
-    out = []
-    for n in grid:
-        s = score(resolved, RankCutoff(n))
-        out.append(FitPoint(n, s.token_coverage, s.type_coverage, len(s.unknown)))
-    return out

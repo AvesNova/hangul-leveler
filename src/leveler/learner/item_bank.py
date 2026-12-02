@@ -1,5 +1,5 @@
-"""The item bank: lexicon words the test may show, their glosses, and a pool
-of pseudowords.
+"""The item bank: lexicon words a quiz may show, their glosses, meaning-check options and a pool
+of made-up words.
 
 A lexicon lemma becomes a test item if
   - it has a rank <= MAX_RANK,
@@ -18,7 +18,7 @@ Its English gloss, for meaning checks, comes from `lexicon/glosses.py`: KRDict
 when the private data checkout has it, else master_words.csv.
 
 Building runs Kiwi over ~30k words and takes about half a minute, so the
-bank is cached as JSON next to the session logs and rebuilt when the
+bank is cached as JSON and rebuilt when the
 lexicon or any word list changes.
 """
 
@@ -26,13 +26,15 @@ from __future__ import annotations
 
 import json
 import math
+import random
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from leveler.learner.vocabtest import pseudo
+from leveler.learner import made_up_words as pseudo
 from leveler.text import tags
 from leveler.text.lexicon import glosses as gloss_sources
+from leveler.text.lexicon.glosses import content_words
 from leveler.text.lexicon.sources import (
     _read_pipe,
     import_rank_word,
@@ -203,7 +205,7 @@ def load_or_build(lexicon_path: Path, data_dir: Path, cache_path: Path, log=prin
             return Bank.from_json(cached["bank"])
     from leveler.text.analyser import Analyser
 
-    log("building the vocabulary-test item bank (runs Kiwi over ~30k words) ...")
+    log("building the item bank (runs Kiwi over ~30k words) ...")
     bank = build(lexicon_path, list_paths, gloss_sources.load(data_dir), Analyser())
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(
@@ -214,18 +216,56 @@ def load_or_build(lexicon_path: Path, data_dir: Path, cache_path: Path, log=prin
     return bank
 
 
-RANK_BANDS = ((1, 1000), (1001, 2000), (2001, 5000), (5001, 10000), (10001, 20000), (20001, 30000))
+DISTRACTOR_POOL = 40  # meaning-check distractors come from this many words nearest in rank
 
 
-def gloss_coverage(items: list[Item]) -> list[dict]:
-    """Per rank band: items, items with a gloss, and glosses per source."""
-    out = []
-    for lo, hi in RANK_BANDS:
-        band = [i for i in items if lo <= i.rank <= hi]
-        by_source: dict[str, int] = {}
-        for i in band:
-            if i.gloss:
-                by_source[i.gloss_source or "?"] = by_source.get(i.gloss_source or "?", 0) + 1
-        glossed = sum(by_source.values())
-        out.append({"band": (lo, hi), "items": len(band), "glossed": glossed, **by_source})
-    return out
+def _style(item: Item) -> tuple:
+    return (item.gloss_pos, item.gloss.startswith("be "), item.gloss.count(";"))
+
+
+class MeaningOptions:
+    """Builds the options of a "pick the meaning" check from the bank's glossed items."""
+
+    def __init__(self, items: list[Item], rng: random.Random):
+        self.rng = rng
+        self.glossed: dict[tuple, list[Item]] = {}  # (POS, gloss source) -> items
+        for item in items:
+            if item.gloss:
+                self.glossed.setdefault((item.pos, item.gloss_source), []).append(item)
+
+    def options(self, item: Item) -> list[str] | None:
+        """The gloss and three distractors, shuffled; None if there are not
+        enough distractors. Distractors are glosses of words of the same POS,
+        of similar rank and from the same gloss source, preferring ones of the
+        same style (same source POS, such as 형용사; "be ..." or not; one or two
+        parts), so that the wording gives nothing away. A distractor is
+        skipped if it shares a content word with any meaning of the word (눈 is
+        "eye" and "snow": "snowman" must not be a wrong answer) or with another
+        option, or if the word's own gloss is one of the distractor word's
+        meanings."""
+        pool = self.glossed.get((item.pos, item.gloss_source), [])
+        pool = [i for i in pool if i.word != item.word]
+        pool.sort(key=lambda i: abs(math.log(i.rank / item.rank)))
+        near = pool[:DISTRACTOR_POOL]
+        taken = content_words(item.gloss) | set().union(*map(content_words, item.senses))
+        mine = content_words(item.gloss)
+        glosses: list[str] = []
+        # same-style words may come from a wider rank window than the rest
+        same = [c for c in pool[: 3 * DISTRACTOR_POOL] if _style(c) == _style(item)]
+        same = self.rng.sample(same, len(same))[: DISTRACTOR_POOL // 2]
+        rest = [c for c in self.rng.sample(near, len(near)) if _style(c) != _style(item)]
+        for cand in same + rest:
+            words = content_words(cand.gloss)
+            if not words or words & taken:
+                continue
+            if mine & set().union(*map(content_words, cand.senses)):
+                continue
+            taken |= words
+            glosses.append(cand.gloss)
+            if len(glosses) == 3:
+                break
+        if len(glosses) < 3:
+            return None
+        options = [item.gloss, *glosses]
+        self.rng.shuffle(options)
+        return options

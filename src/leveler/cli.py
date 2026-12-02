@@ -10,12 +10,9 @@ from pathlib import Path
 from leveler import __version__
 from leveler.paths import DATA_DIR
 from leveler.text import report
-from leveler.text.scorer import DEFAULT_GRID, RankCutoff, fit, score
+from leveler.text.scorer import score
 
 DEFAULT_LEXICON = DATA_DIR / "lexicon.csv"
-DEFAULT_KNOWN_RANK = 5000
-VOCABTEST_DIR = DATA_DIR / "user" / "vocabtest"
-BANK_CACHE = DATA_DIR / "user" / "cache" / "vocabtest_bank.json"
 
 
 def _print_json(obj) -> None:
@@ -179,34 +176,23 @@ def _lexicon_match(args: argparse.Namespace) -> None:
             print(f"    {e['headword']:<10} {e['pos'] or '-':6} {e['top1']:<12} {e['kiwi']}")
 
 
-# --- score / fit / explain -------------------------------------------------------
+# --- score / explain -------------------------------------------------------------
 
 
-def _test_model(directory: Path):
-    from leveler.learner.vocabtest.storage import InvalidTest, known_model
+def _learner_model(args: argparse.Namespace, lexicon):
+    """(model, description): the current learner model, fitted to the observation log."""
+    from leveler.learner.current import NoObservations, current_model
 
     try:
-        found = known_model(directory)
-    except InvalidTest as e:
-        raise SystemExit(f"vocabulary test cannot be used: {e}") from None
-    if found is None:
-        raise SystemExit(
-            f"no vocabulary-test answers in {directory}; run `leveler vocabtest serve`"
-        )
-    return found
-
-
-def _known_model(args: argparse.Namespace):
-    """(model, description): the vocabulary test's curve with --vocabtest,
-    else the rank cutoff."""
-    if args.vocabtest:
-        return _test_model(args.vocabtest_dir)
-    return RankCutoff(args.known_rank), f"known-rank N = {args.known_rank}"
+        model = current_model(lexicon, args.observations, args.facts, args.cache_dir)
+    except NoObservations as error:
+        raise SystemExit(f"the learner model cannot be fitted: {error}") from None
+    return model, f"learner model ({model.data.row_count} answers)"
 
 
 def _score(args: argparse.Namespace) -> None:
     lex, resolved = _resolve(_read_text(args.file), args.lexicon, _names(args))
-    model, desc = _known_model(args)
+    model, desc = _learner_model(args, lex)
     s = score(resolved, model)
     identity = _identity(lex, args.lexicon)
     if args.json:
@@ -216,45 +202,14 @@ def _score(args: argparse.Namespace) -> None:
     print(report.format_score(s, header, args.top or None))
 
 
-def _fmt_cov(x: float | None) -> str:
-    return "n/a" if x is None else f"{100 * x:.1f}%"
-
-
-def _fit(args: argparse.Namespace) -> None:
-    _, resolved = _resolve(_read_text(args.file), args.lexicon, _names(args))
-    grid = [int(x) for x in args.grid.split(",")] if args.grid else list(DEFAULT_GRID)
-    points = fit(resolved, grid)
-    test = None
-    if args.vocabtest:
-        model, desc = _test_model(args.vocabtest_dir)
-        s = score(resolved, model)
-        test = {
-            "model": desc,
-            "token_coverage": s.token_coverage,
-            "type_coverage": s.type_coverage,
-            "unknown_types": len(s.unknown),
-        }
-    if args.json:
-        out = report.fit_json(points)
-        _print_json({"grid": out, "vocabtest": test} if test else out)
-        return
-    print(report.format_fit(points, f"{args.file}: coverage by known-rank N"))
-    if test:
-        print(
-            f"\n{test['model']}:\n  token coverage {_fmt_cov(test['token_coverage'])}, "
-            f"type coverage {_fmt_cov(test['type_coverage'])}, "
-            f"{test['unknown_types']} unknown types"
-        )
-
-
 def _explain(args: argparse.Namespace) -> None:
-    _, resolved = _resolve(args.text, args.lexicon, _names(args))
-    model, desc = _known_model(args)
+    lex, resolved = _resolve(args.text, args.lexicon, _names(args))
+    model, desc = _learner_model(args, lex)
     rows = report.explain_rows(args.text, resolved, model)
     if args.json:
         _print_json(rows)
         return
-    print(f"known = content unit known under {desc} (P >= 0.5)")
+    print(f"known = content unit known under the {desc} (P >= 0.5)")
     print(report.format_explain(args.text, rows))
 
 
@@ -268,79 +223,6 @@ def _propose_names(args: argparse.Namespace) -> None:
         _print_json([{"term": t, "count": n, "reason": why} for t, n, why in rows])
         return
     print(format_proposal(rows))
-
-
-# --- vocabtest ---------------------------------------------------------------------
-
-
-def _bank(args: argparse.Namespace):
-    from leveler.learner.vocabtest import bank
-
-    load_lexicon(args.lexicon)  # builds or refreshes the default table
-    return bank.load_or_build(args.lexicon, DATA_DIR, BANK_CACHE)
-
-
-def _vt_serve(args: argparse.Namespace) -> None:
-    from leveler.learner.vocabtest.server import App, lan_address, make_server
-
-    app = App(_bank(args), args.dir, args.items)
-    server = make_server(app, args.host, args.port)
-    port = server.server_address[1]
-    print(f"vocabulary test: http://127.0.0.1:{port}/   (answers go to {args.dir})")
-    if args.host in ("0.0.0.0", ""):
-        ip = lan_address()
-        if ip:
-            print(f"from a phone on the same Wi-Fi: http://{ip}:{port}/")
-    else:
-        print("to use it from a phone, start with --host 0.0.0.0")
-    print("Ctrl-C to stop")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-
-
-def _vt_simulate(args: argparse.Namespace) -> None:
-    from leveler.learner.vocabtest import simulate
-
-    log = (lambda msg: print(msg, file=sys.stderr)) if not args.quiet else (lambda msg: None)
-    rows = simulate.simulate(args.reps, seed=args.seed, log=log)
-    print(simulate.format_rows(rows, args.reps))
-
-
-def _vt_results(args: argparse.Namespace) -> None:
-    from leveler.learner.vocabtest.session import results_view
-    from leveler.learner.vocabtest.storage import load_all
-
-    r = results_view(load_all(args.dir))
-    if args.json:
-        _print_json(r)
-        return
-    print(report.format_vocabtest(r))
-
-
-def _vt_bank(args: argparse.Namespace) -> None:
-    import random
-    from collections import Counter
-
-    from leveler.learner.vocabtest import bank
-
-    b = _bank(args)
-    pos = ", ".join(f"{p} {n}" for p, n in Counter(i.pos for i in b.items).most_common())
-    glossed = sum(i.gloss is not None for i in b.items)
-    print(f"{len(b.items)} items ({pos}); {glossed} with an English gloss")
-    for row in bank.gloss_coverage(b.items):
-        lo, hi = row["band"]
-        sources = ", ".join(
-            f"{k} {v}" for k, v in row.items() if k not in ("band", "items", "glossed")
-        )
-        share = 100 * row["glossed"] / max(row["items"], 1)
-        print(f"  rank {lo:>6}-{hi:<6} {row['items']:>5} items, {share:5.1f}% glossed  {sources}")
-    print(f"{len(b.pseudos)} pseudowords; a random {args.pseudowords}:")
-    for p in random.Random(args.seed).sample(b.pseudos, min(args.pseudowords, len(b.pseudos))):
-        print(f"  {p['word']:<10} from {p['base']} ({p['base_rank']})")
 
 
 # --- parser --------------------------------------------------------------------
@@ -395,33 +277,21 @@ def build_parser() -> argparse.ArgumentParser:
                 "proper nouns are excluded from coverage (see `leveler names`)",
             )
 
-    def vocabtest(p: argparse.ArgumentParser) -> None:
-        p.add_argument(
-            "--vocabtest",
-            action="store_true",
-            help="Use the vocabulary-test curve and answers instead of --known-rank",
-        )
-        p.add_argument("--vocabtest-dir", type=Path, default=VOCABTEST_DIR, help=argparse.SUPPRESS)
+    def learner_model(p: argparse.ArgumentParser) -> None:
+        from leveler.learner.cli import model_arguments
+
+        model_arguments(p)
 
     p = sub.add_parser("score", help="Coverage and unknown words for a text file")
     p.add_argument("file", help="UTF-8 text file, or - for stdin")
-    p.add_argument("--known-rank", type=int, default=DEFAULT_KNOWN_RANK, metavar="N")
     p.add_argument("--top", type=int, default=40, help="Rows per list; 0 = all")
-    vocabtest(p)
+    learner_model(p)
     common(p)
     p.set_defaults(handler=_score)
 
-    p = sub.add_parser("fit", help="Coverage as a function of the known-rank cutoff")
-    p.add_argument("file", help="UTF-8 text file, or - for stdin")
-    p.add_argument("--grid", help="Comma-separated N values (default: 500..20000)")
-    vocabtest(p)
-    common(p)
-    p.set_defaults(handler=_fit)
-
     p = sub.add_parser("explain", help="Show how each token of a sentence is scored")
     p.add_argument("text")
-    p.add_argument("--known-rank", type=int, default=DEFAULT_KNOWN_RANK, metavar="N")
-    vocabtest(p)
+    learner_model(p)
     common(p)
     p.set_defaults(handler=_explain)
 
@@ -431,37 +301,6 @@ def build_parser() -> argparse.ArgumentParser:
     common(p, names=False)
     p.set_defaults(handler=_propose_names)
 
-    vt = sub.add_parser("vocabtest", help="Measure your vocabulary with an adaptive yes/no test")
-    vsub = vt.add_subparsers(dest="vocabtest_command", required=True, metavar="<action>")
-
-    def vt_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--dir", type=Path, default=VOCABTEST_DIR, help="Session logs directory")
-        p.add_argument("--lexicon", type=Path, default=DEFAULT_LEXICON)
-
-    p = vsub.add_parser("serve", help="Run the test as a local web app")
-    p.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow phones on your network")
-    p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--items", type=int, default=120, help="Default items per session")
-    vt_common(p)
-    p.set_defaults(handler=_vt_serve)
-
-    p = vsub.add_parser("results", help="Results over all sessions so far")
-    p.add_argument("--json", action="store_true")
-    vt_common(p)
-    p.set_defaults(handler=_vt_results)
-
-    p = vsub.add_parser("simulate", help="How accurate is the test? Run it on synthetic learners")
-    p.add_argument("--reps", type=int, default=30, help="Sessions per synthetic learner")
-    p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--quiet", action="store_true")
-    p.set_defaults(handler=_vt_simulate)
-
-    p = vsub.add_parser("bank", help="Build the item bank and show sample pseudowords")
-    p.add_argument("--pseudowords", type=int, default=40, metavar="N")
-    p.add_argument("--seed", type=int, default=0)
-    vt_common(p)
-    p.set_defaults(handler=_vt_bank)
-
     from .rewrite.cli import add_parser as add_rewrite_parser
 
     add_rewrite_parser(sub)
@@ -469,6 +308,10 @@ def build_parser() -> argparse.ArgumentParser:
     from leveler.text.grammar.cli import add_parser as add_grammar_parser
 
     add_grammar_parser(sub)
+
+    from leveler.learner.cli import add_parser as add_learner_parser
+
+    add_learner_parser(sub)
     return parser
 
 
