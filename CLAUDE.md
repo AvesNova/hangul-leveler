@@ -28,6 +28,13 @@ don't just report results.
   one-off tools). No venv/conda instructions.
 - `uv run ruff check . && uv run ruff format --check .` and `uv run pytest -q` must pass.
 - Tests use committed data only; they must pass without `data/external/`.
+- Branch names are short and say what the work is (`m2-learner-model`, `fix-quiz-viewport`),
+  not generated names.
+- `main` is always clean, working and pushed. Work on a short-lived branch (WIP commits fine),
+  then land it on `main` as one squashed commit with a descriptive message; delete the branch.
+- Push every commit right away (the laptop is the only other copy).
+- No `Co-Authored-By` or other AI attribution trailers in commits or PR descriptions; the README
+  states once that the project is built with AI assistance.
 
 ## Architecture (agreed direction)
 

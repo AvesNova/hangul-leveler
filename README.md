@@ -286,3 +286,7 @@ uv run ruff check . && uv run ruff format --check . && uv run pytest
 The tests use only committed data. They do not need the gitignored full Kimchi
 list. `kiwipiepy` is pinned exactly because a different Kiwi model can change
 the scores.
+
+---
+
+Built with the assistance of AI coding agents.
