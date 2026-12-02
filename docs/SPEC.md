@@ -48,15 +48,17 @@ judge (the owner's own reading is the naturalness check).
 
 **Milestones and done-criteria:**
 
-Each milestone is proposed to the owner before it is built (see `CLAUDE.md`).
+Each milestone is proposed to the owner before it is built (see `CLAUDE.md`). The app comes
+early (M3) so every later step can be tried on the phone as it will be used.
 
 | Milestone | Done when | Status |
 |---|---|---|
 | M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green | done |
-| M2 Learner model | Ports `scripts/vocab_latent.py` and the features of `cv_ab.py` (private repo) into `learner/`, with tests; imports the existing answers; reproduces the cross-validation results of `analysis/`; returns P(known) and the total-known estimate with a range | next |
-| M3 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced | |
-| M4 Rewriter | Provider layer and keys (§5); chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); the owner reads three sample beats and approves the style | |
-| M5 App | Quiz, reader and comprehension questions work on the phone over Tailscale (HTTPS via `tailscale serve`), including offline reading of a downloaded chapter | |
+| M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns P(known) and the total-known estimate with a range; the one P(known) used by the scorer, reports and rewrite plan, old models and the old test server deleted | in progress |
+| M3 App skeleton + quiz | FastAPI + htmx app on the phone over Tailscale (HTTPS via `tailscale serve`); the general vocabulary quiz writes to the observation log; a results page shows the estimate and range | |
+| M4 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced and viewable in the app | |
+| M5 Rewriter | Provider layer and keys (§5); chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); runs browsable in the app; the owner reads three sample beats and approves the style | |
+| M6 Reader | Reader with tap-for-meaning, pre-chapter quiz and comprehension questions on the phone, including offline reading of a downloaded chapter | |
 | **V0 done** | The owner reads chapter 1 in the app and finishes it; comprehension questions mostly right (target to set after the first try); his note says it was readable and enjoyable | |
 
 ## 2. Architecture
@@ -64,7 +66,7 @@ Each milestone is proposed to the owner before it is built (see `CLAUDE.md`).
 ```
 phone / laptop browser  ──►  web app (installable; downloaded chapters readable offline)
                                   │ HTTPS
-                             Python server (FastAPI)  ── SQLite (answers, taps, books, runs)
+                             Python server (FastAPI)  ── observation log (JSONL) · files
                                   │
          text analysis · learner model · quiz builder · rewriter · scorer   (all Python)
                                   │
@@ -110,15 +112,32 @@ and single-pass structure are replaced by §5; its providers, run logs and chunk
 
 ### Data model (first cut)
 
-`learner`, `book`, `chapter`, `beat` (rewrite unit), `word` (lemma, part of speech, frequency
-rank, KRDict facts), `observation` (learner, word, kind: test answer / meaning check / tap / read-past
-/ comprehension answer, value, check probability, time, source), `rewrite_run` and
-`rewrite_attempt` (every model call with prompt hash, output, check results, tokens),
-`question` (beat, text, answer, set: feedback or held-out).
+- **Observations** (everything the learner did: test answers with their meaning checks, later
+  taps, read-past words, comprehension answers) are an **append-only JSONL log** in the private
+  repo, one event per line: the data is a log by nature, each session adds a few readable lines,
+  backups are small pushes, and at one learner's scale it loads in milliseconds. Derived values
+  (frequency rank, P(known)) are computed, not stored.
+- **Old formats are converted once**, not read forever: a conversion script turns them into the
+  current format, is committed (so it can be inspected if the data later looks odd) and then
+  deleted.
+- Books, chapters, beats, rewrite runs (every model call with prompt hash, output, check results,
+  tokens) and questions (beat, text, answer, set: feedback or held-out) start as files; SQLite
+  only if real queries over them are needed.
 
 ## 3. Learner model
 
-Predicts P(the learner knows word w) for any word.
+Predicts P(the learner truly knows word w) for any word: one function, used everywhere (scorer,
+rewrite plan, quiz selection, total estimate, later flashcards).
+
+- **What "known" means.** A hidden true state, not the click: answers are noisy evidence about it.
+  It is pinned down by made-up words (never known) and meaning checks (passed at rate 1 − slip if
+  known, near guessing if not), so in practice it means *recognises the meaning among similar
+  options*. Recognition in isolation can differ from understanding in a sentence; reader taps
+  will measure that gap. Knowledge is treated as binary; "not sure" answers absorb some of the
+  in-between.
+- In psychometric terms this is close to **item response theory** (P(know) = sigmoid(ability −
+  difficulty)) with difficulty predicted from word features (explanatory IRT); with one learner,
+  ability and difficulty are not separable, so the coefficients mix them.
 
 - **Prior: the dictionary-feature model.** Logistic regression on ln(frequency rank) plus one-hot
   KRDict facts: origin (loanword / Sino-Korean / native or none / mixed), part of speech, learner
@@ -134,6 +153,15 @@ Predicts P(the learner knows word w) for any word.
   P(right | known) = 1 − slip and P(right | not known) = guess (estimated per check version).
   Made-up words are "not known" by construction and calibrate overclaiming. A "don't know" on a
   very common word therefore leaves real doubt, and a "know" on a rare word is discounted.
+- **Words without a KRDict entry** get an explicit "no dictionary entry" category whose weight is
+  learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000):
+  derived 하다/되다/시키다 verbs borrow their base noun's facts; the general quiz includes some
+  no-entry words so their weight is learned from more than a handful of answers (M3); the share
+  in the target book is measured at intake (M4).
+- **Choosing between model versions:** held-out log-likelihood of answers first, then
+  **calibration** (predicted probabilities in bands vs what happened: 0.9 must mean about 90%,
+  or the rewriter's known-share targets mean nothing), then stability of the total estimate,
+  then simplicity.
 - **Total known words** (reported with a 90% range): expected count of KRDict nouns, verbs,
   adjectives and adverbs among the 100,000 most frequent words; range from a bootstrap over answers.
 - **Taps and read-past words are weak evidence** with their own error rates (mis-taps and
@@ -384,6 +412,13 @@ A hybrid of open guidance and specific rules, each where it works best:
   biased answers.
 - Dictionary-feature model over embeddings: large, consistent gain vs none detectable.
 - Kimchi Reader data stays private until its author agrees otherwise (permission requested).
+- P(known) targets the true (latent) state, not the click; made-up words and meaning checks are
+  what make that estimable.
+- Observations as an append-only JSONL log, not SQLite: a binary database committed after every
+  session stores a new copy each time and can't be diffed; the log is small, readable and pushes
+  as tiny changes.
+- No backwards compatibility in code: replaced code is deleted; old data is converted once.
+- App skeleton moved to M3 (was last) so each later step is tried on the phone as it will be used.
 - Fact list and held-out questions from separate calls: same-call questions restate the facts the
   rewriter is repaired against, so they would stop being an independent test.
 - Causal rewriter context plus a one-paragraph look-ahead: future plot knowledge leaks as
@@ -415,7 +450,7 @@ git clone https://github.com/AvesNova/hangul-leveler && cd hangul-leveler
 git clone https://github.com/AvesNova/hangul-leveler-data data/external   # private; owner access only
 uv sync
 uv run pytest -q
-# API keys (from M4) go in .env, which is gitignored: ANTHROPIC_API_KEY=..., OPENROUTER_API_KEY=...
+# API keys (from M5) go in .env, which is gitignored: ANTHROPIC_API_KEY=..., OPENROUTER_API_KEY=...
 ```
 
 What exists and where:
