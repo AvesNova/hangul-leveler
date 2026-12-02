@@ -21,6 +21,8 @@ don't just report results.
 - Short docstrings on public functions and modules saying what they do and what they assume.
 - Small, readable modules over clever ones. Type hints on public functions.
 - Older code may not follow this yet; follow it in new code and when touching old code.
+- No backwards compatibility: replace and delete old code (no shims, deprecations or parallel
+  versions); reuse one implementation everywhere. Old data is converted once, not read forever.
 
 ## Tooling
 
@@ -39,7 +41,8 @@ don't just report results.
 ## Architecture (agreed direction)
 
 - One Python codebase holds all logic: text analysis, scoring, the learner model, quiz selection,
-  rewriting. A FastAPI server exposes it; SQLite stores answers, taps and books.
+  rewriting. A FastAPI server exposes it; observations (answers, taps) are an append-only JSONL
+  log in the private repo.
 - The frontend is a web app for phone and laptop: server-rendered HTML with htmx, plus a small
   amount of plain JavaScript only where something must be instant or work offline (the reader).
   Never re-implement model or scoring logic in JavaScript: the server sends precomputed results.
