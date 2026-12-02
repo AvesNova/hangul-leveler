@@ -1,8 +1,9 @@
 # hangul-leveler: specification (V0)
 
-Status: agreed design as of 2026-12-02, before the V0 build. Decisions are recorded with their
-reasons so they can be revisited; open questions are listed at the end. Personal results (test
-answers, vocabulary estimates) and book texts live in the private data repository, not here.
+Status: agreed design as of 2026-12-02; M1 done, M2 next. Nothing here is fixed: we build simple
+versions, log, measure and revise, goals included. Decisions are recorded with their reasons so
+they can be revisited; open questions are listed at the end. Personal results (test answers,
+vocabulary estimates) and book texts live in the private data repository, not here.
 
 ## 1. Goal
 
@@ -22,7 +23,7 @@ for him, and finishes it with good comprehension (measured by questions after th
 | Rewriter (§5) | | English direction (Korean speakers reading English) |
 | Reader with tap-for-meaning | | Training a small model for the rewriter (SFT, then RL) |
 | Comprehension questions | | |
-| "Words for this chapter" preview page (lightweight stand-in for flashcards) | | |
+| "Words for this chapter" preview page (lightweight stand-in for flashcards) | | All-round vocabulary trainer (§11) |
 
 ### V0 in detail
 
@@ -47,14 +48,16 @@ judge (the owner's own reading is the naturalness check).
 
 **Milestones and done-criteria:**
 
-| Milestone | Done when |
-|---|---|
-| M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green |
-| M2 Learner model | Imports the existing answers; reproduces the cross-validation results of `analysis/`; returns P(known) and the total-known estimate with a range |
-| M3 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced |
-| M4 Rewriter | Chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); the owner reads three sample beats and approves the style |
-| M5 App | Quiz, reader and comprehension questions work on the phone over Tailscale, including offline reading of a downloaded chapter |
-| **V0 done** | The owner reads chapter 1 in the app and finishes it; comprehension questions mostly right (target to set after the first try); his note says it was readable and enjoyable |
+Each milestone is proposed to the owner before it is built (see `CLAUDE.md`).
+
+| Milestone | Done when | Status |
+|---|---|---|
+| M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green | done |
+| M2 Learner model | Ports `scripts/vocab_latent.py` and the features of `cv_ab.py` (private repo) into `learner/`, with tests; imports the existing answers; reproduces the cross-validation results of `analysis/`; returns P(known) and the total-known estimate with a range | next |
+| M3 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced | |
+| M4 Rewriter | Provider layer and keys (§5); chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); the owner reads three sample beats and approves the style | |
+| M5 App | Quiz, reader and comprehension questions work on the phone over Tailscale (HTTPS via `tailscale serve`), including offline reading of a downloaded chapter | |
+| **V0 done** | The owner reads chapter 1 in the app and finishes it; comprehension questions mostly right (target to set after the first try); his note says it was readable and enjoyable | |
 
 ## 2. Architecture
 
@@ -65,7 +68,7 @@ phone / laptop browser  ──►  web app (installable; downloaded chapters rea
                                   │
          text analysis · learner model · quiz builder · rewriter · scorer   (all Python)
                                   │
-                       LLM API (key on the server), later possibly a local model
+             LLM providers via thin adapters (§5): APIs or a local model; keys on the server
 ```
 
 - **All logic is Python, written once.** The browser never re-implements scoring or model maths;
@@ -82,7 +85,8 @@ phone / laptop browser  ──►  web app (installable; downloaded chapters rea
   same container image on a small cloud server if always-on is wanted.
 - **Two repositories:** this public code repository, and the private
   `AvesNova/hangul-leveler-data` (frequency lists, KRDict exports, books, personal data,
-  experiments), checked out at `data/external/`. The server reads its data directory from config.
+  experiments), checked out at `data/external/`. Code finds the data directory through
+  `leveler.paths` (`LEVELER_DATA_DIR` overrides it).
 
 ### Package layout (target)
 
@@ -102,8 +106,7 @@ M1 moved today's code onto this layout: `analyser.py`, `names.py`, `tags.py`, `s
 `validity.py`, `report.py`, `lexicon/` and `grammar/` are now under `text/`; `vocabtest/` is under
 `learner/vocabtest/` (its statistics are superseded by §3); `rewrite/` stays (its word-swap prompts
 and single-pass structure are replaced by §5; its providers, run logs and chunking are reused).
-`books/` and `app/` do not exist yet. `leveler.paths` holds the repository root and the data
-directory (`LEVELER_DATA_DIR` overrides `data/`).
+`books/` and `app/` do not exist yet.
 
 ### Data model (first cut)
 
@@ -143,9 +146,23 @@ Predicts P(the learner knows word w) for any word.
   names are matched whole and excluded from vocabulary counts.
 - **Fit report per chapter:** expected known share as written; number of distinct likely-unknown
   words; how many recur enough to be teach words; whether the teach budget is realistic.
-- **Pre-chapter quiz:** words from the upcoming chapters, chosen by value =
-  occurrences ahead × uncertainty (p(1 − p), widened when there is little direct evidence), plus a
-  few look-back items (recently glossed or read-past words) to measure learning. Short: 20–40 items.
+- **One quiz component, three word pools.** The learner eventually just sees "quizzes"; in
+  development the three levels stay explicit:
+
+  | Level | Word pool | Chosen for |
+  |---|---|---|
+  | General | the whole frequency list, plus made-up words | the overall estimate: spread across frequency bands, so very common and very rare words keep being tested, not only uncertain ones |
+  | Pre-book | words in the book, weighted by occurrences in the whole book | the words this book needs most |
+  | Pre-chapter | words in the next 1–2 chapters, plus a few look-back items (recently glossed or read-past words) | the next chapters, and measuring learning |
+
+  Pre-chapter value = occurrences ahead × uncertainty (p(1 − p), widened when there is little
+  direct evidence). Short: 20–40 items. **V0 builds the pre-chapter quiz** (and keeps the existing
+  general test); pre-book comes later.
+- **Quiz timing:** in V0, before each chapter. Chapters range from two pages to dozens, so later
+  quiz breaks should not be tied to chapters: each break interrupts reading, but each stretch
+  without one is rewritten on older information about the learner, and reading speed matters
+  (struggling → quiz sooner; breezing through → less often). V0 logs reading time per beat so the
+  rule can be designed from data.
 - **Quiz item format:** bare word by default; a KRDict phrase example only for homographs.
   Meaning checks: decided before the answer, with probability 0.10 + 0.20 · 4p(1 − p), applied
   whatever is answered (so no answer costs more effort); saved with the answer.
@@ -203,25 +220,51 @@ failure mode; the fidelity check catches lost facts; the mix of options used is 
 ### Unit and context
 
 Rewrite unit = a **beat**: a paragraph group of ~150–300 eojeol. Context given with it: the previous
-beat's final rewrite, the next beat's source, a running chapter summary, and the book state (names,
-words already taught, one-offs already glossed). A **chapter planning pass** first: key facts per
-beat, and where each teach word is introduced and how it is elaborated.
+beat's final rewrite, the start of the next beat's source (about one paragraph, for transitions), a
+running chapter summary, and the book state (names, words already taught, one-offs already glossed).
+
+- **Causal context by default:** nothing from later in the book except that short look-ahead. A
+  rewriter that knows the plot tends to leak foreshadowing (our style rules ask it to make implied
+  things explicit). What genuinely needs the whole book (which words recur, which names matter) is
+  computed by code. A whole-book synopsis is a possible later experiment, judged by "does this beat
+  reveal anything the source hasn't yet?".
+- **A fresh conversation per beat**, built on a long stable prefix (instructions, book state,
+  chapter plan and source) that is cached and reused by every beat of the chapter. A conversation
+  growing across the chapter costs more each beat, degrades in very long contexts, and would carry
+  earlier beats' repair rounds. Within a beat, continuing vs restarting is the patch-vs-regenerate
+  experiment (§7).
+- **Prompt order serves caching first:** stable content first (instructions → book → chapter →
+  beat), anything that changes per call last. Within that, order for how models read: put the
+  material before the task, and restate the task at the end.
+
+A **chapter planning pass** comes first: key facts per beat, and where each teach word is
+introduced and how it is elaborated.
 
 ### The loop, per beat
 
 0. **Plan** (mostly deterministic): word categories, budgets, teach-word placements.
-1. **Fact writer** (sees the source beat only): (a) a list of atomic facts; (b) comprehension
-   questions with answers, written independently, focused on causes, motives and sequence.
-   Questions the answerer can answer *without* the passage are dropped. Split: facts are used for
-   feedback; questions are held out (never shown to the rewriter) and are also what the learner
-   answers after reading.
-2. **Rewriter** (source, plan, context, style rules; extended thinking on): writes the beat as
+1. **Fact writer and question writer: two separate calls**, each seeing only the source beat
+   (sharing its cached prefix, so the second is cheap). (a) A complete list of atomic facts.
+   (b) Multiple-choice comprehension questions with fair but tempting wrong options (SAT-style),
+   focused on causes, motives and sequence. Separate calls so the questions don't simply restate
+   the facts the rewriter is later repaired against. Facts are used for feedback; questions are held
+   out (never shown to the rewriter) and are also what the learner answers after reading.
+   **Question filters:** a *closed-book* test (a model sees only question and options, 3 tries;
+   well above chance → general knowledge or a giveaway option → drop) and an *open-book* test
+   (a model with the source must answer correctly; otherwise ambiguous or wrongly keyed → drop).
+   Write more questions than needed and keep the best K that pass, rather than regenerating
+   one at a time.
+2. **Rewriter** (source, plan, context, style guidance; thinking on, depth set by effort): writes the beat as
    **plain prose**. Then, in the same conversation, a separate **alignment step**: number the
    sentences and give the source sentences each covers (merges and splits allowed).
 3. **Automatic checks** (no model): per-beat unknown count against the budget, dense sentences,
    teach and one-off usage, names intact, grammar above level, length.
-4. **Fidelity check** (sees source, rewrite and fact list): each fact present / missing /
-   contradicted, and where.
+4. **Fidelity check** (sees rewrite and fact list; to start, not the source): each fact present /
+   missing / contradicted, and where; plus any claims in the rewrite the facts don't support.
+   Without the source it judges what a reader can actually get from the page; the risk is missing
+   inventions the fact list doesn't cover, hence the extra question and the reverse check.
+   **Reverse check** (diagnostic, at least in experiments): extract facts from the rewrite and
+   compare them with the source, to catch additions and distortions the forward check misses.
 5. **Repair**, up to 3 rounds, all checks re-run each round. Feedback is specific and leaves the
    choice to the rewriter: beat-level counts with the unknown words listed per sentence, dense
    sentences named, only the missing or contradicted facts stated. Hard issues: missing or
@@ -255,10 +298,42 @@ A hybrid of open guidance and specific rules, each where it works best:
   stated in the prompt but guaranteed by the checks and the repair loop.
 - **Prompt style is measured, not argued** (§7). Prompts live in `rewrite/prompts.py`, are
   versioned, and their hash is logged with every call.
+- **Thinking: steer the goal, not the steps.** Prompts give the goal, the reader, the trade-offs
+  and what the output will be checked against; they don't script the model's reasoning (with
+  current reasoning models step-by-step scripts tend to hurt). Depth is set by the effort level.
+- **Naturalness in V0 is logged, not gating:** a model's judgement of Korean naturalness is not yet
+  validated against a native speaker (V1); the owner's reading is the trusted check.
 
-Models per role (to be confirmed by measurement): rewriter Sonnet-class (the pilot showed it
-matches Opus with feedback, and Haiku falls short); fact and fidelity checks a cheaper model;
-answerer a modest model so it can't answer from general knowledge. Every call is logged.
+### Roles, providers and models
+
+| Role | Sees | Never sees | Model (starting point) |
+|---|---|---|---|
+| Fact writer | source beat | — | cheaper model |
+| Question writer | source beat | facts | cheaper model |
+| Question filters | question (+ source for open-book) | — | modest model |
+| Rewriter | source, plan, context, style guidance; facts only at repair | questions | the quality-critical role: compared across models (§7) |
+| Code checks | rewrite, learner model | — | no model |
+| Fidelity check | rewrite and facts | source (to start), questions | cheaper model |
+| Reverse check (diagnostic) | rewrite, then source to compare | questions | cheaper model |
+| Final answerer | final rewrite only | source, facts | modest model, so it can't answer from general knowledge |
+
+- **Provider layer: our own thin adapters**, not LiteLLM or a framework: native Anthropic (exact
+  cache placement, effort) and one OpenAI-compatible adapter used first for **OpenRouter** (closed
+  and open-weight models with one key), and also usable for OpenAI, Gemini's compatible endpoint
+  and local servers (Ollama, vLLM, llama.cpp). Once a model wins, write and tune a dedicated
+  adapter for it.
+- **Per-role routing in a config file** (provider, model, effort, output limit); experiments swap
+  the file. Effort is one neutral setting (none / low / medium / high) mapped per provider, with a
+  raw override. Structured output (facts, questions, verdicts as JSON) goes through the adapter.
+  Every call logs settings, prompt hash, tokens, cache reads/writes and cost.
+- **Keys** in a gitignored `.env` (`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`), with a spending
+  limit set in each provider's console.
+- **Start testing with models whose reasoning is visible** (several open-weight models return it;
+  the newest Claude models hide raw thinking), so prompt problems can be debugged; usually cheaper
+  too. Writing literary Korean is not what most models are tuned for, so candidates include
+  Korean-focused open models (EXAONE, HyperCLOVA X SEED, Kanana, Qwen) as well as Gemini, GPT and
+  Claude; compared on the same beats, blind (§7). Earlier evidence: in the pilot, Sonnet-class
+  matched Opus with feedback and Haiku fell short.
 
 ## 6. Reader and after-chapter
 
@@ -309,6 +384,15 @@ answerer a modest model so it can't answer from general knowledge. Every call is
   biased answers.
 - Dictionary-feature model over embeddings: large, consistent gain vs none detectable.
 - Kimchi Reader data stays private until its author agrees otherwise (permission requested).
+- Fact list and held-out questions from separate calls: same-call questions restate the facts the
+  rewriter is repaired against, so they would stop being an independent test.
+- Causal rewriter context plus a one-paragraph look-ahead: future plot knowledge leaks as
+  foreshadowing; future word statistics come from code instead.
+- Fresh conversation per beat over a growing chapter conversation: cached shared prefix gives most
+  of the consistency without growing cost, long-context decay or old repair rounds.
+- Own thin provider adapters (Anthropic native + OpenAI-compatible/OpenRouter) over LiteLLM or a
+  framework: caching and effort are exactly where generic layers are loosest, and we need every
+  call logged in one format.
 
 ## 9. Open questions
 
@@ -317,35 +401,55 @@ answerer a modest model so it can't answer from general knowledge. Every call is
 - How taps should weigh against quiz answers (estimate their error rates once both exist).
 - Which cheaper model for checks and the answerer; whether an open-model API is good enough for
   the rewriter (cost per book is a few dollars at ~$1 per million output tokens).
+- Should the fidelity check see the source? (Start without; measure what the reverse check finds.)
+- How many questions to write per beat, and which K to keep.
+- When to break for quizzes, beyond "before each chapter" (§4).
 
-## 10. Laptop handoff: start here
+## 10. Getting started
 
-For an agent starting fresh on the owner's laptop. Read `CLAUDE.md` first.
+For a person or agent starting on a fresh checkout. Read `CLAUDE.md` first: it holds the working
+rules (proposals before building, code style, git workflow, privacy).
 
 ```bash
 git clone https://github.com/AvesNova/hangul-leveler && cd hangul-leveler
-git checkout claude/jolly-ride-56j6n0          # current work; merge to main when the owner agrees
-git clone https://github.com/AvesNova/hangul-leveler-data data/external
+git clone https://github.com/AvesNova/hangul-leveler-data data/external   # private; owner access only
 uv sync
 uv run pytest -q
-export ANTHROPIC_API_KEY=...                   # owner's key; never commit it (use a .env file, gitignored)
+# API keys (from M4) go in .env, which is gitignored: ANTHROPIC_API_KEY=..., OPENROUTER_API_KEY=...
 ```
 
 What exists and where:
-- This repo: text analysis, lexicon, hardened coverage scorer, grammar matcher, a word-swap rewrite
-  pipeline v0 (providers and run logs reusable), a laptop vocabulary-test server (behind the phone
-  version).
+- This repo: text analysis, lexicon, hardened coverage scorer and grammar matcher (`text/`); the
+  first vocabulary test with its laptop web server (`learner/vocabtest/`, statistics to be replaced
+  in M2); a word-swap rewrite pipeline v0 (`rewrite/`; providers, run logs and chunking reusable).
 - `data/external/` (private): frequency lists, KRDict exports (`glosses/`), the owner's answers
   (`vocabtest/phone_answers.jsonl`), the first target book (`books/`), experiments and analysis
   scripts (`scripts/`, `analysis/`). Its `README.md` indexes everything.
-- Prototype phone pages on claude.ai (vocabulary test, chapter quiz, reader) are to be replaced by
-  the app; their data is exported to the private repo.
+- Earlier prototype pages (vocabulary test, chapter quiz, reader) ran on claude.ai and are kept in
+  the private repo for reference; the app replaces them. Served locally they render badly (no
+  viewport tag) and keep answers on the phone (they saved through claude.ai storage).
 
-Suggested build order for V0, each step proposed to the owner before building (see `CLAUDE.md`):
-1. Restructure into the package layout above (moves, no behaviour change; tests green).
-2. Learner model in `learner/` (port `data/external/scripts/vocab_latent.py` and the features of
-   `cv_ab.py`), with tests.
-3. Book intake and fit report for the target book; names list reviewed by the owner.
-4. The rewriter loop, then the patch-vs-regenerate and prompt-style experiments (§5, §7), with
-   the API key.
-5. FastAPI app: reader, pre-chapter quiz, comprehension questions, Tailscale access.
+Phone access: the laptop and phone share a Tailscale network with MagicDNS and HTTPS certificates
+enabled. Servers bind to the laptop's Tailscale address rather than 0.0.0.0, so only the owner's
+devices can reach them; `tailscale serve` gives the app an HTTPS address, which the reader's
+offline mode (service worker) requires.
+
+## 11. Direction beyond V1 (owner's vision, not V0 scope)
+
+An all-round vocabulary trainer seen through reading and flashcards: mostly reading, with
+flashcards and quizzes that reinforce it and each other.
+
+- **Every card or question asks two things:** how much is it worth *teaching* this word now, and
+  how much is it worth *learning whether the learner knows it* now (the value of information:
+  questions are limited, so ask where the answer would change decisions most).
+- **Teaching value = P(unknown) × importance**, importance at three levels: the next chapter, the
+  whole book, and life in general (a common word unknown while the estimate says it should be known
+  is a general gap worth a flashcard even if the book never uses it). One scoring function with
+  three weights; V0 uses only the chapter level.
+- **Flashcards and knowledge checks feel like one system.** Mixing spaced-repetition cards with
+  knowledge checks across the whole frequency range, plus made-up words, removes the "I should have
+  known that" discouragement of a pure review deck: a miss may be a made-up word, a word nobody
+  expected you to know, or the app scouting the next chapter. Same three answers (know / not sure /
+  don't know); sometimes a meaning check follows, sometimes the answer is simply shown. Exact
+  mechanics to design later.
+- **Quiz breaks adapt** to chapter length and reading speed (§4).
