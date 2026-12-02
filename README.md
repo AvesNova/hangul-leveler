@@ -7,6 +7,8 @@ coverage changes with vocabulary size. It is the first part of a tool that will
 rewrite Korean novels down to a learner's level. Later it will check those
 rewrites.
 
+Design and status: [`docs/SPEC.md`](docs/SPEC.md). Notes for coding agents: [`CLAUDE.md`](CLAUDE.md).
+
 ## Install
 
 Requires Python ≥ 3.12 and [uv](https://docs.astral.sh/uv/).
