@@ -5,7 +5,7 @@ The second half pins what the full pipeline does on real sentences, so a
 Kiwi upgrade that changes tagging shows up here.
 """
 
-from leveler.analyser import Morph, units_from_morphs
+from leveler.text.analyser import Morph, units_from_morphs
 
 
 def _morphs(*pairs, spaces=()):

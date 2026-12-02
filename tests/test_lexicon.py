@@ -1,6 +1,6 @@
-from leveler.analyser import Morph, units_from_morphs
-from leveler.lexicon.build import build_rows, write_table
-from leveler.lexicon.sources import (
+from leveler.text.analyser import Morph, units_from_morphs
+from leveler.text.lexicon.build import build_rows, write_table
+from leveler.text.lexicon.sources import (
     Record,
     default_paths,
     default_priority,
@@ -9,7 +9,7 @@ from leveler.lexicon.sources import (
     kimchi_from_master,
     normalise_headword,
 )
-from leveler.lexicon.table import Lexicon
+from leveler.text.lexicon.table import Lexicon
 
 
 def test_normalise_headword():
@@ -181,7 +181,7 @@ _KRDICT_ROWS = """lemma,pos,homonym,sense,equivalent,definition,level,krdict_id,
 
 
 def _glosses(tmp_path, master_text=None):
-    from leveler.lexicon import glosses
+    from leveler.text.lexicon import glosses
 
     (tmp_path / "external/glosses").mkdir(parents=True)
     (tmp_path / glosses.KRDICT_FILE).write_text(_KRDICT_ROWS, encoding="utf-8")
@@ -212,7 +212,7 @@ def test_master_breaks_homograph_ties_and_fills_gaps(tmp_path):
 
 
 def test_gloss_helpers():
-    from leveler.lexicon import glosses
+    from leveler.text.lexicon import glosses
 
     assert glosses.romanise("부대찌개") == "budaejjigae"
     assert glosses.is_romanisation("sausage jjigae", "부대찌개")
@@ -223,6 +223,6 @@ def test_gloss_helpers():
 
 
 def test_no_gloss_files(tmp_path):
-    from leveler.lexicon import glosses
+    from leveler.text.lexicon import glosses
 
     assert glosses.load(tmp_path) == {}

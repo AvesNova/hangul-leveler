@@ -24,7 +24,7 @@ import random
 from collections import Counter
 from collections.abc import Iterable, Iterator
 
-from .. import tags
+from leveler.text import tags
 
 _BASE, _NL, _NV, _NT = 0xAC00, 19, 21, 28
 

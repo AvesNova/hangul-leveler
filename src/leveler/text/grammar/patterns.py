@@ -39,7 +39,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import tags as _tags
+from leveler.text import tags as _tags
 
 DEFAULT_PATTERNS = Path(__file__).with_name("patterns.toml")
 

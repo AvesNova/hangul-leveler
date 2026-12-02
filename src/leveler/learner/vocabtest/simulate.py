@@ -18,9 +18,9 @@ import random
 import statistics
 from dataclasses import dataclass
 
-from . import model, storage
-from .bank import Bank, Item
-from .session import Session
+from leveler.learner.vocabtest import model, storage
+from leveler.learner.vocabtest.bank import Bank, Item
+from leveler.learner.vocabtest.session import Session
 
 CHECKPOINTS = (40, 80, 120, 200)
 

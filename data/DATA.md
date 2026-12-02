@@ -20,6 +20,6 @@
 
 Built by `leveler lexicon build` from whichever source files exist. Its first line,
 `# leveler-lexicon {...}`, records the sources, row count and a sha256 fingerprint of
-the source files (`src/leveler/lexicon/provenance.py`). Every command that reads the
+the source files (`src/leveler/text/lexicon/provenance.py`). Every command that reads the
 default table builds it if it is missing and rebuilds it when the fingerprint no longer
 matches the files on disk.

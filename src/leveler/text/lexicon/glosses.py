@@ -33,8 +33,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import tags
-from .sources import _read_pipe, normalise_headword
+from leveler.text import tags
+from leveler.text.lexicon.sources import _read_pipe, normalise_headword
 
 KRDICT_FILE = "external/glosses/krdict_glosses.csv"
 MASTER_FILE = "sources/master_words.csv"

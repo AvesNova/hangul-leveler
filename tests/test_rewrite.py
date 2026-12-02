@@ -22,7 +22,7 @@ from leveler.rewrite.prompts import (
 from leveler.rewrite.providers import FakeProvider, source_of
 from leveler.rewrite.report import attempt_cost, summarise
 from leveler.rewrite.runlog import RunLog
-from leveler.scorer import CurveModel, RankCutoff
+from leveler.text.scorer import CurveModel, RankCutoff
 
 SAMPLE = DATA / "sample_passage.txt"
 SAMPLE_TEXT = SAMPLE.read_text(encoding="utf-8")

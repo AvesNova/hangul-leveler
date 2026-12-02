@@ -16,7 +16,8 @@ import json
 from pathlib import Path
 from statistics import mean
 
-from ..report import pad, width
+from leveler.text.report import pad, width
+
 from .runlog import RunLog
 
 # model -> (input, output, cache read), USD per 1M tokens

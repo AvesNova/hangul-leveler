@@ -10,12 +10,12 @@ import pytest
 
 from conftest import ROOT
 from leveler.cli import main
-from leveler.lexicon import glosses
-from leveler.lexicon.table import Entry
-from leveler.scorer import CurveModel
-from leveler.vocabtest import bank, model, pseudo, session, simulate, storage
-from leveler.vocabtest.bank import Bank, Item
-from leveler.vocabtest.server import App, make_server
+from leveler.learner.vocabtest import bank, model, pseudo, session, simulate, storage
+from leveler.learner.vocabtest.bank import Bank, Item
+from leveler.learner.vocabtest.server import App, make_server
+from leveler.text.lexicon import glosses
+from leveler.text.lexicon.table import Entry
+from leveler.text.scorer import CurveModel
 
 # --- model -----------------------------------------------------------------------
 
@@ -365,7 +365,7 @@ def test_too_many_false_alarms_is_invalid(tmp_path, capsys, lexicon_path):
 
 
 def report_format(view):
-    from leveler.report import format_vocabtest
+    from leveler.text.report import format_vocabtest
 
     return format_vocabtest(view)
 
@@ -524,8 +524,8 @@ def test_torn_last_line_is_skipped(tmp_path):
 
 _SERVER = """
 import sys
-from leveler.vocabtest.bank import Bank, Item
-from leveler.vocabtest.server import App, make_server
+from leveler.learner.vocabtest.bank import Bank, Item
+from leveler.learner.vocabtest.server import App, make_server
 def gloss(r):
     return "the " + "".join(chr(97 + int(d)) for d in str(r))  # 12 -> "the bc"
 items = [Item(f"w{r}", "NOUN", r, gloss(r)) for r in range(1, 3001)]

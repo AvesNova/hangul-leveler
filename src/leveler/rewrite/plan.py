@@ -19,9 +19,10 @@ import math
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 
-from .. import tags
-from ..lexicon.table import Lexicon, Resolved
-from ..scorer import CurveModel, KnownModel, RankCutoff, Score, score
+from leveler.text import tags
+from leveler.text.lexicon.table import Lexicon, Resolved
+from leveler.text.scorer import CurveModel, KnownModel, RankCutoff, Score, score
+
 from .chunking import Chunk, eojeol
 
 AVOID, TEACH, KEEP = "avoid", "teach", "keep"

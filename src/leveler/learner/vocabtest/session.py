@@ -29,9 +29,9 @@ import random
 from dataclasses import asdict
 from pathlib import Path
 
-from ..lexicon.glosses import content_words
-from . import model, storage
-from .bank import Bank, Item
+from leveler.learner.vocabtest import model, storage
+from leveler.learner.vocabtest.bank import Bank, Item
+from leveler.text.lexicon.glosses import content_words
 
 SWEEP = 12
 SWEEP_RANGE = (50, 30000)

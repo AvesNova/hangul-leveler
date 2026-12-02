@@ -7,11 +7,11 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, report
-from .scorer import DEFAULT_GRID, RankCutoff, fit, score
+from leveler import __version__
+from leveler.paths import DATA_DIR
+from leveler.text import report
+from leveler.text.scorer import DEFAULT_GRID, RankCutoff, fit, score
 
-# src/leveler/cli.py -> repository root. Data paths default to the checkout.
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 DEFAULT_LEXICON = DATA_DIR / "lexicon.csv"
 DEFAULT_KNOWN_RANK = 5000
 VOCABTEST_DIR = DATA_DIR / "user" / "vocabtest"
@@ -30,7 +30,7 @@ def _read_text(path: str) -> str:
 def _source_paths(
     overrides: list[str], only: str | None = None, data_dir: Path = DATA_DIR
 ) -> dict[str, Path]:
-    from .lexicon.sources import SOURCES, default_paths
+    from leveler.text.lexicon.sources import SOURCES, default_paths
 
     paths = default_paths(data_dir)
     for item in overrides:
@@ -45,13 +45,13 @@ def _source_paths(
 
 
 def _load_records(paths: dict[str, Path]):
-    from .lexicon.sources import SOURCES
+    from leveler.text.lexicon.sources import SOURCES
 
     return {name: list(SOURCES[name].importer(path)) for name, path in paths.items()}
 
 
 def _priority(paths: dict[str, Path], priority: str | None) -> list[str]:
-    from .lexicon.sources import default_priority
+    from leveler.text.lexicon.sources import default_priority
 
     order = priority.split(",") if priority else default_priority(paths)
     return [s for s in order if s]
@@ -65,8 +65,8 @@ def build_lexicon(
     data_dir: Path = DATA_DIR,
 ) -> str:
     """Build the lexicon table with its provenance line; returns a one-line summary."""
-    from .lexicon.build import build_rows, write_table
-    from .lexicon.provenance import make_meta
+    from leveler.text.lexicon.build import build_rows, write_table
+    from leveler.text.lexicon.provenance import make_meta
 
     paths = _source_paths(list(overrides), only, data_dir)
     order = _priority(paths, priority)
@@ -82,8 +82,8 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR):
     """Load a lexicon table. The default table (`<data_dir>/lexicon.csv`) is
     built when missing and rebuilt when its recorded source fingerprint no
     longer matches the source files on disk."""
-    from .lexicon.provenance import FALLBACK_WARNING, fingerprint
-    from .lexicon.table import Lexicon, read_meta
+    from leveler.text.lexicon.provenance import FALLBACK_WARNING, fingerprint
+    from leveler.text.lexicon.table import Lexicon, read_meta
 
     if path == data_dir / "lexicon.csv":
         paths = _source_paths([], None, data_dir)
@@ -99,13 +99,13 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR):
 
 
 def _names(args: argparse.Namespace) -> frozenset[str]:
-    from .names import load
+    from leveler.text.names import load
 
     return load(args.names) if getattr(args, "names", None) else frozenset()
 
 
 def _resolve(text: str, lexicon_path: Path, names: frozenset[str] = frozenset()):
-    from .analyser import Analyser
+    from leveler.text.analyser import Analyser
 
     lex = load_lexicon(lexicon_path)
     units = Analyser().analyse(text, names, lex.has_noun)
@@ -113,7 +113,7 @@ def _resolve(text: str, lexicon_path: Path, names: frozenset[str] = frozenset())
 
 
 def _identity(lex, path: Path) -> dict:
-    from .lexicon.provenance import identity
+    from leveler.text.lexicon.provenance import identity
 
     return identity(lex.meta, path, len(lex))
 
@@ -126,7 +126,7 @@ def _lexicon_build(args: argparse.Namespace) -> None:
 
 
 def _lexicon_kimchi(args: argparse.Namespace) -> None:
-    from .lexicon.sources import kimchi_from_master, write_rank_word
+    from leveler.text.lexicon.sources import kimchi_from_master, write_rank_word
 
     pairs = kimchi_from_master(args.master)
     write_rank_word(pairs, args.out)
@@ -134,8 +134,8 @@ def _lexicon_kimchi(args: argparse.Namespace) -> None:
 
 
 def _lexicon_match(args: argparse.Namespace) -> None:
-    from .analyser import Analyser
-    from .lexicon.roundtrip import check, summarise
+    from leveler.text.analyser import Analyser
+    from leveler.text.lexicon.roundtrip import check, summarise
 
     analyser = Analyser()
     result = {}
@@ -183,7 +183,7 @@ def _lexicon_match(args: argparse.Namespace) -> None:
 
 
 def _test_model(directory: Path):
-    from .vocabtest.storage import InvalidTest, known_model
+    from leveler.learner.vocabtest.storage import InvalidTest, known_model
 
     try:
         found = known_model(directory)
@@ -259,8 +259,8 @@ def _explain(args: argparse.Namespace) -> None:
 
 
 def _propose_names(args: argparse.Namespace) -> None:
-    from .analyser import Analyser
-    from .names import format_proposal, propose
+    from leveler.text.analyser import Analyser
+    from leveler.text.names import format_proposal, propose
 
     lex = load_lexicon(args.lexicon)
     rows = propose(_read_text(args.file), Analyser(), lex, args.min_count)
@@ -274,14 +274,14 @@ def _propose_names(args: argparse.Namespace) -> None:
 
 
 def _bank(args: argparse.Namespace):
-    from .vocabtest import bank
+    from leveler.learner.vocabtest import bank
 
     load_lexicon(args.lexicon)  # builds or refreshes the default table
     return bank.load_or_build(args.lexicon, DATA_DIR, BANK_CACHE)
 
 
 def _vt_serve(args: argparse.Namespace) -> None:
-    from .vocabtest.server import App, lan_address, make_server
+    from leveler.learner.vocabtest.server import App, lan_address, make_server
 
     app = App(_bank(args), args.dir, args.items)
     server = make_server(app, args.host, args.port)
@@ -303,7 +303,7 @@ def _vt_serve(args: argparse.Namespace) -> None:
 
 
 def _vt_simulate(args: argparse.Namespace) -> None:
-    from .vocabtest import simulate
+    from leveler.learner.vocabtest import simulate
 
     log = (lambda msg: print(msg, file=sys.stderr)) if not args.quiet else (lambda msg: None)
     rows = simulate.simulate(args.reps, seed=args.seed, log=log)
@@ -311,8 +311,8 @@ def _vt_simulate(args: argparse.Namespace) -> None:
 
 
 def _vt_results(args: argparse.Namespace) -> None:
-    from .vocabtest.session import results_view
-    from .vocabtest.storage import load_all
+    from leveler.learner.vocabtest.session import results_view
+    from leveler.learner.vocabtest.storage import load_all
 
     r = results_view(load_all(args.dir))
     if args.json:
@@ -325,7 +325,7 @@ def _vt_bank(args: argparse.Namespace) -> None:
     import random
     from collections import Counter
 
-    from .vocabtest import bank
+    from leveler.learner.vocabtest import bank
 
     b = _bank(args)
     pos = ", ".join(f"{p} {n}" for p, n in Counter(i.pos for i in b.items).most_common())
@@ -466,7 +466,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_rewrite_parser(sub)
 
-    from .grammar.cli import add_parser as add_grammar_parser
+    from leveler.text.grammar.cli import add_parser as add_grammar_parser
 
     add_grammar_parser(sub)
     return parser

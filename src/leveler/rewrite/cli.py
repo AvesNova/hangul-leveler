@@ -11,6 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .. import __version__
+from ..paths import REPO_ROOT
 from .check import Criteria
 from .chunking import DEFAULT_HARD_CAP, DEFAULT_TARGET, chunk_text, paragraph_separator
 from .prompts import BEST_OF_N, CONDITIONS, FEEDBACK, PLAN, PROMPT_VERSION
@@ -38,8 +39,9 @@ def _keep_terms(args: argparse.Namespace) -> list[str]:
 
 
 def _setup(args: argparse.Namespace):
-    from ..analyser import Analyser
-    from ..lexicon.table import Lexicon
+    from leveler.text.analyser import Analyser
+    from leveler.text.lexicon.table import Lexicon
+
     from .plan import TextScorer, build_plans, level_size
 
     base = _base()
@@ -131,7 +133,7 @@ def _sha256(path: Path) -> str | None:
 
 
 def _git_commit() -> str | None:
-    root = Path(__file__).resolve().parents[3]
+    root = REPO_ROOT
     try:
         head = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True

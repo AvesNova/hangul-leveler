@@ -43,8 +43,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..scorer import CurveModel
-from . import model
+from leveler.learner.vocabtest import model
+from leveler.text.scorer import CurveModel
 
 KNOW, UNSURE, DONT = "know", "unsure", "dont"
 ANSWERS = (KNOW, UNSURE, DONT)

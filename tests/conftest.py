@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from leveler.analyser import Analyser
-from leveler.lexicon.table import Lexicon
+from leveler.text.analyser import Analyser
+from leveler.text.lexicon.table import Lexicon
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "tests" / "data"
