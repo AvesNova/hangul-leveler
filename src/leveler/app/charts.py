@@ -10,6 +10,7 @@ from leveler.app.chart_theme import (
     ACCENT,
     ANSWER_COLOUR,
     MUTED,
+    answer_colour,
     log_rank_axis,
     tappable_points,
     themed,
@@ -19,19 +20,21 @@ RANK_LIMIT = 100_000
 DOMAIN_MARGIN = 0.7  # the x axis starts at this share of the lowest answered rank
 
 
-def prior_curve_chart(curve: list[dict], answered: list[dict]) -> dict:
-    """P(known) against frequency rank (log axis).
+def recall_curve_chart(curve: list[dict], answered: list[dict]) -> dict:
+    """theta against frequency rank (log axis), with the three class probabilities.
 
-    `curve` rows: rank, probability (binned mean of the model's prior). `answered` rows: rank,
-    answer (label), probability (the word's posterior P(known)), height (probability plus a
-    little jitter), details (text shown when a dot is tapped).
+    `curve` rows: rank, recall (theta), unknown, learning, known (binned means over the top
+    100,000 words). `answered` rows: rank, answer (label), probability (the word's theta), height
+    (probability plus a little jitter), details (text shown when a dot is tapped). The class
+    lines use the answer colours: known like "know", learning like "not sure", unknown like
+    "don't know".
     """
     lowest = min((row["rank"] for row in answered), default=100)
     rank_axis = log_rank_axis(max(1.0, DOMAIN_MARGIN * lowest), RANK_LIMIT)
     probability_axis = {
         "type": "quantitative",
         "scale": {"domain": [-0.04, 1.04]},
-        "axis": {"values": [0, 0.25, 0.5, 0.75, 1], "format": ".2~f", "title": "P(known)"},
+        "axis": {"values": [0, 0.25, 0.5, 0.75, 1], "format": ".2~f", "title": "probability"},
     }
     dots = tappable_points(
         "answered",
@@ -42,12 +45,20 @@ def prior_curve_chart(curve: list[dict], answered: list[dict]) -> dict:
             "color": ANSWER_COLOUR,
         },
     )
-    line = {
-        "data": {"values": curve},
-        "mark": {"type": "line", "color": ACCENT, "clip": True},
-        "encoding": {"x": rank_axis, "y": {"field": "probability", **probability_axis}},
-    }
-    return themed({**dots, "layer": [line, *dots["layer"]]})
+    lines = [
+        {
+            "data": {"values": curve},
+            "mark": {"type": "line", "color": colour, "clip": True, **style},
+            "encoding": {"x": rank_axis, "y": {"field": field, **probability_axis}},
+        }
+        for field, colour, style in (
+            ("unknown", answer_colour("dont_know"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
+            ("learning", answer_colour("unsure"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
+            ("known", answer_colour("know"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
+            ("recall", ACCENT, {}),
+        )
+    ]
+    return themed({**dots, "layer": [*lines, *dots["layer"]]})
 
 
 def band_counts_chart(rows: list[dict]) -> dict:
@@ -74,9 +85,10 @@ def band_counts_chart(rows: list[dict]) -> dict:
 
 
 def calibration_chart(rows: list[dict]) -> dict:
-    """Predicted against observed share of "know" answers per band.
+    """Predicted against observed share per band, out of fold, for first tap "know" and
+    self-grade "knew".
 
-    Rows: predicted, observed, n, details (text shown when a dot is tapped)."""
+    Rows: reading, predicted, observed, n, details (text shown when a dot is tapped)."""
     axis = {"type": "quantitative", "scale": {"domain": [0, 1]}}
     diagonal = {
         "data": {"values": [{"value": 0}, {"value": 1}]},
@@ -87,10 +99,17 @@ def calibration_chart(rows: list[dict]) -> dict:
         "bands",
         rows,
         {
-            "x": {"field": "predicted", **axis, "title": "predicted share answering know"},
+            "x": {"field": "predicted", **axis, "title": "predicted share"},
             "y": {"field": "observed", **axis, "title": "observed share"},
             "size": {"field": "n", "type": "quantitative", "legend": None},
-            "color": {"value": ACCENT},
+            "color": {
+                "field": "reading",
+                "type": "nominal",
+                "scale": {
+                    "domain": ['first tap "know"', 'self-grade "knew"'],
+                    "range": [ACCENT, answer_colour("know")],
+                },
+            },
         },
     )
     return themed({**dots, "layer": [diagonal, *dots["layer"]]})

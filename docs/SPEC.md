@@ -54,7 +54,7 @@ early (M3) so every later step can be tried on the phone as it will be used.
 | Milestone | Done when | Status |
 |---|---|---|
 | M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green | done |
-| M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns P(known) and the total-known estimate with a range; the one P(known) used by the scorer, reports and rewrite plan, old models and the old test server deleted | done |
+| M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns the recall probability θ and the total-known estimate with a range; the one θ used by the scorer, reports and rewrite plan, old models and the old test server deleted | done |
 | M3 App skeleton + quiz | FastAPI + htmx app on the phone over Tailscale (HTTPS via `tailscale serve`); the general vocabulary quiz writes to the observation log; a results page shows the estimate and range; a developer validation set (below) collected | in progress: the app skeleton (home, results page, background backup), the shared chart theme (light and dark) and the quiz machinery (quiz types as settings, follow-up paths, answers queued on the phone, summary) are built; to do: try on the phone, collect the validation set |
 | M4 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced and viewable in the app | |
 | M5 Rewriter | Provider layer and keys (§5); chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); runs browsable in the app; the owner reads three sample beats and approves the style | |
@@ -96,7 +96,7 @@ phone / laptop browser  ──►  web app (installable; downloaded chapters rea
 src/leveler/
   text/        analyser (Kiwi → lexical units), names list, lexicon (frequency sources),
                coverage scorer and validity checks, grammar pattern matcher
-  learner/     learner model (features, latent-class fit, predictions), quiz item selection,
+  learner/     learner model (features, three-class fit, predictions), quiz item selection,
                evidence from taps and quizzes
   books/       intake (EPUB/Markdown → chapters → beats), names-list proposal, fit report
   rewrite/     plan, prompts, LLM providers, the rewrite loop (§5), checks, run logs
@@ -117,7 +117,7 @@ and single-pass structure are replaced by §5; its providers, run logs and chunk
   taps, read-past words, comprehension answers) are an **append-only JSONL log** in the private
   repo, one event per line: the data is a log by nature, each session adds a few readable lines,
   backups are small pushes, and at one learner's scale it loads in milliseconds. Derived values
-  (frequency rank, P(known)) are computed, not stored.
+  (frequency rank, θ) are computed, not stored.
 - **The follow-up record.** Every vocabulary answer carries a required `follow_up`:
   `{path, path_probability, decided_before_answer, multiple_choice, self_grade}`. `path` is
   `none`, `multiple_choice` or `self_test`, drawn before the answer, and `path_probability` is the
@@ -155,7 +155,7 @@ and single-pass structure are replaced by §5; its providers, run logs and chunk
   `selection.design` `repeat_unrevealed_by_last_answer`, with parameters `answer_weights`,
   `repeat_share`, `made_up_share`, `minimum_gap_hours`, `remaining_repeat_pool` (pool size at the
   draw), `previous_observation_id`, `previous_answer`, `gap_hours` (hours since that answer) and
-  `probability_known`. Its `probability` is `(1 − made_up_share) · repeat_share · weight / total
+  `probability_known` (the word's θ). Its `probability` is `(1 − made_up_share) · repeat_share · weight / total
   weight of the remaining pool`. A normal draw of such a quiz type records `repeat_share` (0.5, or
   0 when the pool was empty) and its probability includes the factor `1 − repeat_share`.
 - **Old formats are converted once**, not read forever: a conversion script turns them into the
@@ -167,69 +167,63 @@ and single-pass structure are replaced by §5; its providers, run logs and chunk
 
 ## 3. Learner model
 
-> **Being replaced (2026-12-03):** repeats showed that one fixed known/unknown state per word
-> cannot explain the answers. The design of the successor (continuous word strength, one
-> measurement channel per kind of evidence) and its tests are in `docs/learner_model_design.md`.
+Predicts, for any word, how likely the learner is to recall it: one function, used everywhere
+(scorer, rewrite plan, quiz selection, total estimate, later flashcards). The full design, the
+evidence behind it and the comparison that chose it are in `docs/learner_model_design.md`.
 
-Predicts P(the learner truly knows word w) for any word: one function, used everywhere (scorer,
-rewrite plan, quiz selection, total estimate, later flashcards).
-
-- **What "known" means.** A hidden true state, not the click: answers are noisy evidence about it.
-  It is pinned down by made-up words (never known) and meaning checks (passed at rate 1 − slip if
-  known, near guessing if not), so in practice it means *recognises the meaning among similar
-  options*. Recognition in isolation can differ from understanding in a sentence; reader taps
-  will measure that gap. Knowledge is treated as binary; "not sure" answers absorb some of the
-  in-between.
-- **Every user action is noisy evidence, never ground truth:** the first answer, a multiple-choice
-  pick and a self-grade each have their own error rates (slip, guess, over- and under-claiming).
-- In psychometric terms this is close to **item response theory** (P(know) = sigmoid(ability −
-  difficulty)) with difficulty predicted from word features (explanatory IRT); with one learner,
-  ability and difficulty are not separable, so the coefficients mix them.
-
-- **Prior: the dictionary-feature model.** Logistic regression on ln(frequency rank) plus one-hot
-  KRDict facts: origin (loanword / Sino-Korean / native or none / mixed), part of speech, learner
-  level (beginner / intermediate / advanced), broad topic. About two dozen parameters, L2
-  shrinkage chosen by cross-validation.
-  - Evidence: on the owner's ~670 answers, 5-fold cross-validation repeated 20 times, this beat the
-    frequency-only curve in every fold (AUC 0.84 → 0.92; log loss 0.503 → 0.373).
-    Meaning-space embeddings (MiniLM, multilingual-e5-base, bge-m3) in a Gaussian process on top
-    added no reliable gain at this data size (`hangul-leveler-data/analysis/`).
-- **Observations are noisy evidence, combined in a latent-class model.** Each word is known or
-  not; each observation has its own error rates, estimated from data by EM:
-  P(answer | not known) for "know / not sure / don't know"; for meaning checks
-  P(right | known) = 1 − slip and P(right | not known) = guess (estimated per check version; a
-  forced choice without "I don't know" is its own version). Self-grades are recorded but not
-  fitted yet.
-  Made-up words are "not known" by construction and calibrate overclaiming. A "don't know" on a
-  very common word therefore leaves real doubt, and a "know" on a rare word is discounted.
-- **Answers given "known" depend on how easy the word is:** P(don't know | known) is a small
-  constant, and the rest is split between "know" and "not sure" by a logistic function of the
-  word's prior logit (a known hard word draws "not sure" far more often than a known easy one).
-  With a constant split the model could not predict above ~0.86 "know" even for the easiest
-  words; letting all three rates vary made the latent state relabel itself (known words "mostly
-  answered don't know"), so the "don't know" share is held fixed. Chosen by held-out answer
-  likelihood and calibration (`leveler learner compare`).
-- **Assumption to verify:** P("not sure" | not known) is anchored mainly by made-up words. If real
-  unknown words feel more familiar than made-up ones, "not sure" is over-read as knowledge and the
-  total is overestimated; the more conservative constant-split variant gives a clearly lower
-  total. The M3 validation set settles it.
-- **Only ln(rank) is standardised;** one-hot fact columns stay 0/1, so L2 shrinks rare categories
-  fully (standardising them multiplied a 1-in-765 column by ~28 and nearly removed its penalty).
+- **Three classes per word: unknown, learning, known.** A hidden state of the word for this
+  learner, not the click. Unknown: no idea, answers are guesses. Known: the learner recalls the
+  word reliably. Learning: in between, sometimes recalled, sometimes not. Repeats showed that one
+  fixed known/unknown state cannot explain the answers; a middle class can.
+- **Class prior from word features.** An ordered logit on ln(frequency rank) plus one-hot KRDict
+  facts (origin, part of speech, learner level, broad topic; "no dictionary entry" is its own
+  category, and derived 하다/되다/시키다 verbs borrow their noun stem's facts):
+  P(class ≥ learning) = sigmoid(η − c₁), P(class = known) = sigmoid(η − c₂), η = β·x. L2
+  shrinkage on β, its strength chosen by word-level cross-validation. Only ln(rank) is
+  standardised; one-hot columns stay 0/1 so rare categories are shrunk as much as common ones.
+- **Every user action is evidence.** Given the class, each reading of an answer has its own
+  probabilities, independent across readings: the first tap (know / not sure / don't know), the
+  self-grade (knew / half / no idea) and each multiple-choice check version (right / wrong;
+  a forced choice without "I don't know" is its own version). Made-up words are in class
+  unknown by construction, which anchors what guessing looks like. All free probabilities are
+  fitted by EM with weak pseudo-counts that fix the ordering of the classes.
+- **Fitted on all vocabulary answers,** general and validation alike: which word a quiz asked
+  depended only on its features and on the model, not on the outcome, so the selection can be
+  ignored in the likelihood, and most self-grades come from the validation quiz. Validation
+  answers are therefore evaluated by word-level cross-validation like the rest (below), not by
+  being held out of the fit.
+- **θ_w, the recall probability.** θ_w = P(self-grade "knew" on a random occasion) =
+  Σ_class P(class) · P(knew | class). For an answered word P(class) is the posterior given its
+  answers; for any other word it comes from its features alone. θ_w replaces what used to be
+  P(known) everywhere: scorer coverage, explain, rewrite plan, the results page and the general
+  quiz's draw. The model also gives Var[θ_w] across the class posterior (for quiz sampling) and
+  P(first tap = know).
+- **Total.** The headline is Σθ_w over the KRDict nouns, verbs, adjectives and adverbs among the
+  100,000 most frequent lemmas, with a 90% range from refitting to bootstrap samples of the
+  words. `level_size` is the frequency rank where θ, averaged over words of similar rank,
+  first drops below 0.5.
+- **Checks** (`leveler learner check --report PATH`, report kept outside the repository):
+  1. *Held-out words:* 5-fold cross-validation over words (a word's answers stay together; made-up
+     words are split over folds too), the L2 strength re-chosen inside each training fold; the
+     log-likelihood per answer on held-out words, per channel (first tap, self-grade, multiple
+     choice), for all answers and for the validation answers among them.
+  2. *Repeat test:* fit without any repeat answer, then predict each repeat's first tap from the
+     word's earlier answers; transition table and chi-square.
+  3. *Calibration:* out-of-fold predicted against observed first tap "know", self-grade "knew"
+     and forced-choice right, in bins of the predicted probability.
+  The results page shows the out-of-fold calibration for first tap "know" and self-grade "knew".
 - **Fitting and use:** the fitted model is cached and refitted automatically when the observation
-  log, facts or lexicon change; every command asks the same `LearnerModel.probability_known`.
+  log, facts or lexicon change; every command asks the same `LearnerModel`.
+- **Meaning of "known" and its limits.** Recall in isolation can differ from understanding in a
+  sentence; reader taps will measure that gap. Taps and read-past words are weak evidence with
+  their own error rates (mis-taps and "just checking" taps exist).
 - **Words without a KRDict entry** get an explicit "no dictionary entry" category whose weight is
-  learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000):
-  derived 하다/되다/시키다 verbs borrow their base noun's facts; the general quiz includes some
-  no-entry words so their weight is learned from more than a handful of answers (M3); the share
-  in the target book is measured at intake (M4).
+  learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000);
+  the general quiz includes some no-entry words so their weight is learned from more than a
+  handful of answers; the share in the target book is measured at intake (M4).
 - **Choosing between model versions:** held-out log-likelihood of answers first, then
-  **calibration** (predicted probabilities in bands vs what happened: 0.9 must mean about 90%,
-  or the rewriter's known-share targets mean nothing), then stability of the total estimate,
-  then simplicity.
-- **Total known words** (reported with a 90% range): expected count of KRDict nouns, verbs,
-  adjectives and adverbs among the 100,000 most frequent words; range from a bootstrap over answers.
-- **Taps and read-past words are weak evidence** with their own error rates (mis-taps and
-  "just checking" taps exist; the reader's optional "Mis-tap" and "Knew it" labels sharpen them).
+  calibration (0.9 must mean about 90%, or the rewriter's known-share targets mean nothing),
+  then stability of the total estimate, then simplicity.
 
 ## 4. Book intake and quizzes
 
@@ -253,7 +247,7 @@ rewrite plan, quiz selection, total estimate, later flashcards).
 - **Developer validation set (M3):** the `validation` quiz type: words drawn at random within
   frequency bands (not by uncertainty, which would skew the set towards hard cases), every word
   followed by a follow-up. Its answers are marked and kept out of all model choices until those
-  choices are tested on them: calibration of P(known), the "not sure" assumption (§3), the check
+  choices are tested on them: calibration of θ, the "not sure" assumption (§3), the check
   formula, and what the self-grade says. The `general` quiz keeps choosing the most informative
   words.
 - **Quiz timing:** in V0, before each chapter. Chapters range from two pages to dozens, so later
@@ -263,7 +257,7 @@ rewrite plan, quiz selection, total estimate, later flashcards).
   rule can be designed from data.
 - **Quiz types are settings** (`learner/quiz_types.py`, one `QuizType` per purpose): how words
   are drawn (a design from `quiz_design.py` with parameters), the follow-up paths with their
-  probabilities (which may depend on the word's P(known)), whether the multiple choice offers
+  probabilities (which may depend on the word's θ), whether the multiple choice offers
   "I don't know", whether a self-grade follows a multiple choice (neither quiz does now), whether a made-up word gets
   the "made-up word" card (`show_made_up_card`: validation only), whether the flag button is
   offered (`offers_flag`: validation only), whether the learn-later star is offered
@@ -331,7 +325,7 @@ rewrite plan, quiz selection, total estimate, later flashcards).
   Implemented as check version 3 (`item_bank.MeaningOptions`; version 2 was five options from the
   phone page, rules the same on paper); version 4 is the same options as a forced choice. Every
   quiz item records how it was chosen (`selection`: design, parameters, per-draw probability) and
-  its `purpose` (general or validation; validation answers are never fitted).
+  its `purpose` (general or validation; both are fitted).
 - **Made-up words** (6% of quiz items; 17% until 2026-12-03): one jamo or syllable changed from a real word;
   rejected if in any word list, analysable as real words, one jamo from another common word, or
   built from a loanword.
@@ -547,8 +541,9 @@ A hybrid of open guidance and specific rules, each where it works best:
   "not sure" costly and biased answers.
 - Dictionary-feature model over embeddings: large, consistent gain vs none detectable.
 - Kimchi Reader data stays private until its author agrees otherwise (permission requested).
-- P(known) targets the true (latent) state, not the click; made-up words and meaning checks are
-  what make that estimable.
+- The model targets a hidden class of the word, not the click; made-up words and meaning checks
+  are what make that estimable. Three classes (unknown, learning, known) replaced the yes/no
+  state after the comparison of 2026-12-03 (`docs/learner_model_design.md`, Outcome).
 - Observations as an append-only JSONL log, not SQLite: a binary database committed after every
   session stores a new copy each time and can't be diffed; the log is small, readable and pushes
   as tiny changes.
@@ -598,8 +593,7 @@ uv run pytest -q
 
 What exists and where:
 - This repo: text analysis, lexicon, hardened coverage scorer and grammar matcher (`text/`); the
-  learner model, made-up words and item bank (`learner/`; `leveler learner fit` / `compare` /
-  `crossval`); a word-swap rewrite pipeline v0 (`rewrite/`; providers, run logs and chunking reusable).
+  learner model, made-up words and item bank (`learner/`; `leveler learner check`); a word-swap rewrite pipeline v0 (`rewrite/`; providers, run logs and chunking reusable).
 - `data/external/` (private): frequency lists, KRDict exports (`glosses/`), the observation log
   (`learner/observations.jsonl`), the first target book (`books/`), experiments and analysis
   scripts (`scripts/`, `analysis/`). Its `README.md` indexes everything.

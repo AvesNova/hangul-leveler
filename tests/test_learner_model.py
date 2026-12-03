@@ -1,12 +1,10 @@
-"""Observation log, dictionary features and cross-validation, on synthetic data only."""
+"""Observation log and dictionary features, on synthetic data only."""
 
 import json
 
 import numpy as np
 import pytest
 
-from leveler.learner.crossval import cross_validate, logistic_model
-from leveler.learner.dictionary_model import known_label
 from leveler.learner.features import (
     DERIVED_FROM_NOUN,
     NO_ENTRY,
@@ -111,20 +109,6 @@ def test_multiple_choice_must_be_consistent():
         MultipleChoice(1, ("a", "b"), "c", None, False)
 
 
-def test_known_label():
-    wrong = MultipleChoice(1, ("a", "b"), "a", None, False)
-    assert known_label(make_observation(), None) == 1
-    assert (
-        known_label(
-            make_observation(follow_up=FollowUp("multiple_choice", 0.2, True, wrong, None)), None
-        )
-        == 0
-    )
-    assert known_label(make_observation(answer="unsure"), None) is None
-    assert known_label(make_observation(answer="unsure"), True) == 1
-    assert known_label(make_observation(answer="looks_made_up"), None) == 0
-
-
 def test_features_one_hot_from_training_rows_only():
     facts = {
         "w1": {"origin_kind": "native", "pos": "N", "level": "L1", "sem": "A > b"},
@@ -149,42 +133,6 @@ def test_features_one_hot_from_training_rows_only():
 def test_frequency_only_encoder_has_one_column():
     encoder = FeatureEncoder(with_facts=False).fit([word_features(3, "w", {})])
     assert encoder.transform([word_features(3, "w", {})]).shape == (1, 1)
-
-
-def synthetic_problem(extra_matters: bool, size=400, seed=0):
-    generator = np.random.default_rng(seed)
-    log_rank = generator.uniform(2, 10, size)
-    extra = generator.integers(0, 2, size).astype(float)
-    logit = -1.5 * (log_rank - 6) + (3.0 * (extra - 0.5) if extra_matters else 0.0)
-    labels = (generator.random(size) < 1 / (1 + np.exp(-logit))).astype(int)
-    return labels, log_rank, extra
-
-
-def compare(extra_matters: bool):
-    labels, log_rank, extra = synthetic_problem(extra_matters)
-    models = {
-        "plain": logistic_model(labels, lambda a, b: (log_rank[a, None], log_rank[b, None])),
-        "richer": logistic_model(
-            labels,
-            lambda a, b: (
-                np.column_stack([log_rank[a], extra[a]]),
-                np.column_stack([log_rank[b], extra[b]]),
-            ),
-        ),
-    }
-    return cross_validate(labels, models, repetitions=3).compare("plain", "richer")
-
-
-def test_richer_model_wins_when_extra_feature_matters():
-    comparison = compare(extra_matters=True)
-    assert comparison.mean_difference < -0.05
-    assert comparison.share_of_folds_second_better > 0.9
-
-
-def test_richer_model_does_not_win_when_extra_feature_is_noise():
-    comparison = compare(extra_matters=False)
-    assert abs(comparison.mean_difference) < 0.02
-    assert comparison.share_of_folds_second_better < 0.9
 
 
 def test_base_noun_fallback():

@@ -4,10 +4,10 @@ import pytest
 
 from conftest import cutoff_model
 from leveler.learner.features import WordFeatureSource
-from leveler.learner.model import LearnerModel
 from leveler.text.analyser import Candidate, Morph, Unit, units_from_morphs
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.scorer import score
+from occasion_simulation import parametric_model
 
 
 def _entry(lemma, pos, rank):
@@ -75,15 +75,15 @@ def test_ranked_and_out_of_lexicon_unknowns_are_disjoint():
 
 
 def test_cutoff_model_is_inclusive_and_unranked_is_unknown():
-    assert cutoff_model(LEX, 300).probability_known("밥") > 0.5  # rank 300: known
-    assert cutoff_model(LEX, 299).probability_known("밥") < 0.5
+    assert cutoff_model(LEX, 300).word_recall("밥") > 0.5  # rank 300: known
+    assert cutoff_model(LEX, 299).word_recall("밥") < 0.5
     model = cutoff_model(LEX, 300)
-    assert model.probability_known("고양이") < 0.01  # rank 2000
-    assert model.probability_known("서울") is None  # unranked: no probability at all
+    assert model.word_recall("고양이") < 0.01  # rank 2000
+    assert model.word_recall("서울") is None  # unranked: no probability at all
 
 
 def test_probabilistic_model_gives_expected_coverage():
-    half_known = LearnerModel.from_parameters(WordFeatureSource(LEX, {}), 0.0, 0.0)  # P = 0.5
+    half_known = parametric_model(WordFeatureSource(LEX, {}), 0.0, 0.0)  # P = 0.5
     s = score(TEXT, half_known)
     assert s.token_coverage == pytest.approx(0.5 * 5 / 6)
     assert s.type_coverage == pytest.approx(0.5 * 4 / 5)

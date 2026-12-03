@@ -1,0 +1,86 @@
+"""Simulated learners and hand-made models for the learner tests (synthetic data only)."""
+
+import numpy as np
+
+from leveler.learner.class_model import ClassFit
+from leveler.learner.features import ContinuousScaler, FeatureEncoder, WordFeatureSource
+from leveler.learner.model import LearnerModel
+from leveler.learner.observations import FollowUp, MultipleChoice, Observation
+from leveler.learner.occasions import build_occasion_data
+from leveler.text.lexicon.table import Entry, Lexicon
+
+TAPS = ("dont_know", "unsure", "know")
+GRADES = ("no_idea", "half", "knew")
+
+
+def make_source(size: int) -> WordFeatureSource:
+    ranks = np.exp(np.linspace(np.log(5), np.log(60000), size))
+    entries = [Entry(f"w{i}", "", int(r), "test", {}, {}) for i, r in enumerate(ranks)]
+    facts = {
+        f"w{i}": {
+            "origin_kind": "loan" if i % 2 else "native",
+            "pos": "N",
+            "level": "L",
+            "sem": "t",
+        }
+        for i in range(size)
+    }
+    return WordFeatureSource(Lexicon(entries), facts)
+
+
+def observation(index: int, word: str, tap: str, real: bool, grade=None, check=None):
+    path = "self_test" if grade else "multiple_choice" if check else "none"
+    return Observation(
+        id=f"o{index}",
+        time="2026-01-01T00:00:00+00:00",
+        source="simulation",
+        kind="vocabulary_answer",
+        word=word,
+        part_of_speech=None,
+        is_real_word=real,
+        answer=tap,
+        response_ms=None,
+        purpose="general",
+        selection=None,
+        follow_up=FollowUp(path, 0.3, True, check, grade),
+        screen_times=None,
+    )
+
+
+def choice(version: int, right: bool) -> MultipleChoice:
+    options = tuple("abcde"[: 4 if version == 1 else 5])
+    return MultipleChoice(version, options, "a", "a" if right else "b", right)
+
+
+def ordered_draw(generator, m, loading, thresholds) -> int:
+    """Draw 0, 1 or 2 from P(>= k) = sigmoid(loading m - threshold_k)."""
+    above = 1 / (1 + np.exp(-(loading * m - np.asarray(thresholds))))
+    return int(generator.choice(3, p=[1 - above[0], above[0] - above[1], above[1]]))
+
+
+def parametric_model(source, intercept: float, slope: float) -> LearnerModel:
+    """A learner model with chosen parameters instead of a fit (no answers behind it).
+
+    theta = P(known class) = sigmoid(intercept + slope * ln rank) for every word; the class
+    "learning" is empty and only the known class says "knew", so theta equals that probability.
+    It cannot be bootstrapped.
+    """
+    encoder = FeatureEncoder(with_facts=False).fit([])
+    scaler = ContinuousScaler().fit(np.zeros((1, 1)))  # mean 0, scale 1: coefficient as given
+    fit = ClassFit(
+        strength=1.0,
+        encoder=encoder,
+        scaler=scaler,
+        versions=(),
+        coefficients=np.array([slope]),
+        thresholds=np.array([-intercept - 30.0, -intercept]),
+        tap_given_class=np.array([[0.9, 0.05, 0.05], [0.3, 0.4, 0.3], [0.05, 0.05, 0.9]]),
+        grade_given_class=np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        check_right_given_class=np.zeros((3, 0)),
+        posterior_by_lemma={},
+        log_likelihood=float("nan"),
+        iterations=0,
+        converged=True,
+        seconds=0.0,
+    )
+    return LearnerModel(fit, source, build_occasion_data([], source))

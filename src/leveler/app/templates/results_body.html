@@ -5,14 +5,14 @@
     <section class="figures">
       <div class="figure">
         <span class="value">{{ "{:,.0f}".format(results.estimate.estimate) }}</span>
-        <span class="label">estimated known words</span>
+        <span class="label">words recalled (sum of θ)</span>
         <span class="range">90% range {{ "{:,.0f}".format(results.estimate.low) }} to
           {{ "{:,.0f}".format(results.estimate.high) }}
           ({{ results.estimate.bootstrap_repetitions }} bootstrap fits)</span>
       </div>
       <div class="figure">
         <span class="value">{{ "{:,}".format(results.level) }}</span>
-        <span class="label">level: rank where P(known) drops below 0.5</span>
+        <span class="label">level: rank where θ drops below 0.5</span>
       </div>
       <div class="figure">
         <span class="value">{{ results.answers_general + results.answers_validation }}</span>
@@ -22,17 +22,22 @@
           {{ results.made_up_answers }} on made-up words</span>
       </div>
     </section>
-    <h2>P(known) by frequency rank</h2>
-    <p class="note">Line: the model's prior, averaged over the top 100,000 words. Dots: your
-    answered words, each at its P(known) and coloured by your latest answer (a little vertical
-    jitter separates overlapping dots). Tap near a dot to see which word it is.</p>
-    <div class="chart" data-spec-url="/results/charts/prior.json"></div>
+    <h2>θ by frequency rank</h2>
+    <p class="note">θ is the chance you recall a word on a random occasion. Solid line: θ
+    averaged over the top 100,000 words. Dashed lines: the chance a word is
+    <span style="color:var(--know)">known</span>,
+    <span style="color:var(--unsure)">learning</span> or
+    <span style="color:var(--dont-know)">unknown</span>. Dots: your answered words, each at its
+    θ and coloured by your latest answer (a little vertical jitter separates overlapping
+    dots). Tap near a dot to see which word it is.</p>
+    <div class="chart" data-spec-url="/results/charts/recall.json"></div>
     <h2>Answers by rank band</h2>
     <div class="chart" data-spec-url="/results/charts/bands.json"></div>
     <h2>Calibration</h2>
     <p class="note">Bands of equal numbers of answers: the share the model predicts you answer
-    "know" (from word features alone) against the share you did. On the dashed line is
-    perfect. In-sample, so it checks the fit, not generalisation.</p>
+    "know" on the first tap, and "knew" on the self-grade, against the share you did. On the
+    dashed line is perfect. Out of fold: every answer is predicted by a model that never saw
+    its word.</p>
     <div class="chart" data-spec-url="/results/charts/calibration.json"></div>
   {% endif %}
 </div>

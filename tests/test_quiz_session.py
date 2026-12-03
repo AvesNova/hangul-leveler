@@ -18,13 +18,10 @@ from leveler.learner.item_bank import (
     Item,
     MeaningOptions,
 )
-from leveler.learner.model import LearnerModel
 from leveler.learner.observations import (
     PURPOSE_VALIDATION,
     FollowUp,
     Observation,
-    append_records,
-    general_observations,
     read_observations,
 )
 from leveler.learner.quiz_answers import (
@@ -37,6 +34,7 @@ from leveler.learner.quiz_plan import SessionPlan
 from leveler.learner.quiz_session import QuizBank, build_session
 from leveler.learner.quiz_types import QUIZ_TYPES, PathChance, QuizType
 from leveler.learner.screen_times import ScreenTime, ScreenTimes
+from occasion_simulation import parametric_model
 
 BAND_RANKS = (500, 3000, 12000, 35000, 80000)
 BAND_SIZES = (6, 8, 10, 12, 14)
@@ -78,9 +76,9 @@ class StubSource:
         return WordFeatures(self.rank[word], (NO_ENTRY,) * 4)
 
 
-def make_model(items) -> LearnerModel:
-    # P(known) = sigmoid(8 - ln rank): about 0.5 near rank 3000, falling with rank
-    return LearnerModel.from_parameters(StubSource(items), 8.0, -1.0)
+def make_model(items):
+    # theta = sigmoid(8 - ln rank): about 0.5 near rank 3000, falling with rank
+    return parametric_model(StubSource(items), 8.0, -1.0)
 
 
 def make_bank(made_up_count=10) -> QuizBank:
@@ -94,7 +92,7 @@ def make_bank(made_up_count=10) -> QuizBank:
 
 
 def pool_probabilities(items, model):
-    return model.probabilities(
+    return model.recall(
         [i.word for i in items], [StubSource(items).features(i.word) for i in items]
     )
 
@@ -530,16 +528,15 @@ def synthetic_observation(identifier, **changes) -> Observation:
     return Observation(**{**fields, **changes})
 
 
-def test_validation_observations_are_left_out_of_fitting(tmp_path, lexicon):
+def test_every_answer_enters_the_fit_and_its_cache_key(tmp_path, lexicon):
     general = [synthetic_observation("a"), synthetic_observation("b", answer="dont_know")]
     validation = synthetic_observation("c", purpose=PURPOSE_VALIDATION)
-    assert general_observations([*general, validation]) == general
     facts = tmp_path / "facts.json"
     facts.write_text("{}", encoding="utf-8")
-    key = cache_key(general_observations(general), facts, lexicon)
-    assert key == cache_key(general_observations([*general, validation]), facts, lexicon)
+    key = cache_key(general, facts, lexicon)
+    assert key != cache_key([*general, validation], facts, lexicon)
     assert key != cache_key(general[:1], facts, lexicon)
-    log = tmp_path / "observations.jsonl"  # only validation answers: nothing to fit
-    append_records(log, [validation])
+    log = tmp_path / "observations.jsonl"  # no answers at all: nothing to fit
+    log.write_text("", encoding="utf-8")
     with pytest.raises(NoObservations):
         current_model(lexicon, log, facts, tmp_path / "cache")

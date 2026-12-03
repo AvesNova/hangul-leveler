@@ -1,22 +1,22 @@
 """Coverage arithmetic.
 
-P(known) for every word comes from the learner model (`LearnerModel.probability_known`: the
-posterior for words the learner answered, the dictionary-feature prior for the rest). Coverage
-is computed as an *expected* count:
+theta (the chance the learner recalls a word) comes from the learner model
+(`LearnerModel.word_recall`: from the posterior for words the learner answered, from the
+dictionary features for the rest). Coverage is computed as an *expected* count:
 
-  token coverage = sum over content tokens of P(known) / content tokens
-  type coverage  = sum over distinct content units of P(known) / distinct units
+  token coverage = sum over content tokens of theta / content tokens
+  type coverage  = sum over distinct content units of theta / distinct units
 
 Only `content` units count (see `tags.py` for what that includes); grammar is
 assumed known, listed names and `other` tokens are excluded. A partial match
-(`lexicon.table`) is scored as no match: P(known) = 0, as is a word the lexicon
+(`lexicon.table`) is scored as no match: theta = 0, as is a word the lexicon
 does not rank.
 
 With no content tokens, coverage is None, not 1.0: an empty, English-only
 or names-only text has not shown that it is readable. `Score.validity`
 (`validity.py`) carries the counts a gate needs to reject such texts.
 
-A unit is "unknown" when P(known) < 0.5. Unknowns are split into
+A unit is "unknown" when theta < 0.5. Unknowns are split into
 `ranked_unknown` (the lexicon ranks the word, the learner is not expected to
 know it) and `out_of_lexicon` (no usable rank: not in the lexicon, unranked,
 partial match, foreign script or hanja).
@@ -37,12 +37,12 @@ if TYPE_CHECKING:
     from leveler.learner.model import LearnerModel
 
 
-def p_known(r: Resolved, learner: LearnerModel) -> float:
-    """P(known) of a resolved unit: 0 if it has no usable entry or no frequency rank."""
+def unit_recall(r: Resolved, learner: LearnerModel) -> float:
+    """theta of a resolved unit: 0 if it has no usable entry or no frequency rank."""
     entry = r.scored_entry
     if entry is None:
         return 0.0
-    return learner.probability_known(entry.lemma) or 0.0
+    return learner.word_recall(entry.lemma) or 0.0
 
 
 @dataclass
@@ -53,7 +53,7 @@ class UnitStat:
     rank: int | None
     rank_source: str | None
     match: str
-    p_known: float
+    recall: float
 
     @property
     def ranked(self) -> bool:
@@ -103,7 +103,7 @@ def _stats(units: list[Resolved], learner: LearnerModel) -> list[UnitStat]:
                 r.rank,
                 e.rank_source if e else None,
                 r.match,
-                p_known(r, learner),
+                unit_recall(r, learner),
             )
         )
     # most frequent first; ties: rarer word first, then alphabetical
@@ -116,13 +116,13 @@ def score(resolved: Iterable[Resolved], learner: LearnerModel) -> Score:
     cat_tokens = Counter(r.unit.category for r in resolved)
     content = [r for r in resolved if r.unit.category == tags.CONTENT]
     stats = _stats(content, learner)
-    unknown = [s for s in stats if s.p_known < 0.5]
+    unknown = [s for s in stats if s.recall < 0.5]
     return Score(
         category_tokens={c: cat_tokens.get(c, 0) for c in tags.CATEGORIES},
         content_tokens=len(content),
         content_types=len(stats),
-        known_tokens=sum(s.p_known * s.count for s in stats),
-        known_types=sum(s.p_known for s in stats),
+        known_tokens=sum(s.recall * s.count for s in stats),
+        known_types=sum(s.recall for s in stats),
         validity=check(resolved),
         unknown=unknown,
         ranked_unknown=[s for s in unknown if s.ranked],

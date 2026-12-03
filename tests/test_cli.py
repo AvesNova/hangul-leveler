@@ -156,7 +156,7 @@ def test_learner_model_is_cached_and_refitted_when_the_log_changes(
     assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
     again = current_model(lexicon, log, facts, cache)
     assert "fitting" not in capsys.readouterr().err
-    assert again.probability_known("먹다") == first.probability_known("먹다")
+    assert again.word_recall("먹다") == first.word_recall("먹다")
     extra = Observation(
         "extra", "2026-01-02T00:00:00+00:00", "synthetic", "vocabulary_answer",
         "밥", None, True, "know", None, "general", None, FollowUp.none(), None,
@@ -166,7 +166,11 @@ def test_learner_model_is_cached_and_refitted_when_the_log_changes(
     assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
 
 
-def test_learner_fit_reports_the_estimate(capsys, lexicon_path, learner_args):
-    main(["learner", "fit", "--lexicon", str(lexicon_path), *learner_args, "--bootstrap", "3"])
-    out = capsys.readouterr().out
-    assert "Known KRDict" in out and "EM:" in out and "slip" in out
+def test_learner_check_writes_the_report(capsys, tmp_path, lexicon_path, learner_args):
+    report = tmp_path / "check.md"
+    main(
+        ["learner", "check", "--lexicon", str(lexicon_path), *learner_args]
+        + ["--report", str(report), "--bootstrap", "3", "--jobs", "1"]
+    )
+    text = report.read_text(encoding="utf-8")
+    assert "Held-out words" in text and "Calibration" in text and "learning" in text

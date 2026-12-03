@@ -210,11 +210,6 @@ class Observation:
         return cls(**data)
 
 
-def general_observations(observations: Iterable[Observation]) -> list[Observation]:
-    """The observations a model may be fitted to: validation answers are left out."""
-    return [o for o in observations if o.purpose == PURPOSE_GENERAL]
-
-
 @dataclass(frozen=True)
 class ObservationLog:
     """The whole log: observations with corrections applied, the correction lines, the flag lines

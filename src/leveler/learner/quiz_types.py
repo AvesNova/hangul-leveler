@@ -9,7 +9,7 @@ Follow-up paths (what comes after the know / not sure / don't know answer):
   multiple_choice  pick the meaning among options, then see the answer
   self_test        see the meaning, then rate how well you knew it
 A path is drawn per word before the answer, with a probability that may depend on the model's
-P(known) of the word; the recorded probability is that of the path taken (SPEC §4).
+theta of the word; the recorded probability is that of the path taken (SPEC §4).
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ class Draw:
 
 @dataclass(frozen=True)
 class PathChance:
-    """Probability of a follow-up path: base + slope * 4p(1 - p), p = the word's P(known).
+    """Probability of a follow-up path: base + slope * 4p(1 - p), p = the word's theta.
 
     With a slope of 0 it is a plain probability. Whatever the chances leave over is PATH_NONE.
     """
@@ -81,7 +81,7 @@ class QuizType:
 
     @property
     def needs_model(self) -> bool:
-        """Whether the draw or a follow-up chance depends on the learner model's P(known)."""
+        """Whether the draw or a follow-up chance depends on the learner model's theta."""
         return self.draw.design == MIXTURE_DESIGN or any(c.slope for c in self.follow_ups)
 
     @property

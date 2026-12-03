@@ -7,6 +7,7 @@ from leveler.learner.features import WordFeatureSource
 from leveler.learner.model import LearnerModel
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon.table import Lexicon
+from occasion_simulation import parametric_model
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "tests" / "data"
@@ -41,7 +42,7 @@ def lexicon(lexicon_path) -> Lexicon:
 def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:
     """A learner model that knows (P about 1) words ranked up to `rank` and not the rest."""
     steepness = 100.0
-    return LearnerModel.from_parameters(
+    return parametric_model(
         WordFeatureSource(lexicon, {}), steepness * math.log(rank + 0.5), -steepness
     )
 
@@ -49,7 +50,7 @@ def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:
 @pytest.fixture(scope="session")
 def learner_args(lexicon, tmp_path_factory) -> list[str]:
     """Command-line arguments that make the CLI fit a learner model from a synthetic answer log:
-    every 7th ranked lemma of the small test lexicon is "known" if its rank is at most 3000."""
+    every 20th ranked lemma of the small test lexicon is "known" if its rank is at most 3000."""
     from leveler.learner.observations import FollowUp, Observation, append_records
 
     directory = tmp_path_factory.mktemp("learner")
@@ -75,7 +76,7 @@ def learner_args(lexicon, tmp_path_factory) -> list[str]:
                     if any(e.rank for e in es))  # fmt: skip
     rows = [
         row(f"r{i}", word, "know" if rank <= 3000 else "dont_know")
-        for i, (rank, word) in enumerate(ranked[::7])
+        for i, (rank, word) in enumerate(ranked[::20])
     ]
     rows += [row(f"m{i}", f"fake{i}", "dont_know", real=False) for i in range(40)]
     log = directory / "observations.jsonl"

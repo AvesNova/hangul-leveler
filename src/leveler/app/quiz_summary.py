@@ -7,8 +7,8 @@ from dataclasses import dataclass
 
 from leveler.app.chart_theme import answer_label
 from leveler.learner.item_bank import Item
-from leveler.learner.latent import ANSWER_CLASS_OF, ANSWER_CLASSES
 from leveler.learner.observations import Observation, read_log
+from leveler.learner.occasions import ANSWER_CLASS_OF, ANSWER_CLASSES
 from leveler.learner.quiz_session import QUIZ_SOURCE
 
 
