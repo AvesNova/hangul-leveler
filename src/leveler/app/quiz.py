@@ -37,7 +37,6 @@ from leveler.learner.quiz_answers import (
     record_answers,
 )
 from leveler.learner.quiz_plan import SessionPlan
-from leveler.learner.quiz_repeats import repeat_candidates
 from leveler.learner.quiz_session import QuizBank, build_session, load_quiz_bank
 from leveler.learner.quiz_types import QUIZ_TYPES, QuizType
 
@@ -185,16 +184,8 @@ class QuizService:
         history = read_observations(log) if log.exists() else []
         model = self._model() if quiz_type.needs_model else None
         now = datetime.now(UTC)
-        candidates = repeat_candidates(history, quiz_type.repeats, now) if quiz_type.repeats else []
         return build_session(
-            quiz_type,
-            self.bank,
-            [o.word for o in history],
-            model,
-            np.random.default_rng(),
-            length,
-            now,
-            candidates,
+            quiz_type, self.bank, history, model, np.random.default_rng(), length, now
         )
 
     def _model(self) -> LearnerModel:

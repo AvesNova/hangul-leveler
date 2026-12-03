@@ -25,7 +25,7 @@ from leveler.learner.model_checks import (
     TransitionTable,
     channel_calibrations,
     held_out_predictions,
-    repeat_transitions,
+    later_answer_transitions,
 )
 from leveler.learner.observations import Observation
 from leveler.learner.occasions import FIRST_TAPS, OccasionData
@@ -37,7 +37,7 @@ DISPLAY_ORDER = (2, 1, 0)  # know, not sure, don't know
 class CheckResults:
     model: LearnerModel
     held_out: FoldScores
-    repeats: TransitionTable
+    later_answers: TransitionTable
     calibrations: dict[str, dict[str, Calibration]]  # subset label -> channel -> calibration
     headline: KnownWordsEstimate
     seconds: float
@@ -59,8 +59,8 @@ def run_checks(
     log(f"fitted, strength {model.fit.strength:g}")
     held_out, out_of_fold = held_out_predictions(data, seed=seed, jobs=jobs)
     log("held-out words done")
-    repeats = repeat_transitions(data, model.fit.strength)
-    log("repeats done")
+    later_answers = later_answer_transitions(data, model.fit.strength)
+    log("later answers done")
     subsets = {
         "all answers": np.ones(data.occasion_count, dtype=bool),
         "validation answers": data.is_validation,
@@ -70,7 +70,7 @@ def run_checks(
     }
     headline = estimate_known_words(model, top_population(source), bootstrap, seed, jobs)
     return CheckResults(
-        model, held_out, repeats, calibrations, headline, time.perf_counter() - started
+        model, held_out, later_answers, calibrations, headline, time.perf_counter() - started
     )
 
 
@@ -84,7 +84,7 @@ def format_report(results: CheckResults) -> str:
         "# Learner model checks\n",
         *_data_section(results),
         *_held_out_section(results),
-        *_repeat_section(results.repeats),
+        *_later_answer_section(results.later_answers),
         *_calibration_section(results),
         *_parameter_section(results.model.fit),
     ]
@@ -98,8 +98,11 @@ def _data_section(r: CheckResults) -> list[str]:
         "## Data and fit\n",
         f"{data.occasion_count} answers fitted ({int(data.is_validation.sum())} validation), "
         f"{len(data.lemmas)} real words, {len(data.made_up_rows)} made-up answers, "
-        f"{int(data.is_repeat.sum())} repeats, {int((data.self_grade >= 0).sum())} self-grades, "
-        f"{int((data.check_version >= 0).sum())} checks.\n",
+        f"{int(data.is_later_answer.sum())} later answers, "
+        f"{int((data.self_grade >= 0).sum())} self-grades, "
+        f"{int((data.check_version >= 0).sum())} checks. "
+        f"{data.excluded_count} answers were excluded from the fit because the meaning of their "
+        f"word had been shown earlier (SPEC §3).\n",
         f"L2 strength chosen by cross-validation: {r.model.fit.strength:g}. "
         f"Total time {r.seconds:.0f}s.\n",
         f"Headline, expected number of recalled KRDict content words among the top 100,000 "
@@ -126,7 +129,7 @@ def _held_out_section(r: CheckResults) -> list[str]:
     ]
 
 
-def _repeat_section(transitions: TransitionTable) -> list[str]:
+def _later_answer_section(transitions: TransitionTable) -> list[str]:
     names = [FIRST_TAPS[k] for k in DISPLAY_ORDER]
     rows = []
     for first in DISPLAY_ORDER:
@@ -137,9 +140,9 @@ def _repeat_section(transitions: TransitionTable) -> list[str]:
         rows.append([FIRST_TAPS[first], f"{transitions.observed[first].sum():.0f}"] + cells)
     statistic, degrees, p_value = transitions.chi_square()
     return [
-        "## 2. Repeats: fitted without any repeat answer, repeat's first tap predicted\n",
-        "A repeat is a word asked again 14 to 61 hours after its last unrevealed answer; it is "
-        "predicted from the word's earlier answers only.\n",
+        "## 2. Later answers: fitted on first answers only, later answer's first tap predicted\n",
+        "A later answer is a word's second or further answer before its meaning was shown; it is "
+        "predicted from the word's first answer only.\n",
         *table(["earlier answer", "n"] + [f"{n}: observed / expected" for n in names], rows),
         f"\nchi-square {statistic:.1f}, df {degrees}, p = {p_value:.3g}\n",
     ]

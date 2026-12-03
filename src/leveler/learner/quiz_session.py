@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import random
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,26 +18,22 @@ from pathlib import Path
 import numpy as np
 
 from leveler.learner import quiz_design as design
+from leveler.learner.class_model import Readout
 from leveler.learner.item_bank import Bank, Item, MeaningOptions
 from leveler.learner.model import LearnerModel
 from leveler.learner.observations import (
     PATH_MULTIPLE_CHOICE,
     PATH_NONE,
     PATH_SELF_TEST,
+    Observation,
     Selection,
 )
+from leveler.learner.quiz_history import WordHistory, word_histories
 from leveler.learner.quiz_plan import (
     PlannedFollowUp,
     PlannedItem,
     PlannedMultipleChoice,
     SessionPlan,
-)
-from leveler.learner.quiz_repeats import (
-    REPEAT_DESIGN,
-    RepeatCandidate,
-    RepeatSetting,
-    gap_hours,
-    repeat_probabilities,
 )
 from leveler.learner.quiz_types import QuizType
 
@@ -63,66 +59,75 @@ class QuizBank:
 def build_session(
     quiz_type: QuizType,
     quiz_bank: QuizBank,
-    answered_words: Iterable[str],
+    history: Sequence[Observation],
     model: LearnerModel | None,
     generator: np.random.Generator,
     length: int | None = None,
     now: datetime | None = None,
-    repeat_candidates: Sequence[RepeatCandidate] = (),
 ) -> SessionPlan:
     """Plan a session of `length` items (default: the type's usual size).
 
-    `answered_words`: every word ever answered (any purpose); none is asked again by the normal
-    draw. `repeat_candidates` (quiz_repeats.py) are the words a type with `repeats` may ask a
-    second time. `model` is needed when the type's draw or follow-up chances depend on theta.
+    `history` is the whole observation log (any purpose): its words leave the pool of a type
+    whose draw does not include answered words, and the general draw uses each word's history.
+    `model` is needed when the type's draw or follow-up chances depend on theta.
 
-    Each slot is, in turn: a made-up word with probability `made_up_share`; else, if the type
-    repeats and the repeat pool has words, a repeat with probability `repeats.share`; else a normal
-    draw. Every recorded selection probability multiplies the chances of the slot types it passed.
+    Each slot is, in turn: a made-up word with probability `made_up_share`, else a real word drawn
+    without replacement from the pool. Every recorded selection probability multiplies the chance
+    of the slot being a real word.
     """
     if quiz_type.needs_model and model is None:
         raise ValueError(f"the {quiz_type.purpose} quiz needs a learner model")
     length = quiz_type.default_length if length is None else length
-    answered = set(answered_words)
+    now = now or datetime.now(UTC)
+    histories = word_histories(history)
+    answered = {o.word for o in history}
+    draw_setting = quiz_type.draw
     items = [
         i
         for i in quiz_bank.items
-        if i.word not in answered
-        and (not quiz_type.draw.checkable_only or i.word in quiz_bank.checkable)
+        if (draw_setting.pool_includes_answered or i.word not in answered)
+        and (not draw_setting.checkable_only or i.word in quiz_bank.checkable)
     ]
     made_up = [m for m in quiz_bank.made_up if m["word"] not in answered]
-    item_of = {i.word: i for i in quiz_bank.items}
-    pool = [c for c in repeat_candidates if c.word in item_of] if quiz_type.repeats else []
-    band_index = np.array([design.band_of(i.rank) for i in items], dtype=int)
     available = np.ones(len(items), dtype=bool)
-    smooth_weights = None
-    if quiz_type.draw.design == design.SMOOTH_DESIGN:
-        smooth_weights = design.smooth_rank_weights(np.array([i.rank for i in items]))
-    probability_known = None if model is None else _probabilities(model, items)
-    now = now or datetime.now(UTC)
+    rank_weights = design.smooth_rank_weights(
+        np.array([i.rank for i in items]), draw_setting.rank_target
+    )
+    recall = recall_sd = None
+    if model is not None:
+        readout = _readout(model, items)
+        recall, recall_sd = readout.recall, np.sqrt(readout.recall_variance)
     planned: list[PlannedItem] = []
     for _ in range(length):
         if made_up and generator.random() < quiz_type.made_up_share:
             planned.append(_made_up_item(quiz_type, made_up, generator))
             continue
-        repeat_share = quiz_type.repeats.share if pool else 0.0
-        if repeat_share and generator.random() < repeat_share:
-            planned.append(_repeat_item(quiz_type, pool, item_of, model, quiz_bank, now, generator))
-            continue
         if not available.any():
             raise ValueError("the pool has too few words left for this session")
-        if quiz_type.draw.design == design.MIXTURE_DESIGN:
-            weights = design.mixture_weights(
-                probability_known, band_index, available, quiz_type.draw.uncertainty_share
+        if draw_setting.design == design.UNCERTAINTY_FLOOR_DESIGN:
+            weights = design.uncertainty_floor_weights(
+                recall_sd, rank_weights, available, draw_setting.uncertainty_share
             )
         else:
-            weights = design.normalised_weights(smooth_weights, available)
+            weights = design.normalised_weights(rank_weights, available)
         remaining = int(available.sum())
         index, weight = design.draw(weights, generator)
         available[index] = False
-        known = None if probability_known is None else float(probability_known[index])
-        selection = _drawn_selection(quiz_type, weight, remaining, known, repeat_share)
-        planned.append(_real_item(quiz_type, items[index], selection, known, quiz_bank, generator))
+        word_recall = None if recall is None else float(recall[index])
+        parameters = _drawn_parameters(
+            quiz_type,
+            remaining,
+            histories.get(items[index].word),
+            now,
+            word_recall,
+            None if recall_sd is None else float(recall_sd[index]),
+        )
+        selection = Selection(
+            draw_setting.design, parameters, (1 - quiz_type.made_up_share) * weight
+        )
+        planned.append(
+            _real_item(quiz_type, items[index], selection, word_recall, quiz_bank, generator)
+        )
     suffix = f"{int(generator.integers(16**4)):04x}"
     return SessionPlan(
         session_id=f"s{now:%Y%m%dT%H%M%S}-{suffix}",
@@ -162,80 +167,46 @@ def _made_up_item(
     return PlannedItem(chosen["word"], False, None, chosen["base"], selection, follow_up)
 
 
-def _probabilities(model: LearnerModel, items: list[Item]) -> np.ndarray:
-    return model.recall([i.word for i in items], [model.source.features(i.word) for i in items])
+def _readout(model: LearnerModel, items: list[Item]) -> Readout:
+    return model.readout([i.word for i in items], [model.source.features(i.word) for i in items])
 
 
-def _drawn_selection(
+def _drawn_parameters(
     quiz_type: QuizType,
-    weight: float,
     remaining: int,
-    probability_known: float | None,
-    repeat_share: float,
-) -> Selection:
-    """The selection of a normal (never answered) real word. `repeat_share` is the chance the
-    slot had of being a repeat: 0 when the pool was empty (or the type has no repeats), so the
-    probability stays exact; it is recorded only for types that repeat."""
-    if quiz_type.draw.design == design.SMOOTH_DESIGN:
-        parameters = design.SMOOTH_TARGET.parameters()
-    else:
-        parameters = {"rank_bands": design.RANK_BANDS}
-    if quiz_type.draw.design == design.MIXTURE_DESIGN:
-        share = quiz_type.draw.uncertainty_share
-        parameters |= {
-            "uncertainty_share": share,
-            "band_share": 1 - share,
-            "probability_known": probability_known,
-        }
-    parameters |= {"made_up_share": quiz_type.made_up_share, "remaining_pool": remaining}
-    slot_chance = 1 - quiz_type.made_up_share
-    if quiz_type.repeats:
-        parameters["repeat_share"] = repeat_share
-        slot_chance *= 1 - repeat_share
-    return Selection(quiz_type.draw.design, parameters, slot_chance * weight)
-
-
-def _repeat_item(
-    quiz_type: QuizType,
-    pool: list[RepeatCandidate],
-    item_of: dict[str, Item],
-    model: LearnerModel | None,
-    quiz_bank: QuizBank,
+    history: WordHistory | None,
     now: datetime,
-    generator: np.random.Generator,
-) -> PlannedItem:
-    """Draw a repeat from the pool by the weight of its last answer, and remove it from the pool.
-
-    Probability = (1 - made_up_share) * repeat share * the word's weight over the pool's total.
-    """
-    setting: RepeatSetting = quiz_type.repeats
-    probabilities = repeat_probabilities(pool, setting)
-    index, within_pool = design.draw(probabilities, generator)
-    remaining = len(pool)
-    candidate = pool.pop(index)
-    item = item_of[candidate.word]
-    known = None if model is None else float(_probabilities(model, [item])[0])
-    parameters = {
-        "answer_weights": dict(setting.answer_weights),
-        "repeat_share": setting.share,
-        "made_up_share": quiz_type.made_up_share,
-        "minimum_gap_hours": setting.minimum_gap_hours,
-        "remaining_repeat_pool": remaining,
-        "previous_observation_id": candidate.previous_observation_id,
-        "previous_answer": candidate.previous_answer,
-        "gap_hours": gap_hours(candidate, now),
-        "probability_known": known,
-    }
-    probability = (1 - quiz_type.made_up_share) * setting.share * within_pool
-    selection = Selection(REPEAT_DESIGN, parameters, probability)
-    return _real_item(quiz_type, item, selection, known, quiz_bank, generator)
+    recall: float | None,
+    recall_sd: float | None,
+) -> dict:
+    """The settings of a real word's draw, recorded in its selection. The uncertainty design adds
+    what the draw knew about the word: its theta and sd, and its earlier answers."""
+    setting = quiz_type.draw
+    parameters: dict = {}
+    if setting.design == design.UNCERTAINTY_FLOOR_DESIGN:
+        parameters |= {
+            "recall": recall,
+            "recall_sd": recall_sd,
+            "meaning_shown_before": history is not None and history.meaning_shown,
+            "earlier_answer_count": 0 if history is None else history.answer_count,
+            "hours_since_last_answer": None
+            if history is None
+            else history.hours_since_last_answer(now),
+            "last_answer": None if history is None else history.last_answer,
+            "uncertainty_share": setting.uncertainty_share,
+            "floor_design": design.SMOOTH_DESIGN,
+            "floor": setting.rank_target.parameters(),
+        }
+    else:
+        parameters |= setting.rank_target.parameters()
+    return parameters | {"made_up_share": quiz_type.made_up_share, "remaining_pool": remaining}
 
 
 def _real_item(
     quiz_type: QuizType,
     item: Item,
     selection: Selection,
-    probability_known: float | None,
+    recall: float | None,
     quiz_bank: QuizBank,
     generator: np.random.Generator,
 ) -> PlannedItem:
@@ -243,7 +214,7 @@ def _real_item(
         ([PATH_MULTIPLE_CHOICE] if item.word in quiz_bank.checkable else [])
         + ([PATH_SELF_TEST] if item.gloss else [])
     )
-    chances = quiz_type.path_chances(probability_known or 0.0, available_paths)
+    chances = quiz_type.path_chances(recall or 0.0, available_paths)
     path, probability = _draw_path(chances, generator)
     choice = None
     if path == PATH_MULTIPLE_CHOICE:

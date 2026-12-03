@@ -4,7 +4,8 @@ Fitting takes a few seconds, so the fitted model is cached in `data/user/cache/`
 cache file is named by a hash of everything the fit depends on: the observations (all vocabulary
 answers, general and validation), the KRDict facts file, the lexicon's fingerprint and the
 model settings (`MODEL_VERSION`, bump it when the fitting code changes). Change any of them and
-the next call refits.
+the next call refits. Only the answers the static model can use are fitted
+(occasions.fittable_observations).
 
 The cache is a pickle written and read by this program only; do not point it at files from
 elsewhere.
@@ -26,7 +27,7 @@ from leveler.learner.strength_selection import DEFAULT_STRENGTHS
 from leveler.paths import DATA_DIR
 from leveler.text.lexicon.table import Lexicon
 
-MODEL_VERSION = 4  # bump when the fitting code, its inputs or its defaults change
+MODEL_VERSION = 5  # bump when the fitting code, its inputs or its defaults change
 _FIT_LOCK = threading.Lock()  # the app asks from several threads; fit and cache once
 DEFAULT_CACHE_DIR = DATA_DIR / "user" / "cache"
 DEFAULT_FACTS = DATA_DIR / "external" / "glosses" / "krdict_lemma_facts.json"

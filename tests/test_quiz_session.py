@@ -4,10 +4,11 @@ import json
 import random
 from collections import Counter
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
+from scipy.interpolate import PchipInterpolator
 
 from leveler.learner import quiz_design as design
 from leveler.learner.current import NoObservations, cache_key, current_model
@@ -97,35 +98,25 @@ def pool_probabilities(items, model):
     )
 
 
-def test_weights_sum_to_one_and_follow_the_mixture():
+def test_uncertainty_floor_weights_are_the_75_25_mixture_over_the_available_words():
     items = make_items()
-    p = pool_probabilities(items, make_model(items))
-    bands = np.array([design.band_of(i.rank) for i in items])
+    uncertainty = np.linspace(0.1, 0.5, len(items))
+    floor = np.linspace(2.0, 1.0, len(items))
     available = np.ones(len(items), dtype=bool)
     available[:3] = False
-    weights = design.mixture_weights(p, bands, available, 0.75)
-    assert weights.sum() == pytest.approx(1.0)
-    assert (weights[:3] == 0).all()
-    uncertainty = np.where(available, p * (1 - p), 0)
-    band_part = design.equal_band_weights(bands, available)
-    expected = 0.75 * uncertainty / uncertainty.sum() + 0.25 * band_part
-    assert weights == pytest.approx(expected)
+    weights = design.uncertainty_floor_weights(uncertainty, floor, available, 0.75)
+    assert weights.sum() == pytest.approx(1.0) and (weights[:3] == 0).all()
+    expected = 0.75 * uncertainty[3:] / uncertainty[3:].sum() + 0.25 * floor[3:] / floor[3:].sum()
+    assert weights[3:] == pytest.approx(expected)
 
 
-def test_equal_band_weights_equal_per_band_and_uniform_within():
-    items = make_items()
-    bands = np.array([design.band_of(i.rank) for i in items])
-    weights = design.equal_band_weights(bands, np.ones(len(items), dtype=bool))
-    for band, size in enumerate(BAND_SIZES):
-        assert weights[bands == band] == pytest.approx(np.full(size, 0.2 / size))
-
-
-def test_empty_band_drops_out_and_others_share():
-    items = make_items()
-    bands = np.array([design.band_of(i.rank) for i in items])
-    weights = design.equal_band_weights(bands, bands != 2)
-    assert weights.sum() == pytest.approx(1.0)
-    assert weights[bands == 0].sum() == pytest.approx(0.25)
+def test_a_word_without_uncertainty_is_drawn_only_through_the_floor():
+    uncertainty = np.array([0.0, 0.2, 0.2, 0.4])
+    floor = np.ones(4)
+    weights = design.uncertainty_floor_weights(uncertainty, floor, np.ones(4, dtype=bool), 0.75)
+    assert weights[0] == pytest.approx(0.25 / 4)
+    with pytest.raises(ValueError, match="uncertainty"):
+        design.uncertainty_floor_weights(np.zeros(4), floor, np.ones(4, dtype=bool), 0.75)
 
 
 def synthetic_ranks() -> np.ndarray:
@@ -156,6 +147,20 @@ def test_smooth_weights_follow_the_target_not_the_pool_crowding():
     assert share[1] > share[4] > 0 and share[0] < share[1]
 
 
+def test_the_flat_floor_is_the_smooth_target_without_its_bump_and_is_flat_along_the_coordinate():
+    ranks = synthetic_ranks()
+    flat = design.smooth_rank_weights(ranks, design.FLAT_RANK_TARGET)
+    no_bump = design.smooth_rank_weights(ranks, replace(design.SMOOTH_TARGET, bump_height=0.0))
+    assert flat / flat.sum() == pytest.approx(no_bump / no_bump.sum())  # g constant: scale only
+    assert QUIZ_TYPES["general"].draw.rank_target == design.FLAT_RANK_TARGET
+    assert QUIZ_TYPES["validation"].draw.rank_target == design.SMOOTH_TARGET
+    knots = np.log(np.array(design.FLAT_RANK_TARGET.knots, dtype=float))
+    coordinate = PchipInterpolator(knots, np.arange(len(knots)))
+    t = coordinate(np.log(np.maximum(ranks, design.FLAT_RANK_TARGET.minimum_rank)))
+    mass = np.array([flat[(t >= k) & (t < k + 1)].sum() for k in range(5)]) / flat.sum()
+    assert mass == pytest.approx(np.full(5, 0.2), abs=0.05)  # equal mass per band unit
+
+
 def test_smooth_density_matches_the_exact_kernel_sum():
     ranks = synthetic_ranks()
     log_ranks = np.log(ranks.astype(float))
@@ -177,14 +182,25 @@ def test_smooth_draw_is_deterministic_given_a_seed_and_records_its_parameters():
     real = next(i for i in first.items if i.is_real_word)
     assert real.selection.design == design.SMOOTH_DESIGN
     recorded = real.selection.parameters
-    assert recorded["floor"] == 0.3 and recorded["centre"] == 1.9 and recorded["bandwidth"] == 0.25
+    assert (
+        recorded["floor"] == 0.3
+        and recorded["bump_height"] == 1.0
+        and recorded["centre"] == 1.9
+        and recorded["bandwidth"] == 0.25
+    )
     assert recorded["knots"] == (100, 1_000, 5_000, 20_000, 50_000, 100_000)
     assert recorded["remaining_pool"] > 0
 
 
-def plan_of(purpose, bank, model, seed, length, answered=()):
+def history_of(words, **changes):
+    """One synthetic answer per word (real or made-up, as the bank says)."""
+    return [synthetic_observation(f"h{n}", word=w, **changes) for n, w in enumerate(words)]
+
+
+def plan_of(purpose, bank, model, seed, length, answered=(), history=None):
+    history = history_of(answered) if history is None else history
     return build_session(
-        QUIZ_TYPES[purpose], bank, answered, model, np.random.default_rng(seed), length, NOW
+        QUIZ_TYPES[purpose], bank, history, model, np.random.default_rng(seed), length, NOW
     )
 
 
@@ -290,7 +306,7 @@ def test_validation_asks_both_paths_forced_choice_and_only_checkable_words():
 
 def test_general_items_record_path_probability_honestly():
     bank = make_bank()
-    plan = plan_of("general", bank, make_model(bank.items), 2, 40)
+    plan = plan_of("general", bank, make_model(bank.items), 2, 50)
     mix = {"self_test": 0.50, "multiple_choice": 0.10, "none": 0.40}
     seen = set()
     for item in plan.items:
@@ -327,21 +343,98 @@ def test_a_prefix_of_a_plan_is_a_plan():
     assert shorter.session_id == plan.session_id and shorter.items == plan.items[:12]
 
 
-def test_answered_words_are_not_asked_again():
+def test_validation_never_asks_an_answered_word_again_but_the_general_quiz_may():
     bank = make_bank()
     model = make_model(bank.items)
     answered = {i.word for i in bank.items[:-10]} | {m["word"] for m in bank.made_up[:5]}
-    for purpose in ("general", "validation"):
-        plan = plan_of(purpose, bank, model, 4, 6, answered)
-        assert not {i.word for i in plan.items} & answered
-        assert len({i.word for i in plan.items}) == len(plan.items)
+    plan = plan_of("validation", bank, model, 4, 6, answered)
+    assert not {i.word for i in plan.items} & answered
+    general = plan_of("general", bank, model, 4, 45, answered)
+    assert {i.word for i in general.items if i.is_real_word} & answered
 
 
-def test_too_small_a_pool_is_an_error():
+def test_a_session_has_no_duplicate_words_and_a_small_pool_is_an_error():
     bank = make_bank()
+    model = make_model(bank.items)
+    plan = plan_of("general", bank, model, 9, 50)
+    assert len({i.word for i in plan.items}) == len(plan.items) == 50
+    with pytest.raises(ValueError, match="too few"):
+        plan_of("general", bank, model, 0, 80)
     answered = [i.word for i in bank.items[:-1]]
     with pytest.raises(ValueError, match="too few"):
-        plan_of("general", bank, make_model(bank.items), 0, 40, answered)
+        plan_of("validation", bank, model, 0, 40, answered)
+
+
+def expected_probabilities(plan, bank, model):
+    """The recorded probability of each real item, recomputed from the definition: every draw is
+    0.94 * (0.75 sd / sum sd + 0.25 floor / sum floor) over the words not yet drawn."""
+    items = bank.items
+    readout = model.readout(
+        [i.word for i in items], [StubSource(items).features(i.word) for i in items]
+    )
+    sd = np.sqrt(readout.recall_variance)
+    floor = design.smooth_rank_weights(np.array([i.rank for i in items]), design.FLAT_RANK_TARGET)
+    position = {i.word: n for n, i in enumerate(items)}
+    available = np.ones(len(items), dtype=bool)
+    result = []
+    for item in plan.items:
+        if not item.is_real_word:
+            continue
+        n = position[item.word]
+        mix = 0.75 * sd[n] / sd[available].sum() + 0.25 * floor[n] / floor[available].sum()
+        result.append((item, 0.94 * mix))
+        available[n] = False
+    return result
+
+
+def test_general_probabilities_are_exact_per_draw_without_replacement():
+    bank = make_bank()
+    model = make_model(bank.items)
+    plan = plan_of("general", bank, model, 12, 40)
+    expected = expected_probabilities(plan, bank, model)
+    assert len(expected) > 30
+    for item, probability in expected:
+        assert item.selection.probability == pytest.approx(probability)
+        assert item.selection.design == design.UNCERTAINTY_FLOOR_DESIGN
+
+
+def test_words_with_a_shown_meaning_are_drawn_like_any_other_and_flagged():
+    bank = make_bank()
+    model = make_model(bank.items)
+    shown = {i.word for i in bank.items[10:20]}
+    revealed = FollowUp("self_test", 0.5, True, None, "knew")
+    plan = plan_of(
+        "general", bank, model, 12, 40, history=history_of(sorted(shown), follow_up=revealed)
+    )
+    for item, probability in expected_probabilities(plan, bank, model):
+        assert item.selection.probability == pytest.approx(probability)
+        recorded = item.selection.parameters
+        assert recorded["meaning_shown_before"] == (item.word in shown)
+        assert recorded["earlier_answer_count"] == (item.word in shown)
+    assert any(i.word in shown for i in plan.items)
+
+
+def test_the_general_draw_records_what_it_knew_about_the_word():
+    bank = make_bank()
+    model = make_model(bank.items)
+    word = bank.items[3].word
+    five_hours_ago = (NOW - timedelta(hours=5)).isoformat()
+    history = history_of([word, word], time=five_hours_ago, answer="unsure")
+    history[0] = replace(history[0], answer="know", time=(NOW - timedelta(hours=9)).isoformat())
+    plan = plan_of("general", bank, model, 2, 50, history=history)
+    recorded = {i.word: i.selection.parameters for i in plan.items if i.is_real_word}
+    parameters = recorded[word]
+    assert parameters["earlier_answer_count"] == 2 and parameters["last_answer"] == "unsure"
+    assert parameters["hours_since_last_answer"] == pytest.approx(5.0)
+    assert parameters["meaning_shown_before"] is False
+    assert parameters["uncertainty_share"] == 0.75 and parameters["made_up_share"] == 0.06
+    assert parameters["floor_design"] == design.SMOOTH_DESIGN
+    assert parameters["floor"] == design.FLAT_RANK_TARGET.parameters()
+    assert 0 < parameters["recall"] < 1 and parameters["recall_sd"] > 0
+    fresh = next(p for w, p in recorded.items() if w != word)
+    assert fresh["earlier_answer_count"] == 0 and fresh["last_answer"] is None
+    assert fresh["hours_since_last_answer"] is None
+    assert "probability_known" not in parameters
 
 
 def test_a_quiz_that_needs_the_model_refuses_without_one():
