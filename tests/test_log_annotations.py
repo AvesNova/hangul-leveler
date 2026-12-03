@@ -12,7 +12,6 @@ from leveler.learner.observations import (
     FollowUp,
     Observation,
     append_records,
-    general_observations,
     read_log,
     read_observations,
 )
@@ -103,14 +102,14 @@ def test_corrections_change_the_effective_answer_and_self_grade(log):
 def test_the_fit_sees_the_corrected_answer_and_never_the_flags_or_stars(log, tmp_path, lexicon):
     facts = tmp_path / "facts.json"
     facts.write_text("{}", encoding="utf-8")
-    before = cache_key(general_observations(read_observations(log)), facts, lexicon)
+    before = cache_key(read_observations(log), facts, lexicon)
     append_records(log, [flag("f-1", "a-1"), flag("f-2", "a-2", flagged=False)])
     append_records(log, [star("l-1", "a-1")])
-    flagged_only = cache_key(general_observations(read_observations(log)), facts, lexicon)
+    flagged_only = cache_key(read_observations(log), facts, lexicon)
     assert flagged_only == before  # flags and stars do not enter the fit
     assert len(read_observations(log)) == 2
     append_records(log, [correction("c-1", "a-1", "answer", "dont_know", "know")])
-    corrected = cache_key(general_observations(read_observations(log)), facts, lexicon)
+    corrected = cache_key(read_observations(log), facts, lexicon)
     assert corrected != before  # a correction does
 
 

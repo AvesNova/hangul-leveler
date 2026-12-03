@@ -74,7 +74,7 @@ def build_session(
 
     `answered_words`: every word ever answered (any purpose); none is asked again by the normal
     draw. `repeat_candidates` (quiz_repeats.py) are the words a type with `repeats` may ask a
-    second time. `model` is needed when the type's draw or follow-up chances depend on P(known).
+    second time. `model` is needed when the type's draw or follow-up chances depend on theta.
 
     Each slot is, in turn: a made-up word with probability `made_up_share`; else, if the type
     repeats and the repeat pool has words, a repeat with probability `repeats.share`; else a normal
@@ -144,7 +144,7 @@ def _made_up_item(
 ) -> PlannedItem:
     """Draw a made-up word uniformly from those left, and remove it from the list.
 
-    It draws a follow-up path like any word (P(known) = 0) but gets no follow-up screens, only
+    It draws a follow-up path like any word (theta = 0) but gets no follow-up screens, only
     the "that was a made-up word" card when the quiz type shows it.
     """
     remaining = len(made_up)
@@ -163,9 +163,7 @@ def _made_up_item(
 
 
 def _probabilities(model: LearnerModel, items: list[Item]) -> np.ndarray:
-    return model.probabilities(
-        [i.word for i in items], [model.source.features(i.word) for i in items]
-    )
+    return model.recall([i.word for i in items], [model.source.features(i.word) for i in items])
 
 
 def _drawn_selection(

@@ -187,7 +187,7 @@ def _learner_model(args: argparse.Namespace, lexicon):
         model = current_model(lexicon, args.observations, args.facts, args.cache_dir)
     except NoObservations as error:
         raise SystemExit(f"the learner model cannot be fitted: {error}") from None
-    return model, f"learner model ({model.data.row_count} answers)"
+    return model, f"learner model ({model.data.occasion_count} answers)"
 
 
 def _score(args: argparse.Namespace) -> None:
@@ -209,7 +209,7 @@ def _explain(args: argparse.Namespace) -> None:
     if args.json:
         _print_json(rows)
         return
-    print(f"known = content unit known under the {desc} (P >= 0.5)")
+    print(f"known = content unit known under the {desc} (theta >= 0.5)")
     print(report.format_explain(args.text, rows))
 
 

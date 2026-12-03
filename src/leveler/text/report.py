@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from leveler.text import tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon.table import Resolved
-from leveler.text.scorer import Score, UnitStat, p_known
+from leveler.text.scorer import Score, UnitStat, unit_recall
 
 if TYPE_CHECKING:
     from leveler.learner.model import LearnerModel
@@ -54,7 +54,7 @@ def _known_label(r: Resolved, learner: LearnerModel) -> str:
     if cat == tags.CONTENT:
         if r.match == "partial":
             return "UNKNOWN (partial match)"
-        return "known" if p_known(r, learner) >= 0.5 else "UNKNOWN"
+        return "known" if unit_recall(r, learner) >= 0.5 else "UNKNOWN"
     if cat == tags.GRAMMAR:
         return "assumed"
     if cat == tags.PROPER:

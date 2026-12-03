@@ -8,7 +8,7 @@ are defined here. Legend position: `CHART_CONFIG["legend"]["orient"]`. Answer co
 
 from __future__ import annotations
 
-from leveler.learner.latent import ANSWER_CLASSES
+from leveler.learner.occasions import ANSWER_CLASSES
 
 VEGA_LITE_SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json"
 

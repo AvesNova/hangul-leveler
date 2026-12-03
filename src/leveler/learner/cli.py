@@ -1,8 +1,9 @@
-"""`leveler learner crossval`. Registered from leveler.cli via `add_parser`."""
+"""`leveler learner check`. Registered from leveler.cli via `add_parser`."""
 
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 from leveler.learner.current import DEFAULT_CACHE_DIR, DEFAULT_FACTS
@@ -10,48 +11,24 @@ from leveler.learner.observations import observation_log_path
 from leveler.paths import DATA_DIR
 
 
-def _load(args: argparse.Namespace):
+def _check(args: argparse.Namespace) -> None:
     from leveler import cli as base
-    from leveler.learner import dictionary_model
+    from leveler.learner.check_report import format_report, run_checks
     from leveler.learner.features import WordFeatureSource
-    from leveler.learner.observations import general_observations, read_observations
+    from leveler.learner.observations import read_observations
 
     lexicon = base.load_lexicon(args.lexicon)
-    source = WordFeatureSource(lexicon, dictionary_model.load_facts(args.facts))
-    return general_observations(read_observations(args.observations)), source
-
-
-def _crossval(args: argparse.Namespace) -> None:
-    from leveler.learner import dictionary_model
-
-    observations, source = _load(args)
-    print(dictionary_model.format_report(observations, source, args.repetitions, args.seed))
-
-
-def _fit(args: argparse.Namespace) -> None:
-    from leveler import cli as base
-    from leveler.learner import report
-    from leveler.learner.model import estimate_known_words, top_population
-
-    lexicon = base.load_lexicon(args.lexicon)
-    model, _ = base._learner_model(args, lexicon)
-    estimate = estimate_known_words(
-        model, top_population(model.source), args.bootstrap, seed=args.seed
+    source = WordFeatureSource(lexicon, json.loads(args.facts.read_text(encoding="utf-8")))
+    results = run_checks(
+        read_observations(args.observations), source, args.bootstrap, args.jobs, args.seed
     )
-    print(report.format_fit(model, estimate))
-
-
-def _compare(args: argparse.Namespace) -> None:
-    from leveler.learner import report
-    from leveler.learner.latent import build_latent_data
-
-    observations, source = _load(args)
-    data = build_latent_data(observations, source)
-    print(report.format_validation(data, args.repetitions, args.seed))
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(format_report(results), encoding="utf-8")
+    print(f"report written to {args.report}")
 
 
 def model_arguments(p: argparse.ArgumentParser) -> None:
-    """The inputs of the current learner model, for every command that needs P(known)."""
+    """The inputs of the current learner model, for every command that needs it."""
     p.add_argument("--observations", type=Path, default=observation_log_path())
     p.add_argument("--facts", type=Path, default=DEFAULT_FACTS, help="KRDict lemma facts JSON")
     p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help=argparse.SUPPRESS)
@@ -60,28 +37,18 @@ def model_arguments(p: argparse.ArgumentParser) -> None:
 def add_parser(sub: argparse._SubParsersAction) -> None:
     learner = sub.add_parser("learner", help="The learner model")
     learner_sub = learner.add_subparsers(dest="learner_command", required=True, metavar="<action>")
-
-    def arguments(p: argparse.ArgumentParser) -> None:
-        model_arguments(p)
-        p.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
-        p.add_argument("--seed", type=int, default=0)
-
     p = learner_sub.add_parser(
-        "crossval",
-        help="Does the dictionary-feature model beat frequency alone? (cross-validation)",
+        "check",
+        help="Held-out words, repeat test and calibration of the model; writes a markdown report",
     )
-    arguments(p)
-    p.add_argument("--repetitions", type=int, default=20)
-    p.set_defaults(handler=_crossval)
-
-    p = learner_sub.add_parser("fit", help="The current learner model: estimate of known words")
-    arguments(p)
-    p.add_argument("--bootstrap", type=int, default=50, help="Bootstrap repetitions for the range")
-    p.set_defaults(handler=_fit)
-
-    p = learner_sub.add_parser(
-        "compare", help="Held-out comparison of latent-model variants, and calibration"
+    model_arguments(p)
+    p.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument(
+        "--report", type=Path, required=True, help="markdown report (keep outside the repo)"
     )
-    arguments(p)
-    p.add_argument("--repetitions", type=int, default=5)
-    p.set_defaults(handler=_compare)
+    p.add_argument(
+        "--bootstrap", type=int, default=30, help="Bootstrap refits for the headline range"
+    )
+    p.add_argument("--jobs", type=int, default=8, help="Parallel worker processes")
+    p.set_defaults(handler=_check)

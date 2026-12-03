@@ -70,27 +70,61 @@ All share a latent layer (word strength) and a measurement layer (one link per c
 
 ### C. Three classes, the baseline
 
-Each word is in one class: unknown, partly known, known. Class probabilities from the features
+Each word is in one class: unknown, learning, known. Class probabilities from the features
 (ordered logit on β·x_w). Given the class, each channel's answer has its own probabilities
 (estimated), independent across channels and occasions. Made-up words are in "unknown". θ_w is
 P(knew | class) averaged over the word's class posterior.
 
 ### Yes/no, the reference
 
-The current model, kept only until the comparison is done, then deleted.
+The model that was in use before the comparison (one fixed known/unknown state per word). Deleted after the comparison.
 
 ## 5. Tests
 
-Fitted on general-quiz answers only; validation answers are never fitted.
+Models are fitted to all vocabulary answers, general and validation. Which word a quiz asked
+depended only on features and on the model, not on the outcome, so the selection can be ignored
+for the likelihood, and most self-grades come from the validation quiz. Every evaluation
+prediction is out of fold: 5-fold cross-validation over words (a word's answers stay together,
+made-up words are split over folds too), the L2 strength re-chosen inside each training fold.
 
-1. **Held-out words:** 5-fold cross-validation over words (each word's answers stay together),
-   log-likelihood per answer on held-out words, per channel (first tap, multiple choice, and
-   self-grade for A and C). Compared with paired fold differences.
-2. **Repeats:** fit without the repeat answers, predict each repeat answer from the word's first
-   answer; the transition table and its chi-square.
-3. **Validation calibration:** predicted against observed self-grade "knew", first tap and
-   multiple choice on the validation answers, in bins of predicted probability.
-4. **Headline:** Σθ with a bootstrap range (resampling words), for each model.
+1. **Held-out words:** log-likelihood per answer on the held-out words, per channel (first tap,
+   multiple choice, and self-grade for A and C), for all answers and for the validation answers
+   among them; compared with paired fold differences.
+2. **Repeats:** fit on all answers except the repeat answers, predict each repeat answer from the
+   word's earlier answers; the transition table and its chi-square. A second version keeps the
+   repeats of other words in the fit, so an occasion-to-occasion parameter can be learned.
+3. **Calibration:** out-of-fold predicted against observed self-grade "knew", first tap and
+   multiple choice, in bins of predicted probability; for all answers and for the validation
+   answers only (the validation answers remain a test set in the cross-validation sense).
+4. **Headline:** Σθ with a bootstrap range (resampling words) from a final fit on all answers,
+   for each model.
 
 The validation batch already informed this design, so its calibration check is not fully fresh;
 a second validation batch confirms whichever model is adopted.
+
+## 6. Outcome (2026-12-03)
+
+**Adopted: C, the three-class model** (unknown, learning, known), now the one learner model
+(SPEC §3). **Deleted:** A (continuous strength), the yes/no model and all the scaffolding that
+only compared them.
+
+Why, from the comparison on the owner's answers (numbers stay in the private report):
+
+- Held-out words: C was best or tied on every channel and every subset. On the self-grade it beat
+  A by about 0.03 log-likelihood per answer (about 0.04 on the validation answers), and on
+  multiple choice by about 0.016; on the first tap the three models were within noise. Against the
+  yes/no model C was slightly ahead on the first tap and within noise behind on multiple choice;
+  the yes/no model has no self-grade channel.
+- Repeats (fit without any repeat answer, predict each repeat's first tap): C's chi-square was
+  13 on 6 degrees of freedom (p about 0.04), against 48 for A and 47 for the yes/no model. C
+  reproduces most of the repeat structure from the other answers alone.
+- Calibration: out of fold, C's first-tap "know", self-grade "knew" and forced-choice
+  probabilities were calibrated in every bin tested; A missed on the forced choice.
+- Headline: C and A gave totals whose bootstrap ranges overlap; the yes/no model gave a clearly
+  higher total, outside C's range. The choice rests on the tests above, not on the number.
+- A costs far more (one fit about 25 times slower, the strength choice minutes instead of
+  seconds) for no gain.
+
+Not decided by the comparison and left open: whether "learning" should carry time (forgetting,
+the class changing between occasions), which is for the flashcard work, and a second validation
+batch to confirm the calibration on fresh answers.

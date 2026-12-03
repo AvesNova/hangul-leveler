@@ -7,8 +7,8 @@ that moment. Sessions are tiny next to the ~45,000-word pool, so this differs li
 unconditional inclusion probability, and it is exact for what was done.
 
 Designs
-  mixture   real words: `uncertainty_share` of the probability follows p(1 - p) (p = current
-            model's P(known)) and the rest gives each rank band the same total probability,
+  mixture   real words: `uncertainty_share` of the probability follows p(1 - p) (p = the
+            model's theta) and the rest gives each rank band the same total probability,
             uniform within a band.
   smooth    real words: a smooth target density over log rank (`SmoothRankTarget`): a floor plus
             a bump centred on the mid-frequency words, divided by how crowded the pool is there,
@@ -70,7 +70,7 @@ def mixture_weights(
     """The mixture design's probability per item, summing to 1 over the available items."""
     uncertainty = np.where(available, probability_known * (1 - probability_known), 0.0)
     if uncertainty.sum() <= 0:
-        raise ValueError("every available word has P(known) of exactly 0 or 1")
+        raise ValueError("every available word has theta of exactly 0 or 1")
     return uncertainty_share * uncertainty / uncertainty.sum() + (
         1 - uncertainty_share
     ) * equal_band_weights(band_index, available)

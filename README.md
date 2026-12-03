@@ -48,13 +48,11 @@ leveler lexicon kimchi-from-master       # regenerate data/sources/kimchi_from_m
 leveler names FILE > FILE.names          # propose a names list; edit it by hand
 leveler score FILE --names FILE.names    # coverage, unknowns, validity
 leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다." --names names.txt
-leveler learner fit                      # the learner model: estimated known words, error rates
-leveler learner crossval                 # does the dictionary-feature prior beat frequency alone?
-leveler learner compare                  # held-out comparison of latent-model variants, calibration
+leveler learner check --report PATH      # the model's checks: held-out words, repeats, calibration
 leveler app                              # the web app on http://127.0.0.1:8765
 ```
 
-`score`, `explain`, `rewrite` and `learner fit` need the learner model, which is fitted to the
+`score`, `explain`, `rewrite` and `learner check` need the learner model, which is fitted to the
 observation log `data/external/learner/observations.jsonl` (private data repository) and the
 KRDict facts in `data/external/glosses/`. The fit takes a few seconds and is cached in
 `data/user/cache/`; it is refitted automatically when the log changes.
@@ -68,7 +66,7 @@ For the phone, put it on your tailnet over HTTPS: run `tailscale serve --bg 8765
 the app with `leveler app --tailscale`, which runs it) and open the HTTPS address that command
 prints. Pages: home, the quiz (a `general` and a developer `validation` quiz type, each with
 20 / 40 / 80 words or a number of your choice) and results (estimate with its 90% range, answer
-counts, P(known) by rank, answers by rank band, calibration; tap near a dot to see its word). Pages
+counts, θ by rank, answers by rank band, out-of-fold calibration; tap near a dot to see its word). Pages
 and charts follow the phone's light or dark setting.
 
 What a quiz asks is set in `src/leveler/learner/quiz_types.py` (draw, follow-up paths and their
@@ -123,8 +121,8 @@ a good rewrite. Each rule is documented again where it lives.
    스럽, ...) is marked `partial` and never counts as known. Dropping a purely
    grammatical suffix (하다, 되다, 들, 님, 쯤, 씩, 째, 끼리, ...) keeps a full match.
    `explain` shows which lookup matched.
-6. **Score** (`text/scorer.py`). The learner model gives P(known) for each unit's lemma
-   (the posterior for words the learner was tested on, the dictionary-feature prior for
+6. **Score** (`text/scorer.py`). The learner model gives θ, the chance of recalling the word, for each unit's lemma
+   (from the posterior for words the learner was tested on, from the dictionary features for
    all others; 0 for a partial match or an unranked word). Coverage
    is the expected number of known content tokens divided by the number of
    content tokens. **With no content tokens coverage is `null`, not 100%.**
@@ -178,20 +176,22 @@ it in `SOURCES`. The data files and their provenance are listed in
 
 ## The learner model
 
-`leveler.learner` estimates P(the learner knows word w) for any word. One function serves every
-command: `LearnerModel.probability_known(word)`.
+`leveler.learner` estimates θ, the chance the learner recalls word w, for any word. One function
+serves every command: `LearnerModel.word_recall(word)`.
 
 - **Observations** (`learner/observations.py`): an append-only JSONL log, one line per question
   asked (the word, what was pressed, the follow-up that was asked and how it was drawn, any manual
   correction). It lives
   in the private data repository.
-- **Prior** (`learner/features.py`): logistic regression on ln(frequency rank) plus one-hot
-  KRDict facts (origin, part of speech, level, topic; "no entry" is its own category, and a
-  하다/되다/시키다 word with a noun stem borrows the stem's facts).
-- **Latent classes** (`learner/latent.py`): each word is known or not; the answers and
-  multiple-choice picks are noisy evidence with error rates estimated by EM, and made-up words (never known)
-  anchor the "not known" rates. `leveler learner fit` prints the estimate of known words with a
-  90% bootstrap range; `leveler learner compare` scores the model on held-out words.
+- **Features** (`learner/features.py`): ln(frequency rank) plus one-hot KRDict facts (origin, part
+  of speech, level, topic; "no entry" is its own category, and a 하다/되다/시키다 word with a noun
+  stem borrows the stem's facts).
+- **Three classes** (`learner/class_model.py`): each word is unknown, learning or known. The
+  features give the class probabilities (an ordered logit); every answer (first tap, self-grade,
+  multiple-choice pick) is evidence with its own probabilities per class, estimated by EM, and
+  made-up words (always unknown) anchor the guessing rates. θ is the chance of a "knew"
+  self-grade, averaged over the word's class probabilities. The model is fitted to all answers,
+  and `leveler learner check` scores it on held-out words (`learner/model_checks.py`).
 - **Item generation** for the coming quiz: made-up words (`learner/made_up_words.py`, one jamo
   or syllable of a real word changed, in no word list, not readable by Kiwi, and not one jamo away
   from another top-10,000 word) and the item bank (`learner/item_bank.py`: testable words,

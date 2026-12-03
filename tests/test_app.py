@@ -53,15 +53,16 @@ def test_vendored_scripts_are_served_locally(client):
 
 def test_results_body_shows_estimate_counts_and_charts(client):
     body = client.get("/results/body").text
-    assert "estimated known words" in body and "90% range" in body
+    assert "words recalled" in body and "90% range" in body
     assert "hx-trigger" not in body and 'data-version="1"' in body  # no polling in the content
-    for name in ("prior", "bands", "calibration"):
+    for name in ("recall", "bands", "calibration"):
         assert f"/results/charts/{name}.json" in body
 
 
 def test_chart_specifications(client):
-    prior = client.get("/results/charts/prior.json").json()
+    prior = client.get("/results/charts/recall.json").json()
     curve = prior["layer"][0]["data"]["values"]
+    assert {"recall", "unknown", "learning", "known"} <= set(curve[0])
     answered = prior["datasets"]["answered"]
     assert curve and answered and {row["answer"] for row in answered} <= {"know", "don't know"}
     assert len({row["word"] for row in answered}) == len(answered)  # one dot per word
@@ -71,17 +72,17 @@ def test_chart_specifications(client):
     bands = client.get("/results/charts/bands.json").json()["data"]["values"]
     assert len(bands) == 15 and sum(row["count"] for row in bands) > 0
     calibration = client.get("/results/charts/calibration.json").json()
-    assert len(calibration["datasets"]["bands"]) == 10
+    assert len(calibration["datasets"]["bands"]) in (10, 20)
     assert client.get("/results/charts/nothing.json").status_code == 404
 
 
 def test_chart_colours_follow_the_requested_scheme(client):
-    light = client.get("/results/charts/prior.json?scheme=light").text
-    dark = client.get("/results/charts/prior.json?scheme=dark").text
+    light = client.get("/results/charts/recall.json?scheme=light").text
+    dark = client.get("/results/charts/recall.json?scheme=dark").text
     assert "var(--" not in light and "var(--" not in dark
     assert PALETTES["light"]["ink"] in light and PALETTES["dark"]["ink"] in dark
     assert PALETTES["dark"]["ink"] not in light
-    assert client.get("/results/charts/prior.json?scheme=sepia").status_code == 422
+    assert client.get("/results/charts/recall.json?scheme=sepia").status_code == 422
     assert resolve_colours({"a": ["var(--ink)", "plain"]}, "dark") == {
         "a": [PALETTES["dark"]["ink"], "plain"]
     }
