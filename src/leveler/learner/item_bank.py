@@ -28,6 +28,7 @@ import json
 import math
 import random
 from collections import Counter
+from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -43,10 +44,13 @@ from leveler.text.lexicon.sources import (
 )
 from leveler.text.lexicon.table import Lexicon
 
-BANK_VERSION = 5
-MAX_RANK = 30000
+BANK_VERSION = 6
+MAX_RANK = 100_000  # the quiz pool is the top 100,000 lemmas (learner.model.TOP_WORDS)
+MAX_PSEUDO_BASE_RANK = 30_000  # made-up words are made from words the learner could plausibly know
 TEST_POS = (tags.NOUN, tags.PRED, tags.ADV)
 _ALLOWED_TAGS = {"XPN", "NNG", "XR", "MAG", "MAJ", "VV", "VA", "XSV", "XSA"}
+
+RELATIONS_FILE = "external/glosses/krdict_relations.json"
 
 # Every word list we have, relative to the data directory. Used to reject
 # pseudowords that are real words; missing files are skipped.
@@ -151,8 +155,8 @@ def make_pseudos(
     a pseudoword can be shown among real words of similar difficulty."""
     strata = 10
     bottom = math.log(pseudo.MIN_BASE_RANK)
-    top = math.log(max(i.rank for i in items) + 1)
-    common = pseudo.common_syllables(i.word for i in items)
+    top = math.log(MAX_PSEUDO_BASE_RANK + 1)
+    common = pseudo.common_syllables(i.word for i in items if i.rank <= MAX_PSEUDO_BASE_RANK)
     out: list[dict] = []
     for s in range(strata):
         lo = bottom + (top - bottom) * s / strata
@@ -216,56 +220,111 @@ def load_or_build(lexicon_path: Path, data_dir: Path, cache_path: Path, log=prin
     return bank
 
 
-DISTRACTOR_POOL = 40  # meaning-check distractors come from this many words nearest in rank
-
-
-def _style(item: Item) -> tuple:
-    return (item.gloss_pos, item.gloss.startswith("be "), item.gloss.count(";"))
+# Check versions: 1 = 4 options by rank; 2 = 5 options (page v13); 3 = the options of
+# MeaningOptions plus "I don't know"; 4 = the same options as 3 but forced choice (no
+# "I don't know"), which has its own guess rate.
+CHECK_VERSION = 3
+FORCED_CHOICE_CHECK_VERSION = 4
+WRONG_OPTIONS = 4
+CANDIDATES_EXAMINED = 200  # random candidates of a tier looked at per attempt
+BUILD_ATTEMPTS = 10  # options are built from random candidates; a failed attempt may succeed again
 
 
 class MeaningOptions:
-    """Builds the options of a "pick the meaning" check from the bank's glossed items."""
+    """Builds the options of a "pick the meaning" check (version 3): the right gloss and four
+    wrong ones, shuffled.
 
-    def __init__(self, items: list[Item], rng: random.Random):
+    Wrong options are glosses of other words of the same part of speech and gloss source, all
+    from one tier of KRDict topic: the same detailed topic if enough words qualify, else the same
+    broad topic, else any topic. A candidate is skipped if
+      - it is a KRDict synonym, short form or full form of the word (`related`),
+      - its gloss shares a content word with any meaning of the word (눈 is "eye" and "snow":
+        "snowman" must not be a wrong answer) or with another option,
+      - one of its own meanings shares a content word with the word's gloss.
+    Every option is a gloss: at most two senses (or terms) of its word.
+
+    Version 3 follows the written rules (SPEC §4) of version 2, which was built by a script that
+    is not in the repository; its exact behaviour could not be checked, so this is a new version
+    (its guess rate is estimated separately).
+    """
+
+    def __init__(
+        self,
+        items: list[Item],
+        rng: random.Random,
+        topics: Mapping[str, str] | None = None,
+        related: Mapping[str, Collection[str]] | None = None,
+    ):
+        """`topics`: lemma -> KRDict topic "broad > detailed"; `related`: lemma -> lemmas that
+        must not be its wrong options."""
         self.rng = rng
-        self.glossed: dict[tuple, list[Item]] = {}  # (POS, gloss source) -> items
+        self.topics = topics or {}
+        self.related = related or {}
+        # (gloss POS, gloss source) -> tier -> items; tiers: detailed topic, broad topic, None
+        self.glossed: dict[tuple, dict[str | None, list[Item]]] = {}
         for item in items:
             if item.gloss:
-                self.glossed.setdefault((item.pos, item.gloss_source), []).append(item)
+                tiers = self.glossed.setdefault(self._group(item), {})
+                for tier in self._tiers(item):
+                    tiers.setdefault(tier, []).append(item)
+
+    @staticmethod
+    def _group(item: Item) -> tuple:
+        return (item.gloss_pos or item.pos, item.gloss_source)
+
+    def _tiers(self, item: Item) -> list[str | None]:
+        """The tier keys under which `item` is a candidate: its detailed topic, its broad topic
+        (marked with a trailing " >"), and None for any topic."""
+        topic = self.topics.get(item.word)
+        if not topic:
+            return [None]
+        return [topic, topic.split(" > ")[0] + " >", None]
 
     def options(self, item: Item) -> list[str] | None:
-        """The gloss and three distractors, shuffled; None if there are not
-        enough distractors. Distractors are glosses of words of the same POS,
-        of similar rank and from the same gloss source, preferring ones of the
-        same style (same source POS, such as 형용사; "be ..." or not; one or two
-        parts), so that the wording gives nothing away. A distractor is
-        skipped if it shares a content word with any meaning of the word (눈 is
-        "eye" and "snow": "snowman" must not be a wrong answer) or with another
-        option, or if the word's own gloss is one of the distractor word's
-        meanings."""
-        pool = self.glossed.get((item.pos, item.gloss_source), [])
-        pool = [i for i in pool if i.word != item.word]
-        pool.sort(key=lambda i: abs(math.log(i.rank / item.rank)))
-        near = pool[:DISTRACTOR_POOL]
-        taken = content_words(item.gloss) | set().union(*map(content_words, item.senses))
+        """The gloss and four wrong options, shuffled; None if no tier has enough wrong options
+        (or this random attempt found too few: callers may retry)."""
+        tiers = self.glossed.get(self._group(item), {})
+        for tier in self._tiers(item):
+            wrong = self._wrong_options(item, tiers.get(tier, []))
+            if wrong is not None:
+                options = [item.gloss, *wrong]
+                self.rng.shuffle(options)
+                return options
+        return None
+
+    def _wrong_options(self, item: Item, candidates: list[Item]) -> list[str] | None:
+        excluded_words = set(self.related.get(item.word, ())) | {item.word}
         mine = content_words(item.gloss)
+        taken = mine | set().union(*map(content_words, item.senses))
         glosses: list[str] = []
-        # same-style words may come from a wider rank window than the rest
-        same = [c for c in pool[: 3 * DISTRACTOR_POOL] if _style(c) == _style(item)]
-        same = self.rng.sample(same, len(same))[: DISTRACTOR_POOL // 2]
-        rest = [c for c in self.rng.sample(near, len(near)) if _style(c) != _style(item)]
-        for cand in same + rest:
-            words = content_words(cand.gloss)
-            if not words or words & taken:
+        examined = self.rng.sample(candidates, min(len(candidates), CANDIDATES_EXAMINED))
+        for candidate in examined:
+            words = content_words(candidate.gloss)
+            if candidate.word in excluded_words or not words or words & taken:
                 continue
-            if mine & set().union(*map(content_words, cand.senses)):
+            if mine & set().union(*map(content_words, candidate.senses)):
                 continue
             taken |= words
-            glosses.append(cand.gloss)
-            if len(glosses) == 3:
-                break
-        if len(glosses) < 3:
-            return None
-        options = [item.gloss, *glosses]
-        self.rng.shuffle(options)
-        return options
+            glosses.append(candidate.gloss)
+            if len(glosses) == WRONG_OPTIONS:
+                return glosses
+        return None
+
+    def build(self, item: Item) -> list[str] | None:
+        """`options` with up to BUILD_ATTEMPTS random attempts."""
+        for _ in range(BUILD_ATTEMPTS):
+            options = self.options(item)
+            if options is not None:
+                return options
+        return None
+
+
+def topics_from_facts(facts: Mapping[str, dict]) -> dict[str, str]:
+    """lemma -> KRDict topic ("broad > detailed") for lemmas whose entry has one."""
+    return {lemma: entry["sem"] for lemma, entry in facts.items() if entry.get("sem")}
+
+
+def load_relations(data_dir: Path) -> dict[str, list[str]]:
+    """KRDict synonym / short form / full form relations (private data), or {} if missing."""
+    path = data_dir / RELATIONS_FILE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}

@@ -148,7 +148,7 @@ def test_learner_model_is_cached_and_refitted_when_the_log_changes(
     capsys, lexicon, lexicon_path, learner_args, tmp_path
 ):
     from leveler.learner.current import current_model
-    from leveler.learner.observations import Observation, append_observations
+    from leveler.learner.observations import FollowUp, Observation, append_records
 
     log, facts, cache = (Path(learner_args[i]) for i in (1, 3, 5))
     cache = tmp_path / "cache"
@@ -157,9 +157,11 @@ def test_learner_model_is_cached_and_refitted_when_the_log_changes(
     again = current_model(lexicon, log, facts, cache)
     assert "fitting" not in capsys.readouterr().err
     assert again.probability_known("먹다") == first.probability_known("먹다")
-    extra = Observation("extra", "2026-01-02T00:00:00+00:00", "synthetic", "vocabulary_answer",
-                        "밥", None, True, "know", None)  # fmt: skip
-    append_observations(log, [extra])
+    extra = Observation(
+        "extra", "2026-01-02T00:00:00+00:00", "synthetic", "vocabulary_answer",
+        "밥", None, True, "know", None, "general", None, FollowUp.none(), None,
+    )  # fmt: skip
+    append_records(log, [extra])
     current_model(lexicon, log, facts, cache)
     assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
 

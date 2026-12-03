@@ -6,11 +6,13 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
-    # Pinned exactly: unit derivation depends on Kiwi's tagging, so a model
-    # upgrade can change scores. Bump deliberately and re-run the tests.
+    "fastapi>=0.165.0",
+    "jinja2>=3.1.6",
     "kiwipiepy==0.25.1",
     "numpy>=2.5.5",
     "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "uvicorn>=0.55.0",
 ]
 
 [project.optional-dependencies]
@@ -21,7 +23,11 @@ anthropic = ["anthropic>=2.14"]
 leveler = "leveler.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
 
 [build-system]
 requires = ["hatchling"]

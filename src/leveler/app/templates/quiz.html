@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}{{ quiz_type.title }}{% endblock %}
+{% block scripts %}<script type="module" src="/static/quiz.js"></script>{% endblock %}
+{% block content %}
+<div id="quiz" class="quiz" data-purpose="{{ quiz_type.purpose }}"
+  data-flag="{{ 'true' if quiz_type.offers_flag else 'false' }}"
+  data-learn-later="{{ 'true' if quiz_type.offers_learn_later else 'false' }}">
+  <section id="start">
+    <h1>{{ quiz_type.title }}</h1>
+    <p class="note">How many words?</p>
+    <div class="button-row" id="length-presets">
+      {% for length in quiz_type.length_presets %}
+      <button type="button" class="choice{{ ' primary' if length == quiz_type.default_length }}"
+        data-length="{{ length }}">{{ length }}</button>
+      {% endfor %}
+    </div>
+    <form id="custom-length" class="custom-length">
+      <label for="length">Or a number</label>
+      <input id="length" type="number" min="1" max="{{ max_length }}" inputmode="numeric"
+        placeholder="{{ quiz_type.default_length }}">
+      <button type="submit" class="choice">Start</button>
+    </form>
+    <p id="status" class="note" role="status"></p>
+  </section>
+
+  <section id="session" class="session" hidden>
+    <div class="progress"><span id="position"></span><span class="bar"><span id="bar"></span></span>
+      <span class="marks">
+        <button type="button" id="learn-later" class="mark star" aria-pressed="false" hidden
+          aria-label="Learn this word later" title="Learn this word later">&#9734;</button>
+        <button type="button" id="flag" class="mark flag" aria-pressed="false" hidden
+          aria-label="This item seems odd" title="This item seems odd">&#9873;</button>
+      </span></div>
+    <input id="flag-note" class="flag-note" type="text" maxlength="200" enterkeyhint="done"
+      placeholder="Note (optional)" hidden>
+    <div class="stage">
+      <div id="word" class="word" lang="ko"></div>
+      <p id="prompt" class="prompt"></p>
+      <p id="meaning" class="revealed" hidden></p>
+    </div>
+    <div class="actions">
+      <div id="choices" class="choices" hidden></div>
+      <div class="pinned">
+        <div id="answer-row" class="button-row" hidden>
+          {% for name, label in answer_labels.items() if name != "made_up" %}
+          <button type="button" class="choice answer {{ name|replace('_', '-') }}" data-answer="{{ name }}">{{ label }}</button>
+          {% endfor %}
+        </div>
+        <div id="grade-row" class="button-row" hidden>
+          {% for name, label in self_grade_labels.items() %}
+          <button type="button" class="choice grade {{ name|replace('_', '-') }}" data-grade="{{ name }}">{{ label }}</button>
+          {% endfor %}
+        </div>
+        <button type="button" id="next" class="choice primary" hidden>Next</button>
+      </div>
+      <div class="links">
+        <button type="button" id="back" class="link" hidden>Back</button>
+        <button type="button" id="finish-early" class="link">Finish early</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="finish" hidden>
+    <h1>Done</h1>
+    <div id="summary"><p class="note">Saving your answers ...</p></div>
+    <p id="backup" class="note" role="status"></p>
+  </section>
+</div>
+{% endblock %}

@@ -1,5 +1,7 @@
 """Observation log, dictionary features and cross-validation, on synthetic data only."""
 
+import json
+
 import numpy as np
 import pytest
 
@@ -12,10 +14,10 @@ from leveler.learner.features import (
     word_features,
 )
 from leveler.learner.observations import (
-    Correction,
-    MeaningCheck,
+    FollowUp,
+    MultipleChoice,
     Observation,
-    append_observations,
+    append_records,
     read_observations,
 )
 
@@ -31,35 +33,46 @@ def make_observation(identifier="a-1", **changes) -> Observation:
         "is_real_word": True,
         "answer": "know",
         "response_ms": 1200,
+        "purpose": "general",
+        "selection": None,
+        "follow_up": FollowUp.none(),
+        "screen_times": None,
     }
     return Observation(**{**fields, **changes})
 
 
-CHECK = MeaningCheck(
+CHECK = MultipleChoice(
     version=3, options=("x", "y", "z"), correct_option="y", chosen="y", correct=True
 )
 
 
 def test_round_trip(tmp_path):
     path = tmp_path / "learner" / "observations.jsonl"
-    first = make_observation(
-        meaning_check=CHECK, check_probability=0.25, check_decided_before_answer=True
-    )
+    first = make_observation(follow_up=FollowUp("multiple_choice", 0.25, True, CHECK, "half"))
     second = make_observation(
         "a-2",
         answer="dont_know",
-        correction=Correction("know", "mis-tap"),
         context={"phrase": "p", "span": [0, 1]},
     )
-    assert append_observations(path, [first, second]) == 2
+    assert append_records(path, [first, second]) == 2
     assert read_observations(path) == [first, second]
+
+
+@pytest.mark.parametrize("key", ["purpose", "selection", "follow_up", "screen_times"])
+def test_old_line_without_a_required_key_is_refused(tmp_path, key):
+    data = make_observation().to_dict()
+    del data[key]
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps(data) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"missing required key '{key}'"):
+        read_observations(log)
 
 
 def test_duplicate_id_refused(tmp_path):
     path = tmp_path / "log.jsonl"
-    append_observations(path, [make_observation()])
+    append_records(path, [make_observation()])
     with pytest.raises(ValueError, match="already"):
-        append_observations(path, [make_observation()])
+        append_records(path, [make_observation()])
 
 
 @pytest.mark.parametrize(
@@ -68,8 +81,6 @@ def test_duplicate_id_refused(tmp_path):
         {"answer": "maybe"},
         {"kind": "tap"},
         {"time": "2026-01-02T03:04:05"},
-        {"check_probability": 1.5},
-        {"meaning_check": CHECK, "check_probability": 0.0},
     ],
 )
 def test_invalid_observation(changes):
@@ -77,22 +88,41 @@ def test_invalid_observation(changes):
         make_observation(**changes)
 
 
-def test_meaning_check_must_be_consistent():
+@pytest.mark.parametrize(
+    ("path", "probability", "choice", "grade"),
+    [
+        ("multiple_choice", 1.5, None, None),
+        ("multiple_choice", 0.0, CHECK, None),  # a path taken had a chance
+        ("self_test", 0.5, CHECK, None),  # a multiple choice only on its own path
+        ("none", 1.0, None, "knew"),  # nothing to grade
+        ("self_test", 0.5, None, "sure"),
+        ("elsewhere", 0.5, None, None),
+    ],
+)
+def test_invalid_follow_up(path, probability, choice, grade):
     with pytest.raises(ValueError):
-        MeaningCheck(1, ("a", "b"), "a", "b", True)
+        FollowUp(path, probability, True, choice, grade)
+
+
+def test_multiple_choice_must_be_consistent():
     with pytest.raises(ValueError):
-        MeaningCheck(1, ("a", "b"), "c", None, False)
+        MultipleChoice(1, ("a", "b"), "a", "b", True)
+    with pytest.raises(ValueError):
+        MultipleChoice(1, ("a", "b"), "c", None, False)
 
 
 def test_known_label():
-    wrong = MeaningCheck(1, ("a", "b"), "a", None, False)
+    wrong = MultipleChoice(1, ("a", "b"), "a", None, False)
     assert known_label(make_observation(), None) == 1
-    assert known_label(make_observation(meaning_check=wrong), None) == 0
+    assert (
+        known_label(
+            make_observation(follow_up=FollowUp("multiple_choice", 0.2, True, wrong, None)), None
+        )
+        == 0
+    )
     assert known_label(make_observation(answer="unsure"), None) is None
     assert known_label(make_observation(answer="unsure"), True) == 1
     assert known_label(make_observation(answer="looks_made_up"), None) == 0
-    corrected = make_observation(answer="looks_made_up", correction=Correction("know", "mis-tap"))
-    assert known_label(corrected, None) == 1
 
 
 def test_features_one_hot_from_training_rows_only():

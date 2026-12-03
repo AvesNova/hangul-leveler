@@ -17,7 +17,7 @@ from leveler.learner.model import (
     expected_known_words,
     top_population,
 )
-from leveler.learner.observations import MeaningCheck, Observation
+from leveler.learner.observations import FollowUp, MultipleChoice, Observation
 from leveler.text.lexicon.table import Entry, Lexicon
 
 # The simulated learner
@@ -59,6 +59,7 @@ def make_source(size: int) -> WordFeatureSource:
 
 
 def observation(identifier, word, answer, real=True, check=None) -> Observation:
+    path = "multiple_choice" if check else "none"
     return Observation(
         id=identifier,
         time="2026-01-01T00:00:00+00:00",
@@ -69,13 +70,16 @@ def observation(identifier, word, answer, real=True, check=None) -> Observation:
         is_real_word=real,
         answer=answer,
         response_ms=None,
-        meaning_check=check,
+        purpose="general",
+        selection=None,
+        follow_up=FollowUp(path, 0.4 if check else 0.6, True, check, None),
+        screen_times=None,
     )
 
 
-def check_result(correct: bool) -> MeaningCheck:
+def check_result(correct: bool) -> MultipleChoice:
     options = ("a", "b", "c", "d")
-    return MeaningCheck(1, options, "a", "a" if correct else "b", correct)
+    return MultipleChoice(1, options, "a", "a" if correct else "b", correct)
 
 
 def simulate(size=4000, made_up=800, seed=0, easy_words_say_know=False):
@@ -215,3 +219,18 @@ def test_recovers_difficulty_dependent_answer_rates():
         assert recovered == pytest.approx(known_answer_rates(difficulty), abs=0.08)
     assert fit.know_split_slope == pytest.approx(TRUE_SPLIT_SLOPE, abs=0.3)
     assert fit.dont_know_given_known == pytest.approx(TRUE_DONT_KNOW_GIVEN_KNOWN, abs=0.03)
+
+
+def test_forced_choice_is_fitted_as_its_own_check_version():
+    source = make_source(4)
+    options = ("a", "b", "c", "d", "e")
+    with_dont_know = MultipleChoice(3, options, "a", "a", True)
+    forced = MultipleChoice(4, options, "a", "b", False)
+    rows = [
+        observation("a", "w0", "know", check=with_dont_know),
+        observation("b", "w1", "know", check=forced),
+        observation("c", "w2", "know"),
+    ]
+    data = build_latent_data(rows, source)
+    assert data.check_versions == (3, 4)
+    assert list(data.check_index) == [0, 1, -1] and list(data.check_correct) == [True, False, False]

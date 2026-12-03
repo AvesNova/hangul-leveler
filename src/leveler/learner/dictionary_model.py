@@ -40,11 +40,11 @@ class Dataset:
 
 def known_label(observation: Observation, unsure_as_known: bool | None) -> int | None:
     """1 known, 0 not known, None to leave the observation out."""
-    answer = observation.effective_answer
+    answer = observation.answer
     if answer == "unsure":
         return None if unsure_as_known is None else int(unsure_as_known)
     if answer == "know":
-        check = observation.meaning_check
+        check = observation.follow_up.multiple_choice
         return 0 if check is not None and not check.correct else 1
     return 0
 

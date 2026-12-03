@@ -3,10 +3,13 @@
 Each real word w has one hidden state K_w (known or not).
   prior        P(K_w = 1) = sigmoid(intercept + beta . x_w), x_w = the dictionary features
   answer       P(answer | K = 1) = answer_given_known[answer], P(answer | K = 0) = ...unknown
-  meaning check  P(correct | K = 1) = 1 - slip, P(correct | K = 0) = guess[check version]
+  multiple choice  P(correct | K = 1) = 1 - slip, P(correct | K = 0) = guess[check version]
+               (read from follow_up.multiple_choice; a forced choice without "I don't know" is
+               its own version; self-grades are recorded but not fitted yet)
 Several observations of one word multiply. Made-up words are K = 0 by construction, so their
-answers (and checks) inform the K = 0 error rates. Whether a check was asked is ignorable for the
-likelihood (it depended only on earlier data, not on K), so check probabilities are not used.
+answers (and choices) inform the K = 0 error rates. Which follow-up path was drawn is ignorable
+for the likelihood (it depended only on earlier data, not on K), so path probabilities are not
+used.
 
 EM: the E-step gives each word's posterior q = P(K = 1 | its observations); the M-step refits beta
 by L2 logistic regression on soft labels (each word as two rows, weight q for "known" and 1 - q
@@ -149,8 +152,8 @@ def build_latent_data(observations: Sequence[Observation], source: WordFeatureSo
             word_index.append(lemma_index[observation.word])
         else:
             word_index.append(NOT_A_WORD)
-        answer.append(ANSWER_CLASSES.index(ANSWER_CLASS_OF[observation.effective_answer]))
-        check = observation.meaning_check
+        answer.append(ANSWER_CLASSES.index(ANSWER_CLASS_OF[observation.answer]))
+        check = observation.follow_up.multiple_choice
         check_version.append(-1 if check is None else check.version)
         check_correct.append(False if check is None else check.correct)
         if check is not None:

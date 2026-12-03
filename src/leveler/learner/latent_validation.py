@@ -108,6 +108,17 @@ class CalibrationBand:
     observed: float
 
 
+def predicted_know_probability(fit: LatentFit, data: LatentData) -> np.ndarray:
+    """For every real-word row of `data`, P(answer = know) predicted from the word's features
+    alone (the prior, not the word's posterior), through the fit's answer rates."""
+    difficulty = fit.prior_logit(data.word_features)[data.word_index[data.real_rows]]
+    prior = 1 / (1 + np.exp(-difficulty))
+    return (
+        prior * fit.answer_given_known(difficulty)[:, KNOW]
+        + (1 - prior) * fit.answer_given_unknown[KNOW]
+    )
+
+
 def held_out_know_predictions(
     data: LatentData,
     variant: Variant,
@@ -124,12 +135,7 @@ def held_out_know_predictions(
         train, test = _split(data, train_words, test_words)
         strength, _ = choose_strength(train, variant, strengths, folds=4, seed=seed)
         fit: LatentFit = fit_latent(train, strength, *variant)
-        difficulty = fit.prior_logit(test.word_features)[test.word_index[test.real_rows]]
-        prior = 1 / (1 + np.exp(-difficulty))
-        predicted.append(
-            prior * fit.answer_given_known(difficulty)[:, KNOW]
-            + (1 - prior) * fit.answer_given_unknown[KNOW]
-        )
+        predicted.append(predicted_know_probability(fit, test))
         observed.append(test.answer[test.real_rows] == KNOW)
     return np.concatenate(predicted), np.concatenate(observed)
 

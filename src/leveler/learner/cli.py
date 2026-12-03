@@ -14,11 +14,11 @@ def _load(args: argparse.Namespace):
     from leveler import cli as base
     from leveler.learner import dictionary_model
     from leveler.learner.features import WordFeatureSource
-    from leveler.learner.observations import read_observations
+    from leveler.learner.observations import general_observations, read_observations
 
     lexicon = base.load_lexicon(args.lexicon)
     source = WordFeatureSource(lexicon, dictionary_model.load_facts(args.facts))
-    return read_observations(args.observations), source
+    return general_observations(read_observations(args.observations)), source
 
 
 def _crossval(args: argparse.Namespace) -> None:

@@ -1,8 +1,11 @@
 """The observation log: one JSON line per question asked of the learner.
 
-Every piece of evidence about what the learner knows is appended here, in one format, and never
-edited afterwards (a manual fix goes in the `correction` field of the observation it concerns).
-Models read the whole log; nothing derived (frequency rank, dictionary facts) is stored in it.
+Every piece of evidence about what the learner knows is appended here and never edited afterwards.
+A later change of mind is a separate `correction` line, a "this item seems odd" mark a `flag` line
+and a "learn this later" star a `learn_later` line (log_annotations.py); `read_log` applies the
+corrections, so every reader sees the effective answer and self-grade, and keeps the flags and
+stars apart from the observations. Models read the
+observations; nothing derived (frequency rank, dictionary facts) is stored in the log.
 
 The log lives in the private data repository: `observation_log_path()`.
 """
@@ -10,18 +13,40 @@ The log lives in the private data repository: `observation_log_path()`.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
-from dataclasses import asdict, dataclass
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from leveler.learner.log_annotations import (
+    FIELD_ANSWER,
+    KIND_CORRECTION,
+    KIND_FLAG,
+    KIND_LEARN_LATER,
+    CorrectionRecord,
+    FlagRecord,
+    LearnLaterRecord,
+)
+from leveler.learner.screen_times import ScreenTimes
 from leveler.paths import DATA_DIR
 
 KIND_VOCABULARY_ANSWER = "vocabulary_answer"
 KINDS = (KIND_VOCABULARY_ANSWER,)
 
+PURPOSE_GENERAL = "general"
+PURPOSE_VALIDATION = "validation"
+PURPOSES = (PURPOSE_GENERAL, PURPOSE_VALIDATION)
+
 # What was actually pressed; the buttons are never merged in the data.
 ANSWERS = ("know", "unsure", "dont_know", "looks_made_up")
+
+PATH_NONE = "none"
+PATH_MULTIPLE_CHOICE = "multiple_choice"
+PATH_SELF_TEST = "self_test"
+PATHS = (PATH_NONE, PATH_MULTIPLE_CHOICE, PATH_SELF_TEST)
+
+# The self-grade buttons ("Knew it" / "Half knew" / "No idea"), as pressed.
+SELF_GRADES = ("knew", "half", "no_idea")
 
 
 def observation_log_path(data_dir: Path = DATA_DIR) -> Path:
@@ -30,12 +55,12 @@ def observation_log_path(data_dir: Path = DATA_DIR) -> Path:
 
 
 @dataclass(frozen=True)
-class MeaningCheck:
-    """A follow-up "pick the meaning" question that was actually asked.
+class MultipleChoice:
+    """A "pick the meaning" question that was actually asked.
 
-    `chosen` is None when the learner pressed "I don't know" (which counts as wrong).
-    `version` identifies how the options were built (4 options in version 1, 5 in later ones),
-    because the chance of guessing right differs.
+    `chosen` is None when the learner pressed "I don't know" (which counts as wrong; only
+    offered when the check version allows it). `version` identifies how the options were built
+    and whether "I don't know" was offered, because the chance of guessing right differs.
     """
 
     version: int
@@ -54,15 +79,66 @@ class MeaningCheck:
 
 
 @dataclass(frozen=True)
-class Correction:
-    """A manual override: `answer` replaces the recorded answer when reading the observation."""
+class FollowUp:
+    """What was asked after the first answer, and how it came to be asked.
 
-    answer: str
-    note: str
+    path                  PATH_NONE, PATH_MULTIPLE_CHOICE or PATH_SELF_TEST, as drawn (a made-up
+                          word keeps the path it drew, though it gets no follow-up screens)
+    path_probability      chance of the path actually taken (None: unknown, old data)
+    decided_before_answer True if the path was drawn before the first answer (None: unknown)
+    multiple_choice       the question and the pick, if one was asked
+    self_grade            how the learner rated themselves after seeing the meaning, if asked
+    """
+
+    path: str
+    path_probability: float | None
+    decided_before_answer: bool | None
+    multiple_choice: MultipleChoice | None
+    self_grade: str | None
 
     def __post_init__(self) -> None:
-        if self.answer not in ANSWERS:
-            raise ValueError(f"unknown corrected answer {self.answer!r}")
+        if self.path not in PATHS:
+            raise ValueError(f"unknown follow-up path {self.path!r}")
+        if self.path_probability is not None and not 0.0 < self.path_probability <= 1.0:
+            raise ValueError("path_probability must be in (0, 1]")
+        if self.multiple_choice is not None and self.path != PATH_MULTIPLE_CHOICE:
+            raise ValueError("a multiple choice was recorded on another path")
+        if self.self_grade is not None:
+            if self.self_grade not in SELF_GRADES:
+                raise ValueError(f"unknown self-grade {self.self_grade!r}")
+            if self.path == PATH_NONE:
+                raise ValueError("a self-grade was recorded on the path without follow-up")
+
+    @classmethod
+    def none(cls, path_probability: float | None = 1.0) -> FollowUp:
+        """No follow-up: the first answer was all that was asked."""
+        return cls(PATH_NONE, path_probability, True, None, None)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> FollowUp:
+        choice = data["multiple_choice"]
+        if choice is not None:
+            choice = MultipleChoice(**{**choice, "options": tuple(choice["options"])})
+        return cls(**{**data, "multiple_choice": choice})
+
+
+@dataclass(frozen=True)
+class Selection:
+    """How an item came to be asked: the design that chose it and the chance it had.
+
+    `probability` is the probability, under the design and at the moment of the draw, of choosing
+    exactly this item (including whether the slot was a real or a made-up word). Items are drawn
+    one at a time without replacement from the pool that remained, so the pool shrinks within a
+    session; `parameters` holds the design's settings and that remaining pool size.
+    """
+
+    design: str
+    parameters: dict
+    probability: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.probability <= 1.0:
+            raise ValueError("selection probability must be in (0, 1]")
 
 
 @dataclass(frozen=True)
@@ -77,14 +153,16 @@ class Observation:
     is_real_word               False for made-up words, which are "not known" by construction
     base_word                  for a made-up word, the real word it was derived from
     context                    {"phrase": ..., "span": [start, end]} when shown inside a phrase
-    answer                     one of ANSWERS, as pressed
+    answer                     one of ANSWERS; as pressed in the file, after any corrections when
+                               read with `read_log` / `read_observations`
     response_ms                time from showing the item to the answer
-    meaning_check              the follow-up question and its result, or None if none was asked
-    check_probability          chance that a meaning check would be asked for this item
-                               (0.0 if the design never asked it), None if unknown
-    check_decided_before_answer  True if that was decided before the learner answered, False if
-                               after (it may then depend on the answer), None if unknown
-    correction                 a manual override, or None
+    follow_up                  what was asked after the first answer (see FollowUp)
+    screen_times               when each screen was shown and answered (screen_times.py); None
+                               only for lines converted from before it was recorded
+    purpose                    "general" (may be used to fit the learner model) or "validation"
+                               (developer validation set: kept out of every fit)
+    selection                  how the item was chosen (see Selection); None when unknown (an old
+                               design that never recorded it)
     """
 
     id: str
@@ -96,12 +174,12 @@ class Observation:
     is_real_word: bool
     answer: str
     response_ms: int | None
-    meaning_check: MeaningCheck | None = None
-    check_probability: float | None = None
-    check_decided_before_answer: bool | None = None
+    purpose: str
+    selection: Selection | None
+    follow_up: FollowUp
+    screen_times: ScreenTimes | None
     base_word: str | None = None
     context: dict | None = None
-    correction: Correction | None = None
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -112,15 +190,8 @@ class Observation:
             raise ValueError(f"unknown kind {self.kind!r}")
         if self.answer not in ANSWERS:
             raise ValueError(f"unknown answer {self.answer!r}")
-        if self.check_probability is not None and not 0.0 <= self.check_probability <= 1.0:
-            raise ValueError("check_probability must be between 0 and 1")
-        if self.meaning_check and self.check_probability == 0.0:
-            raise ValueError("a meaning check was asked although its probability was 0")
-
-    @property
-    def effective_answer(self) -> str:
-        """The answer after any manual correction."""
-        return self.correction.answer if self.correction else self.answer
+        if self.purpose not in PURPOSES:
+            raise ValueError(f"unknown purpose {self.purpose!r}")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -128,26 +199,61 @@ class Observation:
     @classmethod
     def from_dict(cls, data: dict) -> Observation:
         data = dict(data)
-        check = data.get("meaning_check")
-        if check is not None:
-            data["meaning_check"] = MeaningCheck(**{**check, "options": tuple(check["options"])})
-        if data.get("correction") is not None:
-            data["correction"] = Correction(**data["correction"])
+        for key in ("purpose", "selection", "follow_up", "screen_times"):
+            if key not in data:
+                raise ValueError(f"missing required key {key!r}")
+        data["follow_up"] = FollowUp.from_dict(data["follow_up"])
+        if data["screen_times"] is not None:
+            data["screen_times"] = ScreenTimes.from_dict(data["screen_times"])
+        if data.get("selection") is not None:
+            data["selection"] = Selection(**data["selection"])
         return cls(**data)
 
 
-def append_observations(path: Path, observations: Iterable[Observation]) -> int:
-    """Append observations to the log (created if missing); returns how many were written.
+def general_observations(observations: Iterable[Observation]) -> list[Observation]:
+    """The observations a model may be fitted to: validation answers are left out."""
+    return [o for o in observations if o.purpose == PURPOSE_GENERAL]
 
-    Refuses an id already in the log, so a repeated import cannot create duplicates.
+
+@dataclass(frozen=True)
+class ObservationLog:
+    """The whole log: observations with corrections applied, the correction lines, the flag lines
+    and the learn-later lines.
+
+    The flag and learn-later lines are kept apart: they never enter a fit.
     """
-    existing = {o.id for o in read_observations(path)} if path.exists() else set()
+
+    observations: list[Observation]
+    corrections: list[CorrectionRecord]
+    flags: list[FlagRecord]
+    learn_later: list[LearnLaterRecord]
+
+    def flagged_ids(self) -> set[str]:
+        """Ids of the observations whose latest flag line says flagged."""
+        latest = {flag.target: flag.flagged for flag in self.flags}
+        return {target for target, flagged in latest.items() if flagged}
+
+    def learn_later_ids(self) -> set[str]:
+        """Ids of the observations whose latest learn-later line says wanted."""
+        latest = {line.target: line.wanted for line in self.learn_later}
+        return {target for target, wanted in latest.items() if wanted}
+
+
+Record = Observation | FlagRecord | CorrectionRecord | LearnLaterRecord
+
+
+def append_records(path: Path, records: Iterable[Record]) -> int:
+    """Append records to the log (created if missing); returns how many were written.
+
+    Refuses an id already in the log (any kind), so a repeated import cannot create duplicates.
+    """
+    existing = _ids_in(path) if path.exists() else set()
     lines = []
-    for observation in observations:
-        if observation.id in existing:
-            raise ValueError(f"observation id {observation.id!r} is already in {path}")
-        existing.add(observation.id)
-        lines.append(json.dumps(observation.to_dict(), ensure_ascii=False) + "\n")
+    for record in records:
+        if record.id in existing:
+            raise ValueError(f"record id {record.id!r} is already in {path}")
+        existing.add(record.id)
+        lines.append(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as log:
         log.writelines(lines)
@@ -155,21 +261,75 @@ def append_observations(path: Path, observations: Iterable[Observation]) -> int:
 
 
 def read_observations(path: Path) -> list[Observation]:
-    """Every observation in the log, in file order. Raises on a malformed or duplicate line."""
-    return list(_iterate(path))
+    """The effective observations of the log, in file order (see `read_log`)."""
+    return read_log(path).observations
 
 
-def _iterate(path: Path) -> Iterator[Observation]:
+def read_log(path: Path) -> ObservationLog:
+    """Every record in the log. Raises on a malformed line, a duplicate id, or a correction, flag or
+    learn-later line whose target is not in the log. Corrections are applied in file order."""
+    observations: dict[str, Observation] = {}
+    corrections: list[CorrectionRecord] = []
+    flags: list[FlagRecord] = []
+    learn_later: list[LearnLaterRecord] = []
     seen: set[str] = set()
     with open(path, encoding="utf-8") as log:
         for number, line in enumerate(log, start=1):
             if not line.strip():
                 continue
             try:
-                observation = Observation.from_dict(json.loads(line))
+                record = _parse(json.loads(line))
             except (ValueError, TypeError, KeyError) as error:
                 raise ValueError(f"{path}:{number}: {error}") from error
-            if observation.id in seen:
-                raise ValueError(f"{path}:{number}: duplicate id {observation.id!r}")
-            seen.add(observation.id)
-            yield observation
+            if record.id in seen:
+                raise ValueError(f"{path}:{number}: duplicate id {record.id!r}")
+            seen.add(record.id)
+            if isinstance(record, Observation):
+                observations[record.id] = record
+            elif isinstance(record, CorrectionRecord):
+                corrections.append(record)
+            elif isinstance(record, FlagRecord):
+                flags.append(record)
+            else:
+                learn_later.append(record)
+    for correction in corrections:
+        target = _target(observations, correction.target, correction.id, path)
+        observations[target.id] = _corrected(target, correction)
+    for annotation in (*flags, *learn_later):
+        _target(observations, annotation.target, annotation.id, path)
+    return ObservationLog(list(observations.values()), corrections, flags, learn_later)
+
+
+def _parse(data: dict) -> Record:
+    kind = data.get("kind")
+    if kind == KIND_FLAG:
+        return FlagRecord(**data)
+    if kind == KIND_CORRECTION:
+        return CorrectionRecord(**data)
+    if kind == KIND_LEARN_LATER:
+        return LearnLaterRecord(**data)
+    return Observation.from_dict(data)
+
+
+def _ids_in(path: Path) -> set[str]:
+    with open(path, encoding="utf-8") as log:
+        return {json.loads(line)["id"] for line in log if line.strip()}
+
+
+def _target(observations: dict[str, Observation], target: str, record_id: str, path: Path):
+    if target not in observations:
+        raise ValueError(f"{path}: {record_id!r} refers to unknown observation {target!r}")
+    return observations[target]
+
+
+def _corrected(observation: Observation, correction: CorrectionRecord) -> Observation:
+    if correction.field == FIELD_ANSWER:
+        if correction.new not in ANSWERS:
+            raise ValueError(f"{correction.id!r}: unknown answer {correction.new!r}")
+        return replace(observation, answer=correction.new)
+    if observation.follow_up.self_grade is None:
+        raise ValueError(f"{correction.id!r}: the observation has no self-grade to correct")
+    if correction.new not in SELF_GRADES:
+        raise ValueError(f"{correction.id!r}: unknown self-grade {correction.new!r}")
+    follow_up = replace(observation.follow_up, self_grade=correction.new)
+    return replace(observation, follow_up=follow_up)

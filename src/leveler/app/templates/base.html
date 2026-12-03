@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}hangul-leveler{% endblock %}</title>
+  <style>{{ theme_css|safe }}</style>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js"></script>
+  {% block scripts %}{% endblock %}
+</head>
+<body>
+  <header><a href="/" class="brand">hangul-leveler</a></header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>
