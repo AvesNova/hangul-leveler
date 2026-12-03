@@ -30,9 +30,12 @@ def simulate(words=1500, made_up=300, seed=0):
         eta = SLOPE * (source.features(f"w{i}").log_rank - 6) + (i % 2) - 0.5
         a, b = expit(eta - THRESHOLDS[0]), expit(eta - THRESHOLDS[1])
         word_class = generator.choice(3, p=[1 - a, a - b, b])
-        for _ in range(1 + (generator.random() < 0.5)):
+        occasions = 1 + (generator.random() < 0.5)
+        for occasion in range(occasions):
             tap = TAPS[generator.choice(3, p=TAP_GIVEN_CLASS[word_class])]
-            extra, grade, check = generator.random(), None, None
+            # only the last occasion shows the meaning: later answers are not fitted (SPEC §3)
+            extra = generator.random() if occasion == occasions - 1 else 1.0
+            grade, check = None, None
             if extra < 0.3:
                 grade = GRADES[generator.choice(3, p=GRADE_GIVEN_CLASS[word_class])]
             elif extra < 0.6:

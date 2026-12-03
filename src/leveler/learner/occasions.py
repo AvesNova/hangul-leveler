@@ -4,18 +4,28 @@ One occasion is one vocabulary answer line: a real or made-up word was shown, th
 the effective answer, and the same occasion may carry a self-grade or a multiple-choice check.
 The readings of an occasion share its momentary state; occasions of one word are separate draws.
 Word features come from the one shared encoder (features.py); this module only arranges answers.
+
+The static model assumes a word's class never changes and that occasions are independent given the
+class. Once the meaning has been shown, later answers to the word are no longer draws from the same
+class, so `fittable_observations` drops them (SPEC §3); the log keeps them.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 import numpy as np
 
 from leveler.learner.features import WordFeatures, WordFeatureSource
-from leveler.learner.observations import KIND_VOCABULARY_ANSWER, PURPOSE_VALIDATION, Observation
-from leveler.learner.quiz_repeats import REPEAT_DESIGN
+from leveler.learner.observations import (
+    KIND_VOCABULARY_ANSWER,
+    PURPOSE_VALIDATION,
+    Observation,
+    meaning_was_shown,
+)
 
 # First taps ordered from least to most claimed knowledge; "looks_made_up" counts as don't know.
 FIRST_TAPS = ("dont_know", "unsure", "know")
@@ -43,9 +53,10 @@ class OccasionData:
     self_grade      index into GRADE_LEVELS, NO_GRADE if none was asked
     check_version   multiple-choice check version, NO_CHECK if none was asked
     check_right     True if the right option was chosen ("I don't know" counts as not right)
-    is_repeat       the occasion came from the repeat design
+    is_later_answer the occasion is not the word's first (made-up words: each is its own unit)
     is_validation   the answer has purpose "validation" (fitted like the rest; reported apart)
     observations    the source observation of each occasion
+    excluded_count  answers left out of the fit by `fittable_observations`
     """
 
     lemmas: tuple[str, ...]
@@ -57,9 +68,10 @@ class OccasionData:
     self_grade: np.ndarray
     check_version: np.ndarray
     check_right: np.ndarray
-    is_repeat: np.ndarray
+    is_later_answer: np.ndarray
     is_validation: np.ndarray
     observations: tuple[Observation, ...]
+    excluded_count: int = 0
 
     @property
     def occasion_count(self) -> int:
@@ -96,13 +108,14 @@ class OccasionData:
             self_grade=self.self_grade[rows],
             check_version=self.check_version[rows],
             check_right=self.check_right[rows],
-            is_repeat=self.is_repeat[rows],
+            is_later_answer=self.is_later_answer[rows],
             is_validation=self.is_validation[rows],
             observations=tuple(self.observations[i] for i in rows),
+            excluded_count=self.excluded_count,
         )
 
-    def without_repeats(self) -> OccasionData:
-        return self.take_rows(np.flatnonzero(~self.is_repeat))
+    def first_answers_only(self) -> OccasionData:
+        return self.take_rows(np.flatnonzero(~self.is_later_answer))
 
     def resample_words(self, generator: np.random.Generator) -> OccasionData:
         """A bootstrap sample of words: real words drawn with replacement with all their
@@ -127,9 +140,10 @@ class OccasionData:
             sample.self_grade,
             sample.check_version,
             sample.check_right,
-            sample.is_repeat,
+            sample.is_later_answer,
             sample.is_validation,
             sample.observations,
+            self.excluded_count,
         )
 
 
@@ -147,17 +161,46 @@ def check_slots(versions: tuple[int, ...], check_version: np.ndarray) -> np.ndar
     return slots
 
 
+def fittable_observations(
+    observations: Sequence[Observation],
+) -> tuple[list[Observation], int]:
+    """The answers the static model can use, and how many were left out.
+
+    Per real word, in time order (ties: log order): its answers up to and including the first one
+    that showed the meaning. That answer's first tap and multiple choice came before the reveal and
+    its self-grade right after, so it stays whole; every later answer to the word is excluded, as
+    the learner may have learned the word from the reveal. Made-up words and answers that never
+    showed a meaning are all kept. Goes away with a time model (knowledge tracing).
+    """
+    by_word: dict[str, list[Observation]] = defaultdict(list)
+    for observation in observations:
+        if observation.kind == KIND_VOCABULARY_ANSWER and observation.is_real_word:
+            by_word[observation.word].append(observation)
+    excluded: set[str] = set()
+    for answers in by_word.values():
+        revealed = False
+        for answer in sorted(answers, key=lambda o: datetime.fromisoformat(o.time)):
+            if revealed:
+                excluded.add(answer.id)
+            revealed = revealed or meaning_was_shown(answer)
+    kept = [o for o in observations if o.id not in excluded]
+    return kept, len(observations) - len(kept)
+
+
 def build_occasion_data(
     observations: Sequence[Observation], source: WordFeatureSource
 ) -> OccasionData:
-    """Vocabulary answers (real and made-up words) as occasions, with effective answers."""
+    """The fittable vocabulary answers (real and made-up words) as occasions, with effective
+    answers; `excluded_count` says how many `fittable_observations` left out."""
+    observations, excluded_count = fittable_observations(observations)
+    seen_words: set[tuple[bool, str]] = set()
     lemma_index: dict[str, int] = {}
     unit_of: dict[tuple[bool, str], int] = {}
     features: list[WordFeatures] = []
     kept: list[Observation] = []
     option_counts: dict[int, int] = {}
     columns: dict[str, list] = {
-        k: [] for k in ("word", "unit", "tap", "grade", "version", "right", "repeat", "validation")
+        k: [] for k in ("word", "unit", "tap", "grade", "version", "right", "later", "validation")
     }
     for observation in observations:
         if observation.kind != KIND_VOCABULARY_ANSWER:
@@ -183,9 +226,8 @@ def build_occasion_data(
         columns["grade"].append(NO_GRADE if grade is None else GRADE_LEVELS.index(grade))
         columns["version"].append(NO_CHECK if check is None else check.version)
         columns["right"].append(False if check is None else check.correct)
-        columns["repeat"].append(
-            observation.selection is not None and observation.selection.design == REPEAT_DESIGN
-        )
+        columns["later"].append(key in seen_words)
+        seen_words.add(key)
         columns["validation"].append(observation.purpose == PURPOSE_VALIDATION)
         kept.append(observation)
     return OccasionData(
@@ -198,7 +240,8 @@ def build_occasion_data(
         self_grade=np.array(columns["grade"], dtype=int),
         check_version=np.array(columns["version"], dtype=int),
         check_right=np.array(columns["right"], dtype=bool),
-        is_repeat=np.array(columns["repeat"], dtype=bool),
+        is_later_answer=np.array(columns["later"], dtype=bool),
         is_validation=np.array(columns["validation"], dtype=bool),
         observations=tuple(kept),
+        excluded_count=excluded_count,
     )

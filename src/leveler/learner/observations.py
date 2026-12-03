@@ -122,6 +122,12 @@ class FollowUp:
         return cls(**{**data, "multiple_choice": choice})
 
 
+def meaning_was_shown(observation: Observation) -> bool:
+    """Whether the learner saw the word's meaning on this occasion (the self-test or multiple-choice
+    path, which end in the reveal). A made-up word has no meaning to show."""
+    return observation.is_real_word and observation.follow_up.path != PATH_NONE
+
+
 @dataclass(frozen=True)
 class Selection:
     """How an item came to be asked: the design that chose it and the chance it had.

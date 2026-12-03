@@ -128,3 +128,14 @@ Why, from the comparison on the owner's answers (numbers stay in the private rep
 Not decided by the comparison and left open: whether "learning" should carry time (forgetting,
 the class changing between occasions), which is for the flashcard work, and a second validation
 batch to confirm the calibration on fresh answers.
+
+## 7. Fit rule until a time model exists (2026-12-03)
+
+The three-class model assumes a word's class never changes and that occasions are independent
+given the class. A reveal (self-test or multiple choice) can teach the word, so answers after it
+come from a possibly different class. Until a time model exists, every fit, check and bootstrap
+uses each real word's occasions up to and including its first occasion that showed the meaning
+(its first tap and multiple choice came before the reveal, its self-grade right after); later
+occasions stay in the log untouched as the corpus for that time model (`occasions.fittable_observations`,
+SPEC §3). The "repeats" check above is now the later-answer check on unrevealed later answers.
+The rule goes away with knowledge tracing on the three classes with an FSRS-style forgetting curve.

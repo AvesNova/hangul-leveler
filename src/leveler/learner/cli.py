@@ -39,7 +39,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     learner_sub = learner.add_subparsers(dest="learner_command", required=True, metavar="<action>")
     p = learner_sub.add_parser(
         "check",
-        help="Held-out words, repeat test and calibration of the model; writes a markdown report",
+        help="Held-out words, later answers and calibration; writes a markdown report",
     )
     model_arguments(p)
     p.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")

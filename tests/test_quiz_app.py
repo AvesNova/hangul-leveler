@@ -3,7 +3,6 @@
 import json
 import random
 import shutil
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -14,8 +13,7 @@ from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
 from leveler.learner import quiz_design as design
 from leveler.learner.item_bank import Item, MeaningOptions
-from leveler.learner.observations import read_log, read_observations
-from leveler.learner.quiz_repeats import REPEAT_DESIGN, repeat_candidates
+from leveler.learner.observations import meaning_was_shown, read_log, read_observations
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.quiz_types import QUIZ_TYPES
 
@@ -509,28 +507,22 @@ def test_a_session_without_stars_has_no_starred_section(client):
     assert "Starred to learn later" not in summary
 
 
-def test_a_word_answered_in_one_session_is_not_a_repeat_in_the_next_within_the_gap(
-    preparing_client, settings
+def test_a_word_answered_in_one_session_can_return_in_the_next_with_its_history(
+    preparing_client,
 ):
     client = preparing_client
-    quiz = client.app.state.quiz
     first = start(client, "general", 40)  # takes the prepared plan
     answers = answers_for(first)
     client.post(f"/quiz/sessions/{first['session_id']}/answers", json={"answers": answers})
-    asked = {i["word"] for i in first["items"]}
-    quiz.prepare()  # what finishing a session does
-    quiz.wait_until_idle(120)
-    now = datetime.now(UTC)
-    history = read_observations(settings.observations)
-    setting = QUIZ_TYPES["general"].repeats
-    assert not asked & {c.word for c in repeat_candidates(history, setting, now)}
-    later = now + timedelta(hours=12.5)  # after the minimum gap they are eligible again
-    unrevealed = {a["word"] for a, i in zip(answers, first["items"], strict=True)
-                  if i["is_real_word"] and i["follow_up"]["path"] == "none"
-                  and i["selection"]["design"] != REPEAT_DESIGN}  # fmt: skip
-    assert unrevealed <= {c.word for c in repeat_candidates(history, setting, later)}
+    in_first = {i["word"] for i in first["items"] if i["is_real_word"]}
+    client.app.state.quiz.prepare()  # what finishing a session does
+    client.app.state.quiz.wait_until_idle(120)
+    history = read_observations(client.app.state.settings.observations)
     second = start(client, "general", 40)
-    assert not asked & {i["word"] for i in second["items"]}
-    repeats = [i for i in second["items"] if i["selection"]["design"] == REPEAT_DESIGN]
-    assert repeats  # the synthetic log's old answers are in the pool
-    assert all(i["selection"]["parameters"]["gap_hours"] >= 12 for i in repeats)
+    returned = [i for i in second["items"] if i["is_real_word"] and i["word"] in in_first]
+    for item in returned:  # the history includes the fixture log's own answers, if any
+        earlier = [o for o in history if o.word == item["word"]]
+        recorded = item["selection"]["parameters"]
+        assert item["selection"]["design"] == design.UNCERTAINTY_FLOOR_DESIGN
+        assert recorded["earlier_answer_count"] == len(earlier) >= 1
+        assert recorded["meaning_shown_before"] == any(map(meaning_was_shown, earlier))

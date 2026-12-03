@@ -7,15 +7,15 @@ that moment. Sessions are tiny next to the ~45,000-word pool, so this differs li
 unconditional inclusion probability, and it is exact for what was done.
 
 Designs
-  mixture   real words: `uncertainty_share` of the probability follows p(1 - p) (p = the
-            model's theta) and the rest gives each rank band the same total probability,
-            uniform within a band.
+  uncertainty_floor  real words (general quiz): `uncertainty_share` of the probability follows
+            each word's standard deviation of theta (the model's uncertainty about it; Neyman
+            allocation for estimating a total) and the rest a smooth rank target (the floor,
+            flat by default), so that every word keeps a chance.
   smooth    real words: a smooth target density over log rank (`SmoothRankTarget`): a floor plus
             a bump centred on the mid-frequency words, divided by how crowded the pool is there,
             so the draw follows the target however many words each rank range holds.
   made_up   a made-up word, uniform over the made-up words not yet used.
-A bank word is in the real-word pool if it was never answered (any purpose). Rank bands without
-remaining words drop out and the others share their probability.
+The pool is set by the quiz type: all bank words (general), or those never answered (validation).
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from leveler.learner.item_bank import Item, MeaningOptions
 # (lowest rank, highest rank) of each band, both inclusive: 1-1k, 1k-5k, 5k-20k, 20k-50k, 50k-100k
 RANK_BANDS = ((1, 1_000), (1_001, 5_000), (5_001, 20_000), (20_001, 50_000), (50_001, 100_000))
 
-MIXTURE_DESIGN = "mixture_uncertainty_bands"
+UNCERTAINTY_FLOOR_DESIGN = "uncertainty_sd_with_floor"
 SMOOTH_DESIGN = "smooth_rank_target"
 MADE_UP_DESIGN = "made_up_uniform"
 
@@ -49,31 +49,21 @@ def checkable_words(items: list[Item], options: MeaningOptions) -> frozenset[str
     return frozenset(item.word for item in items if item.gloss and options.build(item))
 
 
-def equal_band_weights(band_index: np.ndarray, available: np.ndarray) -> np.ndarray:
-    """Probability per item, summing to 1 over the available items: each band that has an
-    available item gets the same total, spread uniformly over its available items."""
-    weights = np.zeros(len(band_index))
-    counts = np.bincount(band_index[available], minlength=len(RANK_BANDS))
-    used_bands = (counts > 0).sum()
-    if used_bands == 0:
-        raise ValueError("no available item to draw")
-    weights[available] = 1 / (used_bands * counts[band_index[available]])
-    return weights
-
-
-def mixture_weights(
-    probability_known: np.ndarray,
-    band_index: np.ndarray,
+def uncertainty_floor_weights(
+    uncertainty: np.ndarray,
+    floor_weights: np.ndarray,
     available: np.ndarray,
     uncertainty_share: float,
 ) -> np.ndarray:
-    """The mixture design's probability per item, summing to 1 over the available items."""
-    uncertainty = np.where(available, probability_known * (1 - probability_known), 0.0)
-    if uncertainty.sum() <= 0:
-        raise ValueError("every available word has theta of exactly 0 or 1")
-    return uncertainty_share * uncertainty / uncertainty.sum() + (
+    """The general draw's probability per item, summing to 1 over the available items:
+    `uncertainty_share` follows `uncertainty` (a word's standard deviation of theta)
+    and the rest follows the `floor_weights`."""
+    uncertainty_part = np.where(available, uncertainty, 0.0)
+    if uncertainty_part.sum() <= 0:
+        raise ValueError("no available word has any uncertainty to draw by")
+    return uncertainty_share * uncertainty_part / uncertainty_part.sum() + (
         1 - uncertainty_share
-    ) * equal_band_weights(band_index, available)
+    ) * normalised_weights(floor_weights, available)
 
 
 def draw(weights: np.ndarray, generator: np.random.Generator) -> tuple[int, float]:
@@ -88,12 +78,15 @@ class SmoothRankTarget:
 
     x = ln(max(rank, minimum_rank)). The band coordinate t(x) runs 0, 1, 2, ... through the
     `knots` (ranks) by monotone PCHIP interpolation, so t' is positive and continuous. The
-    target density along t is floor + a Gaussian bump (centre, width in band units). The pool's
-    own density along ln(rank) is estimated with a Gaussian kernel of `bandwidth` (log units).
+    target density along t is floor + `bump_height` times a Gaussian bump (centre, width in band
+    units); a bump_height of 0 is the flat
+    target. The pool's own density along ln(rank) is estimated with a Gaussian kernel of
+    `bandwidth` (log units).
     """
 
     knots: tuple[int, ...] = (100, 1_000, 5_000, 20_000, 50_000, 100_000)
     floor: float = 0.3
+    bump_height: float = 1.0
     centre: float = 1.9
     width: float = 0.6
     minimum_rank: int = 100
@@ -104,6 +97,7 @@ class SmoothRankTarget:
 
 
 SMOOTH_TARGET = SmoothRankTarget()
+FLAT_RANK_TARGET = SmoothRankTarget(floor=1.0, bump_height=0.0)  # g = 1: equal mass along t
 _DENSITY_GRID_STEP = 0.005  # log-rank units; much finer than the kernel bandwidth
 
 
@@ -133,7 +127,9 @@ def smooth_rank_weights(ranks: np.ndarray, target: SmoothRankTarget = SMOOTH_TAR
     knot_logs = np.log(np.array(target.knots, dtype=float))
     band_coordinate = PchipInterpolator(knot_logs, np.arange(len(knot_logs)))
     t = band_coordinate(x)
-    target_density = target.floor + np.exp(-0.5 * ((t - target.centre) / target.width) ** 2)
+    target_density = target.floor + target.bump_height * np.exp(
+        -0.5 * ((t - target.centre) / target.width) ** 2
+    )
     pool_density = _pool_density(np.log(ranks.astype(float)), x, target.bandwidth)
     return target_density * band_coordinate.derivative()(x) / pool_density
 

@@ -24,8 +24,13 @@ from leveler.learner.observations import (
     PURPOSE_GENERAL,
     PURPOSE_VALIDATION,
 )
-from leveler.learner.quiz_design import MIXTURE_DESIGN, SMOOTH_DESIGN
-from leveler.learner.quiz_repeats import RepeatSetting
+from leveler.learner.quiz_design import (
+    FLAT_RANK_TARGET,
+    SMOOTH_DESIGN,
+    SMOOTH_TARGET,
+    UNCERTAINTY_FLOOR_DESIGN,
+    SmoothRankTarget,
+)
 
 # Screens a phone shows for one word, in order (one component each).
 SCREEN_ANSWER = "answer"
@@ -39,8 +44,10 @@ SCREEN_MADE_UP = "made_up"
 class Draw:
     """How words are drawn: a design from quiz_design.py and its parameters."""
 
-    design: str  # MIXTURE_DESIGN or SMOOTH_DESIGN
-    uncertainty_share: float = 0.0  # mixture only: share of probability following p(1 - p)
+    design: str  # UNCERTAINTY_FLOOR_DESIGN or SMOOTH_DESIGN
+    rank_target: SmoothRankTarget = SMOOTH_TARGET  # the smooth design's target; the floor's
+    uncertainty_share: float = 0.0  # uncertainty design only: share following the sd of theta
+    pool_includes_answered: bool = False  # words answered before stay in the pool
     checkable_only: bool = False  # draw only words a multiple choice can be built for
 
 
@@ -55,8 +62,8 @@ class PathChance:
     base: float
     slope: float = 0.0
 
-    def probability(self, probability_known: float) -> float:
-        return self.base + self.slope * 4 * probability_known * (1 - probability_known)
+    def probability(self, recall: float) -> float:
+        return self.base + self.slope * 4 * recall * (1 - recall)
 
 
 @dataclass(frozen=True)
@@ -73,7 +80,6 @@ class QuizType:
     show_made_up_card: bool = False  # tell the learner "that was a made-up word" after the answer
     offers_flag: bool = False  # a flag button on every screen: "this item seems odd"
     offers_learn_later: bool = False  # a star button on every screen: "learn this word later"
-    repeats: RepeatSetting | None = None  # ask some words a second time (quiz_repeats.py)
     made_up_share: float = 0.06  # chance that a slot is a made-up word (lowered from 0.17: at equal
     # sample size made-up answers added no precision over real ones; 6% keeps the anchor)
     length_presets: tuple[int, ...] = (20, 40, 80)
@@ -82,17 +88,17 @@ class QuizType:
     @property
     def needs_model(self) -> bool:
         """Whether the draw or a follow-up chance depends on the learner model's theta."""
-        return self.draw.design == MIXTURE_DESIGN or any(c.slope for c in self.follow_ups)
+        return self.draw.design == UNCERTAINTY_FLOOR_DESIGN or any(c.slope for c in self.follow_ups)
 
     @property
     def multiple_choice_version(self) -> int:
         return CHECK_VERSION if self.offers_dont_know else FORCED_CHOICE_CHECK_VERSION
 
-    def path_chances(self, probability_known: float, available_paths: frozenset[str]) -> dict:
+    def path_chances(self, recall: float, available_paths: frozenset[str]) -> dict:
         """Path -> probability, summing to 1. A path the word cannot take (no multiple choice
         can be built for it, or it has no meaning to show) gets 0; its share goes to PATH_NONE."""
         chances = {
-            chance.path: chance.probability(probability_known)
+            chance.path: chance.probability(recall)
             for chance in self.follow_ups
             if chance.path in available_paths
         }
@@ -115,12 +121,16 @@ QUIZ_TYPES = {
     PURPOSE_GENERAL: QuizType(
         purpose=PURPOSE_GENERAL,
         title="Quiz",
-        draw=Draw(MIXTURE_DESIGN, uncertainty_share=0.75),
+        draw=Draw(
+            UNCERTAINTY_FLOOR_DESIGN,
+            rank_target=FLAT_RANK_TARGET,
+            uncertainty_share=0.75,
+            pool_includes_answered=True,
+        ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=0.50), PathChance(PATH_MULTIPLE_CHOICE, 0.10)),
         offers_dont_know=True,
         self_grade_after_multiple_choice=False,
         offers_learn_later=True,
-        repeats=RepeatSetting(),
     ),
     PURPOSE_VALIDATION: QuizType(
         purpose=PURPOSE_VALIDATION,

@@ -151,13 +151,14 @@ and single-pass structure are replaced by §5; its providers, run logs and chunk
   to learn later (`wanted` false: star taken off); the latest line of a target decides, and like
   flags it never enters a fit. Ids are unique across all kinds, and a flag, learn-later or
   correction line must point at an observation in the log.
-- **Repeat selections.** A word asked again by the general quiz's repeat batch (§4) has
-  `selection.design` `repeat_unrevealed_by_last_answer`, with parameters `answer_weights`,
-  `repeat_share`, `made_up_share`, `minimum_gap_hours`, `remaining_repeat_pool` (pool size at the
-  draw), `previous_observation_id`, `previous_answer`, `gap_hours` (hours since that answer) and
-  `probability_known` (the word's θ). Its `probability` is `(1 − made_up_share) · repeat_share · weight / total
-  weight of the remaining pool`. A normal draw of such a quiz type records `repeat_share` (0.5, or
-  0 when the pool was empty) and its probability includes the factor `1 − repeat_share`.
+- **General-draw selections.** A real word drawn by the general quiz has `selection.design`
+  `uncertainty_sd_with_floor` and parameters `recall` (its θ; older lines call it
+  `probability_known`), `recall_sd`, `meaning_shown_before`, `earlier_answer_count`,
+  `hours_since_last_answer` (null if never answered), `last_answer` (null if never answered),
+  `uncertainty_share` (0.75), `floor_design` and `floor` (its parameters), `made_up_share` and
+  `remaining_pool`. Its `probability` is `(1 − made_up_share) ·` the word's weight in the draw
+  over the words not yet drawn in that session (§4). Lines written by the earlier mixture and
+  repeat designs keep their own parameters.
 - **Old formats are converted once**, not read forever: a conversion script turns them into the
   current format, is committed (so it can be inspected if the data later looks odd) and then
   deleted.
@@ -187,7 +188,17 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   a forced choice without "I don't know" is its own version). Made-up words are in class
   unknown by construction, which anchors what guessing looks like. All free probabilities are
   fitted by EM with weak pseudo-counts that fix the ordering of the classes.
-- **Fitted on all vocabulary answers,** general and validation alike: which word a quiz asked
+- **Fitted on the answers the static model can use** (`occasions.fittable_observations`). The
+  model assumes a word's class does not change and that occasions are independent given the
+  class. Once the meaning has been shown, the learner may have learned it, so for each real word
+  the fit uses its occasions up to and including its first occasion that showed the meaning
+  (self-test or multiple choice): that occasion's first tap and multiple choice came before the
+  reveal and its self-grade right after, so it stays whole. Later occasions of the word are left
+  out of the fit, the checks and the bootstrap, but stay untouched in the log: they are the
+  corpus for the future time model. The rule goes away with it (knowledge tracing on the three
+  classes with an FSRS-style forgetting curve). `OccasionData.excluded_count` and the check
+  report say how many answers it leaves out. `MODEL_VERSION` 5.
+- **Fitted on all (usable) vocabulary answers,** general and validation alike: which word a quiz asked
   depended only on its features and on the model, not on the outcome, so the selection can be
   ignored in the likelihood, and most self-grades come from the validation quiz. Validation
   answers are therefore evaluated by word-level cross-validation like the rest (below), not by
@@ -196,7 +207,8 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   Σ_class P(class) · P(knew | class). For an answered word P(class) is the posterior given its
   answers; for any other word it comes from its features alone. θ_w replaces what used to be
   P(known) everywhere: scorer coverage, explain, rewrite plan, the results page and the general
-  quiz's draw. The model also gives Var[θ_w] across the class posterior (for quiz sampling) and
+  quiz's draw. The model also gives Var[θ_w] across the class posterior (the general draw uses
+  its square root) and
   P(first tap = know).
 - **Total.** The headline is Σθ_w over the KRDict nouns, verbs, adjectives and adverbs among the
   100,000 most frequent lemmas, with a 90% range from refitting to bootstrap samples of the
@@ -207,8 +219,8 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
      words are split over folds too), the L2 strength re-chosen inside each training fold; the
      log-likelihood per answer on held-out words, per channel (first tap, self-grade, multiple
      choice), for all answers and for the validation answers among them.
-  2. *Repeat test:* fit without any repeat answer, then predict each repeat's first tap from the
-     word's earlier answers; transition table and chi-square.
+  2. *Later-answer test:* fit on each word's first answer only, then predict the first tap of
+     its later (unrevealed) answers from the first one; transition table and chi-square.
   3. *Calibration:* out-of-fold predicted against observed first tap "know", self-grade "knew"
      and forced-choice right, in bins of the predicted probability.
   The results page shows the out-of-fold calibration for first tap "know" and self-grade "knew".
@@ -261,7 +273,7 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   "I don't know", whether a self-grade follows a multiple choice (neither quiz does now), whether a made-up word gets
   the "made-up word" card (`show_made_up_card`: validation only), whether the flag button is
   offered (`offers_flag`: validation only), whether the learn-later star is offered
-  (`offers_learn_later`: both), whether it repeats words (`repeats`: general only), and the length presets (20 / 40 / 80, or any number;
+  (`offers_learn_later`: both), whether answered words stay in the pool (`pool_includes_answered`: general), and the length presets (20 / 40 / 80, or any number;
   Start with no number typed uses the default, 40). Changing a quiz (the general quiz using the self-test instead of
   the multiple choice) is a change to its entry there. The session builder draws each word (its
   selection probability is recorded), then its follow-up path (the path probability is recorded)
@@ -269,30 +281,30 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
 
   | Type | Draw | Follow-up | Multiple choice |
   |---|---|---|---|
-  | general | uncertainty mixture (75% p(1 − p), 25% equal per band) | self-test 0.50, multiple choice 0.10, none 0.40 (fixed; repeats too) | with "I don't know" (check version 3) |
+  | general | all bank words: 75% by uncertainty (sd of θ), 25% flat floor over the band coordinate (below) | self-test 0.50, multiple choice 0.10, none 0.40 (fixed) | with "I don't know" (check version 3) |
   | validation | smooth target over log rank (below) over words a multiple choice can be built for | self-test 0.5, multiple choice 0.5 | forced choice, no "I don't know" (check version 4) |
 
-- **The repeat batch (general; purpose: measuring how much a word's recognition probability θ
-  varies).** To see how much θ varies from answer to answer, the same word must be answered more
-  than once. In each slot that is not made-up, with probability 0.5 (while the pool has words) the
-  general quiz asks a repeat instead of a normal draw. Pool: real words answered before, every
-  answer of which had follow-up path "none" (never revealed or checked, so the quiz cannot have
-  taught them), whose last (effective) answer is at least 12 hours old, and which have not been
-  repeated yet. Weights by the last answer: unsure 4, know 1, don't know 1, looks-made-up 1.
-  Words are drawn without replacement with the weights renormalised, so each word is repeated at
-  most once, and the batch ends when the pool does (the quiz then draws normally, recording a
-  repeat chance of 0). A repeat gets the normal follow-up mix. Prepared plans are rebuilt whenever
-  the log changes, so a word answered in one session cannot be a repeat in the next within the gap.
-  On the log of 2026-12-03 the pool held 750 words (94 unsure, 307 know, 349 don't know), so
-  about 36% of repeats are words last answered unsure.
+- **The general draw** (`quiz_design.uncertainty_floor_weights`). Pool: every real word of the
+  quiz bank, answered before or not, with no minimum gap (a word may come back at once; its
+  later answers are the corpus for the time model, §3). In each slot a made-up word comes with
+  probability 6%; otherwise a real word w is drawn with weight
+  0.75 · U_w / ΣU + 0.25 · F_w / ΣF over the words not yet drawn in this session (sequential
+  draws without replacement, renormalised; the recorded probability is the 0.94 slot chance times
+  that weight, exactly). U_w = √Var[θ_w] from the model's readout, the standard deviation, not
+  the variance: to estimate a total, sampling in proportion to the standard deviation
+  (Neyman allocation) is optimal. Every word is treated alike, including words whose meaning was
+  shown (`meaning_shown_before` is recorded, not used). F_w is the floor: the smooth rank target
+  below with a flat g ≡ 1, so every rank range keeps probability. Follow-ups: none 0.40, self-test
+  0.50, multiple choice 0.10.
 - **Learn-later star** (both quiz types, `offers_learn_later`): a star beside the flag on every
   screen of an item toggles a `learn_later` line and never blocks the flow; the end-of-session
   summary lists starred words in their own collapsible section.
-- **The smooth target draw** (`quiz_design.smooth_rank_weights`, validation). Equal-per-band
+- **The smooth target draw** (`quiz_design.smooth_rank_weights`: the validation quiz, and the
+  general quiz's floor with a flat target). Equal-per-band
   draws have steps at the band edges; this one follows a smooth target. With
   x = ln(max(rank, 100)), a monotone PCHIP band coordinate t(x) runs 0..5 through the knots 100,
   1k, 5k, 20k, 50k, 100k; the target density along t is g(t) = 0.3 + exp(−½((t − 1.9)/0.6)²), a
-  floor plus a bump on the 1k–5k band. A word's weight is g(t(x)) · t′(x) / f(x), where f is the
+  floor plus a bump on the 1k–5k band (the bump height is a setting; 0 gives the flat floor). A word's weight is g(t(x)) · t′(x) / f(x), where f is the
   pool's own Gaussian kernel density along ln(rank) (bandwidth 0.25), so crowded rank ranges are
   not over-drawn. Words are drawn one at a time without replacement with probabilities
   proportional to these weights; every setting is recorded in `selection.parameters`. On the real

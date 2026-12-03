@@ -3,15 +3,15 @@
 1. Held-out words: 5-fold cross-validation over units (a real word with all its answers, or one
    made-up word). Each held-out word is predicted from its features alone; the score is the mean
    log-likelihood per answer, per channel (first tap, self-grade, multiple choice).
-2. Repeats: fit without any repeat answer, then predict each repeat's first tap from the word's
-   earlier answers; compared with what was tapped as a transition table.
+2. Later answers: fit on each word's first answer only, then predict the first tap of its later
+   answers (those before the meaning was shown, see occasions.fittable_observations) from the
+   word's first answer; compared with what was tapped as a transition table.
 3. Calibration: the out-of-fold predictions of the held-out words against what happened.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -117,7 +117,7 @@ def held_out_predictions(
 
 @dataclass(frozen=True)
 class TransitionTable:
-    """Rows: the word's earlier first answer; columns: the repeat's first answer (FIRST_TAPS
+    """Rows: the word's first answer; columns: the later answer's first tap (FIRST_TAPS
     order dont_know, unsure, know). `expected` sums the predicted probabilities."""
 
     observed: np.ndarray  # (3, 3) counts
@@ -132,29 +132,25 @@ class TransitionTable:
         return statistic, degrees, float(chi2.sf(statistic, degrees))
 
 
-def earlier_first_taps(data: OccasionData, repeat_rows: np.ndarray) -> np.ndarray:
-    """For each repeat occasion, the first tap of the word's latest earlier non-repeat occasion."""
-    times = np.array([datetime.fromisoformat(o.time).timestamp() for o in data.observations])
-    result = []
-    for row in repeat_rows:
-        same_word = (data.word_index == data.word_index[row]) & ~data.is_repeat
-        earlier = np.flatnonzero(same_word & (times < times[row]))
-        result.append(data.first_tap[earlier[np.argmax(times[earlier])]])
-    return np.array(result, dtype=int)
+def first_answer_taps(data: OccasionData, later_rows: np.ndarray) -> np.ndarray:
+    """For each later answer, the first tap of the same word's first answer."""
+    first_rows = np.flatnonzero(~data.is_later_answer)
+    first_tap_of_word = {data.word_index[row]: data.first_tap[row] for row in first_rows}
+    return np.array([first_tap_of_word[data.word_index[row]] for row in later_rows], dtype=int)
 
 
-def repeat_transitions(data: OccasionData, strength: float) -> TransitionTable:
-    """Fit without any repeat answer; predict each repeat's first tap (posterior predictive given
-    the word's earlier answers) and tabulate it against the earlier answer."""
-    repeat_rows = np.flatnonzero(data.is_repeat)
-    fit = fit_class_model(data.without_repeats(), strength)
-    predicted = fit.predict_occasions(data.take_rows(repeat_rows), use_posterior=True).first_tap
-    earlier = earlier_first_taps(data, repeat_rows)
+def later_answer_transitions(data: OccasionData, strength: float) -> TransitionTable:
+    """Fit on first answers only; predict each later answer's first tap (posterior predictive
+    given the word's first answer) and tabulate it against that first answer."""
+    later_rows = np.flatnonzero(data.is_later_answer & (data.word_index != NOT_A_WORD))
+    fit = fit_class_model(data.first_answers_only(), strength)
+    predicted = fit.predict_occasions(data.take_rows(later_rows), use_posterior=True).first_tap
+    earlier = first_answer_taps(data, later_rows)
     observed = np.zeros((len(FIRST_TAPS),) * 2)
     expected = np.zeros_like(observed)
     for first in range(len(FIRST_TAPS)):
         chosen = earlier == first
-        observed[first] = np.bincount(data.first_tap[repeat_rows][chosen], minlength=3)
+        observed[first] = np.bincount(data.first_tap[later_rows][chosen], minlength=3)
         expected[first] = predicted[chosen].sum(axis=0)
     return TransitionTable(observed, expected)
 
