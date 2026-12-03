@@ -1,0 +1,38 @@
+{# The finished numbers and charts; the page swaps this in once per finished computation. #}
+{% set results = snapshot.results %}
+<div id="results-content" data-version="{{ snapshot.version }}">
+  {% if results %}
+    <section class="figures">
+      <div class="figure">
+        <span class="value">{{ "{:,.0f}".format(results.estimate.estimate) }}</span>
+        <span class="label">estimated known words</span>
+        <span class="range">90% range {{ "{:,.0f}".format(results.estimate.low) }} to
+          {{ "{:,.0f}".format(results.estimate.high) }}
+          ({{ results.estimate.bootstrap_repetitions }} bootstrap fits)</span>
+      </div>
+      <div class="figure">
+        <span class="value">{{ "{:,}".format(results.level) }}</span>
+        <span class="label">level: rank where P(known) drops below 0.5</span>
+      </div>
+      <div class="figure">
+        <span class="value">{{ results.answers_general + results.answers_validation }}</span>
+        <span class="label">answers in the log</span>
+        <span class="range">{{ results.answers_general }} general,
+          {{ results.answers_validation }} validation;
+          {{ results.made_up_answers }} on made-up words</span>
+      </div>
+    </section>
+    <h2>P(known) by frequency rank</h2>
+    <p class="note">Line: the model's prior, averaged over the top 100,000 words. Dots: your
+    answered words, each at its P(known) and coloured by your latest answer (a little vertical
+    jitter separates overlapping dots). Tap near a dot to see which word it is.</p>
+    <div class="chart" data-spec-url="/results/charts/prior.json"></div>
+    <h2>Answers by rank band</h2>
+    <div class="chart" data-spec-url="/results/charts/bands.json"></div>
+    <h2>Calibration</h2>
+    <p class="note">Bands of equal numbers of answers: the share the model predicts you answer
+    "know" (from word features alone) against the share you did. On the dashed line is
+    perfect. In-sample, so it checks the fit, not generalisation.</p>
+    <div class="chart" data-spec-url="/results/charts/calibration.json"></div>
+  {% endif %}
+</div>

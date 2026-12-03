@@ -1,0 +1,11 @@
+{# The small line above the results: polls while computing, nothing else changes on screen. #}
+<p id="results-status" class="note"
+  {% if snapshot.computing %}hx-get="/results/status" hx-trigger="every 2s" hx-swap="outerHTML"
+  hx-vals='js:{shown: document.getElementById("results-content")?.dataset.version ?? ""}'{% endif %}>
+  {% if snapshot.computing and snapshot.results %}Updating the numbers (about a minute) ... these are
+    the previous ones.
+  {% elif snapshot.computing %}Computing the first numbers (about a minute) ...
+  {% elif snapshot.error %}<span class="error">The results could not be computed:
+    {{ snapshot.error }}</span>
+  {% endif %}
+</p>

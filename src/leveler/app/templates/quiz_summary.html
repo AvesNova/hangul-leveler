@@ -1,0 +1,41 @@
+<nav class="button-row two">
+  <a class="button" href="/results">See results</a>
+  <a class="button quiet" href="{{ quiz_path }}">New quiz</a>
+</nav>
+<section class="figures">
+  {% for label, count in summary.answer_counts.items() %}
+  <div class="figure"><span class="value">{{ count }}</span><span class="label">{{ label }}</span></div>
+  {% endfor %}
+</section>
+<p class="note">{{ summary.answered }} real words and {{ summary.made_up_shown }} made-up words
+  answered.{% if summary.choices_asked %} Multiple choice right: {{ summary.choices_right }} of
+  {{ summary.choices_asked }}.{% endif %}</p>
+{% if summary.review %}
+<details class="review-box">
+  <summary>Words to look at again ({{ summary.review|length }})</summary>
+  <ul class="review">
+    {% for entry in summary.review %}
+    <li class="{{ 'made-up' if 'made-up' in entry.reason else 'missed' }}">
+      <span class="word-small" lang="ko">{{ entry.word }}</span>
+      <span class="reason">{% if entry.flagged %}<span class="flag-mark" title="flagged">&#9873;</span> {% endif %}{{ entry.reason }}</span>
+      {% if entry.meaning %}<span class="meaning">{{ entry.meaning }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% else %}
+<p>Nothing missed.</p>
+{% endif %}
+{% if summary.starred %}
+<details class="review-box">
+  <summary>Starred to learn later ({{ summary.starred|length }})</summary>
+  <ul class="review">
+    {% for entry in summary.starred %}
+    <li class="starred">
+      <span class="word-small" lang="ko">{{ entry.word }}</span>
+      {% if entry.meaning %}<span class="meaning">{{ entry.meaning }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}

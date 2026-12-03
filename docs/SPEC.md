@@ -55,7 +55,7 @@ early (M3) so every later step can be tried on the phone as it will be used.
 |---|---|---|
 | M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green | done |
 | M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns P(known) and the total-known estimate with a range; the one P(known) used by the scorer, reports and rewrite plan, old models and the old test server deleted | done |
-| M3 App skeleton + quiz | FastAPI + htmx app on the phone over Tailscale (HTTPS via `tailscale serve`); the general vocabulary quiz writes to the observation log; a results page shows the estimate and range; a developer validation set (below) collected | next |
+| M3 App skeleton + quiz | FastAPI + htmx app on the phone over Tailscale (HTTPS via `tailscale serve`); the general vocabulary quiz writes to the observation log; a results page shows the estimate and range; a developer validation set (below) collected | in progress: the app skeleton (home, results page, background backup), the shared chart theme (light and dark) and the quiz machinery (quiz types as settings, follow-up paths, answers queued on the phone, summary) are built; to do: try on the phone, collect the validation set |
 | M4 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced and viewable in the app | |
 | M5 Rewriter | Provider layer and keys (§5); chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); runs browsable in the app; the owner reads three sample beats and approves the style | |
 | M6 Reader | Reader with tap-for-meaning, pre-chapter quiz and comprehension questions on the phone, including offline reading of a downloaded chapter | |
@@ -113,11 +113,51 @@ and single-pass structure are replaced by §5; its providers, run logs and chunk
 
 ### Data model (first cut)
 
-- **Observations** (everything the learner did: test answers with their meaning checks, later
+- **Observations** (everything the learner did: test answers with their follow-ups, later
   taps, read-past words, comprehension answers) are an **append-only JSONL log** in the private
   repo, one event per line: the data is a log by nature, each session adds a few readable lines,
   backups are small pushes, and at one learner's scale it loads in milliseconds. Derived values
   (frequency rank, P(known)) are computed, not stored.
+- **The follow-up record.** Every vocabulary answer carries a required `follow_up`:
+  `{path, path_probability, decided_before_answer, multiple_choice, self_grade}`. `path` is
+  `none`, `multiple_choice` or `self_test`, drawn before the answer, and `path_probability` is the
+  probability of the path actually taken (`null` only in old converted data where it was
+  unknown). `multiple_choice` is `{version, options, correct_option, chosen, correct}` or null;
+  `self_grade` is `knew`, `half`, `no_idea` or null. A made-up word keeps the path it drew but has
+  neither a multiple choice nor a self-grade (the validation quiz shows it a "made-up word" card;
+  the general quiz just moves on).
+- **The screen timeline.** Every answer carries a required `screen_times`:
+  `{session_started_at, time_zone, screens: [{screen, shown_at, answered_at, duration_ms,
+  choice}]}`, one entry per screen shown (including the reveal and the made-up card), in order.
+  Timestamps are ISO 8601 with milliseconds and the phone's local UTC offset
+  (`2026-12-03T09:14:05.123+09:00`) so the local time of day can be analysed; `duration_ms` comes
+  from the phone's monotonic clock (`performance.now()`), so a clock change cannot corrupt it.
+  `choice` is what was pressed (the answer button, the option picked or null for "I don't know",
+  the self-grade button; null on a screen that asks nothing); `time_zone` is the phone's zone name.
+  The phone sends the answer once the item's last screen is done, and the server checks that the
+  timeline lists exactly the item's planned screens. `null` only on lines converted from before
+  the timeline existed. Flag and correction lines take the phone's local time the same way.
+- **Flag, learn-later and correction lines.** Three more record kinds share the log; none edits
+  an answer line. A `flag` line `{id, time, source, kind: "flag", target, word, screen, flagged, note}`
+  says the learner marked an item as odd ("this made-up word looks like a real loanword");
+  `target` is the observation id, `screen` where the button was tapped, `flagged` false when the
+  flag was taken off again, `note` optional text. The latest flag line of a target decides. Flags
+  are not evidence about knowledge: readers keep them apart and no fit sees them. A `correction`
+  line `{id, time, source, kind: "correction", target, field, old, new}` records that the
+  learner changed `answer` or `self_grade` (the back button) after giving it; the original tap
+  stays in its line because misclicks are data. `read_log` applies corrections in file order, so
+  every model and summary sees the effective answer and self-grade. A `learn_later` line
+  `{id, time, source, kind: "learn_later", target, word, wanted}` says the learner starred a word
+  to learn later (`wanted` false: star taken off); the latest line of a target decides, and like
+  flags it never enters a fit. Ids are unique across all kinds, and a flag, learn-later or
+  correction line must point at an observation in the log.
+- **Repeat selections.** A word asked again by the general quiz's repeat batch (§4) has
+  `selection.design` `repeat_unrevealed_by_last_answer`, with parameters `answer_weights`,
+  `repeat_share`, `made_up_share`, `minimum_gap_hours`, `remaining_repeat_pool` (pool size at the
+  draw), `previous_observation_id`, `previous_answer`, `gap_hours` (hours since that answer) and
+  `probability_known`. Its `probability` is `(1 − made_up_share) · repeat_share · weight / total
+  weight of the remaining pool`. A normal draw of such a quiz type records `repeat_share` (0.5, or
+  0 when the pool was empty) and its probability includes the factor `1 − repeat_share`.
 - **Old formats are converted once**, not read forever: a conversion script turns them into the
   current format, is committed (so it can be inspected if the data later looks odd) and then
   deleted.
@@ -126,6 +166,10 @@ and single-pass structure are replaced by §5; its providers, run logs and chunk
   only if real queries over them are needed.
 
 ## 3. Learner model
+
+> **Being replaced (2026-12-03):** repeats showed that one fixed known/unknown state per word
+> cannot explain the answers. The design of the successor (continuous word strength, one
+> measurement channel per kind of evidence) and its tests are in `docs/learner_model_design.md`.
 
 Predicts P(the learner truly knows word w) for any word: one function, used everywhere (scorer,
 rewrite plan, quiz selection, total estimate, later flashcards).
@@ -136,6 +180,8 @@ rewrite plan, quiz selection, total estimate, later flashcards).
   options*. Recognition in isolation can differ from understanding in a sentence; reader taps
   will measure that gap. Knowledge is treated as binary; "not sure" answers absorb some of the
   in-between.
+- **Every user action is noisy evidence, never ground truth:** the first answer, a multiple-choice
+  pick and a self-grade each have their own error rates (slip, guess, over- and under-claiming).
 - In psychometric terms this is close to **item response theory** (P(know) = sigmoid(ability −
   difficulty)) with difficulty predicted from word features (explanatory IRT); with one learner,
   ability and difficulty are not separable, so the coefficients mix them.
@@ -151,7 +197,9 @@ rewrite plan, quiz selection, total estimate, later flashcards).
 - **Observations are noisy evidence, combined in a latent-class model.** Each word is known or
   not; each observation has its own error rates, estimated from data by EM:
   P(answer | not known) for "know / not sure / don't know"; for meaning checks
-  P(right | known) = 1 − slip and P(right | not known) = guess (estimated per check version).
+  P(right | known) = 1 − slip and P(right | not known) = guess (estimated per check version; a
+  forced choice without "I don't know" is its own version). Self-grades are recorded but not
+  fitted yet.
   Made-up words are "not known" by construction and calibrate overclaiming. A "don't know" on a
   very common word therefore leaves real doubt, and a "know" on a rare word is discounted.
 - **Answers given "known" depend on how easy the word is:** P(don't know | known) is a small
@@ -202,23 +250,89 @@ rewrite plan, quiz selection, total estimate, later flashcards).
   Pre-chapter value = occurrences ahead × uncertainty (p(1 − p), widened when there is little
   direct evidence). Short: 20–40 items. **V0 builds the pre-chapter quiz** (and keeps the existing
   general test); pre-book comes later.
-- **Developer validation set (M3):** a quiz mode that asks a meaning check on every word, with
-  words drawn at random within frequency bands (not by uncertainty, which would skew the set
-  towards hard cases). Its answers are marked and kept out of all model choices until those
+- **Developer validation set (M3):** the `validation` quiz type: words drawn at random within
+  frequency bands (not by uncertainty, which would skew the set towards hard cases), every word
+  followed by a follow-up. Its answers are marked and kept out of all model choices until those
   choices are tested on them: calibration of P(known), the "not sure" assumption (§3), the check
-  formula. The normal quiz keeps choosing the most informative words.
+  formula, and what the self-grade says. The `general` quiz keeps choosing the most informative
+  words.
 - **Quiz timing:** in V0, before each chapter. Chapters range from two pages to dozens, so later
   quiz breaks should not be tied to chapters: each break interrupts reading, but each stretch
   without one is rewritten on older information about the learner, and reading speed matters
   (struggling → quiz sooner; breezing through → less often). V0 logs reading time per beat so the
   rule can be designed from data.
+- **Quiz types are settings** (`learner/quiz_types.py`, one `QuizType` per purpose): how words
+  are drawn (a design from `quiz_design.py` with parameters), the follow-up paths with their
+  probabilities (which may depend on the word's P(known)), whether the multiple choice offers
+  "I don't know", whether a self-grade follows a multiple choice (neither quiz does now), whether a made-up word gets
+  the "made-up word" card (`show_made_up_card`: validation only), whether the flag button is
+  offered (`offers_flag`: validation only), whether the learn-later star is offered
+  (`offers_learn_later`: both), whether it repeats words (`repeats`: general only), and the length presets (20 / 40 / 80, or any number;
+  Start with no number typed uses the default, 40). Changing a quiz (the general quiz using the self-test instead of
+  the multiple choice) is a change to its entry there. The session builder draws each word (its
+  selection probability is recorded), then its follow-up path (the path probability is recorded)
+  and lists the item's screens in order; the phone only walks them.
+
+  | Type | Draw | Follow-up | Multiple choice |
+  |---|---|---|---|
+  | general | uncertainty mixture (75% p(1 − p), 25% equal per band) | self-test 0.50, multiple choice 0.10, none 0.40 (fixed; repeats too) | with "I don't know" (check version 3) |
+  | validation | smooth target over log rank (below) over words a multiple choice can be built for | self-test 0.5, multiple choice 0.5 | forced choice, no "I don't know" (check version 4) |
+
+- **The repeat batch (general; purpose: measuring how much a word's recognition probability θ
+  varies).** To see how much θ varies from answer to answer, the same word must be answered more
+  than once. In each slot that is not made-up, with probability 0.5 (while the pool has words) the
+  general quiz asks a repeat instead of a normal draw. Pool: real words answered before, every
+  answer of which had follow-up path "none" (never revealed or checked, so the quiz cannot have
+  taught them), whose last (effective) answer is at least 12 hours old, and which have not been
+  repeated yet. Weights by the last answer: unsure 4, know 1, don't know 1, looks-made-up 1.
+  Words are drawn without replacement with the weights renormalised, so each word is repeated at
+  most once, and the batch ends when the pool does (the quiz then draws normally, recording a
+  repeat chance of 0). A repeat gets the normal follow-up mix. Prepared plans are rebuilt whenever
+  the log changes, so a word answered in one session cannot be a repeat in the next within the gap.
+  On the log of 2026-12-03 the pool held 750 words (94 unsure, 307 know, 349 don't know), so
+  about 36% of repeats are words last answered unsure.
+- **Learn-later star** (both quiz types, `offers_learn_later`): a star beside the flag on every
+  screen of an item toggles a `learn_later` line and never blocks the flow; the end-of-session
+  summary lists starred words in their own collapsible section.
+- **The smooth target draw** (`quiz_design.smooth_rank_weights`, validation). Equal-per-band
+  draws have steps at the band edges; this one follows a smooth target. With
+  x = ln(max(rank, 100)), a monotone PCHIP band coordinate t(x) runs 0..5 through the knots 100,
+  1k, 5k, 20k, 50k, 100k; the target density along t is g(t) = 0.3 + exp(−½((t − 1.9)/0.6)²), a
+  floor plus a bump on the 1k–5k band. A word's weight is g(t(x)) · t′(x) / f(x), where f is the
+  pool's own Gaussian kernel density along ln(rank) (bandwidth 0.25), so crowded rank ranges are
+  not over-drawn. Words are drawn one at a time without replacement with probabilities
+  proportional to these weights; every setting is recorded in `selection.parameters`. On the real
+  checkable pool, the expected words per 50 in bands 1–1k / 1k–5k / 5k–20k / 20k–50k / 50k–100k
+  are about 7.6 / 16.6 / 14.5 / 5.9 / 5.4.
+- **Screens and paths** (one component each): `answer` (know / not sure / don't know),
+  `multiple_choice`, `reveal` (the meaning; after a multiple choice it says right or wrong and
+  marks the options), `self_grade` ("Knew it" / "Half knew" / "No idea"), `made_up`.
+  none: answer. multiple choice: answer, multiple choice, reveal (no self-grade, in either quiz).
+  self-test: answer, reveal, self-grade. A made-up word: the answer, then the made-up card if the
+  type shows it (validation), on any path.
+- **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item
+  for fixing a misclick: its first answer and, if it had one, its self-grade can be changed (each
+  change is a `correction` line, sent after the original answer even from the unsent queue); a
+  multiple choice is shown read-only, never re-asked. One level back. The flag button (validation)
+  sits on every screen of an item and toggles a `flag` line, with an optional one-line note; the
+  end-of-session review list marks flagged words. Flags and corrections never block the flow.
+- **What a self-grade means** depends on what came before, so the log keeps the first answer, the
+  pick's correctness and the button: right pick and "Knew it" is a confirmed known word; right
+  pick and "No idea" is a lucky guess; wrong pick and "Knew it" is a slip (or a wrong belief);
+  wrong pick and "No idea" is a confirmed unknown word; "Half knew" is partial knowledge or a
+  hesitant guess. On the self-test path there is no pick, so the grade stands on its own, to be
+  calibrated against the multiple-choice path on the validation set.
 - **Quiz item format:** bare word by default; a KRDict phrase example only for homographs.
-  Meaning checks: decided before the answer, with probability 0.10 + 0.20 · 4p(1 − p), applied
-  whatever is answered (so no answer costs more effort); saved with the answer.
+  The path is decided before the answer, whatever is answered (so no answer costs more effort),
+  and saved with the answer.
   Options: right meaning + 4 wrong ones from the same KRDict topic and part of speech (all from one
   tier: detailed topic, else broad topic, else any), no wrong option overlapping another, no KRDict
   synonym or short/full form; every option written as two senses (or two terms) of its word.
-- **Made-up words** (~17% of general-test items): one jamo or syllable changed from a real word;
+  Implemented as check version 3 (`item_bank.MeaningOptions`; version 2 was five options from the
+  phone page, rules the same on paper); version 4 is the same options as a forced choice. Every
+  quiz item records how it was chosen (`selection`: design, parameters, per-draw probability) and
+  its `purpose` (general or validation; validation answers are never fitted).
+- **Made-up words** (6% of quiz items; 17% until 2026-12-03): one jamo or syllable changed from a real word;
   rejected if in any word list, analysable as real words, one jamo from another common word, or
   built from a loanword.
 
@@ -429,8 +543,8 @@ A hybrid of open guidance and specific rules, each where it works best:
   too early, and quoted dialogue inside JSON is error-prone.
 - Phrase-context quiz items did not raise estimated knowledge (no significant difference) and
   took ~65% longer → bare words, phrases only for homographs.
-- Meaning checks decided before answering: answer-dependent checks made "not sure" costly and
-  biased answers.
+- Follow-ups (multiple choice, self-test) decided before answering: answer-dependent checks made
+  "not sure" costly and biased answers.
 - Dictionary-feature model over embeddings: large, consistent gain vs none detectable.
 - Kimchi Reader data stays private until its author agrees otherwise (permission requested).
 - P(known) targets the true (latent) state, not the click; made-up words and meaning checks are
@@ -462,6 +576,12 @@ A hybrid of open guidance and specific rules, each where it works best:
 - Should the fidelity check see the source? (Start without; measure what the reverse check finds.)
 - How many questions to write per beat, and which K to keep.
 - When to break for quizzes, beyond "before each chapter" (§4).
+- Made-up words: build them from words across the whole quiz rank range (now 300–30k) and
+  match each to its slot's band? Decide with validation data, together with their share.
+- Lexicon: fold noun + suffix rows (사람들, 교수님) into the base word's frequency? They are
+  already excluded from quizzes and the total; only the base word's rank is affected.
+- Grammar items (particles, endings) as a quiz item type in context, fitted in the same model
+  with a unit-type feature; bare cards stay content words only.
 
 ## 10. Getting started
 
@@ -511,3 +631,8 @@ flashcards and quizzes that reinforce it and each other.
   don't know); sometimes a meaning check follows, sometimes the answer is simply shown. Exact
   mechanics to design later.
 - **Quiz breaks adapt** to chapter length and reading speed (§4).
+- **Time-based study budgets.** Flashcards and reading could be budgeted in minutes per day
+  (study time) instead of new cards per day, with the system choosing how much to show to fill the
+  time; the logged screen timelines give the per-item time costs.
+- **Install on the phone's home screen.** Make the web app installable as a PWA: web manifest,
+  full-screen display and its own icon, so it opens like a native app over Tailscale.

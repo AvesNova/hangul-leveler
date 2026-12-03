@@ -51,12 +51,37 @@ leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다.
 leveler learner fit                      # the learner model: estimated known words, error rates
 leveler learner crossval                 # does the dictionary-feature prior beat frequency alone?
 leveler learner compare                  # held-out comparison of latent-model variants, calibration
+leveler app                              # the web app on http://127.0.0.1:8765
 ```
 
 `score`, `explain`, `rewrite` and `learner fit` need the learner model, which is fitted to the
 observation log `data/external/learner/observations.jsonl` (private data repository) and the
 KRDict facts in `data/external/glosses/`. The fit takes a few seconds and is cached in
 `data/user/cache/`; it is refitted automatically when the log changes.
+
+### The app
+
+`leveler app` serves the web app (FastAPI, Jinja2, htmx; Vega-Lite charts drawn in the browser
+from specifications the server computes; the JavaScript is vendored in `src/leveler/app/static/`,
+so no CDN is needed). It listens on 127.0.0.1 only. On the laptop open <http://127.0.0.1:8765>.
+For the phone, put it on your tailnet over HTTPS: run `tailscale serve --bg 8765` once (or start
+the app with `leveler app --tailscale`, which runs it) and open the HTTPS address that command
+prints. Pages: home, the quiz (a `general` and a developer `validation` quiz type, each with
+20 / 40 / 80 words or a number of your choice) and results (estimate with its 90% range, answer
+counts, P(known) by rank, answers by rank band, calibration; tap near a dot to see its word). Pages
+and charts follow the phone's light or dark setting.
+
+What a quiz asks is set in `src/leveler/learner/quiz_types.py` (draw, follow-up paths and their
+probabilities, whether the multiple choice offers "I don't know"). The server plans a session once
+(and keeps the next plan of each type ready in the background); the phone walks each word's screens
+in `static/quiz.js` and queues the answers in localStorage until the server confirms them
+(`POST /quiz/sessions`, `.../answers`, `.../finish`, `GET .../summary`). Backups never block: the
+observation log is committed and pushed in a background thread when a session ends, every ten
+minutes while there are new answers, and when the server stops (unless `--no-backup-on-shutdown`);
+`GET /backup/status` reports how the last one went. Colours (both palettes), fonts and the chart
+theme live in `src/leveler/app/chart_theme.py`. The results are computed in a background thread and
+recomputed when the observation log changes; the page keeps showing the previous numbers and swaps
+in the new ones once.
 
 Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 `-` to read from stdin.
@@ -157,19 +182,20 @@ it in `SOURCES`. The data files and their provenance are listed in
 command: `LearnerModel.probability_known(word)`.
 
 - **Observations** (`learner/observations.py`): an append-only JSONL log, one line per question
-  asked (the word, what was pressed, an optional meaning check, any manual correction). It lives
+  asked (the word, what was pressed, the follow-up that was asked and how it was drawn, any manual
+  correction). It lives
   in the private data repository.
 - **Prior** (`learner/features.py`): logistic regression on ln(frequency rank) plus one-hot
   KRDict facts (origin, part of speech, level, topic; "no entry" is its own category, and a
   하다/되다/시키다 word with a noun stem borrows the stem's facts).
-- **Latent classes** (`learner/latent.py`): each word is known or not; the answers and meaning
-  checks are noisy evidence with error rates estimated by EM, and made-up words (never known)
+- **Latent classes** (`learner/latent.py`): each word is known or not; the answers and
+  multiple-choice picks are noisy evidence with error rates estimated by EM, and made-up words (never known)
   anchor the "not known" rates. `leveler learner fit` prints the estimate of known words with a
   90% bootstrap range; `leveler learner compare` scores the model on held-out words.
 - **Item generation** for the coming quiz: made-up words (`learner/made_up_words.py`, one jamo
   or syllable of a real word changed, in no word list, not readable by Kiwi, and not one jamo away
   from another top-10,000 word) and the item bank (`learner/item_bank.py`: testable words,
-  glosses, and four-option meaning checks whose wrong options share no content word with any
+  glosses, and five-option multiple choices whose wrong options share no content word with any
   meaning of the word).
 - **Glosses** (`text/lexicon/glosses.py`, meanings only, never ranks): with the private data
   checkout, `data/external/glosses/krdict_glosses.csv`, built from the

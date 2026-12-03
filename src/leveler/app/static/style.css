@@ -1,0 +1,93 @@
+/* Colours and font come from chart_theme.py (injected as CSS variables in base.html), light and
+   dark; nothing here names a colour. */
+:root { --gap: 0.6rem; --radius: 0.6rem; --tap: 3rem; }
+* { box-sizing: border-box; }
+/* The page is exactly one viewport tall (dvh follows the phone's collapsing toolbar; vh is the
+   fallback) and grows only when its content is taller. */
+body { margin: 0; font: 18px/1.5 var(--font); color: var(--ink); background: var(--paper);
+  min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+header { padding: 0 1rem; border-bottom: 1px solid var(--line); height: 3rem; flex: none;
+  display: flex; align-items: center; }
+.brand { color: var(--accent); font-weight: 700; text-decoration: none; }
+main { flex: 1; width: 100%; max-width: 52rem; margin: 0 auto; padding: 0 1rem 1rem;
+  display: flex; flex-direction: column; }
+h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; }
+[hidden] { display: none !important; }
+.menu { display: grid; gap: var(--gap); }
+.button { display: block; padding: 0.8rem 1.25rem; min-height: var(--tap); border-radius: var(--radius);
+  background: var(--accent); color: var(--on-accent); text-decoration: none; font-size: 1.1rem;
+  text-align: center; }
+.button.quiet { background: transparent; color: var(--accent); border: 1px solid var(--line); }
+.figures { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); }
+.figure { display: flex; flex-direction: column; padding: 0.9rem 1rem; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--surface); }
+.value { font-size: 2rem; font-weight: 700; color: var(--accent); }
+.label { font-weight: 600; } .range, .note { color: var(--muted); font-size: 0.9rem; }
+.error { color: var(--dont-know); }
+.chart { width: 100%; min-height: 200px; }
+details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-height: var(--tap); }
+
+/* Buttons: one component for answers, options, self-grades, presets. Rows sit side by side. */
+.button-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--gap); }
+.choices { display: grid; gap: 0.5rem; }
+.choice { min-height: var(--tap); padding: 0.5rem 0.6rem; border: 2px solid var(--line);
+  border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit;
+  font-size: 1.05rem; text-align: center; }
+.choices .choice { text-align: left; padding: 0.5rem 0.9rem; }
+.choice.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.answer, .grade { font-weight: 600; border-color: transparent; color: var(--on-answer); }
+.answer.know, .grade.knew { background: var(--know); }
+.answer.unsure, .grade.half { background: var(--unsure); color: var(--on-unsure); }
+.answer.dont-know, .grade.no-idea { background: var(--dont-know); }
+.choice.right { border-color: var(--know); background: var(--know); color: var(--on-answer); }
+.choice.wrong { border-color: var(--dont-know); background: var(--dont-know); color: var(--on-answer); }
+.link { background: none; border: 0; color: var(--muted); font: inherit; font-size: 0.9rem;
+  text-decoration: underline; }
+.custom-length { display: flex; gap: var(--gap); align-items: center; margin-top: 1rem; }
+.custom-length label { color: var(--muted); }
+.custom-length input { flex: 1; min-width: 0; min-height: var(--tap); padding: 0 0.6rem;
+  font: inherit; border: 2px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--ink); }
+
+/* Quiz: the word at the top, the buttons at the bottom within thumb reach. The quiz fills the
+   space under the header, so it scrolls only when the options do not fit. */
+.quiz { flex: 1; display: flex; flex-direction: column; }
+.session { flex: 1; display: flex; flex-direction: column; }
+.progress { display: flex; align-items: center; gap: var(--gap); padding-top: 0.25rem;
+  color: var(--muted); font-size: 0.9rem; }
+.bar { flex: 1; height: 0.4rem; border-radius: 0.2rem; background: var(--line); }
+.bar > span { display: block; height: 100%; border-radius: 0.2rem; background: var(--accent); }
+/* The star and the flag sit apart at the top right, far from the answer buttons at the bottom,
+   and are different shapes and colours: the star (amber) is "learn this later", the flag (red)
+   is "this item seems odd". */
+.marks { display: flex; gap: 0.75rem; margin-right: -0.5rem; }
+.mark { background: none; border: 0; color: var(--muted); font-size: 1.4rem; line-height: 1;
+  min-width: 2.75rem; min-height: 2.75rem; border-radius: var(--radius); opacity: 0.6; }
+.mark.on { opacity: 1; }
+.flag.on { color: var(--dont-know); }
+.star.on { color: var(--unsure); }
+.flag-note { width: 100%; min-height: 2.25rem; padding: 0 0.6rem; font: inherit; font-size: 0.9rem;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
+.stage { flex: 1; padding-top: clamp(0.5rem, 4dvh, 3rem); text-align: center; }
+.word { font-size: clamp(2.2rem, 13vw, 3.4rem); line-height: 1.25; word-break: keep-all; }
+.prompt { margin: 0.25rem 0 0.5rem; min-height: 1.5rem; color: var(--muted); }
+.revealed { margin: 0.25rem 0 0.5rem; font-size: 1.3rem; font-weight: 600; }
+.actions { display: grid; gap: var(--gap); }
+/* The buttons that answer the current screen stay at the bottom of the viewport, even when the
+   options above them make the page taller than a short screen. */
+.pinned { position: sticky; bottom: 0; display: grid; gap: var(--gap);
+  padding: 0.4rem 0 max(0.2rem, env(safe-area-inset-bottom)); background: var(--paper); }
+.links { display: flex; justify-content: space-between; align-items: center; }
+.links .link { min-height: 2.5rem; padding: 0.25rem 0.5rem; }
+.choice.selected { outline: 3px solid var(--ink); outline-offset: 2px; }
+.review-box { margin-top: 1rem; }
+.review { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
+.review li { display: grid; gap: 0.1rem; padding: 0.6rem 0.8rem; background: var(--surface);
+  border-left: 0.35rem solid var(--dont-know); border-radius: 0.3rem; }
+.flag-mark { color: var(--dont-know); }
+.review li.made-up { border-left-color: var(--made-up); }
+.review li.starred { border-left-color: var(--unsure); }
+.word-small { font-size: 1.4rem; } .reason { color: var(--muted); font-size: 0.85rem; }
+.button-row.two { margin: 1rem 0; }
+/* Short screens: slightly tighter options so a five-option question fits without scrolling. */
+@media (max-height: 600px) { .choices .choice { min-height: 2.6rem; } .choices { gap: 0.4rem; } }

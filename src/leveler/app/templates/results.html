@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Results{% endblock %}
+{% block scripts %}
+  <script src="/static/vega.min.js"></script>
+  <script src="/static/vega-lite.min.js"></script>
+  <script src="/static/vega-embed.min.js"></script>
+  <script type="module" src="/static/charts.js"></script>
+{% endblock %}
+{% block content %}
+<h1>Results</h1>
+{% include "results_status.html" %}
+<div id="results" hx-get="/results/body" hx-trigger="load, resultsChanged from:body"
+  hx-swap="innerHTML"></div>
+{% endblock %}

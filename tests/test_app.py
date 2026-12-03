@@ -1,0 +1,286 @@
+"""The web app and the observation-log backup, on synthetic data and temporary git repositories."""
+
+import subprocess
+import threading
+from datetime import date
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from leveler.app.backup import BackupError, backup_observations
+from leveler.app.backup_scheduler import BackgroundBackup
+from leveler.app.chart_theme import PALETTES, resolve_colours
+from leveler.app.cli import tailscale_command
+from leveler.app.main import create_app
+from leveler.app.settings import AppSettings
+from leveler.cli import build_parser
+
+
+@pytest.fixture(scope="module")
+def settings(lexicon_path, learner_args, tmp_path_factory) -> AppSettings:
+    observations, facts, cache_dir = (learner_args[i] for i in (1, 3, 5))
+    return AppSettings(
+        lexicon=lexicon_path,
+        observations=Path(observations),
+        facts=Path(facts),
+        cache_dir=Path(cache_dir),
+        private_repo=tmp_path_factory.mktemp("no_repo"),
+        bootstrap_repetitions=3,
+        backup_on_shutdown=False,
+        prepare_plans_on_startup=False,
+        backup_interval_seconds=None,
+    )
+
+
+@pytest.fixture(scope="module")
+def client(settings):
+    with TestClient(create_app(settings)) as client:
+        client.app.state.results.wait_until_idle(120)
+        yield client
+
+
+def test_home_links_to_results_and_quiz(client):
+    page = client.get("/").text
+    assert 'name="viewport" content="width=device-width, initial-scale=1"' in page
+    assert 'href="/results"' in page and 'href="/quiz"' in page
+
+
+def test_vendored_scripts_are_served_locally(client):
+    for name in ("htmx.min.js", "vega.min.js", "vega-lite.min.js", "vega-embed.min.js"):
+        assert client.get(f"/static/{name}").status_code == 200
+
+
+def test_results_body_shows_estimate_counts_and_charts(client):
+    body = client.get("/results/body").text
+    assert "estimated known words" in body and "90% range" in body
+    assert "hx-trigger" not in body and 'data-version="1"' in body  # no polling in the content
+    for name in ("prior", "bands", "calibration"):
+        assert f"/results/charts/{name}.json" in body
+
+
+def test_chart_specifications(client):
+    prior = client.get("/results/charts/prior.json").json()
+    curve = prior["layer"][0]["data"]["values"]
+    answered = prior["datasets"]["answered"]
+    assert curve and answered and {row["answer"] for row in answered} <= {"know", "don't know"}
+    assert len({row["word"] for row in answered}) == len(answered)  # one dot per word
+    assert all(0 <= row["height"] <= 1 and row["details"] for row in answered)
+    assert prior["config"]["legend"]["orient"] == "bottom" and prior["width"] == "container"
+    assert {row["dot_id"] for row in answered} == set(range(len(answered)))
+    bands = client.get("/results/charts/bands.json").json()["data"]["values"]
+    assert len(bands) == 15 and sum(row["count"] for row in bands) > 0
+    calibration = client.get("/results/charts/calibration.json").json()
+    assert len(calibration["datasets"]["bands"]) == 10
+    assert client.get("/results/charts/nothing.json").status_code == 404
+
+
+def test_chart_colours_follow_the_requested_scheme(client):
+    light = client.get("/results/charts/prior.json?scheme=light").text
+    dark = client.get("/results/charts/prior.json?scheme=dark").text
+    assert "var(--" not in light and "var(--" not in dark
+    assert PALETTES["light"]["ink"] in light and PALETTES["dark"]["ink"] in dark
+    assert PALETTES["dark"]["ink"] not in light
+    assert client.get("/results/charts/prior.json?scheme=sepia").status_code == 422
+    assert resolve_colours({"a": ["var(--ink)", "plain"]}, "dark") == {
+        "a": [PALETTES["dark"]["ink"], "plain"]
+    }
+
+
+def test_results_page_keeps_its_content_and_only_polls_a_status_line(settings):
+    with TestClient(create_app(settings)) as fresh:
+        page = fresh.get("/results").text
+        fresh.app.state.results.wait_until_idle(120)
+        results_container = page[page.index('id="results"') :]
+    assert 'hx-get="/results/status"' in page and "Computing the first numbers" in page
+    assert 'hx-get="/results/body"' in results_container  # the content is fetched, not polled
+    assert "every" not in results_container.split("</div>")[0]
+
+
+def test_status_asks_for_the_content_once_when_a_new_version_is_ready(client):
+    version = client.app.state.results.snapshot().version
+    stale = client.get("/results/status", params={"shown": str(version - 1)})
+    assert stale.headers["HX-Trigger"] == "resultsChanged" and "hx-trigger" not in stale.text
+    current = client.get("/results/status", params={"shown": str(version)})
+    assert "HX-Trigger" not in current.headers
+
+
+def test_missing_log_is_reported_on_the_page(settings, tmp_path):
+    missing = AppSettings(**{**settings.__dict__, "observations": tmp_path / "none.jsonl"})
+    with TestClient(create_app(missing)) as fresh:
+        fresh.app.state.results.wait_until_idle(60)
+        assert "could not be computed" in fresh.get("/results/status").text
+
+
+def test_tailscale_command_and_parser():
+    assert tailscale_command(8765) == ["tailscale", "serve", "--bg", "8765"]
+    args = build_parser().parse_args(["app", "--tailscale"])
+    assert args.port == 8765 and args.tailscale
+
+
+# --- backup -----------------------------------------------------------------------------
+
+
+def git(directory, *arguments):
+    subprocess.run(["git", "-C", str(directory), *arguments], check=True, capture_output=True)
+
+
+@pytest.fixture
+def private_repo(tmp_path):
+    """A repository with a bare remote and one committed observation line."""
+    remote, repo = tmp_path / "remote.git", tmp_path / "private"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True,
+                   capture_output=True)  # fmt: skip
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "test")
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "remote", "add", "origin", str(remote))
+    log = repo / "learner" / "observations.jsonl"
+    log.parent.mkdir()
+    log.write_text('{"id": "a"}\n', encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "first")
+    git(repo, "push", "-u", "origin", "main")
+    return repo, log, remote
+
+
+def test_backup_commits_and_pushes_new_answers_only_when_changed(private_repo):
+    repo, log, remote = private_repo
+    assert "unchanged" in backup_observations(repo, log)
+    log.write_text('{"id": "a"}\n{"id": "b"}\n{"id": "c"}\n', encoding="utf-8")
+    message = backup_observations(repo, log, today=date(2026, 12, 2))
+    assert "Observations: 2 new answers (2026-12-02)" in message
+    subject = subprocess.run(["git", "-C", str(remote), "log", "-1", "--format=%s", "main"],
+                             check=True, capture_output=True, text=True).stdout.strip()  # fmt: skip
+    assert subject == "Observations: 2 new answers (2026-12-02)"
+
+
+def test_backup_is_a_no_op_outside_a_git_repository(tmp_path):
+    log = tmp_path / "observations.jsonl"
+    log.write_text("{}\n", encoding="utf-8")
+    assert "skipped" in backup_observations(tmp_path, log)
+
+
+def test_backup_reports_git_failures(private_repo):
+    repo, log, _ = private_repo
+    git(repo, "remote", "set-url", "origin", str(repo / "nowhere"))
+    log.write_text('{"id": "a"}\n{"id": "b"}\n', encoding="utf-8")
+    with pytest.raises(BackupError, match="push"):
+        backup_observations(repo, log)
+
+
+def test_backup_endpoint_and_shutdown_hook(settings, private_repo):
+    repo, log, remote = private_repo
+    pointed = AppSettings(
+        **{
+            **settings.__dict__,
+            "private_repo": repo,
+            "observations": log,
+            "backup_on_shutdown": True,
+        }
+    )
+    with TestClient(create_app(pointed)) as client:
+        log.write_text('{"id": "a"}\n{"id": "b"}\n', encoding="utf-8")
+        assert client.post("/backup").status_code == 202
+        client.app.state.backup.wait_until_idle(30)
+        assert "1 new answers" in client.get("/backup/status").json()["message"]
+        log.write_text('{"id": "a"}\n{"id": "b"}\n{"id": "c"}\n', encoding="utf-8")
+    count = subprocess.run(["git", "-C", str(remote), "rev-list", "--count", "main"],
+                           check=True, capture_output=True, text=True).stdout.strip()  # fmt: skip
+    assert count == "3"  # first, the endpoint's commit, the shutdown commit
+
+
+# --- the background backup never blocks ---------------------------------------------------
+
+
+def test_a_backup_runs_off_the_calling_thread_and_requests_return_at_once(tmp_path):
+    started, release = threading.Event(), threading.Event()
+    threads = []
+
+    def slow_backup(repo, log):
+        threads.append(threading.current_thread())
+        started.set()
+        release.wait(10)
+        return "pushed"
+
+    backup = BackgroundBackup(tmp_path, tmp_path / "log.jsonl", None, slow_backup)
+    backup.request()  # returns although the backup is still blocked
+    assert started.wait(10) and backup.status().state == "running"
+    assert threads[0] is not threading.current_thread()
+    release.set()
+    assert backup.wait_until_idle(10)
+    assert backup.status().state == "done" and backup.status().message == "pushed"
+
+
+def test_backups_are_serialised_and_a_request_during_one_runs_it_again(tmp_path):
+    running, overlaps, calls = [], [], []
+    started, release = threading.Event(), threading.Event()
+
+    def backup_function(repo, log):
+        running.append(1)
+        overlaps.append(len(running) > 1)
+        calls.append(1)
+        started.set()
+        release.wait(10)
+        running.pop()
+        return "ok"
+
+    backup = BackgroundBackup(tmp_path, tmp_path / "log.jsonl", None, backup_function)
+    backup.request()
+    assert started.wait(10)
+    backup.request()  # answers arrived meanwhile
+    backup.request()
+    release.set()
+    assert backup.wait_until_idle(10)
+    assert len(calls) == 2 and not any(overlaps)
+
+
+def test_a_failed_backup_is_reported_not_raised(tmp_path):
+    def broken(repo, log):
+        raise BackupError("git push failed: no network")
+
+    backup = BackgroundBackup(tmp_path, tmp_path / "log.jsonl", None, broken)
+    backup.request()
+    backup.wait_until_idle(10)
+    status = backup.status()
+    assert status.state == "failed" and "no network" in status.message
+
+
+def test_periodic_backup_runs_only_while_there_are_new_answers(tmp_path):
+    log = tmp_path / "log.jsonl"
+    log.write_text("{}\n", encoding="utf-8")
+    calls = []
+    ticked = threading.Event()
+
+    def backup_function(repo, path):
+        calls.append(1)
+        ticked.set()
+        return "ok"
+
+    backup = BackgroundBackup(tmp_path, log, 0.05, backup_function)
+    backup.start_periodic()
+    assert ticked.wait(10)
+    backup.wait_until_idle(10)
+    count = len(calls)
+    threading.Event().wait(0.3)  # several ticks without new answers: nothing more to back up
+    assert len(calls) == count
+    log.write_text("{}\n{}\n", encoding="utf-8")
+    deadline = threading.Event()
+    for _ in range(100):
+        if len(calls) > count:
+            break
+        deadline.wait(0.05)
+    backup.stop(final_backup=False)
+    assert len(calls) == count + 1
+
+
+def test_stop_makes_a_final_backup_of_unsaved_answers(tmp_path):
+    log = tmp_path / "log.jsonl"
+    log.write_text("{}\n", encoding="utf-8")
+    calls = []
+    backup = BackgroundBackup(tmp_path, log, None, lambda repo, path: calls.append(1) or "ok")
+    backup.stop(final_backup=True)
+    assert calls == [1]
+    backup.stop(final_backup=True)  # nothing new since: no second backup
+    assert calls == [1]

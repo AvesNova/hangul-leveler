@@ -1,9 +1,10 @@
 """The current learner model: the one function every command calls.
 
 Fitting takes a few seconds, so the fitted model is cached in `data/user/cache/` (gitignored). The
-cache file is named by a hash of everything the fit depends on: the observation log, the KRDict
-facts file, the lexicon's fingerprint and the model settings (`MODEL_VERSION`, bump it when the
-fitting code changes). Change any of them and the next call refits.
+cache file is named by a hash of everything the fit depends on: the observations (validation
+answers excluded), the KRDict facts file, the lexicon's fingerprint and the model settings
+(`MODEL_VERSION`, bump it when the fitting code changes). Change any of them and the next call
+refits.
 
 The cache is a pickle written and read by this program only; do not point it at files from
 elsewhere.
@@ -15,16 +16,23 @@ import hashlib
 import json
 import pickle
 import sys
+import threading
 from pathlib import Path
 
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.latent_validation import DEFAULT_LATENT_STRENGTHS
 from leveler.learner.model import LearnerModel
-from leveler.learner.observations import observation_log_path, read_observations
+from leveler.learner.observations import (
+    Observation,
+    general_observations,
+    observation_log_path,
+    read_observations,
+)
 from leveler.paths import DATA_DIR
 from leveler.text.lexicon.table import Lexicon
 
-MODEL_VERSION = 1  # bump when the fitting code or its defaults change
+MODEL_VERSION = 3  # bump when the fitting code, its inputs or its defaults change
+_FIT_LOCK = threading.Lock()  # the app asks from several threads; fit and cache once
 DEFAULT_CACHE_DIR = DATA_DIR / "user" / "cache"
 DEFAULT_FACTS = DATA_DIR / "external" / "glosses" / "krdict_lemma_facts.json"
 
@@ -33,16 +41,18 @@ class NoObservations(Exception):
     """The observation log is missing or empty, so there is nothing to fit."""
 
 
-def cache_key(log_path: Path, facts_path: Path, lexicon: Lexicon) -> str:
-    """Hash of the inputs and settings of the fit."""
+def cache_key(observations: list[Observation], facts_path: Path, lexicon: Lexicon) -> str:
+    """Hash of the inputs and settings of the fit: the observations it is fitted to (validation
+    answers are not among them), the facts file, the lexicon and the model settings."""
     settings = {
         "model_version": MODEL_VERSION,
         "strengths": DEFAULT_LATENT_STRENGTHS,
         "lexicon": (lexicon.meta or {}).get("fingerprint") or len(lexicon),
     }
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
-    for path in (log_path, facts_path):
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    for observation in observations:
+        digest.update(json.dumps(observation.to_dict(), sort_keys=True).encode())
+    digest.update(hashlib.sha256(facts_path.read_bytes()).digest())
     return digest.hexdigest()[:16]
 
 
@@ -63,19 +73,20 @@ def current_model(
         raise NoObservations(
             f"need the observation log {log_path} and the KRDict facts {facts_path}"
         )
-    observations = read_observations(log_path)
+    observations = general_observations(read_observations(log_path))
     if not observations:
-        raise NoObservations(f"{log_path} has no observations")
+        raise NoObservations(f"{log_path} has no general observations")
     facts = json.loads(facts_path.read_text(encoding="utf-8"))
     source = WordFeatureSource(lexicon, facts)
-    cache_file = cache_dir / f"learner_model_{cache_key(log_path, facts_path, lexicon)}.pickle"
-    if cache_file.exists():
-        fit, posterior_by_word, data = pickle.loads(cache_file.read_bytes())
-        return LearnerModel(fit, posterior_by_word, source, data)
-    print("fitting the learner model ...", file=sys.stderr)
-    model = LearnerModel.fit_observations(observations, source)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    for old in cache_dir.glob("learner_model_*.pickle"):
-        old.unlink()  # one cached fit at a time
-    cache_file.write_bytes(pickle.dumps((model.fit, model.posterior_by_word, model.data)))
-    return model
+    cache_file = cache_dir / f"learner_model_{cache_key(observations, facts_path, lexicon)}.pickle"
+    with _FIT_LOCK:
+        if cache_file.exists():
+            fit, posterior_by_word, data = pickle.loads(cache_file.read_bytes())
+            return LearnerModel(fit, posterior_by_word, source, data)
+        print("fitting the learner model ...", file=sys.stderr)
+        model = LearnerModel.fit_observations(observations, source)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        for old in cache_dir.glob("learner_model_*.pickle"):
+            old.unlink()  # one cached fit at a time
+        cache_file.write_bytes(pickle.dumps((model.fit, model.posterior_by_word, model.data)))
+        return model
