@@ -106,7 +106,7 @@ def answers_for(plan, count=None) -> list[dict]:
             pick = choice["correct_option"] if index % 4 else choice["options"][0]
             answer["multiple_choice"] = {"chosen": pick}
         if "self_grade" in follow_up["screens"]:
-            answer["self_grade"] = ("knew", "half", "no_idea")[index % 3]
+            answer["self_grade"] = "match" if answer["answer"] == "know" else "unrecognized"
         answer["screen_times"] = timeline_for(follow_up["screens"])
         answers.append(answer)
     return answers
@@ -117,10 +117,10 @@ def test_home_and_quiz_pages(client):
     assert 'href="/quiz"' in home and 'href="/quiz/validation"' in home
     page = client.get("/quiz").text
     assert 'data-purpose="general"' in page and "/static/quiz.js" in page
-    assert 'data-answer="dont_know"' in page and ">don&#39;t know<" in page
+    assert 'data-answer="dont_know"' in page and ">Familiar<" in page
     assert [f'data-length="{n}"' in page for n in (20, 40, 80)] == [True] * 3
     assert 'id="length"' in page and ">Finish early<" in page and "Abandon" not in page
-    for label in ("Knew it", "Half knew", "No idea"):
+    for label in ("Match", "Miss", "Recognized", "New"):
         assert f">{label}<" in page
     assert 'data-purpose="validation"' in client.get("/quiz/validation").text
     for script in (
@@ -314,7 +314,7 @@ def test_summary_layout_counts_and_collapsed_review_list(client):
             if follow_up["multiple_choice"]["options"][0] == follow_up["meaning"]:
                 answer["multiple_choice"]["chosen"] = follow_up["multiple_choice"]["options"][1]
         if "self_grade" in follow_up["screens"]:
-            answer["self_grade"] = "no_idea"
+            answer["self_grade"] = "unrecognized"
         answer["screen_times"] = timeline_for(follow_up["screens"])
         answers.append(answer)
     client.post(f"/quiz/sessions/{session_id}/answers", json={"answers": answers})
@@ -358,11 +358,12 @@ def test_corrections_and_flags_are_written_and_read_back(client, settings):
     answers = answers_for(plan)
     first = plan["items"][0]
     graded = next(a for a in answers if "self_grade" in a)
+    corrected_grade = "miss" if graded["self_grade"] == "match" else "recognized"
     changes = [
         {"word": first["word"], "field": "answer", "old": answers[0]["answer"], "new": "unsure",
          "number": 1, "time": LATER},
-        {"word": graded["word"], "field": "self_grade", "old": graded["self_grade"], "new": "half",
-         "number": 2, "time": LATER},
+        {"word": graded["word"], "field": "self_grade", "old": graded["self_grade"],
+         "new": corrected_grade, "number": 2, "time": LATER},
     ]  # fmt: skip
     flags = [
         {
@@ -388,7 +389,7 @@ def test_corrections_and_flags_are_written_and_read_back(client, settings):
     log = read_log(settings.observations)
     effective = {o.word: o for o in log.observations}
     assert effective[first["word"]].answer == "unsure"
-    assert effective[graded["word"]].follow_up.self_grade == "half"
+    assert effective[graded["word"]].follow_up.self_grade == corrected_grade
     assert [(c.field, c.old, c.new) for c in log.corrections][0][0] == "answer"
     assert [f.note for f in log.flags] == [None, "odd"]
     assert log.flags[0].target == f"{plan['session_id']}-000" and log.flags[0].source.endswith(
@@ -419,6 +420,8 @@ def test_the_summary_review_list_marks_flagged_words(client):
     plan = start(client, "validation", 6)
     answers = [{**a, "answer": "know"} for a in answers_for(plan)]
     for answer, item in zip(answers, plan["items"], strict=True):
+        if "self_grade" in answer:
+            answer["self_grade"] = "match"
         if "multiple_choice" in answer:
             answer["multiple_choice"] = {
                 "chosen": item["follow_up"]["multiple_choice"]["correct_option"]

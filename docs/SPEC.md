@@ -56,7 +56,7 @@ early (M3) so every later step can be tried on the phone as it will be used.
 |---|---|---|
 | M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green | done |
 | M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns the recall probability θ and the total-known estimate with a range; the one θ used by the scorer, reports and rewrite plan, old models and the old test server deleted | done |
-| M3 App skeleton + quiz | General and validation quizzes log answers; results are available on the phone over Tailscale | shipped baseline; revised self-test proposed in §4 |
+| M3 App skeleton + quiz | General and validation quizzes log answers; results are available on the phone over Tailscale | shipped with the two conditional reveal questions in §4 |
 | M4 Reader and book intake | Import private Markdown, resume per book, and record binary reading observations; prepare contextual glosses and report difficulty | reader and minimal intake shipped; reading baseline in collection; annotations and calibrated difficulty pending |
 | M5 Rewriter pilot | Generate a sample scene with an automatic brief, compare it with comparable raw text, and record cost and quality | experimental rewrite CLI exists; autonomous pipeline and reading pilot pending |
 | M6 Chapter flow | An adapted chapter, scheduled quiz transitions, and held-out comprehension questions work on the phone | pending |
@@ -120,11 +120,13 @@ reader; a separate `books/` package is part of the target structure.
   backups are small pushes, and at one learner's scale it loads in milliseconds. Derived values
   (frequency rank, θ) are computed, not stored.
 - **The follow-up record.** Every vocabulary answer carries a required `follow_up`:
-  `{path, path_probability, decided_before_answer, multiple_choice, self_grade}`. `path` is
+  `{path, path_probability, decided_before_answer, multiple_choice, self_grade, reveal_protocol}`. `path` is
   `none`, `multiple_choice` or `self_test`, drawn before the answer, and `path_probability` is the
   probability of the path actually taken (`null` only in old converted data where it was
   unknown). `multiple_choice` is `{version, options, correct_option, chosen, correct}` or null;
-  `self_grade` is `knew`, `half`, `no_idea` or null. A made-up word keeps the path it drew but has
+  `self_grade` is `match` / `miss`, `recognized` / `unrecognized`, or null. The outcome names
+  encode which question was asked. `reveal_protocol` distinguishes `conditioned` from
+  `recoded` outcomes. A made-up word keeps the path it drew but has
   neither a multiple choice nor a self-grade (the validation quiz shows it a "made-up word" card;
   the general quiz just moves on).
 - **The screen timeline.** Every answer carries a required `screen_times`:
@@ -183,10 +185,11 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   P(class ≥ learning) = sigmoid(η − c₁), P(class = known) = sigmoid(η − c₂), η = β·x. L2
   shrinkage on β, its strength chosen by word-level cross-validation. Only ln(rank) is
   standardised; one-hot columns stay 0/1 so rare categories are shrunk as much as common ones.
-- **Every user action is evidence.** Given the class, each reading of an answer has its own
-  probabilities, independent across readings: the first tap (know / not sure / don't know), the
-  self-grade (knew / half / no idea) and each multiple-choice check version (right / wrong;
-  a forced choice without "I don't know" is its own version). Made-up words are in class
+- **Every user action is evidence.** Each class has a distribution for the first tap
+  (Know / Familiar / New), separate binary distributions for Match and Recognized,
+  and a distribution for each multiple-choice check version. The first tap determines the
+  reveal question. Historical self-grades following multiple choice remain in the log;
+  fitting uses the multiple-choice result for those occasions. Made-up words are in class
   unknown by construction, which anchors what guessing looks like. All free probabilities are
   fitted by EM with weak pseudo-counts that fix the ordering of the classes.
 - **Fitted on the answers the static model can use** (`occasions.fittable_observations`). The
@@ -198,14 +201,14 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   out of the fit, the checks and the bootstrap, but stay untouched in the log: they are the
   corpus for the future time model. The rule goes away with it (knowledge tracing on the three
   classes with an FSRS-style forgetting curve). `OccasionData.excluded_count` and the check
-  report say how many answers it leaves out. `MODEL_VERSION` 5.
+  report say how many answers it leaves out. `MODEL_VERSION` 6.
 - **Fitted on all (usable) vocabulary answers,** general and validation alike: which word a quiz asked
   depended only on its features and on the model, not on the outcome, so the selection can be
   ignored in the likelihood, and most self-grades come from the validation quiz. Validation
   answers are therefore evaluated by word-level cross-validation like the rest (below), not by
   being held out of the fit.
-- **θ_w, the recall probability.** θ_w = P(self-grade "knew" on a random occasion) =
-  Σ_class P(class) · P(knew | class). For an answered word P(class) is the posterior given its
+- **θ_w, the quiz recall proxy.** θ_w = P(Know then Match on a self-test) =
+  Σ_class P(class) · P(Know | class) · P(Match | Know, class). For an answered word P(class) is the posterior given its
   answers; for any other word it comes from its features alone. θ_w replaces what used to be
   P(known) everywhere: scorer coverage, explain, rewrite plan, the results page and the general
   quiz's draw. The model also gives Var[θ_w] across the class posterior (the general draw uses
@@ -222,13 +225,13 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
      choice), for all answers and for the validation answers among them.
   2. *Later-answer test:* fit on each word's first answer only, then predict the first tap of
      its later (unrevealed) answers from the first one; transition table and chi-square.
-  3. *Calibration:* out-of-fold predicted against observed first tap "know", self-grade "knew"
-     and forced-choice right, in bins of the predicted probability.
-  The results page shows the out-of-fold calibration for first tap "know" and self-grade "knew".
+  3. *Calibration:* compare out-of-fold predictions with first tap Know, the two reveal
+     outcomes separately, and forced-choice right, in bins of predicted probability.
+  The results page shows the out-of-fold calibration for the first tap and the two reveal outcomes.
 - **Fitting and use:** the fitted model is cached and refitted automatically when the observation
   log, facts or lexicon change; every command asks the same `LearnerModel`.
 - **Reading differs from recall in isolation.** The model above is the shipped quiz baseline.
-  Its self-grade probability is a candidate input to a reading model.
+  Its recall score is a candidate input to a reading model.
 - **Words without a KRDict entry** get an explicit "no dictionary entry" category whose weight is
   learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000);
   the general quiz includes some no-entry words so their weight is learned from more than a
@@ -291,24 +294,21 @@ later models can learn timing and forgetting.
 
 ### Quiz design
 
-- **Proposed first screen** shows the word alone with **Know · Familiar · New**. Know means a specific
+- **First screen** shows the word alone with **Know · Familiar · New**. Know means a specific
   meaning comes to mind and the learner thinks it is more likely correct than wrong. Familiar
   means the form rings a bell, the meaning is vague, or the guess is weaker. New means no
   useful familiarity or guess. Button text is provisional. The learner need not estimate a
   numerical probability on each item.
-- **Proposed self-test** asks **Match · Miss** after Know, about the meaning formed
+- **Self-test** asks **Match · Miss** after Know, about the meaning formed
   before the reveal. After Familiar or New, ask **Recognized · New** about recognizing that
   meaning after seeing it. A newly obvious compound suggests a possible teaching cue. Use
   Recognized for a meaning that was already familiar. Match and Recognized are distinct
   observations. Keep the initial tap and the reveal outcome together and version the new format.
-- **Historical answers** keep the original response pairs (Know / Not sure / Don't know,
-  then Knew it / Half knew / No idea). The discussed three-way derived view merges `rk` into
-  `rr` and `dk` into `dr`, leaving the other pairs unchanged. The proposed binary derived
-  view is `kk → k1`, `kr/kd → k0`, `rk/rr → r1`, `rd → r0`, `dk/dr → d1`, and
-  `dd → d0`, where `k/r/d` index the old button positions. These mappings are hypotheses for
-  analysis; old labels cannot recover whether a correct guess was formed before the reveal.
-  Record the new prompts as a new evidence channel. Compare a joint response model with the
-  shipped independent-channel quiz baseline using held-out reading outcomes.
+- **Historical answers** were converted using the effective first answer. The mapping is
+  `kk → k1`, `kr/kd → k0`, `rk/rr → r1`, `rd → r0`, `dk/dr → d1`, and `dd → d0`,
+  where `k/r/d` index the old button positions. The log records the resulting outcomes as
+  recoded measurements because the historical prompts were different. The old values and the
+  one-time migration script remain in Git history.
 
 - **One quiz component, three word pools.** The learner eventually just sees "quizzes"; in
   development the three levels stay explicit:
@@ -377,9 +377,9 @@ later models can learn timing and forgetting.
   proportional to these weights; every setting is recorded in `selection.parameters`. On the real
   checkable pool, the expected words per 50 in bands 1–1k / 1k–5k / 5k–20k / 20k–50k / 50k–100k
   are about 7.6 / 16.6 / 14.5 / 5.9 / 5.4.
-- **Screens and paths** (one component each): `answer` (know / not sure / don't know),
+- **Screens and paths** (one component each): `answer` (Know / Familiar / New),
   `multiple_choice`, `reveal` (the meaning; after a multiple choice it says right or wrong and
-  marks the options), `self_grade` ("Knew it" / "Half knew" / "No idea"), `made_up`.
+  marks the options), `self_grade` (Match / Miss or Recognized / New), `made_up`.
   none: answer. multiple choice: answer, multiple choice, reveal (no self-grade, in either quiz).
   self-test: answer, reveal, self-grade. A made-up word: the answer, then the made-up card if the
   type shows it (validation), on any path.
@@ -389,12 +389,9 @@ later models can learn timing and forgetting.
   multiple choice is shown read-only, never re-asked. One level back. The flag button (validation)
   sits on every screen of an item and toggles a `flag` line, with an optional one-line note; the
   end-of-session review list marks flagged words. Flags and corrections never block the flow.
-- **What a self-grade means** depends on what came before, so the log keeps the first answer, the
-  pick's correctness and the button: right pick and "Knew it" is a confirmed known word; right
-  pick and "No idea" is a lucky guess; wrong pick and "Knew it" is a slip (or a wrong belief);
-  wrong pick and "No idea" is a confirmed unknown word; "Half knew" is partial knowledge or a
-  hesitant guess. On the self-test path there is no pick, so the grade stands on its own, to be
-  calibrated against the multiple-choice path on the validation set.
+- **A reveal response keeps its question** when the first answer is corrected later. The back
+  screen only permits corrections within that question. Match confirms the meaning the learner
+  had in mind. Recognized records familiarity after seeing the meaning.
 - **Quiz item format:** bare word by default; a KRDict phrase example only for homographs.
   The path is decided before the answer, whatever is answered (so no answer costs more effort),
   and saved with the answer.

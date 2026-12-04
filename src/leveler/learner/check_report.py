@@ -178,7 +178,7 @@ def _calibration_section(r: CheckResults) -> list[str]:
 
 
 def _parameter_section(fit: ClassFit) -> list[str]:
-    header = ["class", "dont_know", "unsure", "know (first tap)", "no_idea", "half", "knew (grade)"]
+    header = ["class", "new", "familiar", "know", "miss", "match", "unrecognized", "recognized"]
     header += [f"right v{v}" for v in fit.versions]
     rows = [
         [name]

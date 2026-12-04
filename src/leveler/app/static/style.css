@@ -36,9 +36,9 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .choices .choice { text-align: left; padding: 0.5rem 0.9rem; }
 .choice.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .answer, .grade { font-weight: 600; border-color: transparent; color: var(--on-answer); }
-.answer.know, .grade.knew { background: var(--know); }
-.answer.unsure, .grade.half { background: var(--unsure); color: var(--on-unsure); }
-.answer.dont-know, .grade.no-idea { background: var(--dont-know); }
+.answer.know, .grade.match, .grade.recognized { background: var(--know); }
+.answer.unsure { background: var(--unsure); color: var(--on-unsure); }
+.answer.dont-know, .grade.miss, .grade.unrecognized { background: var(--dont-know); }
 .choice.right { border-color: var(--know); background: var(--know); color: var(--on-answer); }
 .choice.wrong { border-color: var(--dont-know); background: var(--dont-know); color: var(--on-answer); }
 .link { background: none; border: 0; color: var(--muted); font: inherit; font-size: 0.9rem;

@@ -46,7 +46,9 @@ CHECK = MultipleChoice(
 
 def test_round_trip(tmp_path):
     path = tmp_path / "learner" / "observations.jsonl"
-    first = make_observation(follow_up=FollowUp("multiple_choice", 0.25, True, CHECK, "half"))
+    first = make_observation(
+        follow_up=FollowUp("multiple_choice", 0.25, True, CHECK, "miss", "recoded")
+    )
     second = make_observation(
         "a-2",
         answer="dont_know",
@@ -92,7 +94,7 @@ def test_invalid_observation(changes):
         ("multiple_choice", 1.5, None, None),
         ("multiple_choice", 0.0, CHECK, None),  # a path taken had a chance
         ("self_test", 0.5, CHECK, None),  # a multiple choice only on its own path
-        ("none", 1.0, None, "knew"),  # nothing to grade
+        ("none", 1.0, None, "match"),  # nothing to grade
         ("self_test", 0.5, None, "sure"),
         ("elsewhere", 0.5, None, None),
     ],

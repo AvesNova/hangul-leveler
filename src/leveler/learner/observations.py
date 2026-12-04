@@ -45,8 +45,17 @@ PATH_MULTIPLE_CHOICE = "multiple_choice"
 PATH_SELF_TEST = "self_test"
 PATHS = (PATH_NONE, PATH_MULTIPLE_CHOICE, PATH_SELF_TEST)
 
-# The self-grade buttons ("Knew it" / "Half knew" / "No idea"), as pressed.
-SELF_GRADES = ("knew", "half", "no_idea")
+# The reveal question depends on the initial tap. Store the actual question and answer
+# together so a later first-tap correction cannot reinterpret a recognition as recall.
+MATCH_GRADES = ("miss", "match")
+RECOGNITION_GRADES = ("unrecognized", "recognized")
+SELF_GRADES = MATCH_GRADES + RECOGNITION_GRADES
+REVEAL_PROTOCOLS = ("conditioned", "recoded")
+
+
+def self_grades_for(answer: str) -> tuple[str, str]:
+    """The two buttons offered after this first answer."""
+    return MATCH_GRADES if answer == "know" else RECOGNITION_GRADES
 
 
 def observation_log_path(data_dir: Path = DATA_DIR) -> Path:
@@ -87,7 +96,8 @@ class FollowUp:
     path_probability      chance of the path actually taken (None: unknown, old data)
     decided_before_answer True if the path was drawn before the first answer (None: unknown)
     multiple_choice       the question and the pick, if one was asked
-    self_grade            how the learner rated themselves after seeing the meaning, if asked
+    self_grade            which reveal question and response were recorded, if asked
+    reveal_protocol       conditioned question or recoded historical measurement
     """
 
     path: str
@@ -95,6 +105,7 @@ class FollowUp:
     decided_before_answer: bool | None
     multiple_choice: MultipleChoice | None
     self_grade: str | None
+    reveal_protocol: str | None = None
 
     def __post_init__(self) -> None:
         if self.path not in PATHS:
@@ -108,6 +119,9 @@ class FollowUp:
                 raise ValueError(f"unknown self-grade {self.self_grade!r}")
             if self.path == PATH_NONE:
                 raise ValueError("a self-grade was recorded on the path without follow-up")
+        if self.reveal_protocol is not None:
+            if self.self_grade is None or self.reveal_protocol not in REVEAL_PROTOCOLS:
+                raise ValueError("invalid reveal protocol")
 
     @classmethod
     def none(cls, path_probability: float | None = 1.0) -> FollowUp:
@@ -295,7 +309,7 @@ def read_log(path: Path) -> ObservationLog:
                 learn_later.append(record)
     for correction in corrections:
         target = _target(observations, correction.target, correction.id, path)
-        observations[target.id] = _corrected(target, correction)
+        observations[target.id] = apply_correction(target, correction)
     for annotation in (*flags, *learn_later):
         _target(observations, annotation.target, annotation.id, path)
     return ObservationLog(list(observations.values()), corrections, flags, learn_later)
@@ -323,7 +337,8 @@ def _target(observations: dict[str, Observation], target: str, record_id: str, p
     return observations[target]
 
 
-def _corrected(observation: Observation, correction: CorrectionRecord) -> Observation:
+def apply_correction(observation: Observation, correction: CorrectionRecord) -> Observation:
+    """Return the effective observation after validating the corrected field."""
     if correction.field == FIELD_ANSWER:
         if correction.new not in ANSWERS:
             raise ValueError(f"{correction.id!r}: unknown answer {correction.new!r}")
@@ -332,5 +347,10 @@ def _corrected(observation: Observation, correction: CorrectionRecord) -> Observ
         raise ValueError(f"{correction.id!r}: the observation has no self-grade to correct")
     if correction.new not in SELF_GRADES:
         raise ValueError(f"{correction.id!r}: unknown self-grade {correction.new!r}")
+    offered = (
+        MATCH_GRADES if observation.follow_up.self_grade in MATCH_GRADES else RECOGNITION_GRADES
+    )
+    if correction.new not in offered:
+        raise ValueError(f"{correction.id!r}: cannot change which reveal question was shown")
     follow_up = replace(observation.follow_up, self_grade=correction.new)
     return replace(observation, follow_up=follow_up)

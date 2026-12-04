@@ -23,6 +23,7 @@ from leveler.learner.features import WordFeatures, WordFeatureSource
 from leveler.learner.observations import (
     KIND_VOCABULARY_ANSWER,
     PURPOSE_VALIDATION,
+    SELF_GRADES,
     Observation,
     meaning_was_shown,
 )
@@ -34,9 +35,8 @@ DONT_KNOW_TAP, UNSURE_TAP, KNOW_TAP = range(3)
 # The same three answers from most to least claimed knowledge, for charts and summaries.
 ANSWER_CLASSES = FIRST_TAPS[::-1]
 ANSWER_CLASS_OF = {answer: FIRST_TAPS[tap] for answer, tap in FIRST_TAP_OF.items()}
-# Self-grades ordered the same way: no idea < half < knew.
-GRADE_LEVELS = ("no_idea", "half", "knew")
-NO_IDEA_GRADE, HALF_GRADE, KNEW_GRADE = range(3)
+# Each pair is a different reveal question, negative outcome then positive.
+MISS_GRADE, MATCH_GRADE, UNRECOGNIZED_GRADE, RECOGNIZED_GRADE = range(len(SELF_GRADES))
 NO_GRADE = -1
 NO_CHECK = -1
 NOT_A_WORD = -1  # word index of made-up words
@@ -50,7 +50,7 @@ class OccasionData:
     unit_index      what stays together in a cross-validation fold: the real word, or one made-up
                     word (so made-up words are split across folds like real ones)
     first_tap       index into FIRST_TAPS
-    self_grade      index into GRADE_LEVELS, NO_GRADE if none was asked
+    self_grade      index into SELF_GRADES, NO_GRADE without an unaided self-test response
     check_version   multiple-choice check version, NO_CHECK if none was asked
     check_right     True if the right option was chosen ("I don't know" counts as not right)
     is_later_answer the occasion is not the word's first (made-up words: each is its own unit)
@@ -218,12 +218,14 @@ def build_occasion_data(
         else:
             columns["word"].append(NOT_A_WORD)
         check = observation.follow_up.multiple_choice
-        grade = observation.follow_up.self_grade
+        # A historical rating after multiple choice is aided by the options and pick.
+        # Keep that grade in the log, and use the multiple-choice result for fitting.
+        grade = observation.follow_up.self_grade if check is None else None
         if check is not None:
             option_counts[check.version] = len(check.options)
         columns["unit"].append(unit)
         columns["tap"].append(FIRST_TAP_OF[observation.answer])
-        columns["grade"].append(NO_GRADE if grade is None else GRADE_LEVELS.index(grade))
+        columns["grade"].append(NO_GRADE if grade is None else SELF_GRADES.index(grade))
         columns["version"].append(NO_CHECK if check is None else check.version)
         columns["right"].append(False if check is None else check.correct)
         columns["later"].append(key in seen_words)

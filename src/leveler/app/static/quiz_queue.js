@@ -3,8 +3,8 @@
 "use strict";
 
 // Records not yet confirmed: [{session_id, answer | correction | flag | learn_later}]
-const PENDING_KEY = "leveler.pending";
-const REJECTED_KEY = "leveler.rejected"; // answers the server refused for good (kept for a look)
+const PENDING_KEY = "leveler.quiz.pending.v2";
+const REJECTED_KEY = "leveler.quiz.rejected.v2"; // answers the server refused for good
 const RETRY_MS = 4000;
 
 export const storage = {
