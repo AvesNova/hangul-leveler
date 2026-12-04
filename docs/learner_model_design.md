@@ -1,9 +1,11 @@
 # Learner model design: evidence, decisions, candidates
 
-Written 2026-12-03 after validation batch 1 and repeat batch 1 (docs/validation_plan.md). The
-repeats showed that one fixed known/unknown state per word cannot explain the answers: "not sure"
+The quiz-model comparison below was recorded on 2026-12-03 after validation batch 1 and repeat
+batch 1 (docs/validation_plan.md). The repeats showed that one fixed known/unknown state per word
+cannot explain the answers: "not sure"
 words came back 13 know / 25 not sure / 13 don't know, where the yes/no model predicted
 31 / 15 / 4. This document says what the model must do and which candidates are tested.
+The later reading target and comparison plan are in [SPEC §3](SPEC.md#reading-target-and-model-comparison).
 
 ## 1. Evidence
 
@@ -16,7 +18,7 @@ words came back 13 know / 25 not sure / 13 don't know, where the yes/no model pr
 | Repeats | same word on another occasion | variation between occasions | collected |
 | Meaning shown | reveal, gloss | an exposure (learning), not a measurement | recorded |
 | Flashcard reviews | grades over days and weeks | recall against time | future |
-| Reader taps, reading time | tapped or not; seconds per page | in-context understanding (taps are selective) | future |
+| Reader taps, undo, reading time | effective tap on a completed page; seconds per page | binary understanding in context and a separate flow measure | collecting |
 | Comprehension questions | chapter answers | many words at once | future |
 | Star (learn later), flags | intent, data quality | not knowledge | collected |
 | Listening, conversation | unobserved | exposures | not observable |
@@ -139,3 +141,22 @@ uses each real word's occasions up to and including its first occasion that show
 occasions stay in the log untouched as the corpus for that time model (`occasions.fittable_observations`,
 SPEC §3). The "repeats" check above is now the later-answer check on unrevealed later answers.
 The rule goes away with knowledge tracing on the three classes with an FSRS-style forgetting curve.
+
+## 8. Reading comparison (2026-12-05)
+
+Keep the shipped quiz model as a baseline. Its score estimates an isolated self-grade. For reading,
+the outcome is whether an occurrence was understood in context, including understanding by
+inference. An effective tap on a completed page records not understood. Other eligible occurrences
+on completed pages count as understood. Preserve gloss exposures, including those followed by undo.
+
+Use the score directly as a baseline and compare it with a simple calibration fitted on previous
+stories. Then test whether joint quiz responses, finer hidden levels, or features such as known word
+parts and sentence context improve predictions on held-out stories. Keep the old self-grade records
+in their original format. The proposed `Know / Familiar / New` and conditional two-answer reveal
+constitute a new quiz version and can provide distinct evidence about matched recall and
+recognition after seeing the meaning. See [SPEC §4](SPEC.md#quiz-design).
+
+Judge candidates on held-out probability error, calibration, ranking, and expected lookups per
+page and hardest paragraph. Inspect obvious text-analysis failures separately. Time and story
+comprehension are separate checks on the reading experience. To measure learnability, test a
+sample later in a fresh sentence without its cue. Keep personal results in the private repo.
