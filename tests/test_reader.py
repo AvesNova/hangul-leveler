@@ -1,7 +1,7 @@
 """The reader's private chapter and event endpoints."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -107,3 +107,16 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     assert library["active"] == "story-collection"
     assert library["books"][BOOK]["resume"] == 0
     assert library["books"]["story-collection"]["chapters"] == ["첫 장", "둘째 이야기"]
+
+    undo = {
+        **reading_event,
+        "id": str(uuid4()),
+        "kind": "undo",
+        "time": (datetime.fromisoformat(reading_event["time"]) + timedelta(seconds=1)).isoformat(),
+    }
+    delayed_tap = {**reading_event, "id": str(uuid4())}
+    batch = {"events": [undo, delayed_tap, undo]}
+    assert client.post("/reader/events", json=batch).status_code == 200
+    del app.state.reader.history
+    assert client.get(chapter_url).json()["marks"] == []
+    assert client.get(chapter_url).json()["position"] == 2

@@ -103,9 +103,11 @@ function prepareChapter(content) {
   }
   state = {
     anchor: previous.anchor ?? data.position,
-    marked: Object.fromEntries([
-      ...data.marks, ...Object.keys(previous.ratings ?? {}), ...Object.keys(previous.marked ?? {}),
-    ].map((word) => [word, true])),
+    marked: {
+      ...Object.fromEntries([...data.marks, ...Object.keys(previous.ratings ?? {})]
+        .map((word) => [word, true])),
+      ...previous.marked,
+    },
     completed: previous.completed ?? {},
   };
   save(storageKey, state);
@@ -323,13 +325,15 @@ function tap(word, button, area) {
   record("gloss", { word, meaning_shown: Boolean(meanings.length) });
 }
 
-for (const button of document.querySelectorAll("[data-rating]")) {
-  button.addEventListener("click", () => {
-    if (!opened) return;
-    record("rating", { word: opened.dataset.word, rating: button.dataset.rating });
-    closeGloss(true);
-  });
-}
+element("undo-lookup").addEventListener("click", () => {
+  if (!opened) return;
+  const word = opened.dataset.word;
+  state.marked[word] = false;
+  save(storageKey, state);
+  opened.classList.remove("marked");
+  record("undo", { word });
+  closeGloss(true);
+});
 
 element("close-gloss").addEventListener("click", () => closeGloss(true));
 element("open-reader-menu").addEventListener("click", () => {

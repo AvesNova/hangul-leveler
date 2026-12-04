@@ -523,18 +523,15 @@ for recognition in context, then build the chapter quiz and rewriter.
   pages. Swipe horizontally to turn pages and cross chapter boundaries. The menu holds the table
   of contents, font, text size, line spacing and left or justified alignment. Layout changes can
   change page numbers. Identify word occurrences independently of pagination.
-- A single tap marks the occurrence, records the interruption and opens its meaning. Tapping an
-  attached particle or ending opens the same meaning. Show the
-  main dictionary meaning first, followed by other available senses. The choices are **Knew it**,
-  **Figured it out** (worked it out in context and the meaning confirmed it), and **Didn't know**.
-  A marked occurrence with no rating is unresolved. Advancing completes the page, where unmarked
-  occurrences count as understood in the flow. Restore the visual marks when reopening the book.
-- Log page spans and timestamps for page views, advances, taps, gloss panels, ratings and
-  visibility changes in the private reader event log. A gloss with a meaning is an exposure.
-  Keep the pre-reading quiz-based baseline with the viewed span. Analyze observed counts,
-  including unresolved marks, after the reading session. Once the model predicts the outcomes,
-  compare those predictions with the outcomes on the same page. Exclude breaks when deriving
-  timing estimates.
+- A single tap marks the occurrence as **not understood** and opens its meaning. Tapping an
+  attached particle or ending opens the same meaning. Show the main dictionary meaning first,
+  followed by other available senses. **Undo** clears the mark after a misclick. Advancing completes
+  the page, where unmarked occurrences count as **understood**. Restore marks when reopening the book.
+- Log page spans and timestamps for page views, advances, taps, gloss panels, undo and visibility
+  changes in the private reader event log. A gloss with a meaning is an exposure even after undo.
+  Keep old ratings in the log and the pre-reading quiz-based baseline with each viewed span.
+  Compare predictions with binary reading outcomes after the session. Exclude breaks when
+  deriving timing estimates.
 - Pilot with roughly three to five raw pages. Inspect reading outcomes and timing before choosing
   targets. Later passes use different pages, so differences between raw and rewritten passages
   include differences in page difficulty as well as any change from rewriting.
