@@ -17,6 +17,7 @@ main:has(.reader) {
   padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
   color: var(--ink);
   --reader-mark: color-mix(in srgb, var(--accent) 18%, transparent);
+  --reader-lookup: color-mix(in srgb, var(--accent) 39%, var(--paper));
 }
 .reader-toolbar {
   display: grid;
@@ -91,12 +92,12 @@ main:has(.reader) {
   content: "";
   position: absolute;
   z-index: -1;
-  inset-inline: -0.055em;
+  inset-inline: 0.02em;
   inset-block-start: 50%;
-  height: 0.95em;
+  height: 1.18em;
   transform: translateY(-50%);
-  background: var(--reader-mark);
-  border-radius: 0.32em;
+  background: var(--reader-lookup);
+  border-radius: 0.28em;
   pointer-events: none;
 }
 .reading-attachment { cursor: pointer; }
@@ -116,7 +117,7 @@ main:has(.reader) {
   max-height: min(15rem, 45dvh);
   margin-inline: auto;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   padding: 0.45rem 0.8rem 0.7rem;
   color: var(--ink);
   background: var(--surface);
@@ -126,9 +127,9 @@ main:has(.reader) {
   font-size: 0.86rem;
 }
 .reading-gloss-heading { display: flex; justify-content: space-between; align-items: center; }
+.reading-gloss-actions { display: flex; flex: none; align-items: center; }
 #reading-meanings { overflow-y: auto; overscroll-behavior: contain; }
-.reading-ratings { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.65rem; }
-.reading-ratings button, .reader-options button, .reader-options label, .reader-setting select {
+.reader-options button, .reader-options label, .reader-setting select {
   padding: 0.45rem 0.65rem;
   color: inherit;
   font: inherit;

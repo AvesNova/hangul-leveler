@@ -47,7 +47,7 @@ class ReadingEvent(BaseModel):
     version: str = Field(pattern=r"^[0-9a-f]{16}$")
     time: AwareDatetime
     elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
-    kind: Literal["shown", "advance", "tap", "gloss", "rating", "hidden", "visible"]
+    kind: Literal["shown", "advance", "tap", "gloss", "undo", "rating", "hidden", "visible"]
     page_view: UUID
     start: int = Field(ge=0)
     end: int = Field(gt=0)
@@ -62,7 +62,7 @@ class ReadingEvent(BaseModel):
     def validate_event(self):
         if self.start >= self.end:
             raise ValueError("A page must contain text")
-        if (self.kind in {"tap", "gloss", "rating"}) != (self.word is not None):
+        if (self.kind in {"tap", "gloss", "undo", "rating"}) != (self.word is not None):
             raise ValueError("Word events must identify an occurrence")
         if (self.kind == "rating") != (self.rating is not None):
             raise ValueError("Ratings must identify an outcome")
@@ -245,13 +245,19 @@ class ReadingHistory:
             if last is None or event.time >= last.time:
                 self.last_views.pop(event.book, None)
                 self.last_views[event.book] = event
-        if event.word is not None:
-            self.marks.setdefault(chapter, set()).add(event.word)
+        if event.word is not None and event.kind in {"tap", "undo"}:
+            word_events = self.marks.setdefault(chapter, {})
+            previous = word_events.get(event.word)
+            if previous is None or event.time >= previous.time:
+                word_events[event.word] = event
 
     def chapter(self, book: str, index: int, version: str):
         chapter = (book, index, version)
         position = self.positions.get(chapter)
-        return position.start if position else 0, sorted(self.marks.get(chapter, ()))
+        marked = sorted(
+            word for word, event in self.marks.get(chapter, {}).items() if event.kind == "tap"
+        )
+        return position.start if position else 0, marked
 
 
 def book_title(book: str) -> str:

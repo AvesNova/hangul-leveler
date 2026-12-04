@@ -19,14 +19,16 @@
     <aside id="reading-gloss" class="reading-gloss" aria-label="Word meaning" hidden>
       <div class="reading-gloss-heading">
         <strong id="reading-lemma" lang="ko"></strong>
-        <button type="button" id="close-gloss" aria-label="Close meaning">×</button>
+        <div class="reading-gloss-actions">
+          <button type="button" id="undo-lookup" aria-label="Undo lookup (misclick)" title="Undo lookup">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 5 4 10l5 5M4 10h10a5 5 0 0 1 0 10h-2"/>
+            </svg>
+          </button>
+          <button type="button" id="close-gloss" aria-label="Close meaning">×</button>
+        </div>
       </div>
       <div id="reading-meanings"></div>
-      <div class="reading-ratings">
-        <button type="button" data-rating="knew">Knew it</button>
-        <button type="button" data-rating="figured_out">Figured it out</button>
-        <button type="button" data-rating="didnt_know">Didn’t know</button>
-      </div>
     </aside>
   </div>
   <footer id="reader-status" class="reader-status" role="status">{% if not data.books %}The private book checkout is unavailable.{% endif %}</footer>
