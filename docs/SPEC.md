@@ -1,17 +1,17 @@
 # hangul-leveler: specification (V0)
 
-Status: agreed design as of 2026-12-02; M1 and M2 done, M3 next. Nothing here is fixed: we build simple
-versions, log, measure and revise, goals included. Decisions are recorded with their reasons so
-they can be revisited; open questions are listed at the end. Personal results (test answers,
-vocabulary estimates) and book texts live in the private data repository, not here.
+As of 2026-12-05, the quiz baseline and the binary developer reader are running. We are
+collecting reading data on easier stories. The next experiments are calibration on unseen stories,
+automatic contextual glosses, and a small rewrite pilot. Personal results, book texts and
+book-specific annotations live in the private data repository.
 
 ## 1. Goal
 
-Make books the owner wants to read readable for him, in Korean, with enjoyment, while he learns
-vocabulary along the way. Secondary: a portfolio project in applied ML and LLM post-training.
+Help the learner enjoy books they want to read in Korean and acquire vocabulary along the way.
+The project also provides a portfolio of applied ML and LLM post-training work.
 
-**V0 is done when** the owner reads one real chapter of a book he chose, on his phone, rewritten
-for him, and finishes it with good comprehension (measured by questions after the chapter).
+**V0 is done when** the learner finishes a rewritten chapter of a chosen book on their phone,
+understands the story (checked with held-out questions), and reports that it was enjoyable to read.
 
 ### Scope
 
@@ -29,22 +29,23 @@ for him, and finishes it with good comprehension (measured by questions after th
 
 **End-to-end flow, for the first chapters of the target book:**
 
-1. **Learner model ready.** Existing vocabulary-test answers are imported from the private repo
-   and the model is fitted. The app's general vocabulary test (same quiz component as step 3,
-   different item selection) adds more answers whenever the owner wants.
-2. **Book intake** (command line on the laptop): chapters and beats, a proposed names list that
-   the owner corrects in a text file, and a fit report per chapter.
-3. **Pre-chapter quiz** in the app on the phone: 20–40 items about chapters 1–2; model refitted.
-4. **Generation** (command line in V0, not automatic): plan, then the rewrite loop for chapters 1
-   and 2; results stored with full logs.
-5. **"Words for this chapter"** page, then **the reader**: chapter downloaded to the phone and
-   readable offline; taps and progress synced.
-6. **After the chapter:** the held-out comprehension questions, then a free-text "how did that
-   feel?" note; then the quiz for the next chapter.
+1. **Learner model ready.** Fit from quiz evidence and calibrate for reading on the binary reader
+   observations (§3).
+2. **Book intake.** Split the source into chapters and beats, annotate troublesome spans, and
+   compute a chapter difficulty report (§4).
+3. **Pre-chapter quiz.** At a scheduled transition, the reader starts a short quiz about the
+   upcoming chapter and returns to reading when finished.
+4. **Generation.** A V0 run can start from the command line. Intake, prompts, writing, checks and
+   bounded retries run autonomously within that request. The eventual product also schedules
+   preparation automatically (§5).
+5. **Reading.** The reader resumes at the last position, records taps, and makes an optional
+   vocabulary preview available when useful.
+6. **After the chapter.** Ask the held-out comprehension questions and collect a brief note on
+   how it felt.
 
-**Deliberately simple in V0:** one learner (no accounts; access only over Tailscale), one book at a
-time, generation started by hand, no automatic double buffering, no flashcards, no naturalness
-judge (the owner's own reading is the naturalness check).
+V0 serves one learner over Tailscale, keeps one book active in a small library, reads online and
+starts generation by hand. Offline reading, automatic double buffering, flashcards and a
+validated naturalness judge are later work.
 
 **Milestones and done-criteria:**
 
@@ -55,16 +56,16 @@ early (M3) so every later step can be tried on the phone as it will be used.
 |---|---|---|
 | M1 Restructure | Package layout of §2 in place; behaviour unchanged; tests and lint green | done |
 | M2 Learner model | Existing answers converted once into the observation log; dictionary-feature prior inside the latent-class model (ports `scripts/vocab_latent.py` and the features of `cv_ab.py`, private repo); reproduces `cv_ab.py`'s cross-validation results; calibration checked on held-out answers; returns the recall probability θ and the total-known estimate with a range; the one θ used by the scorer, reports and rewrite plan, old models and the old test server deleted | done |
-| M3 App skeleton + quiz | FastAPI + htmx app on the phone over Tailscale (HTTPS via `tailscale serve`); the general vocabulary quiz writes to the observation log; a results page shows the estimate and range; a developer validation set (below) collected | in progress: the app skeleton (home, results page, background backup), the shared chart theme (light and dark) and the quiz machinery (quiz types as settings, follow-up paths, answers queued on the phone, summary) are built; to do: try on the phone, collect the validation set |
-| M4 Book intake | Target book split into chapters and beats; names list reviewed by the owner; fit report produced and viewable in the app | |
-| M5 Rewriter | Provider layer and keys (§5); chapter 1 beats generated with all checks passing or explained; patch-vs-regenerate and prompt-style experiments reported (§7); runs browsable in the app; the owner reads three sample beats and approves the style | |
-| M6 Reader | Reader with tap-for-meaning, pre-chapter quiz and comprehension questions on the phone, including offline reading of a downloaded chapter | |
+| M3 App skeleton + quiz | General and validation quizzes log answers; results are available on the phone over Tailscale | shipped baseline; revised self-test proposed in §4 |
+| M4 Reader and book intake | Import private Markdown, resume per book, and record binary reading observations; prepare contextual glosses and report difficulty | reader and minimal intake shipped; reading baseline in collection; annotations and calibrated difficulty pending |
+| M5 Rewriter pilot | Generate a sample scene with an automatic brief, compare it with comparable raw text, and record cost and quality | experimental rewrite CLI exists; autonomous pipeline and reading pilot pending |
+| M6 Chapter flow | An adapted chapter, scheduled quiz transitions, and held-out comprehension questions work on the phone | pending |
 | **V0 done** | The owner reads chapter 1 in the app and finishes it; comprehension questions mostly right (target to set after the first try); his note says it was readable and enjoyable | |
 
 ## 2. Architecture
 
 ```
-phone / laptop browser  ──►  web app (installable; downloaded chapters readable offline)
+phone / laptop browser  ──►  web app (online in V0)
                                   │ HTTPS
                              Python server (FastAPI)  ── observation log (JSONL) · files
                                   │
@@ -73,15 +74,14 @@ phone / laptop browser  ──►  web app (installable; downloaded chapters rea
              LLM providers via thin adapters (§5): APIs or a local model; keys on the server
 ```
 
-- **All logic is Python, written once.** The browser never re-implements scoring or model maths;
-  the server sends precomputed results (a chapter with every word's in-context gloss attached, a
-  batch of quiz items).
-- **The browser does only what must be instant or work offline:** rendering, tap-for-meaning
-  (no network round trip), storing downloaded chapters, queueing taps and answers and syncing
-  them when online.
-- **Frontend:** server-rendered HTML (Jinja templates) with htmx; a small amount of plain
-  JavaScript for the reader (taps, offline storage via a service worker). Standard web-app
-  practice: progressive web app manifest, works at phone width, light and dark themes.
+- **The server owns scoring and the learner model.** It sends precomputed chapter text with
+  available glosses and prepared quiz items to the browser.
+- **The browser handles interaction** including pagination, preloaded tap-for-meaning, and
+  queueing observations for sync. Local bookmarks and marks can be restored from the server log.
+  Offline chapter storage is future work.
+- **Frontend:** server-rendered HTML (Jinja templates) with htmx and plain JavaScript for the reader.
+  Use phone-width layouts and light and dark themes. A manifest and offline service worker are later
+  work.
 - **Deployment:** first on the owner's laptop, reached from the phone over Tailscale (a private
   network between his own devices; the laptop must be awake and running the server). Later, the
   same container image on a small cloud server if always-on is wanted.
@@ -109,7 +109,8 @@ M1 moved today's code onto this layout: `analyser.py`, `names.py`, `tags.py`, `s
 `vocabtest/` with the learner model in `learner/` (keeping its made-up word and item-bank
 generation); `rewrite/` stays (its word-swap prompts
 and single-pass structure are replaced by §5; its providers, run logs and chunking are reused).
-`books/` and `app/` do not exist yet.
+The reader, quiz and results app now live under `app/`. Minimal Markdown intake lives with the
+reader; a separate `books/` package is part of the target structure.
 
 ### Data model (first cut)
 
@@ -226,24 +227,89 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   The results page shows the out-of-fold calibration for first tap "know" and self-grade "knew".
 - **Fitting and use:** the fitted model is cached and refitted automatically when the observation
   log, facts or lexicon change; every command asks the same `LearnerModel`.
-- **Meaning of "known" and its limits.** Recall in isolation can differ from understanding in a
-  sentence; reader taps will measure that gap. Taps and read-past words are weak evidence with
-  their own error rates (mis-taps and "just checking" taps exist).
+- **Reading differs from recall in isolation.** The model above is the shipped quiz baseline.
+  Its self-grade probability is a candidate input to a reading model.
 - **Words without a KRDict entry** get an explicit "no dictionary entry" category whose weight is
   learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000);
   the general quiz includes some no-entry words so their weight is learned from more than a
   handful of answers; the share in the target book is measured at intake (M4).
-- **Choosing between model versions:** held-out log-likelihood of answers first, then
+- **Choosing between quiz model versions:** held-out log-likelihood of answers first, then
   calibration (0.9 must mean about 90%, or the rewriter's known-share targets mean nothing),
   then stability of the total estimate, then simplicity.
 
+### Reading target and model comparison
+
+Predict **P(understood in context)** for each eligible occurrence. On a completed page, a lookup
+counts as not understood unless undone, and every other occurrence counts as understood. Recall,
+recognition and inference can all lead to the same outcome. Opening a gloss remains a recorded
+exposure even after undo. An open or abandoned page supplies no implicit understood labels.
+
+The binary reading outcome does not specify the model's latent states or require binary quiz
+inputs. Start with the current quiz score and a simple calibration fitted on earlier stories.
+Compare unadjusted and calibrated scores against joint quiz-response models and, if the data
+warrant it, finer hidden levels or contextual features. Hold out whole stories and later a
+different book. Evaluate probability error and calibration, ranking, and errors in predicted
+page lookup counts. Repeated occurrences from a story belong in the same evaluation group.
+Early private results motivate separating ranking from probability calibration. No model or
+cutoff has been selected from that exploration.
+
+Track three different outcomes: understood in the passage, reading flow (page time and
+interruptions), and retention after exposure. A word whose parts are familiar may be easy to
+learn and still interrupt the first read. The reveal cannot establish what the learner could
+infer unaided. Check whether an explanation sticks in a new sentence without the cue after a
+delay. Keep the learner state static for the first comparison and log exposures and repeats so
+later models can learn timing and forgetting.
+
 ## 4. Book intake and quizzes
 
-- **Intake:** EPUB or Markdown → chapters (level-1 headings) → beats (§5) → lexical units per beat.
-  Proposes a names list (characters, places, invented terms) for the learner to correct; listed
-  names are matched whole and excluded from vocabulary counts.
-- **Fit report per chapter:** expected known share as written; number of distinct likely-unknown
-  words; how many recur enough to be teach words; whether the teach budget is realistic.
+### Intake, contextual glosses and difficulty
+
+- **Shipped intake** splits private Markdown into chapters or individual stories and reader pages.
+  The server reads a per-book names list when present. Names and invented terms are matched whole and
+  excluded from difficulty counts and future quiz pools. The reader uses Kiwi `cong-global`
+  and the longest lexicon match. EPUB and generation beats are future intake work.
+- **Planned contextual analysis** starts with Kiwi spans and dictionary candidates. Batch uncertain
+  cases by passage and ask an economical LLM to choose the dictionary sense that fits, propose a
+  phrase-sized lookup span, or supply a concise English gloss if the dictionary lacks one.
+  Keep the informal voice of the source. The model may suggest small transcription repairs;
+  preserve the original when a change is uncertain or could alter the story. The product
+  can propose names and invented terms during intake, with optional corrections on the server.
+  Keep uncertain terms eligible until there is enough evidence to exclude them. Comparing OCR
+  versions can expose differences, but agreement alone cannot establish the intended text.
+- **Automatic checks** require exact source offsets and a matching source revision. They also
+  validate the response format and check candidate sense references when provided. Store source
+  repairs, lookup spans and chosen glosses as separate annotations, with their provenance.
+  Prioritize the contextually appropriate gloss in the reader. Use the dictionary fallback or
+  show that a meaning is unavailable if no gloss passes the checks. Keep past reading records
+  tied to the source and span versions shown at the time. No per-word human approval in the product.
+- **Page difficulty** uses the predicted understanding probability `p_i` for each occurrence.
+  The expected lookup count is the sum of `1 - p_i` over the page. Also report the highest expected
+  count in any paragraph on the page (use the visible portion when a paragraph crosses a page).
+  Flag terms essential to following the action or reveal. Keep the page and paragraph counts
+  separate from comprehension and time. Compare like-sized passages or also report a per-word
+  rate. Derive targets from the learner's actual reading and enjoyment.
+
+### Quiz design
+
+- **Proposed first screen** shows the word alone with **Know · Familiar · New**. Know means a specific
+  meaning comes to mind and the learner thinks it is more likely correct than wrong. Familiar
+  means the form rings a bell, the meaning is vague, or the guess is weaker. New means no
+  useful familiarity or guess. Button text is provisional. The learner need not estimate a
+  numerical probability on each item.
+- **Proposed self-test** asks **Match · Miss** after Know, about the meaning formed
+  before the reveal. After Familiar or New, ask **Recognized · New** about recognizing that
+  meaning after seeing it. A newly obvious compound suggests a possible teaching cue. Use
+  Recognized for a meaning that was already familiar. Match and Recognized are distinct
+  observations. Keep the initial tap and the reveal outcome together and version the new format.
+- **Historical answers** keep the original response pairs (Know / Not sure / Don't know,
+  then Knew it / Half knew / No idea). The discussed three-way derived view merges `rk` into
+  `rr` and `dk` into `dr`, leaving the other pairs unchanged. The proposed binary derived
+  view is `kk → k1`, `kr/kd → k0`, `rk/rr → r1`, `rd → r0`, `dk/dr → d1`, and
+  `dd → d0`, where `k/r/d` index the old button positions. These mappings are hypotheses for
+  analysis; old labels cannot recover whether a correct guess was formed before the reveal.
+  Record the new prompts as a new evidence channel. Compare a joint response model with the
+  shipped independent-channel quiz baseline using held-out reading outcomes.
+
 - **One quiz component, three word pools.** The learner eventually just sees "quizzes"; in
   development the three levels stay explicit:
 
@@ -262,7 +328,8 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   choices are tested on them: calibration of θ, the "not sure" assumption (§3), the check
   formula, and what the self-grade says. The `general` quiz keeps choosing the most informative
   words.
-- **Quiz timing:** in V0, before each chapter. Chapters range from two pages to dozens, so later
+- **Quiz timing:** when a pre-chapter quiz is scheduled, the corresponding page turn opens it
+  automatically and completion returns to reading. Chapters range from two pages to dozens, so later
   quiz breaks should not be tied to chapters: each break interrupts reading, but each stretch
   without one is rewritten on older information about the learner, and reading speed matters
   (struggling → quiz sooner; breezing through → less often). V0 logs reading time per beat so the
@@ -346,45 +413,47 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
 
 ### Word categories (from the learner model, per book)
 
-| Category | Meaning | Shown as |
+The plan can use these categories without requiring a particular treatment for every occurrence.
+
+| Category | Meaning | Usual treatment |
 |---|---|---|
 | Known | likely known in context | plain |
-| Teach | recurs in the book and is worth learning | kept; underlined; elaborated and/or glossed at first use and after long gaps; quizzed |
+| Teach | recurs in the book and is worth learning | keep with a cue where useful; reuse without the cue and test later |
 | One-off | rare, needed for the story, not worth memorising | kept; English shown lightly beside it |
 | Rewrite | likely unknown, not worth keeping | handled by the ladder below |
 | Name / invented term | characters, places, coined words | plain; short explanation on tap |
 
-### Handling an unknown word: the ladder
+### Options for the rewriter
 
-Chosen per word at planning time, by how much its specific meaning matters to the story (from the
-fact list) and how often it recurs:
+The following options are defaults for passage-level writing. The rewriter can preserve a
+potentially difficult word when its revised context makes it clear, or fix several obstacles
+by restructuring a sentence. Use the predicted difficulty, the word's usefulness for learning,
+and the consequences of losing its exact meaning to choose among these moves.
 
 | Option | Example | When |
 |---|---|---|
-| Keep and elaborate inline | 잉꼬, 작고 화려한 새 | the specific thing matters, or it is a teach word |
-| Keep with an English gloss | 헛기침 (cough) | one-off: needed, not worth learning |
+| Keep and cue in Korean | a short clarification worked into the sentence | the word is within reach or worth learning; prefer a cue with vocabulary easier than the target |
+| Keep with a brief English gloss | a specific term with a concise translation | the exact term matters now and is a low teaching priority; usually gloss it once |
 | Replace with an equally precise common word | a true synonym | one exists |
 | Replace with a broader word or a description | 잉꼬 → 새 | background detail whose exact identity doesn't matter |
 | Condense a dense descriptive passage | scenery in simpler, shorter terms | the detail is atmosphere, not plot |
 
-Elaboration (keeping the word and adding explanation) rather than pure simplification is supported
-by second-language reading research (e.g. Yano, Long & Ross 1994; Oh 2001: elaborated texts aid
-comprehension about as well as simplified ones while keeping the vocabulary learners need to meet;
-to be verified). Guard rails, because the dry run showed paraphrase can go astray: a description
-must be at least as clear to this reader as the word it replaces, and as precise as the story
-needs; vague circumlocution of actions and sounds (e.g. "a deflated sound" for 한숨) is the known
-failure mode; the fidelity check catches lost facts; the mix of options used is logged and measured.
+A helpful cue may be a phrase, a reorganized sentence or existing context left intact. An added
+explanation can interrupt the rhythm or introduce harder vocabulary. Preserve already readable
+wording when it carries voice or nuance. The dry run found cases where vague paraphrases of
+actions and sounds were harder than the original. Check that replacements preserve the precision
+the story needs.
 
 ### Budgets
 
-- **Teach words:** 2–3 per page, at most 1 per sentence.
-- **Unknown words (firm, per beat):** target ≈ 90–95% expected known overall; teach words don't
-  count, one-offs count half. Early chapters aim at the cautious end; the target loosens as
-  evidence about the learner accumulates.
-- **Density (guide, per sentence):** a sentence with too many unknown words for its length is
-  flagged "dense"; not a hard failure.
-- **Grammar:** keep natural multi-clause sentences and connective endings; split only for a reason;
-  flag only patterns above the learner's level (the grammar matcher, levels 5–6).
+- Report expected lookups for the page and for its hardest paragraph (§4). Track teach words,
+  inline cues and English glosses explicitly so that reducing one metric cannot hide a large
+  support burden. Set difficulty and teach-word targets after the reading pilot.
+- Keep natural multi-clause sentences and connective endings. Use grammar analysis to diagnose
+  difficult constructions and split sentences where it helps the passage.
+- Set a spending cap and a retry cap per chapter. Count all provider calls, including
+  annotation, checks and failed attempts. Track cost per chapter accepted by the checks
+  alongside reading outcomes.
 
 ### Unit and context
 
@@ -406,12 +475,18 @@ running chapter summary, and the book state (names, words already taught, one-of
   beat), anything that changes per call last. Within that, order for how models read: put the
   material before the task, and restate the task at the end.
 
-A **chapter planning pass** comes first: key facts per beat, and where each teach word is
-introduced and how it is elaborated.
+A chapter planning pass produces the brief automatically. Code supplies calibrated page and
+paragraph difficulty, repeated terms, the learner profile and the budget. An LLM identifies
+the details essential for following each beat, what must stay hidden until the reveal, and the
+features that give the passage its voice. Use a few critical anchors in the brief and reserve the
+full fidelity checklist for repair. Assemble these into a short, versioned prompt that
+describes the goal, troublesome regions and checks. Include possible cues or substitutions
+when useful. Choose placements through the rewrite and its checks.
 
 ### The loop, per beat
 
-0. **Plan** (mostly deterministic): word categories, budgets, teach-word placements.
+0. **Prepare and plan.** Resolve contextual annotations and generate the brief from the
+   source, difficulty report and learner profile.
 1. **Fact writer and question writer: two separate calls**, each seeing only the source beat
    (sharing its cached prefix, so the second is cheap). (a) A complete list of atomic facts.
    (b) Multiple-choice comprehension questions with fair but tempting wrong options (SAT-style),
@@ -426,20 +501,19 @@ introduced and how it is elaborated.
 2. **Rewriter** (source, plan, context, style guidance; thinking on, depth set by effort): writes the beat as
    **plain prose**. Then, in the same conversation, a separate **alignment step**: number the
    sentences and give the source sentences each covers (merges and splits allowed).
-3. **Automatic checks** (no model): per-beat unknown count against the budget, dense sentences,
-   teach and one-off usage, names intact, grammar above level, length.
+3. **Automatic checks.** Rescore the output for expected lookups and dense paragraphs. Check
+   support density, names, grammar and length. Compare with the raw passage.
 4. **Fidelity check** (sees rewrite and fact list; to start, not the source): each fact present /
    missing / contradicted, and where; plus any claims in the rewrite the facts don't support.
    Without the source it judges what a reader can actually get from the page; the risk is missing
    inventions the fact list doesn't cover, hence the extra question and the reverse check.
    **Reverse check** (diagnostic, at least in experiments): extract facts from the rewrite and
    compare them with the source, to catch additions and distortions the forward check misses.
-5. **Repair**, up to 3 rounds, all checks re-run each round. Feedback is specific and leaves the
-   choice to the rewriter: beat-level counts with the unknown words listed per sentence, dense
-   sentences named, only the missing or contradicted facts stated. Hard issues: missing or
-   contradicted facts, budget exceeded, names missing. Soft: length, teach word placed late.
-   **Patch vs regenerate is the first experiment** (§7); best version across rounds is kept
-   (fewest hard issues, then soft, then highest expected known share).
+5. **Repair within the chapter's budget.** Retry only when a specific check fails and enough
+   budget remains for another attempt and its checks. Point to the dense area, missing fact,
+   contradiction or early reveal and let the model choose a repair. Keep the best draft that
+   passed the required checks. If none passed within budget, retain the source for that beat
+   and log the reason. Compare patching with regenerating in the pilot (§7).
 6. **Final evaluation:** an answerer that sees only the final rewrite answers the held-out
    questions; the score is logged.
 
@@ -456,15 +530,13 @@ A hybrid of open guidance and specific rules, each where it works best:
   reads for enjoyment) and what is being traded off (each unknown word costs effort; a lost plot
   fact costs more). A model that knows the goal generalises better than one following a table;
   give the reason behind each rule rather than adding more rules.
-- **Specific decisions in the plan, not the prose prompt.** The ladder option for each word is
-  chosen at planning time and passed to the rewriter as data (e.g. `잉꼬: keep + elaborate`), so
-  it can be logged and checked. The writing step gets the plan plus open style guidance.
-- **The ladder as a set of moves with examples**, not an if-then procedure. Examples carry more
-  than descriptions but get copied closely, so use several varied ones.
+- **Give the rewriter room to write.** Pass in passage difficulty, likely trouble spots,
+  essential details, reveal order and voice. Give it example moves and let it choose how to
+  solve the problems in coherent prose.
 - **Named failure modes**, with a negative example (vague circumlocution such as "a deflated
   sound" for 한숨). Without it the model drifts to its default habit of simplifying by vagueness.
-- **Hard constraints enforced by code, not trusted to the prompt.** Budgets, names and facts are
-  stated in the prompt but guaranteed by the checks and the repair loop.
+- **Check the required constraints.** Code enforces budget and structural checks. Semantic
+  fidelity and reveal timing get a separate check. Log failures and use them to guide repairs.
 - **Prompt style is measured, not argued** (§7). Prompts live in `rewrite/prompts.py`, are
   versioned, and their hash is logged with every call.
 - **Thinking: steer the goal, not the steps.** Prompts give the goal, the reader, the trade-offs
@@ -477,6 +549,8 @@ A hybrid of open guidance and specific rules, each where it works best:
 
 | Role | Sees | Never sees | Model (starting point) |
 |---|---|---|---|
+| Context annotator | sentences, Kiwi spans, dictionary candidates | — | economical model, batched only for uncertain cases |
+| Brief writer | source beat, earlier context, scoped difficulty report and style requirements | held-out questions, later reveals | economical model; code assembles and versions the resulting prompt |
 | Fact writer | source beat | — | cheaper model |
 | Question writer | source beat | facts | cheaper model |
 | Question filters | question (+ source for open-book) | — | modest model |
@@ -495,8 +569,12 @@ A hybrid of open guidance and specific rules, each where it works best:
   the file. Effort is one neutral setting (none / low / medium / high) mapped per provider, with a
   raw override. Structured output (facts, questions, verdicts as JSON) goes through the adapter.
   Every call logs settings, prompt hash, tokens, cache reads/writes and cost.
-- **Keys** in a gitignored `.env` (`ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`), with a spending
-  limit set in each provider's console.
+- **Cache annotations by source span and context.** Include the input revision, lexicon
+  revision and model/prompt version. Reuse stable prompt prefixes when supported. Use inexpensive
+  models for annotations and checks, and compare higher-cost rewriting only where it improves
+  the accepted result.
+- **Credentials** are injected locally with the existing `with-secrets` helper, requesting only
+  the providers in use. Provider access and spending must be authorized before calls are made.
 - **Start testing with models whose reasoning is visible** (several open-weight models return it;
   the newest Claude models hide raw thinking), so prompt problems can be debugged; usually cheaper
   too. Writing literary Korean is not what most models are tuned for, so candidates include
@@ -508,9 +586,9 @@ A hybrid of open guidance and specific rules, each where it works best:
 
 ### Developer reader and reading baseline
 
-This is the first reader milestone. Read several raw pages on the phone through Tailscale and use
-the resulting observations to choose reading targets. After the baseline, update the learner model
-for recognition in context, then build the chapter quiz and rewriter.
+The binary reader is shipped. The live import handles private Markdown books and treats each
+story in a collection as a chapter. Use easier raw stories to collect reading data and try a small
+rewrite from a book the learner wants to read before building the whole chapter pipeline.
 
 - The reader menu lists books under `books/<id>/book.md` in the private repo. Each book has its
   own bookmark and marks. Intake splits Markdown by chapter headings or by second-level story
@@ -522,19 +600,22 @@ for recognition in context, then build the chapter quiz and rewriter.
 - Open the reader directly at the last reading position. Text reflows into discrete screen-sized
   pages. Swipe horizontally to turn pages and cross chapter boundaries. The menu holds the table
   of contents, font, text size, line spacing and left or justified alignment. Layout changes can
-  change page numbers. Identify word occurrences independently of pagination.
+  change page numbers. Identify word occurrences independently of pagination. Prefetch adjacent
+  chapters. Reopening a book restores its bookmark and marks.
 - A single tap marks the occurrence as **not understood** and opens its meaning. Tapping an
   attached particle or ending opens the same meaning. Show the main dictionary meaning first,
   followed by other available senses. **Undo** clears the mark after a misclick. Advancing completes
-  the page, where unmarked occurrences count as **understood**. Restore marks when reopening the book.
+  the page, where unmarked occurrences count as **understood**. Word highlights should remain
+  clear and avoid overlap. Keep statistics and glossary maintenance outside the reading flow.
 - Log page spans and timestamps for page views, advances, taps, gloss panels, undo and visibility
   changes in the private reader event log. A gloss with a meaning is an exposure even after undo.
   Keep old ratings in the log and the pre-reading quiz-based baseline with each viewed span.
   Compare predictions with binary reading outcomes after the session. Exclude breaks when
-  deriving timing estimates.
-- Pilot with roughly three to five raw pages. Inspect reading outcomes and timing before choosing
-  targets. Later passes use different pages, so differences between raw and rewritten passages
-  include differences in page difficulty as well as any change from rewriting.
+  deriving timing estimates, using visibility changes and a cap on idle gaps. Treat elapsed time
+  as approximate and report gloss time separately when available.
+- Keep the layout and interaction stable while collecting a baseline. Exclude empty pages and
+  foreground breaks from time estimates. Use first-reading observations for model validation;
+  repeated reads and past glosses can change what the learner knows.
 
 ### Normal reader and rewritten chapters
 
@@ -544,9 +625,8 @@ finished. The following features come after the developer-reading baseline.
 
 - Chapter delivered once with every word's in-context gloss (sense chosen at planning time);
   taps are local and instant; taps and progress sync later.
-- Teach words underlined, gloss shown inline at first use; one-offs with English beside them;
-  names with a short explanation on tap.
-- Tap panel: optional "Mis-tap" and "Knew it" labels.
+- Teach words can get a short cue at first use and be reused without it. A story-essential
+  one-off can get a brief English gloss. Names can get a short explanation on tap.
 - Before the chapter: "Words for this chapter" page (teach words with a phrase example), optional.
 - After the chapter: the held-out comprehension questions (multiple choice, in simple English),
   then the short quiz for the next chapter.
@@ -555,32 +635,38 @@ finished. The following features come after the developer-reading baseline.
 
 ## 7. Evaluation
 
-- **First experiment: patch vs regenerate** on ~10 beats. Measures: pass rate (no hard issues),
+- **Reading model and text audit.** Collect binary observations on easier stories, then compare
+  the quiz score, simple calibration and richer candidates on held-out stories (§3). Audit
+  obvious span and gloss failures separately. Preserve historical labels and report results
+  with and without flagged occurrences. A later book tests transfer.
+- **Rewrite reading pilot.** Rewrite a short scene from the target book. Compare with a similar
+  first-read passage and account for baseline difficulty. Record lookups, uninterrupted reading
+  time, brief flow feedback, and held-out questions about critical details. New passages avoid
+  rereading effects and can differ in difficulty. Use baseline estimates to interpret the
+  comparison. Choose reading targets after the pilot.
+- **Patch vs regenerate** on a small set of beats. Measures include pass rate (no hard issues),
   held-out question accuracy, pairwise naturalness (judge model plus the owner on a sample), tokens
   and rounds. Decision: higher pass rate and accuracy first, then naturalness, then cost. Expect a
   rough signal only.
-- **Second experiment: prompt style**, on the same beats: rules-heavy vs guidance-heavy vs the
-  hybrid of §5. Same measures, plus how often each ladder option is used and whether the planned
-  option was followed; naturalness judged blind by the owner (and his wife where possible).
-  Run after patch vs regenerate is settled, changing one thing at a time.
-- **Ongoing per chapter:** the learner's comprehension score, expected known share vs taps,
-  teach-word retention in later quizzes.
-- **Model comparisons** always by repeated cross-validation with nested hyperparameter choice,
-  and a "change one thing" yardstick (e.g. compare a Gaussian process to its own version with the
-  new term switched off, not to a different implementation).
+- **Prompt style** on the same beats. Compare passage-level briefs with more prescriptive
+  prompts under equivalent checks. Score naturalness blind where possible. Compare cost per
+  accepted chapter as well as pass rate, comprehension and difficulty. Vary one decision at a time.
+- **Ongoing per chapter**, record actual versus predicted lookups, comprehension, and flow.
+  Check retention on a small sample of taught words in different sentences without the original
+  cue after a delay.
 
 ## 8. Decisions log (with reasons)
 
 - Prompting alone misses vocabulary targets; scorer feedback is essential (pilot-01).
-- Word-level substitution hurts comprehension (dry run 01): vague paraphrases were harder than the
-  original words → sentence-level rewriting within beats, and an explicit ladder of options per
-  unknown word (keep and elaborate, gloss, precise synonym, broader word, condense) instead of a
-  blanket rule. Paraphrase stays available, with guard rails.
-- Prompts: open guidance for purpose and style, specific decisions in the plan, hard constraints
-  in code checks; style compared by experiment. Long rule lists are brittle and get applied
-  literally; pure guidance drifts to the model's defaults (the dry run's vague paraphrases).
-- Fact list only at repair, never up front: it is imperfect and would teach the rewriter to
-  satisfy the list, not the story.
+- Word-level substitution gave vague paraphrases in the pilot. Rewrite in beats and let the model
+  choose how to cue, gloss, replace or restructure, then check the whole passage.
+- Generate prompts from source analysis and learner data. Give the model a short passage brief
+  with the reading goal, voice and reveal order and keep the detailed fidelity checklist for
+  repair.
+- Keep one binary reading measurement and preserve richer, versioned quiz evidence. Recognition
+  after a reveal and a meaning that suddenly makes sense are useful for different purposes.
+- Use contextual LLM annotations where Kiwi and the dictionary need help. Store them separately
+  from the source and accept them automatically under a bounded budget.
 - Prose first, structure second: writing alignment metadata before the text commits to structure
   too early, and quoted dialogue inside JSON is error-prone.
 - Phrase-context quiz items did not raise estimated knowledge (no significant difference) and
@@ -613,9 +699,10 @@ finished. The following features come after the developer-reading baseline.
 
 - Patch vs regenerate; prompt style (§7).
 - Teach-word re-gloss interval and the "words for this chapter" format: start simple, measure.
-- How taps should weigh against quiz answers (estimate their error rates once both exist).
-- Which cheaper model for checks and the answerer; whether an open-model API is good enough for
-  the rewriter (cost per book is a few dollars at ~$1 per million output tokens).
+- Which reading model is best on held-out stories and what difficulty targets make reading
+  enjoyable. How well post-reveal recognition and transparent word parts predict later retention.
+- How annotation uncertainty should trigger model calls and what spending limits give the best
+  result. Compare annotation, rewrite and check models and measure real cost per accepted chapter.
 - Should the fidelity check see the source? (Start without; measure what the reverse check finds.)
 - How many questions to write per beat, and which K to keep.
 - When to break for quizzes, beyond "before each chapter" (§4).
@@ -632,27 +719,24 @@ For a person or agent starting on a fresh checkout. Read `CLAUDE.md` first: it h
 rules (proposals before building, code style, git workflow, privacy).
 
 ```bash
-git clone https://github.com/AvesNova/hangul-leveler && cd hangul-leveler
-git clone https://github.com/AvesNova/hangul-leveler-data data/external   # private; owner access only
+git clone git@github.com:AvesNova/hangul-leveler.git && cd hangul-leveler
+git clone git@github.com:AvesNova/hangul-leveler-data.git data/external
 uv sync
 uv run pytest -q
-# API keys (from M5) go in .env, which is gitignored: ANTHROPIC_API_KEY=..., OPENROUTER_API_KEY=...
 ```
 
 What exists and where:
 - This repo: text analysis, lexicon, hardened coverage scorer and grammar matcher (`text/`); the
   learner model, made-up words and item bank (`learner/`; `leveler learner check`); a word-swap rewrite pipeline v0 (`rewrite/`; providers, run logs and chunking reusable).
 - `data/external/` (private): frequency lists, KRDict exports (`glosses/`), the observation log
-  (`learner/observations.jsonl`), the first target book (`books/`), experiments and analysis
+  (`learner/observations.jsonl`), reading events (`reader/events.jsonl`), books (`books/`), experiments and analysis
   scripts (`scripts/`, `analysis/`). Its `README.md` indexes everything.
 - Earlier prototype pages (vocabulary test, chapter quiz, reader) ran on claude.ai and are kept in
   the private repo for reference; the app replaces them. Served locally they render badly (no
   viewport tag) and keep answers on the phone (they saved through claude.ai storage).
 
-Phone access: the laptop and phone share a Tailscale network with MagicDNS and HTTPS certificates
-enabled. Servers bind to the laptop's Tailscale address rather than 0.0.0.0, so only the owner's
-devices can reach them; `tailscale serve` gives the app an HTTPS address, which the reader's
-offline mode (service worker) requires.
+The laptop and phone share a Tailscale network with MagicDNS and HTTPS certificates enabled.
+The app binds to loopback. Tailscale Serve forwards its private HTTPS address to the local app.
 
 ## 11. Direction beyond V1 (owner's vision, not V0 scope)
 
