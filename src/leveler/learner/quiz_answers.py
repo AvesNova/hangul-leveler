@@ -25,7 +25,9 @@ from leveler.learner.observations import (
     Observation,
     Record,
     append_records,
+    apply_correction,
     read_log,
+    self_grades_for,
 )
 from leveler.learner.quiz_plan import PlannedItem, SessionPlan
 from leveler.learner.quiz_session import QUIZ_SOURCE
@@ -152,8 +154,10 @@ def _follow_up(item: PlannedItem, answer: PhoneAnswer) -> FollowUp:
         raise ValueError(f"{item.word!r}: multiple-choice response does not match the plan")
     if asks_grade != (answer.self_grade is not None):
         raise ValueError(f"{item.word!r}: self-grade does not match the plan")
-    if asks_grade and answer.self_grade not in SELF_GRADES:
-        raise ValueError(f"unknown self-grade {answer.self_grade!r}")
+    if asks_grade and answer.self_grade not in self_grades_for(answer.answer):
+        raise ValueError(
+            f"self-grade {answer.self_grade!r} was not offered after {answer.answer!r}"
+        )
     choice = None
     if asks_choice:
         planned_choice = planned.multiple_choice
@@ -167,7 +171,10 @@ def _follow_up(item: PlannedItem, answer: PhoneAnswer) -> FollowUp:
             chosen,
             chosen == planned_choice.correct_option,
         )
-    return FollowUp(planned.path, planned.path_probability, True, choice, answer.self_grade)
+    protocol = "conditioned" if asks_grade else None
+    return FollowUp(
+        planned.path, planned.path_probability, True, choice, answer.self_grade, protocol
+    )
 
 
 def _screen_times(item: PlannedItem, answer: PhoneAnswer) -> ScreenTimes:
@@ -288,11 +295,6 @@ def record_answers(
         *learn_later_from_phone(plan, learn_later),
     ]
     recorded = read_log(log_path) if log_path.exists() else None
-    known_ids = {r.id for r in recorded.observations} if recorded else set()
-    known_ids |= {r.id for r in records if isinstance(r, Observation)}
-    for record in records:
-        if not isinstance(record, Observation) and record.target not in known_ids:
-            raise ValueError(f"{record.id!r} refers to an answer that was not recorded")
     already = (
         {
             r.id
@@ -306,4 +308,13 @@ def record_answers(
         if recorded
         else set()
     )
-    return append_records(log_path, [r for r in records if r.id not in already])
+    new_records = [r for r in records if r.id not in already]
+    observations = {r.id: r for r in recorded.observations} if recorded else {}
+    for record in new_records:
+        if isinstance(record, Observation):
+            observations[record.id] = record
+        elif record.target not in observations:
+            raise ValueError(f"{record.id!r} refers to an answer that was not recorded")
+        elif isinstance(record, CorrectionRecord):
+            observations[record.target] = apply_correction(observations[record.target], record)
+    return append_records(log_path, new_records)

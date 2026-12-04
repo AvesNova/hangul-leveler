@@ -92,11 +92,21 @@ function reveal(item, responses, done, isLast) {
   else done();
 }
 
+function gradeButtons(isMatchQuestion) {
+  const offered = isMatchQuestion ? ["match", "miss"] : ["recognized", "unrecognized"];
+  const buttons = [...element("grade-row").children];
+  for (const button of buttons) button.hidden = !offered.includes(button.dataset.grade);
+  return buttons.filter((button) => !button.hidden);
+}
+
 function selfGrade(item, responses, done) {
-  element("prompt").textContent = "How well did you know it?";
+  const isMatchQuestion = responses.answer === "know";
+  element("prompt").textContent = isMatchQuestion
+    ? "Did the meaning you had in mind match?"
+    : "Did you recognize this meaning?";
   const visible = element("choices").children.length ? ["choices", "grade-row"] : ["grade-row"];
   showZones(...visible);
-  for (const button of element("grade-row").children) {
+  for (const button of gradeButtons(isMatchQuestion)) {
     onTap(button, () => { responses.self_grade = button.dataset.grade; done(); });
   }
 }
@@ -122,19 +132,22 @@ export function editPrevious(item, responses, changed, done) {
     if (choice.offers_dont_know) element("choices").append(choiceButton("I don't know", null));
   }
   showOutcome(item, responses);
-  const select = (rowId, field, attribute) => {
-    for (const button of element(rowId).children) {
+  const select = (buttons, field, attribute) => {
+    for (const button of buttons) {
       const value = button.dataset[attribute];
       button.classList.toggle("selected", value === responses[field]);
       button.onclick = () => {
         if (value !== responses[field]) changed(field, responses[field], value);
         responses[field] = value;
-        select(rowId, field, attribute);
+        select(buttons, field, attribute);
       };
     }
   };
-  select("answer-row", "answer", "answer");
-  if (hasGrade) select("grade-row", "self_grade", "grade");
+  select(element("answer-row").children, "answer", "answer");
+  if (hasGrade) {
+    const wasMatchQuestion = ["match", "miss"].includes(responses.self_grade);
+    select(gradeButtons(wasMatchQuestion), "self_grade", "grade");
+  }
   showZones("answer-row", ...(choice ? ["choices"] : []), ...(hasGrade ? ["grade-row"] : []), "next");
   element("next").textContent = "Continue";
   onTap(element("next"), done);

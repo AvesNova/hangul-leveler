@@ -64,7 +64,7 @@ def test_chart_specifications(client):
     curve = prior["layer"][0]["data"]["values"]
     assert {"recall", "unknown", "learning", "known"} <= set(curve[0])
     answered = prior["datasets"]["answered"]
-    assert curve and answered and {row["answer"] for row in answered} <= {"know", "don't know"}
+    assert curve and answered and {row["answer"] for row in answered} <= {"know", "new"}
     assert len({row["word"] for row in answered}) == len(answered)  # one dot per word
     assert all(0 <= row["height"] <= 1 and row["details"] for row in answered)
     assert prior["config"]["legend"]["orient"] == "bottom" and prior["width"] == "container"

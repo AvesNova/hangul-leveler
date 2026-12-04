@@ -13,11 +13,13 @@ from leveler.learner.model import (
     top_population,
 )
 from leveler.learner.model_checks import held_out_predictions
-from leveler.learner.occasions import build_occasion_data
+from leveler.learner.occasions import KNOW_TAP, MATCH_GRADE, build_occasion_data
 from occasion_simulation import GRADES, TAPS, choice, make_source, observation
 
 TAP_GIVEN_CLASS = np.array([[0.85, 0.10, 0.05], [0.25, 0.50, 0.25], [0.05, 0.10, 0.85]])
-GRADE_GIVEN_CLASS = np.array([[0.80, 0.12, 0.08], [0.20, 0.55, 0.25], [0.05, 0.10, 0.85]])
+GRADE_GIVEN_CLASS = np.array(
+    [[0.80, 0.20, 0.88, 0.12], [0.55, 0.45, 0.32, 0.68], [0.05, 0.95, 0.10, 0.90]]
+)
 RIGHT_GIVEN_CLASS = np.array([0.30, 0.60, 0.92])  # version 1, four options
 SLOPE, THRESHOLDS = -1.0, (-0.8, 0.9)
 
@@ -37,7 +39,10 @@ def simulate(words=1500, made_up=300, seed=0):
             extra = generator.random() if occasion == occasions - 1 else 1.0
             grade, check = None, None
             if extra < 0.3:
-                grade = GRADES[generator.choice(3, p=GRADE_GIVEN_CLASS[word_class])]
+                start = 0 if tap == "know" else 2
+                grade = GRADES[
+                    start + generator.choice(2, p=GRADE_GIVEN_CLASS[word_class, start : start + 2])
+                ]
             elif extra < 0.6:
                 check = choice(1, generator.random() < RIGHT_GIVEN_CLASS[word_class])
             observations.append(observation(count, f"w{i}", tap, True, grade, check))
@@ -91,12 +96,16 @@ def learner(simulated):
     return LearnerModel(fit, source, data)
 
 
-def test_class_probabilities_sum_to_one_and_theta_is_their_knew_mixture(learner):
+def confirmed_recall(learner):
+    return learner.fit.tap_given_class[:, KNOW_TAP] * learner.fit.grade_given_class[:, MATCH_GRADE]
+
+
+def test_class_probabilities_sum_to_one_and_theta_is_their_matched_recall_mixture(learner):
     lemmas = ["w0", "w1400"]
     features = [learner.source.features(w) for w in lemmas]
     classes = learner.class_probabilities(lemmas, features)
     assert classes.sum(axis=1) == pytest.approx(1.0)
-    expected = classes @ learner.fit.grade_given_class[:, 2]
+    expected = classes @ confirmed_recall(learner)
     assert learner.recall(lemmas, features) == pytest.approx(expected)
     readout = learner.readout(lemmas, features)
     assert (readout.recall_variance >= 0).all() and (readout.first_tap_know <= 1).all()
@@ -104,7 +113,7 @@ def test_class_probabilities_sum_to_one_and_theta_is_their_knew_mixture(learner)
 
 def test_answered_words_use_their_posterior_and_unranked_words_have_no_theta(learner):
     assert learner.word_recall("w0") == pytest.approx(
-        learner.fit.posterior_by_lemma["w0"] @ learner.fit.grade_given_class[:, 2]
+        learner.fit.posterior_by_lemma["w0"] @ confirmed_recall(learner)
     )
     assert learner.word_recall("not-in-the-lexicon") is None
     fresh = learner.source.features("w10")
@@ -113,7 +122,7 @@ def test_answered_words_use_their_posterior_and_unranked_words_have_no_theta(lea
 
 
 def prior_theta(learner, features):
-    return float(learner.fit.class_prior([features])[0] @ learner.fit.grade_given_class[:, 2])
+    return float(learner.fit.class_prior([features])[0] @ confirmed_recall(learner))
 
 
 def test_headline_is_the_sum_of_theta_with_a_bootstrap_range(learner):

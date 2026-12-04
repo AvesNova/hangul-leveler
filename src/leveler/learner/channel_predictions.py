@@ -6,7 +6,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from leveler.learner.occasions import NO_CHECK, NO_GRADE, OccasionData
+from leveler.learner.occasions import (
+    MATCH_GRADE,
+    NO_CHECK,
+    NO_GRADE,
+    RECOGNIZED_GRADE,
+    OccasionData,
+)
 
 PROBABILITY_FLOOR = 1e-9
 
@@ -16,7 +22,7 @@ class ChannelProbabilities:
     """Per occasion: P(each first tap), P(each self-grade) and P(multiple choice right)."""
 
     first_tap: np.ndarray  # (O, 3), ordered dont_know, unsure, know
-    self_grade: np.ndarray  # (O, 3), ordered no_idea, half, knew
+    self_grade: np.ndarray  # (O, 4), normalized within each binary question
     check_right: np.ndarray  # (O,)
 
 
@@ -31,6 +37,20 @@ def self_grade_log_likelihood(predicted: ChannelProbabilities, data: OccasionDat
     asked = data.self_grade != NO_GRADE
     chosen = predicted.self_grade[np.arange(data.occasion_count), np.maximum(data.self_grade, 0)]
     return np.where(asked, np.log(np.maximum(chosen, PROBABILITY_FLOOR)), np.nan)
+
+
+def self_grade_readings(
+    predicted: ChannelProbabilities, data: OccasionData, subset: np.ndarray
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Predicted and observed positives per reveal question on the selected rows."""
+    readings = {}
+    for label, grade in (
+        ('reveal "Match"', MATCH_GRADE),
+        ('reveal "Recognized"', RECOGNIZED_GRADE),
+    ):
+        asked = subset & ((data.self_grade == grade - 1) | (data.self_grade == grade))
+        readings[label] = (predicted.self_grade[asked, grade], data.self_grade[asked] == grade)
+    return readings
 
 
 def check_log_likelihood(predicted: ChannelProbabilities, data: OccasionData) -> np.ndarray:

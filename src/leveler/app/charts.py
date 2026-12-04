@@ -85,8 +85,7 @@ def band_counts_chart(rows: list[dict]) -> dict:
 
 
 def calibration_chart(rows: list[dict]) -> dict:
-    """Predicted against observed share per band, out of fold, for first tap "know" and
-    self-grade "knew".
+    """Predicted against observed share per band for the first tap and reveal questions.
 
     Rows: reading, predicted, observed, n, details (text shown when a dot is tapped)."""
     axis = {"type": "quantitative", "scale": {"domain": [0, 1]}}
@@ -106,8 +105,8 @@ def calibration_chart(rows: list[dict]) -> dict:
                 "field": "reading",
                 "type": "nominal",
                 "scale": {
-                    "domain": ['first tap "know"', 'self-grade "knew"'],
-                    "range": [ACCENT, answer_colour("know")],
+                    "domain": ['first tap "know"', 'reveal "Match"', 'reveal "Recognized"'],
+                    "range": [ACCENT, answer_colour("know"), answer_colour("unsure")],
                 },
             },
         },

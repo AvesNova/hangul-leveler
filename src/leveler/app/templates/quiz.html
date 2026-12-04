@@ -8,6 +8,9 @@
   <section id="start">
     <h1>{{ quiz_type.title }}</h1>
     <p class="note">How many words?</p>
+    <p class="note"><strong>Know</strong> if a likely meaning comes to mind,
+      <strong>Familiar</strong> for a weak guess or recognition of the word,
+      <strong>New</strong> otherwise.</p>
     <div class="button-row" id="length-presets">
       {% for length in quiz_type.length_presets %}
       <button type="button" class="choice{{ ' primary' if length == quiz_type.default_length }}"
@@ -43,7 +46,7 @@
       <div class="pinned">
         <div id="answer-row" class="button-row" hidden>
           {% for name, label in answer_labels.items() if name != "made_up" %}
-          <button type="button" class="choice answer {{ name|replace('_', '-') }}" data-answer="{{ name }}">{{ label }}</button>
+          <button type="button" class="choice answer {{ name|replace('_', '-') }}" data-answer="{{ name }}">{{ label|capitalize }}</button>
           {% endfor %}
         </div>
         <div id="grade-row" class="button-row" hidden>

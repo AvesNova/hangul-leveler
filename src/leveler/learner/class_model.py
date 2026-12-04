@@ -2,8 +2,8 @@
 
 Each real word is in one class. Class probabilities are an ordered logit on beta . x_w:
 P(class >= 1) = sigmoid(eta - c_1), P(class >= 2) = sigmoid(eta - c_2), c_1 < c_2. Given the class,
-the first tap (3 answers), the self-grade (3 grades) and each check version's right/wrong have
-their own free probabilities, independent across channels and occasions. Made-up words are fixed
+the first tap, each of the two reveal questions and each check version's right/wrong have their
+own probabilities. The reveal question is chosen by the first tap. Made-up words are fixed
 in the class "unknown". Weak Dirichlet / Beta pseudo-counts fix which class is which (ordering)
 and keep rare cells off zero; beta has an L2 penalty fitted by a penalised ordered-logit M-step on
 soft class labels.
@@ -22,8 +22,8 @@ from scipy.special import expit
 from leveler.learner.channel_predictions import ChannelProbabilities
 from leveler.learner.features import ContinuousScaler, FeatureEncoder, WordFeatures
 from leveler.learner.occasions import (
-    KNEW_GRADE,
     KNOW_TAP,
+    MATCH_GRADE,
     NO_CHECK,
     NO_GRADE,
     NOT_A_WORD,
@@ -33,10 +33,10 @@ from leveler.learner.occasions import (
 
 CLASS_NAMES = ("unknown", "learning", "known")
 UNKNOWN_CLASS, LEARNING_CLASS, KNOWN_CLASS = range(3)
-# Pseudo-counts per class: ordered towards the claimed knowledge (tap: dont_know, unsure, know;
-# grade: no_idea, half, knew).
+# Pseudo-counts per class, ordered towards claimed knowledge.
 TAP_PRIOR = np.array([[4.0, 1.0, 1.0], [2.0, 2.0, 2.0], [1.0, 1.0, 4.0]])
-GRADE_PRIOR = np.array([[4.0, 1.0, 1.0], [1.0, 4.0, 1.0], [1.0, 1.0, 4.0]])
+# Row probabilities are normalized within each pair: (Miss, Match), (New, Recognized).
+GRADE_PRIOR = np.array([[4.0, 1.0, 4.0, 1.0], [2.0, 2.0, 2.0, 2.0], [1.0, 4.0, 1.0, 4.0]])
 # check right-rate pseudo-counts: class "unknown" Beta around chance, then means 0.6 and 0.9
 CHECK_PRIOR_STRENGTH = 4.0
 GUESS_PRIOR_STRENGTH = 8.0  # class "unknown": Beta with mean 1 / options
@@ -44,7 +44,7 @@ GUESS_PRIOR_STRENGTH = 8.0  # class "unknown": Beta with mean 1 / options
 
 @dataclass(frozen=True)
 class Readout:
-    """Per word: theta = P(self-grade "knew" on a random occasion), its variance across the
+    """Per word: theta = P(Know then Match on a self-test), its variance across the
     class posterior, and P(first tap = know)."""
 
     recall: np.ndarray
@@ -63,7 +63,7 @@ class ClassFit:
     coefficients: np.ndarray
     thresholds: np.ndarray  # c_1 < c_2
     tap_given_class: np.ndarray  # (3 classes, 3 answers)
-    grade_given_class: np.ndarray  # (3 classes, 3 grades)
+    grade_given_class: np.ndarray  # (3 classes, 4 grades), pairs normalized separately
     check_right_given_class: np.ndarray  # (3 classes, versions)
     posterior_by_lemma: dict[str, np.ndarray]  # P(class | the word's fitted occasions)
     log_likelihood: float
@@ -88,7 +88,7 @@ class ClassFit:
 
     def readout(self, lemmas: Sequence[str | None], features: Sequence[WordFeatures]) -> Readout:
         weights = self.class_weights(lemmas, features)
-        knew = self.grade_given_class[:, KNEW_GRADE]
+        knew = self.tap_given_class[:, KNOW_TAP] * self.grade_given_class[:, MATCH_GRADE]
         mean = weights @ knew
         variance = weights @ knew**2 - mean**2
         return Readout(mean, np.maximum(variance, 0.0), weights @ self.tap_given_class[:, KNOW_TAP])
@@ -113,8 +113,11 @@ class ClassFit:
             right = (weights * self.check_right_given_class[:, slot].T).sum(axis=1)
         else:  # fitted without any multiple-choice check
             right = np.full(data.occasion_count, np.nan)
+        # The first tap is available when the quiz asks the reveal question.
+        grade_weights = weights * self.tap_given_class[:, data.first_tap].T
+        grade_weights /= grade_weights.sum(axis=1, keepdims=True)
         return ChannelProbabilities(
-            weights @ self.tap_given_class, weights @ self.grade_given_class, right
+            weights @ self.tap_given_class, grade_weights @ self.grade_given_class, right
         )
 
 
@@ -171,7 +174,7 @@ def fit_class_model(
     word_count = len(data.lemmas)
 
     tap = TAP_PRIOR / TAP_PRIOR.sum(axis=1, keepdims=True)
-    grade = GRADE_PRIOR / GRADE_PRIOR.sum(axis=1, keepdims=True)
+    grade = _normalize_grades(GRADE_PRIOR)
     check = np.array([_check_prior(data.check_option_counts[v]) for v in versions]).reshape(
         len(versions), 2, 3
     )
@@ -251,6 +254,7 @@ def _emission_m_step(data, slots, weights, versions):
     asked = data.self_grade != NO_GRADE
     for answer in range(3):
         tap_counts[:, answer] += weights[data.first_tap == answer].sum(axis=0)
+    for answer in range(grade_counts.shape[1]):
         grade_counts[:, answer] += weights[asked & (data.self_grade == answer)].sum(axis=0)
     check_right = np.zeros((3, len(versions)))
     for k, version in enumerate(versions):
@@ -261,9 +265,14 @@ def _emission_m_step(data, slots, weights, versions):
         check_right[:, k] = (a + right) / (a + b + total)
     return (
         tap_counts / tap_counts.sum(axis=1, keepdims=True),
-        grade_counts / grade_counts.sum(axis=1, keepdims=True),
+        _normalize_grades(grade_counts),
         check_right,
     )
+
+
+def _normalize_grades(counts: np.ndarray) -> np.ndarray:
+    pairs = counts.reshape(-1, 2, 2)
+    return (pairs / pairs.sum(axis=2, keepdims=True)).reshape(counts.shape)
 
 
 def held_out_log_likelihood(fit: ClassFit, data: OccasionData) -> tuple[float, int]:

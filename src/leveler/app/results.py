@@ -9,6 +9,7 @@ import numpy as np
 from leveler.app import charts
 from leveler.app.chart_theme import answer_label, short_number
 from leveler.app.settings import AppSettings
+from leveler.learner.channel_predictions import self_grade_readings
 from leveler.learner.class_model import CLASS_NAMES
 from leveler.learner.current import current_model
 from leveler.learner.model import (
@@ -29,9 +30,7 @@ from leveler.learner.observations import (
 from leveler.learner.occasions import (
     ANSWER_CLASS_OF,
     ANSWER_CLASSES,
-    KNEW_GRADE,
     KNOW_TAP,
-    NO_GRADE,
     NOT_A_WORD,
 )
 from leveler.learner.quiz_design import RANK_BANDS, band_of
@@ -159,8 +158,7 @@ def band_rows(real_answers: list[tuple[str, int, str]]) -> list[dict]:
 
 
 def calibration_rows(model: LearnerModel) -> list[dict]:
-    """Predicted against observed share of first tap "know" and of self-grade "knew", in
-    equal-count bands of the predicted share.
+    """Predicted against observed outcomes in equal-count bands of the predicted share.
 
     Out of fold: each answer is predicted by a model fitted without its word (5 folds, the
     strength of the full fit), so this checks generalisation. Empty if there are too few answers.
@@ -168,16 +166,12 @@ def calibration_rows(model: LearnerModel) -> list[dict]:
     data = model.data
     _, predicted = held_out_predictions(data, strength=model.fit.strength)
     real = data.word_index != NOT_A_WORD
-    graded = real & (data.self_grade != NO_GRADE)
     readings = {
         'first tap "know"': (
             predicted.first_tap[real, KNOW_TAP],
             data.first_tap[real] == KNOW_TAP,
         ),
-        'self-grade "knew"': (
-            predicted.self_grade[graded, KNEW_GRADE],
-            data.self_grade[graded] == KNEW_GRADE,
-        ),
+        **self_grade_readings(predicted, data, real),
     }
     rows = []
     for reading, (expected, observed) in readings.items():

@@ -402,7 +402,7 @@ def test_words_with_a_shown_meaning_are_drawn_like_any_other_and_flagged():
     bank = make_bank()
     model = make_model(bank.items)
     shown = {i.word for i in bank.items[10:20]}
-    revealed = FollowUp("self_test", 0.5, True, None, "knew")
+    revealed = FollowUp("self_test", 0.5, True, None, "match")
     plan = plan_of(
         "general", bank, model, 12, 40, history=history_of(sorted(shown), follow_up=revealed)
     )
@@ -465,6 +465,7 @@ def plan_and_answers(purpose="general", seed=5):
     for index, item in enumerate(plan.items):
         follow_up = item.follow_up
         response = grade = None
+        answer = "know" if index % 3 else "dont_know"
         if "multiple_choice" in follow_up.screens:
             response = ChoiceResponse(
                 follow_up.multiple_choice.correct_option if index % 2 else None
@@ -472,8 +473,7 @@ def plan_and_answers(purpose="general", seed=5):
             if not follow_up.multiple_choice.offers_dont_know and response.chosen is None:
                 response = ChoiceResponse(follow_up.multiple_choice.options[0])
         if "self_grade" in follow_up.screens:
-            grade = ("knew", "half", "no_idea")[index % 3]
-        answer = "know" if index % 3 else "dont_know"
+            grade = "unrecognized" if answer == "dont_know" else ("miss", "match")[index % 2]
         times = timeline_for(item)
         answers.append(PhoneAnswer(item.word, answer, 1500 + index, response, grade, times))
     return plan, answers
@@ -569,12 +569,12 @@ def test_answer_validation():
     with pytest.raises(ValueError, match="self-grade"):
         observations_from_answers(plan, [ungraded])
     graded_choice = PhoneAnswer(
-        choice_answer.word, "know", 1, choice_answer.multiple_choice, "knew"
+        choice_answer.word, "know", 1, choice_answer.multiple_choice, "match"
     )
     with pytest.raises(ValueError, match="self-grade"):
         observations_from_answers(plan, [graded_choice])  # a validation choice has no self-grade
-    bad_grade = PhoneAnswer(unasked.word, "know", 1, None, "sure")
-    with pytest.raises(ValueError, match="unknown self-grade"):
+    bad_grade = PhoneAnswer(unasked.word, "know", 1, None, "recognized")
+    with pytest.raises(ValueError, match="was not offered"):
         observations_from_answers(plan, [bad_grade])
     assert len(observations_from_answers(plan, answers[:3], NOW)) == 3  # partial is fine
 

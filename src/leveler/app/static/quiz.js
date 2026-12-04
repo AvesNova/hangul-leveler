@@ -11,7 +11,7 @@ import { confirmed, postJson, sleep, storage, submit } from "./quiz_queue.js";
 // The session in progress: {plan, index, previous: {index, responses} | null,
 // flags: {item index: {flagged, note}}, stars: {item index: true when starred}, counter: numbers the corrections and flags,
 // startedAt: local ISO time the session began}.
-const SESSION_KEY = "leveler.session";
+const SESSION_KEY = "leveler.quiz.session.v2";
 const element = (id) => document.getElementById(id);
 const quiz = element("quiz");
 const purpose = quiz.dataset.purpose;

@@ -22,19 +22,26 @@ from leveler.learner.channel_predictions import (
     check_log_likelihood,
     first_tap_log_likelihood,
     self_grade_log_likelihood,
+    self_grade_readings,
 )
 from leveler.learner.class_model import fit_class_model
 from leveler.learner.occasions import (
     FIRST_TAPS,
-    KNEW_GRADE,
     KNOW_TAP,
-    NO_GRADE,
+    MATCH_GRADE,
     NOT_A_WORD,
+    RECOGNIZED_GRADE,
     OccasionData,
 )
 from leveler.learner.strength_selection import choose_strength, unit_folds
 
-BASE_CHANNELS = ("first tap (all)", "first tap (real words)", "multiple choice", "self-grade")
+BASE_CHANNELS = (
+    "first tap (all)",
+    "first tap (real words)",
+    "multiple choice",
+    "match",
+    "recognition",
+)
 CHANNELS = BASE_CHANNELS + tuple(f"{c}, validation answers" for c in BASE_CHANNELS)
 BIN_EDGES = (0.0, 0.1, 0.3, 0.7, 0.9, 1.0)
 FORCED_CHOICE_VERSION = 4
@@ -62,11 +69,15 @@ def channel_means(
     """Mean log-likelihood per answer and answer count, per channel, over all answers of `test`
     and over its validation answers."""
     tap = first_tap_log_likelihood(predicted, test)
+    grade = self_grade_log_likelihood(predicted, test)
     columns = {
         "first tap (all)": tap,
         "first tap (real words)": np.where(test.word_index != NOT_A_WORD, tap, np.nan),
         "multiple choice": check_log_likelihood(predicted, test),
-        "self-grade": self_grade_log_likelihood(predicted, test),
+        "match": np.where(np.isin(test.self_grade, (MATCH_GRADE - 1, MATCH_GRADE)), grade, np.nan),
+        "recognition": np.where(
+            np.isin(test.self_grade, (RECOGNIZED_GRADE - 1, RECOGNIZED_GRADE)), grade, np.nan
+        ),
     }
     result = {}
     for name, values in columns.items():
@@ -107,7 +118,7 @@ def held_out_predictions(
         {c: np.array([r[0][c][1] for r in results]) for c in CHANNELS},
     )
     count = data.occasion_count
-    first_tap, grade, right = np.zeros((count, 3)), np.zeros((count, 3)), np.zeros(count)
+    first_tap, grade, right = np.zeros((count, 3)), np.zeros((count, 4)), np.zeros(count)
     for (_, test_rows), (_, predicted) in zip(rows, results, strict=True):
         first_tap[test_rows] = predicted.first_tap
         grade[test_rows] = predicted.self_grade
@@ -210,15 +221,14 @@ def calibrate(
 def channel_calibrations(
     predicted: ChannelProbabilities, data: OccasionData, subset: np.ndarray
 ) -> dict[str, Calibration]:
-    """Calibration of self-grade "knew", first tap "know" and forced multiple choice right, on the
-    real-word occasions of `subset` (a boolean mask)."""
+    """Calibration of the reveal questions, first tap "know" and forced multiple choice right."""
     real = (data.word_index != NOT_A_WORD) & subset
-    graded = real & (data.self_grade != NO_GRADE)
     forced = real & (data.check_version == FORCED_CHOICE_VERSION)
     return {
-        'self-grade "knew"': calibrate(
-            predicted.self_grade[graded, KNEW_GRADE], data.self_grade[graded] == KNEW_GRADE
-        ),
+        **{
+            name: calibrate(*reading)
+            for name, reading in self_grade_readings(predicted, data, real).items()
+        },
         'first tap "know"': calibrate(
             predicted.first_tap[real, KNOW_TAP], data.first_tap[real] == KNOW_TAP
         ),

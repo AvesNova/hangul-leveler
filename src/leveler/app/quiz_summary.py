@@ -63,11 +63,13 @@ def summarise_session(session: SessionLog, meanings: dict[str, str]) -> SessionS
             if choice:
                 choices.append(choice.correct)
             if ANSWER_CLASS_OF[observation.answer] == "dont_know":
-                reason = "don't know"
+                reason = "new"
             elif choice and not choice.correct:
                 reason = "multiple choice missed"
-            elif observation.follow_up.self_grade == "no_idea":
-                reason = "no idea"
+            elif observation.follow_up.self_grade == "miss":
+                reason = "meaning missed"
+            elif observation.follow_up.self_grade == "unrecognized":
+                reason = "meaning not recognized"
         if reason or flagged:
             review.append(ReviewWord(observation.word, reason or "flagged", meaning, flagged))
         if observation.id in session.learn_later_ids:

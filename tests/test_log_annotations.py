@@ -32,7 +32,7 @@ def make_observation(identifier="a-1", **changes) -> Observation:
         "response_ms": 1000,
         "purpose": "general",
         "selection": None,
-        "follow_up": FollowUp("self_test", 0.5, True, None, "no_idea"),
+        "follow_up": FollowUp("self_test", 0.5, True, None, "unrecognized"),
         "screen_times": None,
     }
     return Observation(**{**fields, **changes})
@@ -90,12 +90,12 @@ def test_corrections_change_the_effective_answer_and_self_grade(log):
         [
             correction("c-1", "a-1", "answer", "dont_know", "unsure"),
             correction("c-2", "a-1", "answer", "unsure", "know"),  # the last one wins
-            correction("c-3", "a-1", "self_grade", "no_idea", "knew"),
+            correction("c-3", "a-1", "self_grade", "unrecognized", "recognized"),
         ],
     )
     first, second = read_observations(log)
-    assert first.answer == "know" and first.follow_up.self_grade == "knew"
-    assert second.answer == "dont_know" and second.follow_up.self_grade == "no_idea"
+    assert first.answer == "know" and first.follow_up.self_grade == "recognized"
+    assert second.answer == "dont_know" and second.follow_up.self_grade == "unrecognized"
     assert "dont_know" in log.read_text().splitlines()[0]  # the original tap is still in the file
 
 
@@ -123,7 +123,7 @@ def test_latest_flag_line_decides(log):
     [
         correction("c-1", "nope", "answer", "know", "unsure"),
         correction("c-1", "a-1", "answer", "know", "maybe"),
-        correction("c-1", "a-1", "self_grade", "knew", "maybe"),
+        correction("c-1", "a-1", "self_grade", "match", "maybe"),
         flag("f-1", "nope"),
         star("l-1", "nope"),
     ],
@@ -142,6 +142,6 @@ def test_ids_are_unique_across_kinds(log):
 def test_a_self_grade_correction_needs_a_self_grade(tmp_path):
     path = tmp_path / "log.jsonl"
     append_records(path, [make_observation(follow_up=replace(FollowUp.none()))])
-    append_records(path, [correction("c-1", "a-1", "self_grade", "knew", "half")])
+    append_records(path, [correction("c-1", "a-1", "self_grade", "match", "miss")])
     with pytest.raises(ValueError, match="no self-grade"):
         read_log(path)

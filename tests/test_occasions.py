@@ -7,7 +7,7 @@ import pytest
 
 from leveler.learner.model_checks import TransitionTable, calibrate, wilson_interval
 from leveler.learner.occasions import (
-    KNEW_GRADE,
+    MATCH_GRADE,
     NO_CHECK,
     NO_GRADE,
     build_occasion_data,
@@ -19,7 +19,7 @@ from occasion_simulation import choice, make_source, observation
 def small_data():
     observations = [
         observation(0, "w0", "unsure", True),
-        observation(1, "w0", "know", True, grade="knew"),
+        observation(1, "w0", "know", True, grade="match"),
         observation(2, "w1", "looks_made_up", True, check=choice(3, True)),
         observation(3, "fake0", "dont_know", False),
         observation(4, "fake1", "know", False),
@@ -32,7 +32,7 @@ def test_one_occasion_per_answer_line_with_its_readings():
     assert data.occasion_count == 5
     assert list(data.word_index) == [0, 0, 1, -1, -1]
     assert list(data.first_tap) == [1, 2, 0, 0, 2]  # looks_made_up counts as don't know
-    assert list(data.self_grade) == [NO_GRADE, KNEW_GRADE, NO_GRADE, NO_GRADE, NO_GRADE]
+    assert list(data.self_grade) == [NO_GRADE, MATCH_GRADE, NO_GRADE, NO_GRADE, NO_GRADE]
     assert list(data.check_version) == [NO_CHECK, NO_CHECK, 3, NO_CHECK, NO_CHECK]
     assert data.check_option_counts == {3: 5}
 
@@ -80,11 +80,11 @@ def at(hour, item):
 def test_the_fit_keeps_a_word_up_to_and_including_its_first_reveal():
     observations = [
         observation(0, "w0", "unsure", True),
-        observation(1, "w0", "know", True, grade="knew"),  # the first reveal: kept whole
+        observation(1, "w0", "know", True, grade="match"),  # the first reveal: kept whole
         observation(2, "w0", "know", True),  # after the reveal: excluded
         observation(3, "w0", "know", True, check=choice(3, True)),  # excluded, though it reveals
         observation(4, "w1", "know", True, check=choice(3, True)),  # first reveal by a check
-        observation(5, "w1", "know", True, grade="knew"),
+        observation(5, "w1", "know", True, grade="match"),
         observation(6, "w2", "dont_know", True),  # never revealed: all kept
         observation(7, "w2", "know", True),
         observation(8, "fake0", "dont_know", False),  # made-up words have no meaning to show
@@ -99,7 +99,7 @@ def test_the_fit_keeps_a_word_up_to_and_including_its_first_reveal():
 
 
 def test_the_first_reveal_is_found_in_time_order_not_log_order():
-    late_reveal = at(9, observation(0, "w0", "know", True, grade="knew"))
+    late_reveal = at(9, observation(0, "w0", "know", True, grade="match"))
     earlier_unrevealed = at(8, observation(1, "w0", "unsure", True))
     earliest_unrevealed = at(7, observation(2, "w0", "dont_know", True))
     kept, excluded = fittable_observations([late_reveal, earlier_unrevealed, earliest_unrevealed])

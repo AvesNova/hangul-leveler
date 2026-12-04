@@ -144,17 +144,18 @@ The rule goes away with knowledge tracing on the three classes with an FSRS-styl
 
 ## 8. Reading comparison (2026-12-05)
 
-Keep the shipped quiz model as a baseline. Its score estimates an isolated self-grade. For reading,
+Keep the shipped quiz model as a baseline. Its current score estimates Know followed by Match
+on an isolated self-test. For reading,
 the outcome is whether an occurrence was understood in context, including understanding by
 inference. An effective tap on a completed page records not understood. Other eligible occurrences
 on completed pages count as understood. Preserve gloss exposures, including those followed by undo.
 
 Use the score directly as a baseline and compare it with a simple calibration fitted on previous
 stories. Then test whether joint quiz responses, finer hidden levels, or features such as known word
-parts and sentence context improve predictions on held-out stories. Keep the old self-grade records
-in their original format. The proposed `Know / Familiar / New` and conditional two-answer reveal
-constitute a new quiz version and can provide distinct evidence about matched recall and
-recognition after seeing the meaning. See [SPEC §4](SPEC.md#quiz-design).
+parts and sentence context improve predictions on held-out stories. Historical self-grades were
+converted once and identified as recoded in the current format. The `Know / Familiar / New`
+quiz distinguishes matched recall from recognition after seeing the meaning.
+See [SPEC §4](SPEC.md#quiz-design).
 
 Judge candidates on held-out probability error, calibration, ranking, and expected lookups per
 page and hardest paragraph. Inspect obvious text-analysis failures separately. Time and story

@@ -3,8 +3,8 @@
 Every word is in one of three classes: unknown, learning or known. For a word that was answered
 the class distribution is the posterior given its answers; for any other word it comes from the
 word's features alone (frequency rank and dictionary facts). The quantity everything else uses is
-theta_w = P(the learner grades "knew" on a random occasion) = sum over classes of
-P(class) * P(knew | class): the chance of recalling the word. The headline is the sum of theta
+theta_w = P(Know then Match on a self-test) = sum over classes of
+P(class) * P(Know | class) * P(Match | Know, class). The headline is the sum of theta
 over the most frequent KRDict content words, with a bootstrap range.
 """
 

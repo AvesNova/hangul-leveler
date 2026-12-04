@@ -62,14 +62,19 @@ INK, ACCENT, MUTED, LINE = (colour(name) for name in ("ink", "accent", "muted", 
 # Answer name (as in the observation log) -> label shown to the learner.
 ANSWER_LABELS = {
     "know": "know",
-    "unsure": "not sure",
-    "dont_know": "don't know",
+    "unsure": "familiar",
+    "dont_know": "new",
     "made_up": "made up",
 }
 
 
-# Self-grade name (as in the observation log) -> button label. Always the same words.
-SELF_GRADE_LABELS = {"knew": "Knew it", "half": "Half knew", "no_idea": "No idea"}
+# The reveal shows the two responses for the question actually asked.
+SELF_GRADE_LABELS = {
+    "match": "Match",
+    "miss": "Miss",
+    "recognized": "Recognized",
+    "unrecognized": "New",
+}
 
 
 def answer_label(answer: str) -> str:

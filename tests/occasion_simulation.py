@@ -10,7 +10,7 @@ from leveler.learner.occasions import build_occasion_data
 from leveler.text.lexicon.table import Entry, Lexicon
 
 TAPS = ("dont_know", "unsure", "know")
-GRADES = ("no_idea", "half", "knew")
+GRADES = ("miss", "match", "unrecognized", "recognized")
 
 
 def make_source(size: int) -> WordFeatureSource:
@@ -62,7 +62,7 @@ def parametric_model(source, intercept: float, slope: float) -> LearnerModel:
     """A learner model with chosen parameters instead of a fit (no answers behind it).
 
     theta = P(known class) = sigmoid(intercept + slope * ln rank) for every word; the class
-    "learning" is empty and only the known class says "knew", so theta equals that probability.
+    "learning" is empty and only the known class gives a matched Know response.
     It cannot be bootstrapped.
     """
     encoder = FeatureEncoder(with_facts=False).fit([])
@@ -74,8 +74,10 @@ def parametric_model(source, intercept: float, slope: float) -> LearnerModel:
         versions=(),
         coefficients=np.array([slope]),
         thresholds=np.array([-intercept - 30.0, -intercept]),
-        tap_given_class=np.array([[0.9, 0.05, 0.05], [0.3, 0.4, 0.3], [0.05, 0.05, 0.9]]),
-        grade_given_class=np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        tap_given_class=np.array([[0.9, 0.05, 0.05], [0.3, 0.4, 0.3], [0.0, 0.0, 1.0]]),
+        grade_given_class=np.array(
+            [[1.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.5, 0.5], [0.0, 1.0, 0.0, 1.0]]
+        ),
         check_right_given_class=np.zeros((3, 0)),
         posterior_by_lemma={},
         log_likelihood=float("nan"),
