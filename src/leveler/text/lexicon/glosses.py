@@ -30,7 +30,9 @@ from __future__ import annotations
 import csv
 import difflib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from leveler.text import tags
@@ -138,19 +140,27 @@ def load_krdict(path: Path, master: Glosses | None = None) -> dict[tuple[str, st
     out: dict[tuple[str, str], Gloss | None] = {}
     for lemma, rows in _krdict_rows(path).items():
         senses = tuple(dict.fromkeys(p for r in rows for p in parts(r["equivalent"])))
-        homographs: dict[str, dict[str, list[dict]]] = {}  # pos -> homonym -> rows
-        for r in rows:
-            pos = KRDICT_POS.get(r["pos"])
-            if pos:
-                homographs.setdefault(pos, {}).setdefault(r["homonym"], []).append(r)
-        for pos, by_hom in homographs.items():
+        for pos, by_hom in _homographs(rows).items():
             chosen = _choose_homograph(by_hom, master.get((lemma, pos)) if master else None)
-            text, first = "", None
-            if chosen:
-                first = min(chosen, key=lambda r: int(r["sense"] or 1))
-                text = display(lemma, first["equivalent"])
-            out[(lemma, pos)] = Gloss(text, "krdict", senses, first["pos"]) if text else None
+            text, first = _main_gloss(lemma, chosen)
+            out[(lemma, pos)] = Gloss(text, "krdict", senses, first["pos"]) if first else None
     return out
+
+
+def _homographs(rows: list[dict]) -> dict[str, dict[str, list[dict]]]:
+    by_pos: dict[str, dict[str, list[dict]]] = {}
+    for row in rows:
+        if pos := KRDICT_POS.get(row["pos"]):
+            by_pos.setdefault(pos, {}).setdefault(row["homonym"], []).append(row)
+    return by_pos
+
+
+def _main_gloss(lemma: str, chosen: list[dict] | None) -> tuple[str, dict | None]:
+    if chosen:
+        first = min(chosen, key=lambda row: int(row["sense"] or 1))
+        if text := display(lemma, first["equivalent"]):
+            return text, first
+    return "", None
 
 
 def _choose_homograph(by_hom: dict[str, list[dict]], master: Gloss | None) -> list[dict] | None:
@@ -197,6 +207,35 @@ def load(data_dir: Path) -> Glosses:
     master = load_master(data_dir / MASTER_FILE)
     merged = master | load_krdict(data_dir / KRDICT_FILE, master)
     return {k: g for k, g in merged.items() if g is not None}
+
+
+def reader_meaning_lookup(data_dir: Path) -> Callable[[str, str], tuple[str, ...]]:
+    """Display the main gloss first where available, with other KRDict senses after it.
+
+    Resolve only the words that occur in prepared chapters. A reader can also show senses for
+    homographs the quiz excludes, because the reader has the sentence for context.
+    """
+    master = load_master(data_dir / MASTER_FILE)
+    path = data_dir / KRDICT_FILE
+    entries = _krdict_rows(path) if path.exists() else {}
+
+    @lru_cache(maxsize=8192)
+    def lookup(lemma: str, pos: str) -> tuple[str, ...]:
+        fallback = master.get((lemma, pos))
+        homographs = _homographs(entries.get(lemma, [])).get(pos)
+        if not homographs:
+            return (fallback.text,) if fallback else ()
+        main, _ = _main_gloss(lemma, _choose_homograph(homographs, fallback))
+        equivalents = (
+            part
+            for rows in homographs.values()
+            for row in rows
+            for part in parts(row["equivalent"])
+            if not is_romanisation(part, lemma)
+        )
+        return tuple(dict.fromkeys((*parts(main), *equivalents)))
+
+    return lookup
 
 
 # --- comparing glosses ---------------------------------------------------------------

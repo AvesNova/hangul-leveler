@@ -13,6 +13,8 @@ from leveler.app.backup_scheduler import BackgroundBackup
 from leveler.app.computing import ResultsCache
 from leveler.app.quiz import QuizService, default_bank_loader
 from leveler.app.quiz_routes import router as quiz_router
+from leveler.app.reader import Reader
+from leveler.app.reader import router as reader_router
 from leveler.app.results import compute_results
 from leveler.app.routes import router
 from leveler.app.settings import AppSettings
@@ -44,7 +46,9 @@ def create_app(
         settings.private_repo, settings.observations, settings.backup_interval_seconds
     )
     app.state.quiz = QuizService(settings, load_quiz_bank or default_bank_loader(settings))
+    app.state.reader = Reader(settings)
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
     app.include_router(router)
     app.include_router(quiz_router)
+    app.include_router(reader_router)
     return app

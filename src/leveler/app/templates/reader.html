@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Reader · hangul-leveler{% endblock %}
+{% block scripts %}
+  <link rel="stylesheet" href="/static/reader.css">
+  <script type="module" src="/static/reader.js"></script>
+{% endblock %}
+{% block content %}
+<section class="reader" aria-label="Reader">
+  <header class="reader-toolbar">
+    <button type="button" id="open-reader-menu" aria-label="Chapters and reading settings" aria-haspopup="dialog">
+      <span class="reader-menu-icon" aria-hidden="true"></span>
+    </button>
+    <span id="reading-title" lang="ko"></span>
+  </header>
+  <div id="reading-surface" class="reading-surface">
+    <div id="reading-window" class="reading-window">
+      <div id="reading-text" class="reading-text" lang="ko"></div>
+    </div>
+    <aside id="reading-gloss" class="reading-gloss" aria-label="Word meaning" hidden>
+      <div class="reading-gloss-heading">
+        <strong id="reading-lemma" lang="ko"></strong>
+        <button type="button" id="close-gloss" aria-label="Close meaning">×</button>
+      </div>
+      <div id="reading-meanings"></div>
+      <div class="reading-ratings">
+        <button type="button" data-rating="knew">Knew it</button>
+        <button type="button" data-rating="figured_out">Figured it out</button>
+        <button type="button" data-rating="didnt_know">Didn’t know</button>
+      </div>
+    </aside>
+  </div>
+  <footer id="reader-status" class="reader-status" role="status">{% if not data.books %}The private book checkout is unavailable.{% endif %}</footer>
+  <dialog id="reader-menu" class="reader-menu" aria-labelledby="reader-menu-title">
+    <div class="reader-menu-heading">
+      <h1 id="reader-menu-title">Reader</h1>
+      <form method="dialog"><button type="submit" aria-label="Close menu">×</button></form>
+    </div>
+    <div class="reader-settings">
+      <div class="reader-setting">
+        <label for="reader-book">Book</label>
+        <select id="reader-book">
+          {% for book, entry in data.books.items() %}
+            <option value="{{ book }}">{{ entry.title }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="reader-setting">
+        <span>Text size</span>
+        <div class="reader-options">
+          <button type="button" id="smaller" aria-label="Decrease text size">A−</button>
+          <button type="button" id="larger" aria-label="Increase text size">A+</button>
+        </div>
+      </div>
+      <div class="reader-setting">
+        <label for="reader-spacing">Line spacing</label>
+        <select id="reader-spacing">
+          <option value="1.4">Compact</option>
+          <option value="1.65">Standard</option>
+          <option value="1.9">Relaxed</option>
+          <option value="2.15">Wide</option>
+        </select>
+      </div>
+      <div class="reader-setting">
+        <label for="reader-font">Font</label>
+        <select id="reader-font">
+          <option value="serif">Serif</option>
+          <option value="sans">Sans serif</option>
+          <option value="system">System</option>
+        </select>
+      </div>
+      <fieldset class="reader-setting">
+        <legend>Alignment</legend>
+        <div class="reader-options">
+          <label><input type="radio" name="alignment" value="left"> Left</label>
+          <label><input type="radio" name="alignment" value="justify"> Justified</label>
+        </div>
+      </fieldset>
+    </div>
+    <nav class="reader-chapters" aria-label="Table of contents">
+      <h2>Contents</h2>
+      <ol id="reader-chapters"></ol>
+    </nav>
+    <a class="reader-home" href="/">App home</a>
+  </dialog>
+  <script type="application/json" id="reader-data">{{ data|tojson }}</script>
+</section>
+{% endblock %}

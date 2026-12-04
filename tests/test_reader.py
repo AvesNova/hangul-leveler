@@ -1,0 +1,109 @@
+"""The reader's private chapter and event endpoints."""
+
+import json
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from leveler.app.main import create_app
+from leveler.app.reader import BOOK
+from leveler.app.settings import AppSettings
+
+
+def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
+    private = tmp_path / "external"
+    app = create_app(
+        AppSettings(
+            lexicon=lexicon_path,
+            private_repo=private,
+            data_dir=tmp_path,
+            observations=tmp_path / "no-observations.jsonl",
+            prepare_plans_on_startup=False,
+        )
+    )
+    client = TestClient(app)
+    assert "unavailable" in client.get("/reader").text
+    chapter_url = f"/reader/books/{BOOK}/chapters/0"
+    assert client.get(chapter_url).status_code == 404
+    book = private / "books" / BOOK / "book.md"
+    book.parent.mkdir(parents=True)
+    book.write_text("# 첫 장\n\n민지가 학교에 갔다.\n\n민지가 학교에 갔다.", encoding="utf-8")
+    book.with_name("names.txt").write_text("민지\n", encoding="utf-8")
+    collection = private / "books" / "story-collection" / "book.md"
+    collection.parent.mkdir(parents=True)
+    collection.write_text(
+        "# 모음\n\n## 첫 장\n\n민지가 학교에 갔다.\n\n민지가 학교에 갔다.\n\n"
+        "## 둘째 이야기\n\n아침이다.",
+        encoding="utf-8",
+    )
+    collection.with_name("names.txt").write_text("민지\n", encoding="utf-8")
+    other_chapter_url = "/reader/books/story-collection/chapters/0"
+    dictionary = private / "glosses" / "krdict_glosses.csv"
+    dictionary.parent.mkdir()
+    dictionary.write_text(
+        "lemma,pos,homonym,sense,level,equivalent\n학교,명사,0,1,초급,school\n",
+        encoding="utf-8",
+    )
+
+    assert "Story Collection" in client.get("/reader").text
+    chapter = client.get(chapter_url)
+    assert chapter.headers["cache-control"] == "no-store"
+    data = chapter.json()
+    school = [key for key, word in data["words"].items() if word["lemma"] == "학교"]
+    assert len(school) == 2
+    assert data["words"][school[0]]["meanings"] == ["school"]
+    assert "민지" not in {word["lemma"] for word in data["words"].values()}
+    assert all(word["baseline"] is None for word in data["words"].values())
+    assert client.get(other_chapter_url).json()["version"] == data["version"]
+    assert client.get("/reader/books/story-collection/chapters/1").status_code == 200
+    assert client.get("/reader/books/story-collection/chapters/2").status_code == 404
+
+    reading_event = {
+        "id": str(uuid4()),
+        "visit": str(uuid4()),
+        "chapter": 0,
+        "version": data["version"],
+        "time": datetime.now(UTC).isoformat(),
+        "elapsed_ms": 125,
+        "kind": "tap",
+        "page_view": str(uuid4()),
+        "start": 0,
+        "end": 3,
+        "word": school[0],
+    }
+    for _ in range(2):
+        assert client.post("/reader/events", json={"events": [reading_event]}).status_code == 200
+    viewed = {
+        **reading_event,
+        "id": str(uuid4()),
+        "kind": "shown",
+        "word": None,
+        "start": 2,
+        "baseline": {school[0]: None},
+    }
+    assert client.post("/reader/events", json={"events": [viewed]}).status_code == 200
+    lines = (private / "reader" / "events.jsonl").read_text().splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[0])["word"] == school[0]
+    del app.state.reader.history  # reconstruct from disk like a restarted server
+    assert client.get(chapter_url).json()["marks"] == [school[0]]
+    assert client.get(chapter_url).json()["position"] == 2
+    assert client.get(other_chapter_url).json()["marks"] == []
+    assert client.get(other_chapter_url).json()["position"] == 0
+    assert (
+        client.post(
+            "/reader/events",
+            json={
+                "events": [{**viewed, "id": str(uuid4()), "book": "story-collection", "start": 1}]
+            },
+        ).status_code
+        == 200
+    )
+    assert client.get(other_chapter_url).json()["position"] == 1
+    assert client.get(chapter_url).json()["position"] == 2
+    home = client.get("/reader").text.split('id="reader-data">', 1)[1].split("</script>", 1)[0]
+    library = json.loads(home)
+    assert library["active"] == "story-collection"
+    assert library["books"][BOOK]["resume"] == 0
+    assert library["books"]["story-collection"]["chapters"] == ["첫 장", "둘째 이야기"]

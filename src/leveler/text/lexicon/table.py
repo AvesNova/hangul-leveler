@@ -129,7 +129,8 @@ class Lexicon:
             return min(others, key=_rank_key), "other-pos"
         return None, "none"
 
-    def resolve(self, unit: Unit) -> Resolved:
+    def resolve(self, unit: Unit, *, prefer_longest: bool = False) -> Resolved:
+        """Resolve a unit. The reader keeps the first match in longest-first candidate order."""
         cands = unit.candidates
         if not cands:
             how = "none" if unit.category == tags.CONTENT else "n/a"
@@ -138,7 +139,8 @@ class Lexicon:
             entry, how = self.lookup(c.lemma, c.pos)
             if entry is None:
                 continue
-            for other in cands[i + 1 :]:  # 사람들 vs 사람: the better rank wins
+            # The scorer resolves variants such as 사람들 and 사람 by rank.
+            for other in () if prefer_longest else cands[i + 1 :]:
                 if other.group != c.group or other.partial != c.partial:
                     continue
                 e2, how2 = self.lookup(other.lemma, other.pos)
