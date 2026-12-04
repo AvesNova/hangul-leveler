@@ -1,0 +1,435 @@
+const element = (id) => document.getElementById(id);
+const library = JSON.parse(element("reader-data").textContent);
+const surface = element("reading-surface");
+const viewport = element("reading-window");
+const flow = element("reading-text");
+const gloss = element("reading-gloss");
+const menu = element("reader-menu");
+const status = element("reader-status");
+const bookSelect = element("reader-book");
+const contents = element("reader-chapters");
+const visit = crypto.randomUUID();
+const cache = new Map();
+const queueKey = "reader:events";
+const resumeKey = (book) => `reader:${book}:resume`;
+
+function read(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function save(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // The server can still restore the reading position when browser storage is unavailable.
+  }
+}
+
+let queue = read(queueKey, []);
+let textSize = read("reader:text-size", 1.2);
+let alignment = read("reader:alignment", "left");
+let data, state, storageKey, pageView, opened, retry, visiblePage;
+let groups = [], pages = [], current = 0;
+let sending = false;
+let opening = 0;
+let loading = false;
+
+async function sendQueued() {
+  if (sending || !queue.length) return;
+  clearTimeout(retry);
+  sending = true;
+  try {
+    while (queue.length) {
+      const events = queue.slice(0, 60);
+      const body = JSON.stringify({ events });
+      const response = await fetch("/reader/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+        keepalive: new Blob([body]).size < 60_000,
+      });
+      if (!response.ok) throw new Error("Reading log unavailable");
+      queue.splice(0, events.length);
+      save(queueKey, queue);
+    }
+  } catch {
+    retry = setTimeout(sendQueued, 5000);
+  } finally {
+    sending = false;
+  }
+}
+
+function record(kind, fields = {}) {
+  const page = pages[current];
+  if (!page) return;
+  queue.push({
+    id: crypto.randomUUID(), visit, book: data.book, chapter: data.chapter, version: data.version,
+    time: new Date().toISOString(), elapsed_ms: performance.now(),
+    kind, page_view: pageView, start: page.start, end: page.end, ...fields,
+  });
+  save(queueKey, queue);
+  void sendQueued();
+}
+
+function loadChapter(book, chapter) {
+  const key = `${book}:${chapter}`;
+  if (!cache.has(key)) {
+    const request = fetch(`/reader/books/${book}/chapters/${chapter}`).then((response) => {
+      if (!response.ok) throw new Error("Chapter unavailable");
+      return response.json();
+    }).catch((error) => {
+      cache.delete(key);
+      throw error;
+    });
+    cache.set(key, request);
+  }
+  return cache.get(key);
+}
+
+function prepareChapter(content) {
+  data = content;
+  storageKey = `reader:${data.book}:${data.chapter}:${data.version}`;
+  const legacyKey = `reader:${data.chapter}:${data.version}`;
+  const previous = read(storageKey, null) ??
+    (data.book === library.legacy ? read(legacyKey, {}) : {});
+  if (previous.queue?.length) {
+    const queuedIds = new Set(queue.map(({ id }) => id));
+    queue.push(...previous.queue.filter(({ id }) => !queuedIds.has(id)));
+    save(queueKey, queue);
+  }
+  state = {
+    anchor: previous.anchor ?? data.position,
+    marked: Object.fromEntries([
+      ...data.marks, ...Object.keys(previous.ratings ?? {}), ...Object.keys(previous.marked ?? {}),
+    ].map((word) => [word, true])),
+    completed: previous.completed ?? {},
+  };
+  save(storageKey, state);
+
+  groups = [];
+  pages = [];
+  visiblePage = undefined;
+  flow.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (const paragraph of data.paragraphs) {
+    const block = document.createElement("p");
+    for (const pieces of paragraph) {
+      if (block.childNodes.length) block.append(" ");
+      const group = document.createElement("span");
+      group.className = "reading-group";
+      group.inert = true;
+      const firstWord = pieces.find(([, word]) => word)?.[1];
+      const words = [];
+      const targets = new Map();
+      let precedingWord;
+      for (const [text, word] of pieces) {
+        if (!word) {
+          if (firstWord) {
+            const attachment = document.createElement("span");
+            attachment.className = "reading-attachment";
+            attachment.dataset.lookup = precedingWord ?? firstWord;
+            attachment.textContent = text;
+            group.append(attachment);
+          } else {
+            group.append(text);
+          }
+          continue;
+        }
+        const button = document.createElement("button");
+        button.className = "reading-word";
+        button.type = "button";
+        button.textContent = text;
+        button.classList.toggle("marked", Boolean(state.marked[word]));
+        button.dataset.lookup = word;
+        group.append(button);
+        words.push(word);
+        targets.set(word, button);
+        precedingWord = word;
+      }
+      if (firstWord) {
+        group.addEventListener("click", (event) => {
+          const hit = event.target.closest("[data-lookup]");
+          const word = hit?.dataset.lookup;
+          if (targets.has(word)) {
+            const area = hit.classList.contains("reading-attachment") ? "attachment" : "word";
+            tap(word, targets.get(word), area);
+          }
+        });
+      }
+      groups.push({ group, words });
+      block.append(group);
+    }
+    fragment.append(block);
+  }
+  flow.append(fragment);
+}
+
+function renderContents(book, chapter) {
+  const entries = library.books[book].chapters.map((title, index) => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.lang = "ko";
+    button.dataset.chapter = index;
+    button.textContent = title;
+    if (index === chapter) button.setAttribute("aria-current", "true");
+    item.append(button);
+    return item;
+  });
+  contents.replaceChildren(...entries);
+}
+
+async function openChapter(book, chapter, position = "resume") {
+  const request = ++opening;
+  loading = true;
+  if (!visiblePage) status.textContent = "Opening book…";
+  const indicator = setTimeout(() => {
+    if (request === opening) status.textContent = "Opening chapter…";
+  }, 300);
+  try {
+    const content = await loadChapter(book, chapter);
+    if (request !== opening) return;
+    closeGloss();
+    prepareChapter(content);
+    if (position === "end") state.anchor = Number.MAX_SAFE_INTEGER;
+    if (position === "start") state.anchor = 0;
+    const { title, chapters } = library.books[book];
+    document.title = `${chapters[chapter]} · ${title}`;
+    element("reading-title").textContent = chapters[chapter];
+    bookSelect.value = book;
+    renderContents(book, chapter);
+    paginate();
+    for (const adjacent of [chapter + 1, chapter - 1]) {
+      if (adjacent >= 0 && adjacent < chapters.length) {
+        void loadChapter(book, adjacent).catch(() => {});
+      }
+    }
+  } catch {
+    if (request === opening) {
+      if (data) bookSelect.value = data.book;
+      status.textContent = "Couldn’t open chapter. Choose it again from the menu.";
+    }
+  } finally {
+    clearTimeout(indicator);
+    if (request === opening) loading = false;
+  }
+}
+
+function closeGloss(restoreFocus = false) {
+  if (restoreFocus && opened) opened.focus({ preventScroll: true });
+  opened = undefined;
+  gloss.hidden = true;
+}
+
+function showPage(index, preserveAnchor = false) {
+  closeGloss();
+  if (visiblePage) {
+    for (let group = visiblePage.start; group < visiblePage.end; group++) groups[group].group.inert = true;
+  }
+  current = index;
+  const page = pages[index];
+  visiblePage = page;
+  flow.style.transform = `translateX(${-page.offset}px)`;
+  for (let group = page.start; group < page.end; group++) groups[group].group.inert = false;
+  if (!preserveAnchor) state.anchor = page.start;
+  save(storageKey, state);
+  save("reader:book", data.book);
+  save(resumeKey(data.book), data.chapter);
+  pageView = crypto.randomUUID();
+  status.textContent = `${index + 1} / ${pages.length}`;
+  record("shown", { baseline: Object.fromEntries(
+    page.words.map((word) => [word, data.words[word].baseline]),
+  ) });
+}
+
+function paginate() {
+  if (!data || !groups.length) {
+    if (data) status.textContent = "Empty chapter";
+    return;
+  }
+  flow.style.transform = "";
+  const left = flow.getBoundingClientRect().left;
+  // CSS column dimensions include fractional pixels.
+  const step = viewport.getBoundingClientRect().width + parseFloat(getComputedStyle(flow).columnGap);
+  const measured = [];
+  for (const [index, { group, words }] of groups.entries()) {
+    const column = Math.max(0, Math.floor((group.getBoundingClientRect().left - left + 0.5) / step));
+    if (measured.at(-1)?.column !== column) {
+      measured.push({ column, offset: column * step, start: index, end: index, words: [] });
+    }
+    measured.at(-1).end = index + 1;
+    measured.at(-1).words.push(...words);
+  }
+  if (pages.length === measured.length && pages.every((page, index) =>
+    page.start === measured[index].start && page.offset === measured[index].offset)) {
+    flow.style.transform = `translateX(${-pages[current].offset}px)`;
+    closeGloss();
+    return;
+  }
+  pages = measured;
+  const anchor = Math.max(0, Math.min(state.anchor, groups.length - 1));
+  const index = pages.findIndex((page) => page.start <= anchor && anchor < page.end);
+  state.anchor = anchor;
+  showPage(Math.max(index, 0), true);
+}
+
+function turn(direction) {
+  if (!data || menu.open || loading) return;
+  const page = pages[current];
+  if (page && direction > 0) {
+    const key = `${page.start}:${page.end}`;
+    if (!state.completed[key]) {
+      state.completed[key] = true;
+      save(storageKey, state);
+      record("advance");
+    }
+  }
+  const next = current + direction;
+  if (page && next >= 0 && next < pages.length) {
+    showPage(next);
+  } else {
+    const chapter = data.chapter + direction;
+    if (chapter >= 0 && chapter < library.books[data.book].chapters.length) {
+      void openChapter(data.book, chapter, direction < 0 ? "end" : "start");
+    } else {
+      closeGloss();
+    }
+  }
+}
+
+function tap(word, button, area) {
+  state.marked[word] = true;
+  save(storageKey, state);
+  button.classList.add("marked");
+  record("tap", { word, tap_area: area });
+  opened = button;
+  opened.dataset.word = word;
+  const { lemma, meanings } = data.words[word];
+  element("reading-lemma").textContent = lemma;
+  const definitions = element("reading-meanings");
+  definitions.textContent = meanings.join(" · ") || "Meaning unavailable";
+  gloss.hidden = false;
+  definitions.scrollTop = 0;
+  const bounds = surface.getBoundingClientRect();
+  const line = button.getBoundingClientRect();
+  const below = line.bottom - bounds.top + 8;
+  const above = line.top - bounds.top - gloss.offsetHeight - 8;
+  const top = below + gloss.offsetHeight <= bounds.height ? below : above;
+  gloss.style.top = `${Math.max(0, top)}px`;
+  record("gloss", { word, meaning_shown: Boolean(meanings.length) });
+}
+
+for (const button of document.querySelectorAll("[data-rating]")) {
+  button.addEventListener("click", () => {
+    if (!opened) return;
+    record("rating", { word: opened.dataset.word, rating: button.dataset.rating });
+    closeGloss(true);
+  });
+}
+
+element("close-gloss").addEventListener("click", () => closeGloss(true));
+element("open-reader-menu").addEventListener("click", () => {
+  closeGloss();
+  menu.showModal();
+});
+menu.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-chapter]");
+  if (!button) return;
+  menu.close();
+  const chapter = Number(button.dataset.chapter);
+  if (data && data.chapter !== chapter) void openChapter(data.book, chapter, "start");
+});
+bookSelect.addEventListener("change", () => {
+  menu.close();
+  if (bookSelect.value !== data?.book) openBook(bookSelect.value);
+});
+document.addEventListener("keydown", (event) => {
+  if (menu.open) return;
+  if (event.key === "Escape") closeGloss(true);
+  if (event.key === "ArrowLeft") turn(-1);
+  if (event.key === "ArrowRight") turn(1);
+});
+
+let gesture;
+let suppressClickUntil = 0;
+surface.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0 || gloss.contains(event.target)) return;
+  suppressClickUntil = 0;
+  gesture = { id: event.pointerId, x: event.clientX, y: event.clientY };
+});
+surface.addEventListener("pointercancel", () => { gesture = undefined; });
+surface.addEventListener("pointerup", (event) => {
+  if (gesture?.id !== event.pointerId) return;
+  const x = event.clientX - gesture.x;
+  const y = event.clientY - gesture.y;
+  gesture = undefined;
+  if (Math.abs(x) < 45 || Math.abs(x) < 1.4 * Math.abs(y)) return;
+  suppressClickUntil = performance.now() + 350;
+  turn(x < 0 ? 1 : -1);
+});
+surface.addEventListener("click", (event) => {
+  if (performance.now() < suppressClickUntil && event.detail) {
+    event.stopImmediatePropagation();
+    return;
+  }
+  if (!event.target.closest("[data-lookup]") && !gloss.contains(event.target)) closeGloss();
+}, true);
+
+function setSize(size) {
+  textSize = Math.min(2, Math.max(0.9, size));
+  flow.style.setProperty("--reading-size", `${textSize}rem`);
+  save("reader:text-size", textSize);
+}
+
+element("smaller").addEventListener("click", () => { setSize(textSize - 0.1); paginate(); });
+element("larger").addEventListener("click", () => { setSize(textSize + 0.1); paginate(); });
+for (const option of menu.querySelectorAll("[name=alignment]")) {
+  option.checked = option.value === alignment;
+  option.addEventListener("change", () => {
+    alignment = option.value;
+    flow.style.textAlign = alignment;
+    save("reader:alignment", alignment);
+    paginate();
+  });
+}
+
+function readingPreference(control, storage, fallback, apply) {
+  const select = element(control);
+  const saved = read(storage, fallback);
+  select.value = [...select.options].some(({ value }) => value === saved) ? saved : fallback;
+  apply(select.value);
+  select.addEventListener("change", () => {
+    apply(select.value);
+    save(storage, select.value);
+    paginate();
+  });
+}
+
+readingPreference("reader-spacing", "reader:spacing", "1.65", (value) => {
+  flow.style.setProperty("--reading-spacing", value);
+});
+readingPreference("reader-font", "reader:font", "serif", (value) => { flow.dataset.font = value; });
+
+document.addEventListener("visibilitychange", () => record(document.hidden ? "hidden" : "visible"));
+window.addEventListener("online", sendQueued);
+setSize(textSize);
+flow.style.textAlign = alignment;
+new ResizeObserver(paginate).observe(viewport);
+document.fonts.ready.then(paginate);
+void sendQueued();
+function openBook(book) {
+  const { chapters, resume, first } = library.books[book];
+  const last = book === library.legacy ? read("reader:resume", resume ?? first) : resume ?? first;
+  const saved = read(resumeKey(book), last);
+  void openChapter(book, saved >= 0 && saved < chapters.length ? saved : first);
+}
+
+const bookIds = Object.keys(library.books);
+if (bookIds.length) {
+  const last = read("reader:book", library.active ?? library.legacy);
+  openBook(bookIds.includes(last) ? last : bookIds[0]);
+}

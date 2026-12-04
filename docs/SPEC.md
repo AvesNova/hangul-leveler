@@ -506,6 +506,45 @@ A hybrid of open guidance and specific rules, each where it works best:
 
 ## 6. Reader and after-chapter
 
+### Developer reader and reading baseline
+
+This is the first reader milestone. Read several raw pages on the phone through Tailscale and use
+the resulting observations to choose reading targets. After the baseline, update the learner model
+for recognition in context, then build the chapter quiz and rewriter.
+
+- The reader menu lists books under `books/<id>/book.md` in the private repo. Each book has its
+  own bookmark and marks. Intake splits Markdown by chapter headings or by second-level story
+  headings in a collection. On the server, use
+  `leveler names BOOK.md` to propose names and invented terms and save the reviewed list as
+  `names.txt` next to the book. These terms,
+  particles and grammar endings are outside the content-word counts. The reader uses Kiwi's
+  `cong-global` model and prefers the longest lexicon match.
+- Open the reader directly at the last reading position. Text reflows into discrete screen-sized
+  pages. Swipe horizontally to turn pages and cross chapter boundaries. The menu holds the table
+  of contents, font, text size, line spacing and left or justified alignment. Layout changes can
+  change page numbers. Identify word occurrences independently of pagination.
+- A single tap marks the occurrence, records the interruption and opens its meaning. Tapping an
+  attached particle or ending opens the same meaning. Show the
+  main dictionary meaning first, followed by other available senses. The choices are **Knew it**,
+  **Figured it out** (worked it out in context and the meaning confirmed it), and **Didn't know**.
+  A marked occurrence with no rating is unresolved. Advancing completes the page, where unmarked
+  occurrences count as understood in the flow. Restore the visual marks when reopening the book.
+- Log page spans and timestamps for page views, advances, taps, gloss panels, ratings and
+  visibility changes in the private reader event log. A gloss with a meaning is an exposure.
+  Keep the pre-reading quiz-based baseline with the viewed span. Analyze observed counts,
+  including unresolved marks, after the reading session. Once the model predicts the outcomes,
+  compare those predictions with the outcomes on the same page. Exclude breaks when deriving
+  timing estimates.
+- Pilot with roughly three to five raw pages. Inspect reading outcomes and timing before choosing
+  targets. Later passes use different pages, so differences between raw and rewritten passages
+  include differences in page difficulty as well as any change from rewriting.
+
+### Normal reader and rewritten chapters
+
+Normal reading uses the same single-tap glosses and discrete page navigation. When a scheduled
+quiz is due, the appropriate page turn should open it automatically and return to reading when
+finished. The following features come after the developer-reading baseline.
+
 - Chapter delivered once with every word's in-context gloss (sense chosen at planning time);
   taps are local and instant; taps and progress sync later.
 - Teach words underlined, gloss shown inline at first use; one-offs with English beside them;

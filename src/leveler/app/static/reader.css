@@ -1,0 +1,177 @@
+body:has(.reader) {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--paper);
+}
+body:has(.reader) > header { display: none; }
+main:has(.reader) {
+  min-height: 0;
+  max-width: 44rem;
+  padding: 0 clamp(1.05rem, 5vw, 2rem);
+}
+.reader {
+  display: grid;
+  grid-template-rows: 2.6rem minmax(0, 1fr) 1.55rem;
+  height: 100%;
+  padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
+  color: var(--ink);
+  --reader-mark: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.reader-toolbar {
+  display: grid;
+  grid-template-columns: 2.35rem minmax(0, 1fr) 2.35rem;
+  align-items: center;
+  height: auto;
+  padding: 0;
+  border: 0;
+  text-align: center;
+  color: var(--muted);
+  font: 500 0.76rem/1.2 var(--font);
+}
+#reading-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reader button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.reader-toolbar button, .reading-gloss-heading button, .reader-menu-heading button {
+  display: grid;
+  place-items: center;
+  min-width: 2.35rem;
+  min-height: 2.35rem;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0.75rem;
+}
+.reader-toolbar button:hover, .reading-gloss-heading button:hover, .reader-menu-heading button:hover {
+  background: var(--reader-mark);
+}
+.reader-menu-icon { display: grid; gap: 4px; width: 1.05rem; }
+.reader-menu-icon::before, .reader-menu-icon::after {
+  content: "";
+  height: 1.5px;
+  background: currentColor;
+  border-radius: 2px;
+}
+.reading-surface { position: relative; min-height: 0; touch-action: pan-y pinch-zoom; }
+.reading-window { position: absolute; inset: 0; overflow: clip; }
+.reading-text {
+  height: 100%;
+  column-fill: auto;
+  column-count: 1;
+  column-gap: 2.5rem;
+  font-family: "Noto Serif KR", "AppleMyungjo", "Nanum Myeongjo", "Noto Sans CJK KR", var(--font);
+  font-size: var(--reading-size, 1.2rem);
+  line-height: var(--reading-spacing, 1.65);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.reading-text[data-font="sans"] {
+  font-family: "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", var(--font);
+}
+.reading-text[data-font="system"] { font-family: var(--font); }
+.reading-text p { margin: 0; orphans: 1; widows: 1; }
+.reading-text p + p { margin-block-start: 0.65em; }
+.reading-group { display: inline-block; max-width: 100%; }
+.reader .reading-word {
+  position: relative;
+  isolation: isolate;
+  display: inline;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0.32em;
+  font: inherit;
+  line-height: inherit;
+  appearance: none;
+}
+.reader .reading-word.marked::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-inline: -0.055em;
+  inset-block-start: 50%;
+  height: 0.95em;
+  transform: translateY(-50%);
+  background: var(--reader-mark);
+  border-radius: 0.32em;
+  pointer-events: none;
+}
+.reading-attachment { cursor: pointer; }
+.reader-status {
+  overflow: hidden;
+  align-self: center;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+.reading-gloss {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 0;
+  max-width: 27rem;
+  max-height: min(15rem, 45dvh);
+  margin-inline: auto;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 0.45rem 0.8rem 0.7rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 0.7rem 2rem #0003;
+  font-size: 0.86rem;
+}
+.reading-gloss-heading { display: flex; justify-content: space-between; align-items: center; }
+#reading-meanings { overflow-y: auto; overscroll-behavior: contain; }
+.reading-ratings { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.65rem; }
+.reading-ratings button, .reader-options button, .reader-options label, .reader-setting select {
+  padding: 0.45rem 0.65rem;
+  color: inherit;
+  font: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+}
+.reader-menu {
+  inset: 0 auto 0 0;
+  width: min(22rem, 88vw);
+  max-width: none;
+  max-height: 100%;
+  height: 100%;
+  margin: 0;
+  padding: max(1.15rem, env(safe-area-inset-top)) 1.15rem 1.15rem;
+  color: var(--ink);
+  background: var(--surface);
+  border: 0;
+  border-radius: 0 1.2rem 1.2rem 0;
+  box-shadow: 0 0 3rem #0003;
+}
+.reader-menu::backdrop { background: #1118; }
+.reader-menu-heading, .reader-setting { display: flex; align-items: center; justify-content: space-between; }
+.reader-menu h1 { margin: 0; font-size: 1.25rem; }
+.reader-menu h2 { margin: 1.25rem 0 0.35rem; font-size: 0.82rem; color: var(--muted); }
+.reader-settings { display: grid; gap: 0.75rem; margin-top: 1rem; font-size: 0.85rem; }
+.reader-setting { margin: 0; padding: 0; border: 0; }
+.reader-setting select { max-width: 76%; text-overflow: ellipsis; }
+.reader-setting legend { float: inline-start; padding: 0; }
+.reader-options { display: flex; gap: 0.3rem; }
+.reader-options label:has(:checked) { background: var(--reader-mark); }
+.reader-options input { position: absolute; opacity: 0; }
+.reader-options label:has(:focus-visible) { outline: 2px solid var(--accent); }
+.reader-chapters ol { padding: 0; margin: 0; list-style: none; }
+.reader-chapters button {
+  display: block;
+  width: 100%;
+  padding: 0.6rem 0.65rem;
+  background: transparent;
+  border: 0;
+  border-radius: 0.6rem;
+  text-align: start;
+  font-size: 0.9rem;
+}
+.reader-chapters button:hover, .reader-chapters button[aria-current] { background: var(--reader-mark); }
+.reader-home { display: inline-block; margin: 1rem 0 0; color: var(--accent); font-size: 0.82rem; }
