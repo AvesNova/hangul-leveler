@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import unicodedata
 from dataclasses import asdict
-from typing import TYPE_CHECKING
 
 from leveler.text import tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon.table import Resolved
-from leveler.text.scorer import Score, UnitStat, unit_recall
-
-if TYPE_CHECKING:
-    from leveler.learner.model import LearnerModel
+from leveler.text.scorer import Score, UnitStat, WordProbability, unit_reading_probability
 
 
 def width(s: str) -> int:
@@ -49,12 +45,12 @@ def lexicon_header(identity: dict) -> list[str]:
 # --- explain ---------------------------------------------------------------
 
 
-def _known_label(r: Resolved, learner: LearnerModel) -> str:
+def _known_label(r: Resolved, probability: WordProbability) -> str:
     cat = r.unit.category
     if cat == tags.CONTENT:
         if r.match == "partial":
             return "UNKNOWN (partial match)"
-        return "known" if unit_recall(r, learner) >= 0.5 else "UNKNOWN"
+        return "known" if unit_reading_probability(r, probability) >= 0.5 else "UNKNOWN"
     if cat == tags.GRAMMAR:
         return "assumed"
     if cat == tags.PROPER:
@@ -62,7 +58,7 @@ def _known_label(r: Resolved, learner: LearnerModel) -> str:
     return "-"
 
 
-def explain_rows(text: str, resolved: list[Resolved], learner: LearnerModel) -> list[dict]:
+def explain_rows(text: str, resolved: list[Resolved], probability: WordProbability) -> list[dict]:
     words = Analyser.words(text)
     rows = []
     for r in resolved:
@@ -81,7 +77,7 @@ def explain_rows(text: str, resolved: list[Resolved], learner: LearnerModel) -> 
                 "rank": r.rank,
                 "rank_source": r.entry.rank_source if r.entry else None,
                 "match": r.match,
-                "known": _known_label(r, learner),
+                "known": _known_label(r, probability),
             }
         )
     return rows
@@ -150,6 +146,7 @@ def format_score(s: Score, header: list[str], limit: int | None) -> str:
         f"tokens by category: {cats}",
         f"content tokens: {s.content_tokens}   distinct content units: {s.content_types}",
         f"token coverage: {_pct(s.token_coverage)}   type coverage: {_pct(s.type_coverage)}",
+        f"expected lookups: {s.expected_lookups:.1f}",
         *_validity_lines(s),
         "",
         f"unknown units in the lexicon ({len(s.ranked_unknown)}), most frequent first:",
@@ -167,6 +164,7 @@ def format_score(s: Score, header: list[str], limit: int | None) -> str:
 
 def score_json(s: Score, lexicon: dict | None = None) -> dict:
     d = asdict(s)
+    d["expected_lookups"] = s.expected_lookups
     d["token_coverage"] = s.token_coverage
     d["type_coverage"] = s.type_coverage
     if lexicon is not None:

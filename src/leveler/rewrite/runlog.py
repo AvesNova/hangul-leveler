@@ -20,6 +20,7 @@ from pathlib import Path
 
 # config keys that must match to resume a run in the same directory
 RESUME_KEYS = (
+    "learner_fingerprint",
     "file_sha256",
     "chunking",
     "known_model",

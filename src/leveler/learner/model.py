@@ -13,6 +13,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -22,6 +23,9 @@ from leveler.learner.features import WordFeatures, WordFeatureSource, word_featu
 from leveler.learner.observations import Observation
 from leveler.learner.occasions import OccasionData, build_occasion_data
 from leveler.learner.strength_selection import choose_strength
+
+if TYPE_CHECKING:
+    from leveler.learner.current_strength import StrengthLearner
 
 TOP_WORDS = 100_000
 
@@ -138,7 +142,7 @@ def estimate_known_words(
     )
 
 
-def level_size(model: LearnerModel, population: Population | None = None) -> int:
+def level_size(model: LearnerModel | StrengthLearner, population: Population | None = None) -> int:
     """Roughly how many of the most frequent words the reader knows: the rank where theta,
     averaged over words of similar rank (equal-width bins of ln rank), first drops below 0.5."""
     population = population or top_population(model.source)

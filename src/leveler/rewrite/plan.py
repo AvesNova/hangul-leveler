@@ -18,10 +18,9 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 
-from leveler.learner.model import LearnerModel
 from leveler.text import tags
 from leveler.text.lexicon.table import Lexicon, Resolved
-from leveler.text.scorer import Score, score
+from leveler.text.scorer import Score, WordProbability, score
 
 from .chunking import Chunk, eojeol
 
@@ -40,12 +39,12 @@ class TextScorer:
         self,
         analyser,
         lexicon: Lexicon,
-        learner: LearnerModel,
+        reading_probability: WordProbability,
         names: frozenset[str] = frozenset(),
     ):
         self.analyser = analyser
         self.lexicon = lexicon
-        self.learner = learner
+        self.reading_probability = reading_probability
         # the names list: names and invented terms, matched whole and excluded
         # from coverage (every other proper noun counts as a word; see names.py)
         self.names = frozenset(names)
@@ -59,13 +58,13 @@ class TextScorer:
     ) -> tuple[Score, Score]:
         """(score without allowed words, raw score)."""
         resolved = resolved if resolved is not None else self.resolve(text)
-        raw = score(resolved, self.learner)
+        raw = score(resolved, self.reading_probability)
         if not allowed:
             return raw, raw
         kept = [
             r for r in resolved if not (r.unit.category == tags.CONTENT and _allowed(r, allowed))
         ]
-        return score(kept, self.learner), raw
+        return score(kept, self.reading_probability), raw
 
 
 @dataclass
@@ -84,6 +83,7 @@ class ChunkPlan:
     content_tokens: int
     baseline_coverage: float  # teach and keep words not counted
     raw_coverage: float  # every content unit counted
+    expected_lookups: float = 0.0
     words: list[Word] = field(default_factory=list)  # unknown units, most frequent first
     proper: list[str] = field(default_factory=list)  # proper nouns found by the analyser
     keep: list[str] = field(default_factory=list)  # --keep terms that occur in the chunk
@@ -159,6 +159,7 @@ def build_plans(
                 content_tokens=adjusted.content_tokens,
                 baseline_coverage=adjusted.token_coverage,
                 raw_coverage=raw.token_coverage,
+                expected_lookups=raw.expected_lookups,
                 words=words,
                 proper=proper,
                 keep=[t for t in keep_terms if t in c.text],

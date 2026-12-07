@@ -20,6 +20,7 @@ import numpy as np
 from leveler.learner import quiz_design as design
 from leveler.learner import validation_draw
 from leveler.learner.class_model import Readout
+from leveler.learner.current_strength import StrengthLearner
 from leveler.learner.item_bank import Bank, Item, MeaningOptions
 from leveler.learner.model import LearnerModel
 from leveler.learner.observations import (
@@ -62,7 +63,7 @@ def build_session(
     quiz_type: QuizType,
     quiz_bank: QuizBank,
     history: Sequence[Observation],
-    model: LearnerModel | None,
+    model: LearnerModel | StrengthLearner | None,
     generator: np.random.Generator,
     length: int | None = None,
     now: datetime | None = None,
@@ -145,6 +146,8 @@ def build_session(
             word_recall,
             None if recall_sd is None else float(recall_sd[index]),
         )
+        if isinstance(model, StrengthLearner):
+            parameters["prediction_model"] = "shared_continuous_strength"
         selection = Selection(
             validation_draw.DESIGN
             if validation and extra_parameters["reading_share"]
@@ -194,7 +197,7 @@ def _made_up_item(
     return PlannedItem(chosen["word"], False, None, chosen["base"], selection, follow_up)
 
 
-def _readout(model: LearnerModel, items: list[Item]) -> Readout:
+def _readout(model: LearnerModel | StrengthLearner, items: list[Item]) -> Readout:
     return model.readout([i.word for i in items], [model.source.features(i.word) for i in items])
 
 

@@ -115,6 +115,17 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
     return sorted(result, key=lambda occasion: occasion.at)
 
 
+def word_emission_counts(events: Sequence[Occasion]) -> dict[str, np.ndarray]:
+    """Aggregate static response evidence using the same emissions for offline and live fits."""
+    counts: dict[str, np.ndarray] = {}
+    for event in events:
+        word = counts.setdefault(event.word, np.zeros(len(EMISSIONS)))
+        for emission in event.emissions:
+            if (index := EMISSION_INDEX.get(emission)) is not None:
+                word[index] += 1
+    return counts
+
+
 def replay(events: Sequence[Occasion], mode: str = "joint") -> list[ReplayRow]:
     """Make features from completed events strictly before the forecast time."""
     allowed = HISTORY_MODES[mode]

@@ -89,7 +89,9 @@ def test_chunk_text_rejects_bad_sizes():
 @pytest.fixture(scope="module")
 def scorer(analyser, lexicon):
     # names now have to be listed (the scorer no longer trusts Kiwi's NNP guesses)
-    return TextScorer(analyser, lexicon, cutoff_model(lexicon, 3000), frozenset({"민지"}))
+    return TextScorer(
+        analyser, lexicon, cutoff_model(lexicon, 3000).word_recall, frozenset({"민지"})
+    )
 
 
 @pytest.fixture(scope="module")
@@ -298,8 +300,8 @@ def test_attempt_cost():
 # --- CLI -----------------------------------------------------------------------------
 
 
-def test_cli_plan_run_report(tmp_path, capsys, lexicon_path, learner_args):
-    common = ["--lexicon", str(lexicon_path), "--chunk-size", "80", *learner_args]
+def test_cli_plan_run_report(tmp_path, capsys, lexicon_path, joint_learner_args):
+    common = ["--lexicon", str(lexicon_path), "--chunk-size", "80", *joint_learner_args]
     main(["rewrite", "plan", str(SAMPLE), *common, "--json"])
     plan = json.loads(capsys.readouterr().out)
     assert 2000 <= plan["level_n"] <= 5000 and len(plan["chunks"]) == 4

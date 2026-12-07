@@ -2,6 +2,7 @@
 {% set results = snapshot.results %}
 <div id="results-content" data-version="{{ snapshot.version }}">
   {% if results %}
+    <p class="note">Baseline diagnostics from the quiz-only three-class model.</p>
     <section class="figures">
       <div class="figure">
         <span class="value">{{ "{:,.0f}".format(results.estimate.estimate) }}</span>

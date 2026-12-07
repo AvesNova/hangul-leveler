@@ -144,3 +144,37 @@ class ContinuousScaler:
 
     def transform(self, matrix: np.ndarray) -> np.ndarray:
         return (matrix - self.mean_) / self.scale_
+
+
+class LexicalDesign:
+    """Use the existing dictionary encoder and a missing-rank indicator."""
+
+    def __init__(self, source: WordFeatureSource, words: Sequence[str]) -> None:
+        self.source = source
+        known = [row for word in words if (row := source.features(word)) is not None]
+        self.default_rank = int(np.median([row.frequency_rank for row in known])) if known else 1
+        features, _ = self._features(words)
+        self.encoder = FeatureEncoder(with_facts=True).fit(features)
+        self.scaler = ContinuousScaler().fit(self.encoder.transform(features))
+
+    def _features(
+        self,
+        words: Sequence[str],
+        supplied: Sequence[WordFeatures | None] | None = None,
+    ) -> tuple[list[WordFeatures], list[bool]]:
+        if supplied is None:
+            supplied = [self.source.features(word) for word in words]
+        features, missing = [], []
+        for word, row in zip(words, supplied, strict=True):
+            missing.append(row is None)
+            features.append(row or word_features(self.default_rank, word, self.source.facts))
+        return features, missing
+
+    def transform(
+        self,
+        words: Sequence[str],
+        supplied: Sequence[WordFeatures | None] | None = None,
+    ) -> np.ndarray:
+        """Encode known features and indicate which words have no frequency rank."""
+        features, missing = self._features(words, supplied)
+        return np.column_stack((self.scaler.transform(self.encoder.transform(features)), missing))
