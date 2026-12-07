@@ -52,7 +52,7 @@ def _setup(args: argparse.Namespace):
     lexicon = Lexicon.load(args.lexicon)
     learner, desc = base._learner_model(args, lexicon)
     keep = _keep_terms(args)
-    scorer = TextScorer(Analyser(), lexicon, learner, frozenset(keep))
+    scorer = TextScorer(Analyser(), lexicon, learner.word_reading, frozenset(keep))
     chunks = chunk_text(text, args.chunk_size, args.hard_cap)
     plans = build_plans(chunks, scorer, args.teach_per_1000, keep)
     criteria = Criteria(args.target_coverage, args.min_length, args.max_length)
@@ -63,6 +63,7 @@ def _setup(args: argparse.Namespace):
         "scorer": scorer,
         "level_n": level_size(learner),
         "known_desc": desc,
+        "learner_fingerprint": learner.fingerprint,
         "criteria": criteria,
     }
 
@@ -90,6 +91,7 @@ def _plan(args: argparse.Namespace) -> None:
                 "teach": plans.teach,
                 "keep": plans.keep,
                 "content_tokens": plans.content_tokens,
+                "expected_lookups": sum(plan.expected_lookups for plan in plans.chunks),
                 "chunks": [
                     {"text": c.text, **p.to_json()}
                     for c, p in zip(chunks, plans.chunks, strict=True)
@@ -102,12 +104,16 @@ def _plan(args: argparse.Namespace) -> None:
         f"{args.file}: {len(chunks)} chunks, {eoj} eojeol, {plans.content_tokens} content tokens; "
         f"{s['known_desc']} (level N ~ {s['level_n']:,})"
     )
+    print(
+        f"Expected lookups across the source: {sum(p.expected_lookups for p in plans.chunks):.1f}"
+    )
     print(f"teach words ({len(plans.teach)}): {', '.join(plans.teach) or '-'}")
     print(f"keep terms ({len(plans.keep)}): {', '.join(plans.keep) or '-'}")
     limit = args.top or None
     for c, p in zip(chunks, plans.chunks, strict=True):
         print(
             f"\n[{p.chunk_id}] {p.eojeol} eojeol, {p.content_tokens} content tokens, "
+            f"{p.expected_lookups:.1f} expected lookups, "
             f"baseline coverage {100 * p.baseline_coverage:.1f}% "
             f"(raw {100 * p.raw_coverage:.1f}%)"
         )
@@ -197,6 +203,7 @@ def _run(args: argparse.Namespace) -> None:
         "lexicon": str(args.lexicon),
         "lexicon_sha256": _sha256(args.lexicon),
         "known_model": s["known_desc"],
+        "learner_fingerprint": s["learner_fingerprint"],
         "level_n": s["level_n"],
         "condition": args.condition,
         "rounds": args.rounds if args.condition == FEEDBACK else None,
@@ -247,7 +254,7 @@ def _report(args: argparse.Namespace) -> None:
 
 
 def add_parser(sub) -> None:
-    from leveler.learner.cli import model_arguments
+    from leveler.learner.cli import scoring_model_arguments
 
     base = _base()
     rw = sub.add_parser("rewrite", help="Rewrite a text to a vocabulary level with an LLM")
@@ -256,7 +263,7 @@ def add_parser(sub) -> None:
     def source(p: argparse.ArgumentParser) -> None:
         p.add_argument("file", help="UTF-8 text file, or - for stdin")
         p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
-        model_arguments(p)
+        scoring_model_arguments(p)
         p.add_argument(
             "--chunk-size", type=int, default=DEFAULT_TARGET, help="Target eojeol per chunk"
         )

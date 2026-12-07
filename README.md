@@ -210,6 +210,11 @@ serves every command: `LearnerModel.word_recall(word)`.
 
 ## Rewriting (v0, experimental)
 
+The live shared continuous learner uses quiz answers and completed reading encounters. Reader
+chapter data includes the expected number of lookups and rates by paragraph. Text scoring and
+rewrite plans use the reading forecast. General quiz selection uses the bare-quiz forecast and
+its uncertainty. The results page retains the three-class quiz baseline diagnostics.
+
 `leveler rewrite` asks an LLM to rewrite a text chunk by chunk and checks every
 attempt with the scorer. It exists to answer: how close does prompting alone get,
 at which model tier, and how much does scorer feedback help?

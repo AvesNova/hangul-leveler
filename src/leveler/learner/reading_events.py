@@ -33,6 +33,7 @@ class ReadingEvent(BaseModel):
     meaning_shown: bool | None = None
     # A snapshot of the available quiz-based baseline, in reading order.
     baseline: dict[WordId, Probability | None] | None = None
+    baseline_model: Literal["shared_continuous_strength"] | None = None
     lemmas: dict[WordId, str] | None = None
 
     @model_validator(mode="after")
@@ -49,6 +50,8 @@ class ReadingEvent(BaseModel):
             raise ValueError("Gloss events must say whether a meaning was shown")
         if (self.kind == "shown") != (self.baseline is not None):
             raise ValueError("A page view must carry its baseline snapshot")
+        if self.baseline_model is not None and self.kind != "shown":
+            raise ValueError("Only a page view can identify its prediction model")
         if self.lemmas is not None and (
             self.baseline is None or self.lemmas.keys() != self.baseline.keys()
         ):

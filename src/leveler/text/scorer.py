@@ -1,16 +1,14 @@
 """Coverage arithmetic.
 
-theta (the chance the learner recalls a word) comes from the learner model
-(`LearnerModel.word_recall`: from the posterior for words the learner answered, from the
-dictionary features for the rest). Coverage is computed as an *expected* count:
+The word probability estimates a no-tap while reading in averaged context.
+Coverage is computed as an expected count:
 
   token coverage = sum over content tokens of theta / content tokens
   type coverage  = sum over distinct content units of theta / distinct units
 
 Only `content` units count (see `tags.py` for what that includes); grammar is
-assumed known, listed names and `other` tokens are excluded. A partial match
-(`lexicon.table`) is scored as no match: theta = 0, as is a word the lexicon
-does not rank.
+assumed known, listed names and `other` tokens are excluded. A partial or missing lexical
+match is scored as theta = 0.
 
 With no content tokens, coverage is None, not 1.0: an empty, English-only
 or names-only text has not shown that it is readable. `Score.validity`
@@ -25,24 +23,22 @@ partial match, foreign script or hanja).
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
 
 from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 from leveler.text.validity import Validity, check
 
-if TYPE_CHECKING:
-    from leveler.learner.model import LearnerModel
+type WordProbability = Callable[[str], float | None]
 
 
-def unit_recall(r: Resolved, learner: LearnerModel) -> float:
-    """theta of a resolved unit: 0 if it has no usable entry or no frequency rank."""
+def unit_reading_probability(r: Resolved, probability: WordProbability) -> float:
+    """Return the word prediction, treating unusable lexical matches as unknown."""
     entry = r.scored_entry
     if entry is None:
         return 0.0
-    return learner.word_recall(entry.lemma) or 0.0
+    return probability(entry.lemma) or 0.0
 
 
 @dataclass
@@ -78,6 +74,10 @@ class Score:
         return self.known_tokens / self.content_tokens if self.content_tokens else None
 
     @property
+    def expected_lookups(self) -> float:
+        return self.content_tokens - self.known_tokens
+
+    @property
     def type_coverage(self) -> float | None:
         return self.known_types / self.content_types if self.content_types else None
 
@@ -86,7 +86,7 @@ def _key(r: Resolved) -> tuple[str, str]:
     return (r.lemma, r.pos)
 
 
-def _stats(units: list[Resolved], learner: LearnerModel) -> list[UnitStat]:
+def _stats(units: list[Resolved], probability: WordProbability) -> list[UnitStat]:
     counts = Counter(_key(r) for r in units)
     first: dict[tuple[str, str], Resolved] = {}
     for r in units:
@@ -103,7 +103,7 @@ def _stats(units: list[Resolved], learner: LearnerModel) -> list[UnitStat]:
                 r.rank,
                 e.rank_source if e else None,
                 r.match,
-                unit_recall(r, learner),
+                unit_reading_probability(r, probability),
             )
         )
     # most frequent first; ties: rarer word first, then alphabetical
@@ -111,11 +111,11 @@ def _stats(units: list[Resolved], learner: LearnerModel) -> list[UnitStat]:
     return stats
 
 
-def score(resolved: Iterable[Resolved], learner: LearnerModel) -> Score:
+def score(resolved: Iterable[Resolved], probability: WordProbability) -> Score:
     resolved = list(resolved)
     cat_tokens = Counter(r.unit.category for r in resolved)
     content = [r for r in resolved if r.unit.category == tags.CONTENT]
-    stats = _stats(content, learner)
+    stats = _stats(content, probability)
     unknown = [s for s in stats if s.recall < 0.5]
     return Score(
         category_tokens={c: cat_tokens.get(c, 0) for c in tags.CATEGORIES},
@@ -127,5 +127,5 @@ def score(resolved: Iterable[Resolved], learner: LearnerModel) -> Score:
         unknown=unknown,
         ranked_unknown=[s for s in unknown if s.ranked],
         out_of_lexicon=[s for s in unknown if not s.ranked],
-        proper=_stats([r for r in resolved if r.unit.category == tags.PROPER], learner),
+        proper=_stats([r for r in resolved if r.unit.category == tags.PROPER], probability),
     )

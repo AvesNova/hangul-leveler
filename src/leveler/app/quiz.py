@@ -27,8 +27,6 @@ import numpy as np
 from leveler.app.computing import LogSignature, log_signature
 from leveler.app.reader import Reader
 from leveler.app.settings import AppSettings
-from leveler.learner.current import NoObservations, current_model
-from leveler.learner.model import LearnerModel
 from leveler.learner.observations import read_observations
 from leveler.learner.quiz_answers import (
     PhoneAnswer,
@@ -78,7 +76,6 @@ class QuizService:
         self._reader = reader
         self._load_bank = load_bank
         self._bank: QuizBank | None = None
-        self._lexicon = None
         self._bank_lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._prepared: dict[str, tuple[tuple[LogSignature, ...], SessionPlan]] = {}
@@ -122,7 +119,7 @@ class QuizService:
             raise ValueError(f"a session has between 1 and {MAX_LENGTH} items")
         with self._prepared_lock:
             prepared = self._prepared.pop(purpose, None)
-        fresh = prepared and prepared[0] == self._signature(quiz_type)
+        fresh = prepared and prepared[0] == self._signature()
         if fresh and length <= len(prepared[1].items):
             plan = prepared[1].first(length)
         else:
@@ -166,14 +163,20 @@ class QuizService:
                     return
                 self._prepare_again = False
 
-    def _signature(self, quiz_type: QuizType) -> tuple[LogSignature, ...]:
-        quiz = (log_signature(self._settings.observations),)
-        if quiz_type.draw.reading_probes:
-            return (*quiz, log_signature(self._reader.log))
-        return quiz
+    def _signature(self) -> tuple[LogSignature, ...]:
+        settings = self._settings
+        return tuple(
+            log_signature(path)
+            for path in (
+                settings.observations,
+                self._reader.log,
+                settings.lexicon,
+                settings.facts,
+            )
+        )
 
     def _prepare_one(self, quiz_type: QuizType) -> None:
-        signature = self._signature(quiz_type)
+        signature = self._signature()
         with self._prepared_lock:
             current = self._prepared.get(quiz_type.purpose)
         if current and current[0] == signature:
@@ -192,7 +195,11 @@ class QuizService:
     def _build(self, quiz_type: QuizType, length: int) -> SessionPlan:
         log = self._settings.observations
         history = read_observations(log) if log.exists() else []
-        model = self._model() if quiz_type.needs_model else None
+        model = self._reader.learner() if quiz_type.needs_model else None
+        if quiz_type.needs_model and model is None:
+            raise QuizUnavailable(
+                "need at least one completed reading or real-word quiz observation"
+            )
         reading = (
             self._reader.measurements(self._settings.validation_book)
             if quiz_type.draw.reading_probes
@@ -202,19 +209,6 @@ class QuizService:
         return build_session(
             quiz_type, self.bank, history, model, np.random.default_rng(), length, now, reading
         )
-
-    def _model(self) -> LearnerModel:
-        settings = self._settings
-        if self._lexicon is None:
-            from leveler.cli import load_lexicon
-
-            self._lexicon = load_lexicon(settings.lexicon)
-        try:
-            return current_model(
-                self._lexicon, settings.observations, settings.facts, settings.cache_dir
-            )
-        except NoObservations as error:
-            raise QuizUnavailable(str(error)) from error
 
     def _plan_path(self, session_id: str) -> Path:
         if not SESSION_ID.fullmatch(session_id):

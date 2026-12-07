@@ -86,3 +86,74 @@ def learner_args(lexicon, tmp_path_factory) -> list[str]:
     return [
         "--observations", str(log), "--facts", str(facts), "--cache-dir", str(directory / "cache")
     ]  # fmt: skip
+
+
+@pytest.fixture(scope="session")
+def joint_learner_args(learner_args, tmp_path_factory) -> list[str]:
+    """A simulated learner with both reading outcomes and verified quiz responses."""
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from leveler.learner.observations import FollowUp, append_records, read_observations
+    from leveler.learner.reading_events import ReadingEvent
+
+    private = tmp_path_factory.mktemp("joint")
+    log = private / "learner" / "observations.jsonl"
+    observations = read_observations(Path(learner_args[1]))
+    words = [row for row in observations if row.is_real_word]
+    append_records(
+        log,
+        (
+            replace(
+                row,
+                follow_up=FollowUp(
+                    "self_test",
+                    1.0,
+                    True,
+                    None,
+                    "match" if row.answer == "know" else "unrecognized",
+                    "conditioned",
+                ),
+            )
+            for row in words
+        ),
+    )
+    path = private / "reader" / "events.jsonl"
+    path.parent.mkdir()
+    measured = {f"0:{index}": row for index, row in enumerate(words)}
+    page = dict(
+        visit=uuid4(),
+        page_view=uuid4(),
+        book="synthetic",
+        chapter=0,
+        version="d" * 16,
+        time=datetime(2026, 1, 1, tzinfo=UTC),
+        start=0,
+        end=len(measured),
+    )
+    with path.open("w", encoding="utf-8") as file:
+
+        def append(kind, elapsed, **fields):
+            event = ReadingEvent(id=uuid4(), kind=kind, elapsed_ms=elapsed, **page, **fields)
+            file.write(event.model_dump_json(exclude_none=True) + "\n")
+
+        append(
+            "shown",
+            0,
+            baseline=dict.fromkeys(measured),
+            lemmas={key: row.word for key, row in measured.items()},
+        )
+        for index, (key, row) in enumerate(measured.items(), start=1):
+            if row.answer != "know":
+                append("tap", index, word=key)
+        append("advance", len(measured) + 1)
+
+    return [
+        "--observations",
+        str(log),
+        "--facts",
+        learner_args[3],
+        "--cache-dir",
+        str(private / "cache"),
+    ]

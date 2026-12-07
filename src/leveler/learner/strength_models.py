@@ -9,6 +9,7 @@ from numpy.polynomial.hermite import hermgauss
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
+from leveler.learner.class_model import Readout
 from leveler.learner.comparison_models import GROUP_SLICES, REGULARIZATION, _log_probabilities
 from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS
 
@@ -26,6 +27,7 @@ SLOPE_BOUNDS = {
 }
 SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
 EMISSION_CHANNEL = np.array([int(group != "reading") for group, _ in EMISSIONS])
+CONTINUOUS_POINTS = 17
 READ_SUCCESS = EMISSION_INDEX["reading", "no_tap"]
 QUIZ_FIRST = EMISSION_INDEX["first", "know"]
 QUIZ_MATCH = EMISSION_INDEX["match", "match"]
@@ -159,3 +161,12 @@ class StrengthModel:
         quiz = emissions[..., QUIZ_FIRST] + emissions[..., QUIZ_MATCH]
         log_success = np.where(channel[:, None] == 0, read, quiz)
         return np.einsum("wn,wn->w", posterior, np.exp(log_success))
+
+    def quiz_readout(self, lexical: np.ndarray, counts: np.ndarray) -> Readout:
+        """Recall probability, its posterior variance, and the probability of a Know response."""
+        emissions, posterior, _ = self._posterior(self._strengths(lexical), counts)
+        know = np.exp(emissions[..., QUIZ_FIRST])
+        recall = know * np.exp(emissions[..., QUIZ_MATCH])
+        mean = np.einsum("wn,wn->w", posterior, recall)
+        variance = np.einsum("wn,wn->w", posterior, (recall - mean[:, None]) ** 2)
+        return Readout(mean, variance, np.einsum("wn,wn->w", posterior, know))

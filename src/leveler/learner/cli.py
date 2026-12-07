@@ -68,6 +68,16 @@ def model_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help=argparse.SUPPRESS)
 
 
+def scoring_model_arguments(parser: argparse.ArgumentParser) -> None:
+    """Model options for commands that score reading text."""
+    model_arguments(parser)
+    parser.add_argument(
+        "--private-repo",
+        type=Path,
+        help="Private book and reading-log checkout (by default, alongside the quiz log)",
+    )
+
+
 def add_parser(sub: argparse._SubParsersAction) -> None:
     learner = sub.add_parser("learner", help="The learner model")
     learner_sub = learner.add_subparsers(dest="learner_command", required=True, metavar="<action>")

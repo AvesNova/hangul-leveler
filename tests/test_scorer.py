@@ -56,7 +56,7 @@ TEXT = _text(
 
 
 def test_counts_and_coverage():
-    s = score(TEXT, cutoff_model(LEX, 1000))
+    s = score(TEXT, cutoff_model(LEX, 1000).word_recall)
     assert s.category_tokens == {"content": 6, "grammar": 2, "proper": 1, "other": 1}
     assert s.content_tokens == 6 and s.content_types == 5
     assert s.token_coverage == pytest.approx(3 / 6)  # 먹다 x2 + 밥
@@ -68,7 +68,7 @@ def test_counts_and_coverage():
 
 def test_ranked_and_out_of_lexicon_unknowns_are_disjoint():
     """Item 9."""
-    s = score(TEXT, cutoff_model(LEX, 1000))
+    s = score(TEXT, cutoff_model(LEX, 1000).word_recall)
     assert [u.lemma for u in s.ranked_unknown] == ["사료", "고양이"]
     assert [u.lemma for u in s.out_of_lexicon] == ["쿠키"]
     assert len(s.ranked_unknown) + len(s.out_of_lexicon) == len(s.unknown)
@@ -84,14 +84,14 @@ def test_cutoff_model_is_inclusive_and_unranked_is_unknown():
 
 def test_probabilistic_model_gives_expected_coverage():
     half_known = parametric_model(WordFeatureSource(LEX, {}), 0.0, 0.0)  # P = 0.5
-    s = score(TEXT, half_known)
+    s = score(TEXT, half_known.word_recall)
     assert s.token_coverage == pytest.approx(0.5 * 5 / 6)
     assert s.type_coverage == pytest.approx(0.5 * 4 / 5)
 
 
 def test_no_content_tokens_has_no_coverage():
     """Item 1: an empty text is not 100% readable."""
-    s = score([], cutoff_model(LEX, 1000))
+    s = score([], cutoff_model(LEX, 1000).word_recall)
     assert s.content_tokens == 0
     assert s.token_coverage is None and s.type_coverage is None
     assert s.validity.content_tokens == 0
@@ -101,7 +101,7 @@ def test_no_content_tokens_has_no_coverage():
 def test_validity_counts_excluded_tokens():
     """Item 1: names-only text has no coverage and a 100% excluded share."""
     resolved = _text(("서울", "PROPER", "proper"), ("3", "SN", "other", "SN"))
-    s = score(resolved, cutoff_model(LEX, 1000))
+    s = score(resolved, cutoff_model(LEX, 1000).word_recall)
     assert s.token_coverage is None
     v = s.validity
     assert v.tokens_by_kind["proper"] == 1 and v.tokens_by_kind["number"] == 1
@@ -122,7 +122,7 @@ def test_partial_match_is_never_known():
     r = _group(("불", "XPN"), ("확정", "NNG"), ("성", "XSN"))
     assert (r.lemma, r.match, r.rank) == ("확정", "partial", 900)
     assert r.scored_entry is None
-    s = score([r], cutoff_model(LEX, 10**6))
+    s = score([r], cutoff_model(LEX, 10**6).word_recall)
     assert s.token_coverage == 0.0
     assert [u.lemma for u in s.out_of_lexicon] == ["확정"]
     assert s.validity.partial_tokens == 1
@@ -142,24 +142,28 @@ def test_compound_split_by_kiwi_gets_its_own_rank(analyser):
     )
     text = "정부는 구조조정을 발표했다."
     resolved = [lex.resolve(u) for u in analyser.analyse(text, known_noun=lex.has_noun)]
-    s = score(resolved, cutoff_model(lex, 5000))
+    s = score(resolved, cutoff_model(lex, 5000).word_recall)
     assert s.content_tokens == 3 and s.token_coverage == pytest.approx(2 / 3)
     assert [u.lemma for u in s.ranked_unknown] == ["구조조정"]
     unjoined = [lex.resolve(u) for u in analyser.analyse(text)]
-    assert score(unjoined, cutoff_model(lex, 5000)).token_coverage == 1.0  # the old behaviour
+    assert (
+        score(unjoined, cutoff_model(lex, 5000).word_recall).token_coverage == 1.0
+    )  # the old behaviour
 
 
 def test_spaced_syllables_are_flagged(analyser, lexicon):
     """Item 5: spaced-out syllables score well but the validity record flags them."""
     units = analyser.analyse("철 학 을 공 부 한 다", known_noun=lexicon.has_noun)
-    s = score([lexicon.resolve(u) for u in units], cutoff_model(lexicon, 5000))
+    s = score([lexicon.resolve(u) for u in units], cutoff_model(lexicon, 5000).word_recall)
     assert s.validity.one_syllable_share == 1.0
     assert any("one syllable" in w for w in s.validity.warnings)
     units = analyser.analyse(
         "그는 아침 일찍 일어나서 학교에 걸어갔다.", known_noun=lexicon.has_noun
     )
     assert (
-        score([lexicon.resolve(u) for u in units], cutoff_model(lexicon, 5000)).validity.warnings
+        score(
+            [lexicon.resolve(u) for u in units], cutoff_model(lexicon, 5000).word_recall
+        ).validity.warnings
         == []
     )
 

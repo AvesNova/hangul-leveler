@@ -180,20 +180,41 @@ def _lexicon_match(args: argparse.Namespace) -> None:
 
 
 def _learner_model(args: argparse.Namespace, lexicon):
-    """(model, description): the current learner model, fitted to the observation log."""
-    from leveler.learner.current import NoObservations, current_model
+    """Load the joint model from the quiz log and its private book checkout."""
+    from leveler.app.reader import Reader
+    from leveler.app.settings import AppSettings
+    from leveler.learner.current import NoObservations
+    from leveler.learner.current_strength import current_strength
 
+    private_repo = args.private_repo
+    if private_repo is None and args.observations.parent.name == "learner":
+        private_repo = args.observations.parent.parent
+    reading = []
+    if private_repo is not None:
+        reader = Reader(
+            AppSettings(
+                lexicon=args.lexicon,
+                observations=args.observations,
+                facts=args.facts,
+                cache_dir=args.cache_dir,
+                private_repo=private_repo,
+            )
+        )
+        reading = reader.measurements()
     try:
-        model = current_model(lexicon, args.observations, args.facts, args.cache_dir)
+        model = current_strength(lexicon, args.observations, args.facts, args.cache_dir, reading)
     except NoObservations as error:
         raise SystemExit(f"the learner model cannot be fitted: {error}") from None
-    return model, f"learner model ({model.data.occasion_count} answers)"
+    return model, (
+        f"shared continuous strength ({model.quiz_count} quiz answers, "
+        f"{model.reading_count} reading outcomes)"
+    )
 
 
 def _score(args: argparse.Namespace) -> None:
     lex, resolved = _resolve(_read_text(args.file), args.lexicon, _names(args))
     model, desc = _learner_model(args, lex)
-    s = score(resolved, model)
+    s = score(resolved, model.word_reading)
     identity = _identity(lex, args.lexicon)
     if args.json:
         _print_json(report.score_json(s, identity))
@@ -205,7 +226,7 @@ def _score(args: argparse.Namespace) -> None:
 def _explain(args: argparse.Namespace) -> None:
     lex, resolved = _resolve(args.text, args.lexicon, _names(args))
     model, desc = _learner_model(args, lex)
-    rows = report.explain_rows(args.text, resolved, model)
+    rows = report.explain_rows(args.text, resolved, model.word_reading)
     if args.json:
         _print_json(rows)
         return
@@ -278,9 +299,9 @@ def build_parser() -> argparse.ArgumentParser:
             )
 
     def learner_model(p: argparse.ArgumentParser) -> None:
-        from leveler.learner.cli import model_arguments
+        from leveler.learner.cli import scoring_model_arguments
 
-        model_arguments(p)
+        scoring_model_arguments(p)
 
     p = sub.add_parser("score", help="Coverage and unknown words for a text file")
     p.add_argument("file", help="UTF-8 text file, or - for stdin")

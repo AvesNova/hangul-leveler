@@ -20,8 +20,8 @@ def _json(capsys, argv):
     return json.loads(capsys.readouterr().out)
 
 
-def test_score_sample_passage(capsys, lexicon_path, learner_args):
-    args = ["score", SAMPLE, "--lexicon", str(lexicon_path), *learner_args]
+def test_score_sample_passage(capsys, lexicon_path, joint_learner_args):
+    args = ["score", SAMPLE, "--lexicon", str(lexicon_path), *joint_learner_args]
     s = _json(capsys, args + ["--names", NAMES])
     cats = s["category_tokens"]
     assert cats["content"] > 150 and cats["grammar"] > 150
@@ -109,11 +109,11 @@ def test_default_lexicon_is_rebuilt_when_sources_change(tmp_path, capsys):
     assert len(load_lexicon(path, data_dir=tmp_path).meta["sources"]) == 2  # no record: rebuilt
 
 
-def test_explain(capsys, tmp_path, lexicon_path, learner_args):
+def test_explain(capsys, tmp_path, lexicon_path, joint_learner_args):
     names = tmp_path / "names.txt"
     names.write_text("철수  # the boy\n", encoding="utf-8")
     sentence = "철수는 공부하기 싫어서 컴퓨터 게임을 해 버렸다."
-    args = ["explain", sentence, "--lexicon", str(lexicon_path), *learner_args]
+    args = ["explain", sentence, "--lexicon", str(lexicon_path), *joint_learner_args]
     rows = _json(capsys, args + ["--names", str(names)])
     study = next(r for r in rows if r["unit"] == "공부하다")
     assert study["category"] == "content" and study["known"] == "known"
@@ -128,7 +128,7 @@ def test_explain(capsys, tmp_path, lexicon_path, learner_args):
             "그 소식을 듣자마자 눈물이 쏟아질 수밖에 없었다.",
             "--lexicon",
             str(lexicon_path),
-            *learner_args,
+            *joint_learner_args,
         ]
     )
     assert "쏟아지다" in capsys.readouterr().out

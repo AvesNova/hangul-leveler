@@ -14,7 +14,8 @@ from fastapi.responses import JSONResponse
 
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
-from leveler.learner.current import NoObservations, current_model
+from leveler.learner.current import NoObservations
+from leveler.learner.current_strength import StrengthLearner, current_strength
 from leveler.learner.reading_events import (
     BOOK,
     BookId,
@@ -26,7 +27,7 @@ from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
 from leveler.text import names, tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
-from leveler.text.scorer import unit_recall
+from leveler.text.scorer import unit_reading_probability
 
 router = APIRouter(prefix="/reader")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -48,6 +49,7 @@ class Reader:
         self.log = settings.private_repo / "reader" / "events.jsonl"
         self.lock = Lock()
         self.preparation_lock = Lock()
+        self.model_lock = Lock()
         self.load_chapters = lru_cache(maxsize=16)(self._load_chapters)
         self.lexicon = lru_cache(maxsize=2)(self._load_lexicon)
         self.load_model = lru_cache(maxsize=1)(self._load_model)
@@ -102,27 +104,35 @@ class Reader:
 
         return load_lexicon(self.settings.lexicon, self.settings.data_dir)
 
-    def _load_model(self, _modifications: tuple[int | None, ...]):
-        lexicon = self.lexicon(_modifications[0])
+    def learner(self) -> StrengthLearner | None:
+        """Return the cached joint model for the current evidence logs."""
+        settings = self.settings
+        model_key = tuple(
+            revision(path)
+            for path in (settings.lexicon, settings.observations, settings.facts, self.log)
+        )
+        with self.model_lock:
+            return self.load_model(model_key)
+
+    def _load_model(self, modifications: tuple[int | None, ...]) -> StrengthLearner | None:
+        settings = self.settings
         try:
-            learner = current_model(
-                lexicon, self.settings.observations, self.settings.facts, self.settings.cache_dir
+            return current_strength(
+                self.lexicon(modifications[0]),
+                settings.observations,
+                settings.facts,
+                settings.cache_dir,
+                self.measurements(),
             )
         except NoObservations:
-            learner = None
-        return lexicon, learner
+            return None
 
     def chapter_data(self, path: Path, chapter: int, title: str, body: str):
         book = path.parent.name
         excluded = self.excluded_names(path)
-        settings = self.settings
+        learner = self.learner()
         with self.preparation_lock:
-            # A model fit or Kiwi analysis can be expensive. Serialize cache misses so
-            # adjacent-chapter prefetch cannot start a duplicate fit.
-            model_key = tuple(
-                revision(path) for path in (settings.lexicon, settings.observations, settings.facts)
-            )
-            data = self.prepare(title, body, excluded, model_key)
+            data = self.prepare(title, body, excluded, revision(self.settings.lexicon), learner)
         with self.lock:
             position, marks = self.history.chapter(book, chapter, data["version"])
         return {**data, "book": book, "chapter": chapter, "position": position, "marks": marks}
@@ -156,18 +166,61 @@ class Reader:
             return {}
         return {key: unit.lemma for key, unit in analysed["words"].items()}
 
-    def _prepare(self, title, body, excluded, model_key):
-        _, learner = self.load_model(model_key)
-        chapter = self.analyse_chapter(title, body, excluded, model_key[0])
+    def _prepare(
+        self,
+        title,
+        body,
+        excluded,
+        lexicon_revision,
+        learner: StrengthLearner | None,
+    ):
+        chapter = self.analyse_chapter(title, body, excluded, lexicon_revision)
+        resolved = chapter["words"]
+        probabilities = {}
+        if learner is not None:
+            lemmas = sorted(
+                {
+                    unit.scored_entry.lemma
+                    for unit in resolved.values()
+                    if unit.scored_entry is not None
+                }
+            )
+            probabilities = dict(zip(lemmas, learner.reading(lemmas).tolist(), strict=True))
         words = {
             key: {
                 "lemma": unit.lemma,
                 "meanings": self.meanings(unit.lemma, unit.pos),
-                "baseline": unit_recall(unit, learner) if learner is not None else None,
+                "baseline": unit_reading_probability(unit, probabilities.get)
+                if learner is not None
+                else None,
             }
-            for key, unit in chapter["words"].items()
+            for key, unit in resolved.items()
         }
-        return {**chapter, "words": words}
+        paragraphs = [
+            dict(content_tokens=0, expected_lookups=0.0 if learner else None)
+            for _ in chapter["paragraphs"]
+        ]
+        for key, word in words.items():
+            row = paragraphs[int(key.split(":")[0])]
+            row["content_tokens"] += 1
+            if word["baseline"] is not None:
+                row["expected_lookups"] += 1 - word["baseline"]
+        for row in paragraphs:
+            count = row["content_tokens"]
+            row["lookup_rate"] = row["expected_lookups"] / count if learner and count else None
+        difficulty = {
+            "expected_lookups": sum(row["expected_lookups"] for row in paragraphs)
+            if learner
+            else None,
+            "content_tokens": len(words),
+            "paragraphs": paragraphs,
+        }
+        return {
+            **chapter,
+            "words": words,
+            "difficulty": difficulty,
+            "baseline_model": "shared_continuous_strength" if learner else None,
+        }
 
     def _analyse_chapter(self, title, body, excluded, lexicon_revision):
         lexicon = self.lexicon(lexicon_revision)

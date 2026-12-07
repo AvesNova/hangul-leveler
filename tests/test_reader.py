@@ -120,3 +120,62 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     del app.state.reader.history
     assert client.get(chapter_url).json()["marks"] == []
     assert client.get(chapter_url).json()["position"] == 2
+
+
+def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
+    tmp_path,
+    lexicon_path,
+):
+    import pytest
+
+    from leveler.learner.reading_events import ReadingEvent
+
+    settings = AppSettings(
+        lexicon=lexicon_path,
+        private_repo=tmp_path / "private",
+        observations=tmp_path / "no-quizzes.jsonl",
+        facts=tmp_path / "no-facts.json",
+        cache_dir=tmp_path / "cache",
+        prepare_plans_on_startup=False,
+    )
+    reader = create_app(settings).state.reader
+    book = reader.books_dir / "book" / "book.md"
+    book.parent.mkdir(parents=True)
+    book.write_text("# 장\n\n나는 학교에 갔다.", encoding="utf-8")
+    title, body = reader.chapters(book)[0]
+    old = reader.chapter_data(book, 0, title, body)
+    assert old["difficulty"]["expected_lookups"] is None
+
+    page = dict(
+        visit=uuid4(),
+        page_view=uuid4(),
+        book="book",
+        chapter=0,
+        version=old["version"],
+        time=datetime.now(UTC),
+        start=0,
+        end=3,
+    )
+    reader.append(
+        [
+            ReadingEvent(
+                id=uuid4(),
+                kind="shown",
+                elapsed_ms=0,
+                **page,
+                baseline=dict.fromkeys(old["words"]),
+                lemmas={word: row["lemma"] for word, row in old["words"].items()},
+            ),
+            ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=1000, **page),
+        ]
+    )
+    new = reader.chapter_data(book, 0, title, body)
+    assert new["version"] == old["version"]
+    assert new["baseline_model"] == "shared_continuous_strength"
+    assert new["difficulty"]["expected_lookups"] == pytest.approx(
+        sum(1 - row["baseline"] for row in new["words"].values())
+    )
+    learner = reader.learner()
+    features = [learner.source.features("학교")]
+    assert reader.learner() is learner
+    assert learner.word_reading("학교") > learner.readout(["학교"], features).recall[0]

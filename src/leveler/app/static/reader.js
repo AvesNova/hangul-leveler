@@ -244,6 +244,7 @@ function showPage(index, preserveAnchor = false) {
   pageView = crypto.randomUUID();
   status.textContent = `${index + 1} / ${pages.length}`;
   record("shown", {
+    baseline_model: data.baseline_model,
     baseline: Object.fromEntries(page.words.map((word) => [word, data.words[word].baseline])),
     lemmas: Object.fromEntries(page.words.map((word) => [word, data.words[word].lemma])),
   });

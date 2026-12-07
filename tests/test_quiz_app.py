@@ -167,6 +167,8 @@ def test_general_plan_shape(client):
     assert plan["session_id"].startswith("s")
     item = plan["items"][0]
     assert {"word", "is_real_word", "selection", "follow_up"} <= item.keys()
+    real_item = next(item for item in plan["items"] if item["is_real_word"])
+    assert real_item["selection"]["parameters"]["prediction_model"] == "shared_continuous_strength"
     assert {"path", "path_probability", "screens", "multiple_choice"} <= item["follow_up"].keys()
     choices = [i["follow_up"]["multiple_choice"] for i in plan["items"]]
     for choice in filter(None, choices):

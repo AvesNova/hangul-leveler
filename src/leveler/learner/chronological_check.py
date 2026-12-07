@@ -12,25 +12,18 @@ import numpy as np
 from leveler.learner.comparison_models import ClassModel, DirectPredictors
 from leveler.learner.event_replay import (
     CHANNELS,
-    EMISSION_INDEX,
-    EMISSIONS,
     HISTORY_MODES,
     Occasion,
     ReplayRow,
     emission_counts,
     history_features,
     replay,
+    word_emission_counts,
 )
-from leveler.learner.features import (
-    ContinuousScaler,
-    FeatureEncoder,
-    WordFeatures,
-    WordFeatureSource,
-    word_features,
-)
+from leveler.learner.features import LexicalDesign, WordFeatureSource
 from leveler.learner.observations import Observation
 from leveler.learner.reading_evidence import ReadingEvidence
-from leveler.learner.strength_models import StrengthModel
+from leveler.learner.strength_models import CONTINUOUS_POINTS, StrengthModel
 
 
 @dataclass(frozen=True)
@@ -40,30 +33,6 @@ class ScoredRows:
     rows: list[ReplayRow]
     probabilities: np.ndarray
     correlation: float | None = None
-
-
-class LexicalDesign:
-    """Use the existing dictionary encoder and a missing-rank indicator."""
-
-    def __init__(self, source: WordFeatureSource, words: Sequence[str]) -> None:
-        self.source = source
-        known = [row for word in words if (row := source.features(word)) is not None]
-        self.default_rank = int(np.median([row.frequency_rank for row in known])) if known else 1
-        features, _ = self._features(words)
-        self.encoder = FeatureEncoder(with_facts=True).fit(features)
-        self.scaler = ContinuousScaler().fit(self.encoder.transform(features))
-
-    def _features(self, words: Sequence[str]) -> tuple[list[WordFeatures], list[bool]]:
-        features, missing = [], []
-        for word in words:
-            row = self.source.features(word)
-            missing.append(row is None)
-            features.append(row or word_features(self.default_rank, word, self.source.facts))
-        return features, missing
-
-    def transform(self, words: Sequence[str]) -> np.ndarray:
-        features, missing = self._features(words)
-        return np.column_stack((self.scaler.transform(self.encoder.transform(features)), missing))
 
 
 def compare(
@@ -77,18 +46,16 @@ def compare(
     if not words:
         raise ValueError("the cutoff leaves no completed training evidence")
     lexical = LexicalDesign(source, words)
-    counts_by_word = defaultdict(lambda: np.zeros(len(EMISSIONS)))
-    for event in training:
-        for emission in event.emissions:
-            if emission in EMISSION_INDEX:
-                counts_by_word[event.word][EMISSION_INDEX[emission]] += 1
+    counts_by_word = word_emission_counts(training)
     training_lexical = lexical.transform(words)
     training_counts = np.array([counts_by_word[word] for word in words])
     latent_models = {
         "two-class": ClassModel.fit(training_lexical, training_counts, classes=2),
         "three-class": ClassModel.fit(training_lexical, training_counts, classes=3),
         "three-point strength": StrengthModel.fit(training_lexical, training_counts, points=3),
-        "continuous strength": StrengthModel.fit(training_lexical, training_counts, points=17),
+        "continuous strength": StrengthModel.fit(
+            training_lexical, training_counts, points=CONTINUOUS_POINTS
+        ),
         "coupled strengths": StrengthModel.fit(
             training_lexical, training_counts, points=9, coupled=True
         ),
