@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from leveler.app.backup import BackupError, backup_observations
+from leveler.app.backup import BackupError, backup_logs
 from leveler.app.backup_scheduler import BackgroundBackup
 from leveler.app.chart_theme import PALETTES, resolve_colours
 from leveler.app.cli import tailscale_command
@@ -148,9 +148,9 @@ def private_repo(tmp_path):
 
 def test_backup_commits_and_pushes_new_answers_only_when_changed(private_repo):
     repo, log, remote = private_repo
-    assert "unchanged" in backup_observations(repo, log)
+    assert "unchanged" in backup_logs(repo, (log,))
     log.write_text('{"id": "a"}\n{"id": "b"}\n{"id": "c"}\n', encoding="utf-8")
-    message = backup_observations(repo, log, today=date(2026, 12, 2))
+    message = backup_logs(repo, (log,), today=date(2026, 12, 2))
     assert "Observations: 2 new answers (2026-12-02)" in message
     subject = subprocess.run(["git", "-C", str(remote), "log", "-1", "--format=%s", "main"],
                              check=True, capture_output=True, text=True).stdout.strip()  # fmt: skip
@@ -160,7 +160,7 @@ def test_backup_commits_and_pushes_new_answers_only_when_changed(private_repo):
 def test_backup_is_a_no_op_outside_a_git_repository(tmp_path):
     log = tmp_path / "observations.jsonl"
     log.write_text("{}\n", encoding="utf-8")
-    assert "skipped" in backup_observations(tmp_path, log)
+    assert "skipped" in backup_logs(tmp_path, (log,))
 
 
 def test_backup_reports_git_failures(private_repo):
@@ -168,7 +168,7 @@ def test_backup_reports_git_failures(private_repo):
     git(repo, "remote", "set-url", "origin", str(repo / "nowhere"))
     log.write_text('{"id": "a"}\n{"id": "b"}\n', encoding="utf-8")
     with pytest.raises(BackupError, match="push"):
-        backup_observations(repo, log)
+        backup_logs(repo, (log,))
 
 
 def test_backup_endpoint_and_shutdown_hook(settings, private_repo):
@@ -182,14 +182,29 @@ def test_backup_endpoint_and_shutdown_hook(settings, private_repo):
         }
     )
     with TestClient(create_app(pointed)) as client:
+        reading = client.app.state.reader.log
+        reading.parent.mkdir()
+        reading.write_text('{"id": "page-a"}\n', encoding="utf-8")
+        other = repo / "unrelated.txt"
+        other.write_text("unrelated change", encoding="utf-8")
+        git(repo, "add", "--", other.name)
         log.write_text('{"id": "a"}\n{"id": "b"}\n', encoding="utf-8")
         assert client.post("/backup").status_code == 202
         client.app.state.backup.wait_until_idle(30)
-        assert "1 new answers" in client.get("/backup/status").json()["message"]
-        log.write_text('{"id": "a"}\n{"id": "b"}\n{"id": "c"}\n', encoding="utf-8")
+        message = client.get("/backup/status").json()["message"]
+        assert "1 new answers" in message and "1 new events" in message
+        reading.write_text('{"id": "page-a"}\n{"id": "page-b"}\n', encoding="utf-8")
     count = subprocess.run(["git", "-C", str(remote), "rev-list", "--count", "main"],
                            check=True, capture_output=True, text=True).stdout.strip()  # fmt: skip
-    assert count == "3"  # first, the endpoint's commit, the shutdown commit
+    assert count == "3"  # first, the endpoint's commit, the reading-only shutdown commit
+    tracked = subprocess.check_output(
+        ["git", "-C", str(remote), "ls-tree", "-r", "--name-only", "main"], text=True
+    ).splitlines()
+    assert tracked == ["learner/observations.jsonl", "reader/events.jsonl"]
+    pushed = subprocess.check_output(
+        ["git", "-C", str(remote), "show", "main:reader/events.jsonl"], text=True
+    )
+    assert pushed == reading.read_text(encoding="utf-8")
 
 
 # --- the background backup never blocks ---------------------------------------------------
@@ -205,7 +220,7 @@ def test_a_backup_runs_off_the_calling_thread_and_requests_return_at_once(tmp_pa
         release.wait(10)
         return "pushed"
 
-    backup = BackgroundBackup(tmp_path, tmp_path / "log.jsonl", None, slow_backup)
+    backup = BackgroundBackup(tmp_path, (tmp_path / "log.jsonl",), None, slow_backup)
     backup.request()  # returns although the backup is still blocked
     assert started.wait(10) and backup.status().state == "running"
     assert threads[0] is not threading.current_thread()
@@ -227,7 +242,7 @@ def test_backups_are_serialised_and_a_request_during_one_runs_it_again(tmp_path)
         running.pop()
         return "ok"
 
-    backup = BackgroundBackup(tmp_path, tmp_path / "log.jsonl", None, backup_function)
+    backup = BackgroundBackup(tmp_path, (tmp_path / "log.jsonl",), None, backup_function)
     backup.request()
     assert started.wait(10)
     backup.request()  # answers arrived meanwhile
@@ -241,15 +256,16 @@ def test_a_failed_backup_is_reported_not_raised(tmp_path):
     def broken(repo, log):
         raise BackupError("git push failed: no network")
 
-    backup = BackgroundBackup(tmp_path, tmp_path / "log.jsonl", None, broken)
+    backup = BackgroundBackup(tmp_path, (tmp_path / "log.jsonl",), None, broken)
     backup.request()
     backup.wait_until_idle(10)
     status = backup.status()
     assert status.state == "failed" and "no network" in status.message
 
 
-def test_periodic_backup_runs_only_while_there_are_new_answers(tmp_path):
+def test_periodic_backup_runs_when_only_the_reading_log_changes(tmp_path):
     log = tmp_path / "log.jsonl"
+    reading = tmp_path / "events.jsonl"
     log.write_text("{}\n", encoding="utf-8")
     calls = []
     ticked = threading.Event()
@@ -259,14 +275,14 @@ def test_periodic_backup_runs_only_while_there_are_new_answers(tmp_path):
         ticked.set()
         return "ok"
 
-    backup = BackgroundBackup(tmp_path, log, 0.05, backup_function)
+    backup = BackgroundBackup(tmp_path, (log, reading), 0.05, backup_function)
     backup.start_periodic()
     assert ticked.wait(10)
     backup.wait_until_idle(10)
     count = len(calls)
     threading.Event().wait(0.3)  # several ticks without new answers: nothing more to back up
     assert len(calls) == count
-    log.write_text("{}\n{}\n", encoding="utf-8")
+    reading.write_text("{}\n", encoding="utf-8")
     deadline = threading.Event()
     for _ in range(100):
         if len(calls) > count:
@@ -280,7 +296,7 @@ def test_stop_makes_a_final_backup_of_unsaved_answers(tmp_path):
     log = tmp_path / "log.jsonl"
     log.write_text("{}\n", encoding="utf-8")
     calls = []
-    backup = BackgroundBackup(tmp_path, log, None, lambda repo, path: calls.append(1) or "ok")
+    backup = BackgroundBackup(tmp_path, (log,), None, lambda repo, path: calls.append(1) or "ok")
     backup.stop(final_backup=True)
     assert calls == [1]
     backup.stop(final_backup=True)  # nothing new since: no second backup

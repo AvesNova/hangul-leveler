@@ -27,8 +27,8 @@ def create_app(
     settings: AppSettings, load_quiz_bank: Callable[[], QuizBank] | None = None
 ) -> FastAPI:
     """The app. Results, the quiz bank and the next quiz plans are prepared in the background
-    from startup (`load_quiz_bank` replaces the default bank loader, for tests); the observation
-    log is backed up in the background too."""
+    from startup (`load_quiz_bank` replaces the default bank loader, for tests); reading and quiz
+    logs are backed up in the background too."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -42,10 +42,12 @@ def create_app(
     app = FastAPI(title="hangul-leveler", lifespan=lifespan)
     app.state.settings = settings
     app.state.results = ResultsCache(settings.observations, lambda: compute_results(settings))
-    app.state.backup = BackgroundBackup(
-        settings.private_repo, settings.observations, settings.backup_interval_seconds
-    )
     app.state.reader = Reader(settings)
+    app.state.backup = BackgroundBackup(
+        settings.private_repo,
+        (settings.observations, app.state.reader.log),
+        settings.backup_interval_seconds,
+    )
     app.state.quiz = QuizService(
         settings, load_quiz_bank or default_bank_loader(settings), app.state.reader
     )

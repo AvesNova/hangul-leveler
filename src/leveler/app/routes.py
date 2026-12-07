@@ -53,7 +53,7 @@ def chart_specification(request: Request, name: str, scheme: str = SCHEMES[0]):
 
 @router.post("/backup", status_code=202)
 def backup(request: Request):
-    """Start a background backup of the observation log (returns at once)."""
+    """Start a background backup of the quiz and reading logs (returns at once)."""
     request.app.state.backup.request()
     return request.app.state.backup.status().to_dict()
 

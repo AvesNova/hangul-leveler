@@ -1,8 +1,8 @@
 """Backups that never block a request: git commit and push in a background thread.
 
-Answers are appended to the local log at once; this only copies the log to the private
+Quiz answers and reading events are appended to local logs at once; this copies both to the private
 repository. One backup runs at a time. Asking while one runs makes it run once more afterwards
-(answers may have arrived meanwhile). A periodic thread asks every `interval_seconds` while the
+(answers may have arrived meanwhile). A periodic thread asks every `interval_seconds` while any
 log has changed since the last backup; `stop` makes a last backup before the server exits.
 """
 
@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from leveler.app.backup import backup_observations
+from leveler.app.backup import backup_logs
 from leveler.app.computing import LogSignature, log_signature
 
 logger = logging.getLogger(__name__)
@@ -37,23 +37,23 @@ class BackupStatus:
 
 
 class BackgroundBackup:
-    """Runs `backup(private_repo, log_path)` off the request thread."""
+    """Runs `backup(private_repo, log_paths)` off the request thread."""
 
     def __init__(
         self,
         private_repo: Path,
-        log_path: Path,
+        log_paths: Sequence[Path],
         interval_seconds: float | None = 600,
-        backup: Callable[[Path, Path], str] = backup_observations,
+        backup: Callable[[Path, Sequence[Path]], str] = backup_logs,
     ) -> None:
         self._private_repo = private_repo
-        self._log_path = log_path
+        self._log_paths = tuple(log_paths)
         self._interval = interval_seconds
         self._backup = backup
         self._lock = threading.Lock()
         self._status = BackupStatus(IDLE, "no backup yet", None)
         self._again = False
-        self._backed_up: LogSignature = ()  # () = never
+        self._backed_up: tuple[LogSignature, ...] = ()  # () = never
         self._finished = threading.Event()
         self._finished.set()
         self._stopping = threading.Event()
@@ -89,20 +89,23 @@ class BackgroundBackup:
         more if the log changed, waiting for it."""
         self._stopping.set()
         self._finished.wait()
-        if final_backup and log_signature(self._log_path) != self._backed_up:
+        if final_backup and self._signature() != self._backed_up:
             self.request()
             self._finished.wait()
 
+    def _signature(self) -> tuple[LogSignature, ...]:
+        return tuple(log_signature(path) for path in self._log_paths)
+
     def _periodic(self) -> None:
         while not self._stopping.wait(self._interval):
-            if log_signature(self._log_path) != self._backed_up:
+            if self._signature() != self._backed_up:
                 self.request()
 
     def _run(self) -> None:
         while True:
-            signature = log_signature(self._log_path)
+            signature = self._signature()
             try:
-                message, state = self._backup(self._private_repo, self._log_path), DONE
+                message, state = self._backup(self._private_repo, self._log_paths), DONE
                 self._backed_up = signature
             except Exception as error:  # shown to the learner; the log itself is safe
                 logger.exception("backup failed")
