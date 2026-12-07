@@ -1,4 +1,4 @@
-"""First two spatial candidates for the chronological evaluation."""
+"""Direct and categorical spatial candidates for the chronological evaluation."""
 
 from __future__ import annotations
 
@@ -64,30 +64,33 @@ class DirectPredictors:
 
 
 @dataclass(frozen=True)
-class TwoClassModel:
-    """One lexical prior and two shared categorical response profiles."""
+class ClassModel:
+    """A lexical prior over shared categorical response profiles."""
 
     coefficients: np.ndarray
     log_probabilities: np.ndarray
 
     @classmethod
-    def fit(cls, lexical: np.ndarray, counts: np.ndarray) -> TwoClassModel:
+    def fit(cls, lexical: np.ndarray, counts: np.ndarray, classes: int) -> ClassModel:
         design = np.column_stack((np.ones(len(lexical)), lexical))
         columns = design.shape[1]
-        initial = np.zeros((2, len(EMISSIONS)))
+        prior_size = columns * (classes - 1)
+        initial = np.zeros((classes, len(EMISSIONS)))
         # Break label symmetry using the expected ordering of the two binary targets.
         for group, response in (("reading", "no_tap"), ("first", "know"), ("match", "match")):
-            initial[:, EMISSION_INDEX[group, response]] = (-1, 1)
+            initial[:, EMISSION_INDEX[group, response]] = np.linspace(-1, 1, classes)
+        if classes == 3:
+            initial[1, EMISSION_INDEX["first", "unsure"]] = 1
 
         def objective(parameters: np.ndarray) -> tuple[float, np.ndarray]:
-            coefficients = parameters[:columns]
-            emissions = parameters[columns:].reshape(2, -1)
+            coefficients = parameters[:prior_size].reshape(columns, classes - 1)
+            emissions = parameters[prior_size:].reshape(classes, -1)
             log_probabilities = _log_probabilities(emissions)
-            logits = design @ coefficients
-            scores = _log_prior(logits) + counts @ log_probabilities.T
+            log_prior = _log_prior(design @ coefficients)
+            scores = log_prior + counts @ log_probabilities.T
             row_totals = logsumexp(scores, axis=1)
             posterior = np.exp(scores - row_totals[:, None])
-            lexical_gradient = design.T @ (expit(logits) - posterior[:, 1])
+            lexical_gradient = design.T @ (np.exp(log_prior[:, 1:]) - posterior[:, 1:])
             expected = posterior.T @ counts
             emission_gradient = -expected.copy()
             for indices in GROUP_SLICES:
@@ -95,7 +98,7 @@ class TwoClassModel:
                 emission_gradient[:, indices] += totals[:, None] * np.exp(
                     log_probabilities[:, indices]
                 )
-            gradient = np.concatenate((lexical_gradient, emission_gradient.ravel()))
+            gradient = np.concatenate((lexical_gradient.ravel(), emission_gradient.ravel()))
             return (
                 -row_totals.sum() + 0.5 * REGULARIZATION * (parameters @ parameters),
                 gradient + REGULARIZATION * parameters,
@@ -103,13 +106,16 @@ class TwoClassModel:
 
         fit = minimize(
             objective,
-            np.concatenate((np.zeros(columns), initial.ravel())),
+            np.concatenate((np.zeros(prior_size), initial.ravel())),
             jac=True,
             method="L-BFGS-B",
         )
         if not fit.success:
-            raise RuntimeError(f"two-class fit failed: {fit.message}")
-        return cls(fit.x[:columns], _log_probabilities(fit.x[columns:].reshape(2, -1)))
+            raise RuntimeError(f"{classes}-class fit failed: {fit.message}")
+        return cls(
+            fit.x[:prior_size].reshape(columns, classes - 1),
+            _log_probabilities(fit.x[prior_size:].reshape(classes, -1)),
+        )
 
     def predict(self, lexical: np.ndarray, counts: np.ndarray, channel: np.ndarray) -> np.ndarray:
         logits = self.coefficients[0] + lexical @ self.coefficients[1:]
@@ -124,12 +130,13 @@ class TwoClassModel:
 
 
 def _log_prior(logits: np.ndarray) -> np.ndarray:
-    return np.column_stack((-np.logaddexp(0, logits), -np.logaddexp(0, -logits)))
+    logits = np.column_stack((np.zeros(len(logits)), logits))
+    return logits - logsumexp(logits, axis=1, keepdims=True)
 
 
 def _log_probabilities(emissions: np.ndarray) -> np.ndarray:
     log_probabilities = np.empty_like(emissions)
     for indices in GROUP_SLICES:
-        group = emissions[:, indices]
-        log_probabilities[:, indices] = group - logsumexp(group, axis=1, keepdims=True)
+        group = emissions[..., indices]
+        log_probabilities[..., indices] = group - logsumexp(group, axis=-1, keepdims=True)
     return log_probabilities

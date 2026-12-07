@@ -78,7 +78,15 @@ def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexic
     assert all(row.history == "unseen" for row in replay(events)[: len(words)])
     cutoff = NOW + timedelta(hours=2)
     scores = compare(events, cutoff, WordFeatureSource(lexicon, {}))
-    assert len(scores) == 6
+    assert {score.model for score in scores} == {
+        "direct",
+        "two-class",
+        "three-class",
+        "three-point strength",
+        "continuous strength",
+        "coupled strengths",
+    }
+    assert len(scores) == 18
     for score in scores:
         assert len(score.rows) == len(words) * 2
         assert all(row.history == "both" for row in score.rows)
