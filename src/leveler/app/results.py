@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from leveler.app import charts
-from leveler.app.chart_theme import answer_label, short_number
+from leveler.app.chart_theme import short_number
 from leveler.app.settings import AppSettings
 from leveler.learner.channel_predictions import self_grade_readings
 from leveler.learner.class_model import CLASS_NAMES
@@ -28,7 +28,6 @@ from leveler.learner.observations import (
     read_observations,
 )
 from leveler.learner.occasions import (
-    ANSWER_CLASS_OF,
     ANSWER_CLASSES,
     KNOW_TAP,
     NOT_A_WORD,
@@ -88,7 +87,7 @@ def _real_word_answers(
     for observation in observations:
         rank = model.source.frequency_rank(observation.word) if observation.is_real_word else None
         if rank is not None:
-            answer = ANSWER_CLASS_OF[observation.answer]
+            answer = observation.answer
             latest[observation.word] = (observation.word, rank, answer)
     return list(latest.values())
 
@@ -119,7 +118,7 @@ def answered_rows(real_answers: list[tuple[str, int, str]], model: LearnerModel)
     for word, rank, answer in real_answers:
         probability = model.word_recall(word)
         height = probability + float(generator.uniform(-JITTER, JITTER))
-        label = answer_label(answer)
+        label = answer
         rows.append(
             {
                 "word": word,
@@ -148,7 +147,7 @@ def band_rows(real_answers: list[tuple[str, int, str]]) -> list[dict]:
     return [
         {
             "band": band_label(band),
-            "answer": answer_label(answer),
+            "answer": answer,
             "answer_order": order,
             "count": int(counts[band, order]),
         }

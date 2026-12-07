@@ -18,11 +18,10 @@ from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS
 SLOPE_BOUNDS = {
     ("reading", "no_tap"): (0, None),
     ("first", "know"): (0, None),
-    ("first", "dont_know"): (None, 0),
-    ("first", "looks_made_up"): (None, 0),
-    ("match", "match"): (0, None),
-    ("familiar", "recognized"): (None, None),
-    ("new", "recognized"): (None, None),
+    ("first", "new"): (None, 0),
+    ("after_know", "match"): (0, None),
+    ("after_familiar", "recognized"): (None, None),
+    ("after_new", "recognized"): (None, None),
     ("choice", "correct"): (None, None),
 }
 SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
@@ -30,7 +29,7 @@ EMISSION_CHANNEL = np.array([int(group != "reading") for group, _ in EMISSIONS])
 CONTINUOUS_POINTS = 17
 READ_SUCCESS = EMISSION_INDEX["reading", "no_tap"]
 QUIZ_FIRST = EMISSION_INDEX["first", "know"]
-QUIZ_MATCH = EMISSION_INDEX["match", "match"]
+QUIZ_MATCH = EMISSION_INDEX["after_know", "match"]
 
 
 @dataclass(frozen=True)

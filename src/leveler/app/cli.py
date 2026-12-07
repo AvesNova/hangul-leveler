@@ -39,6 +39,19 @@ def _run(args: argparse.Namespace) -> None:
     uvicorn.run(create_app(settings), host=HOST, port=args.port)
 
 
+def _convert_observations(args: argparse.Namespace) -> None:
+    from leveler.learner.observation_conversion import ConversionError, convert_observations
+
+    try:
+        report = convert_observations(args.source, args.destination)
+    except ConversionError as error:
+        raise SystemExit(f"Not converted: {error}") from error
+    print(
+        f"{report.lines} lines; {report.changed_lines} rewritten. Answers: "
+        f"{dict(report.answers_by_new_name)}. Written to {args.destination}"
+    )
+
+
 def _convert_reading_log(args: argparse.Namespace) -> None:
     from leveler.app.reader import Reader
     from leveler.app.reading_log_conversion import ConversionError, convert_reading_log
@@ -87,3 +100,11 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     convert.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
     convert.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
     convert.set_defaults(handler=_convert_reading_log)
+
+    convert_answers = sub.add_parser(
+        "convert-observations",
+        help="Rename old answer codes in an observation log (writes a new file; run once)",
+    )
+    convert_answers.add_argument("source", type=Path)
+    convert_answers.add_argument("destination", type=Path)
+    convert_answers.set_defaults(handler=_convert_observations)

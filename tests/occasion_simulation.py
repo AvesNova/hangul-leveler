@@ -9,7 +9,7 @@ from leveler.learner.observations import FollowUp, MultipleChoice, Observation
 from leveler.learner.occasions import build_occasion_data
 from leveler.text.lexicon.table import Entry, Lexicon
 
-TAPS = ("dont_know", "unsure", "know")
+TAPS = ("new", "familiar", "know")
 GRADES = ("miss", "match", "unrecognized", "recognized")
 
 

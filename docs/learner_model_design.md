@@ -2,8 +2,8 @@
 
 The quiz-model comparison below was recorded on 2026-12-03 after validation batch 1 and repeat
 batch 1 (docs/validation_plan.md). The repeats showed that one fixed known/unknown state per word
-cannot explain the answers: "not sure"
-words came back 13 know / 25 not sure / 13 don't know, where the yes/no model predicted
+cannot explain the answers: "familiar"
+words came back 13 know / 25 familiar / 13 new, where the yes/no model predicted
 31 / 15 / 4. This document says what the model must do and which candidates are tested.
 The later reading target and comparison plan are in [SPEC §3](SPEC.md#reading-target-and-model-comparison).
 
@@ -11,7 +11,7 @@ The later reading target and comparison plan are in [SPEC §3](SPEC.md#reading-t
 
 | Source | Observed | Reads | Status |
 |---|---|---|---|
-| Quiz first tap | know / not sure / don't know, response time | self-report, word alone, now | collected |
+| Quiz first tap | know / familiar / new, response time | self-report, word alone, now | collected |
 | Self-test grade | knew / half / no idea, after the meaning is shown | recall, self-judged | collected |
 | Multiple choice | right or wrong (version 3 offers "I don't know", 4 is forced) | recognition, plus guessing | collected |
 | Made-up words | answers to non-words | tendency to claim knowledge | collected |
@@ -58,7 +58,7 @@ All share a latent layer (word strength) and a measurement layer (one link per c
 - Occasion o of word w (one presentation in a quiz): momentary familiarity m_o = s_w + e_o,
   e_o ~ N(0, σ_e²). All readings of that occasion are read off m_o; given m_o they are independent.
 - Channels (logistic links; the first tap's loading is fixed at 1 to set the scale):
-  - first tap, ordered dont_know < unsure < know: P(tap ≥ k) = σ(m_o − τ_k), τ_1 < τ_2;
+  - first tap, ordered new < familiar < know: P(tap ≥ k) = σ(m_o − τ_k), τ_1 < τ_2;
   - self-grade, ordered no_idea < half < knew: P(grade ≥ k) = σ(λ_grade·m_o − κ_k), κ_1 < κ_2;
   - multiple choice, per version v: P(right) = g_v + (1 − g_v)·σ(λ_mc·m_o − ρ_v).
 - σ_e is identified because repeats on different occasions disagree more than readings on the same

@@ -45,8 +45,8 @@
       <div id="choices" class="choices" hidden></div>
       <div class="pinned">
         <div id="answer-row" class="button-row" hidden>
-          {% for name, label in answer_labels.items() if name != "made_up" %}
-          <button type="button" class="choice answer {{ name|replace('_', '-') }}" data-answer="{{ name }}">{{ label|capitalize }}</button>
+          {% for name in answers %}
+          <button type="button" class="choice answer {{ name }}" data-answer="{{ name }}">{{ name|capitalize }}</button>
           {% endfor %}
         </div>
         <div id="grade-row" class="button-row" hidden>

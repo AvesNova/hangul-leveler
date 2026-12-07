@@ -51,7 +51,7 @@ def test_round_trip(tmp_path):
     )
     second = make_observation(
         "a-2",
-        answer="dont_know",
+        answer="new",
         context={"phrase": "p", "span": [0, 1]},
     )
     assert append_records(path, [first, second]) == 2

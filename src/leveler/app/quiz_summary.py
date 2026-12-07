@@ -5,10 +5,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from leveler.app.chart_theme import answer_label
 from leveler.learner.item_bank import Item
 from leveler.learner.observations import Observation, read_log
-from leveler.learner.occasions import ANSWER_CLASS_OF, ANSWER_CLASSES
+from leveler.learner.occasions import ANSWER_CLASSES
 from leveler.learner.quiz_session import QUIZ_SOURCE
 
 
@@ -47,7 +46,7 @@ class SessionSummary:
 def summarise_session(session: SessionLog, meanings: dict[str, str]) -> SessionSummary:
     """Summary of one session. `meanings` maps a word to its gloss. Flagged words are listed for
     review (marked) whatever the answer was; starred words get a list of their own."""
-    counts = {answer_label(answer): 0 for answer in ANSWER_CLASSES}
+    counts = {answer: 0 for answer in ANSWER_CLASSES}
     review, starred, made_up_shown, choices = [], [], 0, []
     for observation in session.observations:
         flagged = observation.id in session.flagged_ids
@@ -55,14 +54,14 @@ def summarise_session(session: SessionLog, meanings: dict[str, str]) -> SessionS
         if not observation.is_real_word:
             made_up_shown += 1
             meaning = f"made up from {observation.base_word}" if observation.base_word else None
-            if ANSWER_CLASS_OF[observation.answer] == "know":
+            if observation.answer == "know":
                 reason = "made-up word, answered know"
         else:
-            counts[answer_label(ANSWER_CLASS_OF[observation.answer])] += 1
+            counts[observation.answer] += 1
             choice = observation.follow_up.multiple_choice
             if choice:
                 choices.append(choice.correct)
-            if ANSWER_CLASS_OF[observation.answer] == "dont_know":
+            if observation.answer == "new":
                 reason = "new"
             elif choice and not choice.correct:
                 reason = "multiple choice missed"

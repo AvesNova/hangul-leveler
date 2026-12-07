@@ -21,7 +21,7 @@ PROBABILITY_FLOOR = 1e-9
 class ChannelProbabilities:
     """Per occasion: P(each first tap), P(each self-grade) and P(multiple choice right)."""
 
-    first_tap: np.ndarray  # (O, 3), ordered dont_know, unsure, know
+    first_tap: np.ndarray  # (O, 3), ordered new, familiar, know
     self_grade: np.ndarray  # (O, 4), normalized within each binary question
     check_right: np.ndarray  # (O,)
 

@@ -59,9 +59,9 @@ reported as exploratory.
    [0.7, 0.9), [0.9, 1]. Report n, mean P, observed rate, interval; a chi-square over bins
    (observed against expected counts). Also by rank band, because the draw depends on rank.
    Calibrated if the bins' intervals cover the mean P and the chi-square is not significant at 5%.
-2. **What "not sure" means.** First answer "not sure": self-test grades (knew / half / no idea)
-   and multiple-choice accuracy. The model treats "not sure" as mostly known (posterior about 0.9);
-   check that P(knew or half | not sure) is at least 0.5 with its interval.
+2. **What "familiar" means.** First answer "familiar": self-test grades (knew / half / no idea)
+   and multiple-choice accuracy. The model treats "familiar" as mostly known (posterior about 0.9);
+   check that P(knew or half | familiar) is at least 0.5 with its interval.
 3. **Guess rate of forced multiple choice (no "I don't know").** Fit P(correct) =
    θ·(1 − slip) + (1 − θ)·guess by maximum likelihood on the batch's multiple-choice
    answers; report guess and slip with intervals. Compare with the general quiz's fitted guess rate.
@@ -94,8 +94,8 @@ answer); the repeat may have a self-test or multiple-choice follow-up.
 2. **Does the earlier yes/no model explain the repeats?** The current model (one fixed known/unknown state
    per word, fitted to first answers only, i.e. with the repeat answers removed) predicts the repeat
    answer's distribution for each first answer: P(K | first answer) and the fitted answer rates.
-   Compare predicted with observed per row (chi-square). If "not sure" words switch between "know"
-   and "don't know" more than predicted, and "know"/"don't know" words stay as predicted, that
+   Compare predicted with observed per row (chi-square). If "familiar" words switch between "know"
+   and "new" more than predicted, and "know"/"new" words stay as predicted, that
    supports a θ in between for middle words.
 3. **Self-test on repeats.** For repeats with a self-test, the grades by first answer and by repeat
    answer.

@@ -10,6 +10,7 @@ from datetime import datetime
 import numpy as np
 
 from leveler.learner.observations import (
+    ANSWERS,
     MATCH_GRADES,
     PURPOSE_VALIDATION,
     Observation,
@@ -24,14 +25,14 @@ READING = "reading"
 QUIZ = "quiz"
 CHANNELS = (READING, QUIZ)
 HISTORY_MODES = {"joint": CHANNELS, "reading-only": (READING,), "quiz-only": (QUIZ,)}
-FIRST_ANSWERS = ("know", "unsure", "dont_know", "looks_made_up")
-# Each group is one categorical emission. The reveal groups condition on the first response.
+# Each group is one categorical emission. The after_* groups are the reveal question asked after
+# that first answer: match or miss after know, recognized or not after familiar or new.
 GROUPS = {
     "reading": ("tap", "no_tap"),
-    "first": FIRST_ANSWERS,
-    "match": ("miss", "match"),
-    "familiar": ("unrecognized", "recognized"),
-    "new": ("unrecognized", "recognized"),
+    "first": ANSWERS,
+    "after_know": ("miss", "match"),
+    "after_familiar": ("unrecognized", "recognized"),
+    "after_new": ("unrecognized", "recognized"),
     "choice": ("incorrect", "correct"),
 }
 EMISSIONS = tuple((group, value) for group, values in GROUPS.items() for value in values)
@@ -72,9 +73,9 @@ def _quiz_occasion(observation: Observation) -> Occasion:
     answer = observation.answer
     emissions = [("first", answer)]
     if grade in MATCH_GRADES and answer == "know":
-        emissions.append(("match", grade))
-    elif grade in GROUPS["familiar"] and answer in {"unsure", "dont_know"}:
-        emissions.append(("familiar" if answer == "unsure" else "new", grade))
+        emissions.append(("after_know", grade))
+    elif grade in GROUPS["after_familiar"] and answer in {"familiar", "new"}:
+        emissions.append((f"after_{answer}", grade))
     if choice := observation.follow_up.multiple_choice:
         emissions.append(("choice", "correct" if choice.correct else "incorrect"))
     if any(screen.screen == SCREEN_REVEAL for screen in screens) or (

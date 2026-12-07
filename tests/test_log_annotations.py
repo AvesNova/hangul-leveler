@@ -28,7 +28,7 @@ def make_observation(identifier="a-1", **changes) -> Observation:
         "word": "w" + identifier,
         "part_of_speech": None,
         "is_real_word": True,
-        "answer": "dont_know",
+        "answer": "new",
         "response_ms": 1000,
         "purpose": "general",
         "selection": None,
@@ -59,7 +59,7 @@ def log(tmp_path):
 
 def test_flag_and_correction_lines_round_trip(log):
     records = [
-        correction("c-1", "a-1", "answer", "dont_know", "know"),
+        correction("c-1", "a-1", "answer", "new", "know"),
         flag("f-1", "a-2", note="looks like a loanword"),
     ]
     assert append_records(log, records) == 2
@@ -88,15 +88,15 @@ def test_corrections_change_the_effective_answer_and_self_grade(log):
     append_records(
         log,
         [
-            correction("c-1", "a-1", "answer", "dont_know", "unsure"),
-            correction("c-2", "a-1", "answer", "unsure", "know"),  # the last one wins
+            correction("c-1", "a-1", "answer", "new", "familiar"),
+            correction("c-2", "a-1", "answer", "familiar", "know"),  # the last one wins
             correction("c-3", "a-1", "self_grade", "unrecognized", "recognized"),
         ],
     )
     first, second = read_observations(log)
     assert first.answer == "know" and first.follow_up.self_grade == "recognized"
-    assert second.answer == "dont_know" and second.follow_up.self_grade == "unrecognized"
-    assert "dont_know" in log.read_text().splitlines()[0]  # the original tap is still in the file
+    assert second.answer == "new" and second.follow_up.self_grade == "unrecognized"
+    assert "new" in log.read_text().splitlines()[0]  # the original tap is still in the file
 
 
 def test_the_fit_sees_the_corrected_answer_and_never_the_flags_or_stars(log, tmp_path, lexicon):
@@ -108,7 +108,7 @@ def test_the_fit_sees_the_corrected_answer_and_never_the_flags_or_stars(log, tmp
     flagged_only = cache_key(read_observations(log), facts, lexicon)
     assert flagged_only == before  # flags and stars do not enter the fit
     assert len(read_observations(log)) == 2
-    append_records(log, [correction("c-1", "a-1", "answer", "dont_know", "know")])
+    append_records(log, [correction("c-1", "a-1", "answer", "new", "know")])
     corrected = cache_key(read_observations(log), facts, lexicon)
     assert corrected != before  # a correction does
 
@@ -121,7 +121,7 @@ def test_latest_flag_line_decides(log):
 @pytest.mark.parametrize(
     "bad",
     [
-        correction("c-1", "nope", "answer", "know", "unsure"),
+        correction("c-1", "nope", "answer", "know", "familiar"),
         correction("c-1", "a-1", "answer", "know", "maybe"),
         correction("c-1", "a-1", "self_grade", "match", "maybe"),
         flag("f-1", "nope"),

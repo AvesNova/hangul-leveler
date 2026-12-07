@@ -1,0 +1,5 @@
+warning: `VIRTUAL_ENV=/home/vizia/avesnova/hangul-leveler/hangul-leveler/.venv` does not match the project environment path `.venv` and will be ignored; use `--active` to target the active environment instead
+/home/vizia/avesnova/hangul-leveler/hangul-leveler/src/leveler/__init__.py
+20 stored occurrences used their logged lemma (unaligned)
+fitting the shared continuous learner model ...
+{"loglik": -581.0287078116595, "params_nominal": 53, "coef": 35, "intercepts": 14, "slopes_nonzero": 4, "words_fitted": 801, "total_counts": 2014.0, "n_words_predicted": 100028}

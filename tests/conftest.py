@@ -76,10 +76,10 @@ def learner_args(lexicon, tmp_path_factory) -> list[str]:
     ranked = sorted((min(e.rank for e in es if e.rank), w) for w, es in lexicon.by_lemma.items()
                     if any(e.rank for e in es))  # fmt: skip
     rows = [
-        row(f"r{i}", word, "know" if rank <= 3000 else "dont_know")
+        row(f"r{i}", word, "know" if rank <= 3000 else "new")
         for i, (rank, word) in enumerate(ranked[::20])
     ]
-    rows += [row(f"m{i}", f"fake{i}", "dont_know", real=False) for i in range(40)]
+    rows += [row(f"m{i}", f"fake{i}", "new", real=False) for i in range(40)]
     log = directory / "observations.jsonl"
     append_records(log, rows)
     facts = directory / "facts.json"

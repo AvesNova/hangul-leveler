@@ -325,7 +325,7 @@ later models can learn timing and forgetting.
 - **Developer validation set (M3):** the `validation` quiz type: words drawn at random within
   frequency bands (not by uncertainty, which would skew the set towards hard cases), every word
   followed by a follow-up. Its answers are marked and kept out of all model choices until those
-  choices are tested on them: calibration of θ, the "not sure" assumption (§3), the check
+  choices are tested on them: calibration of θ, the "familiar" assumption (§3), the check
   formula, and what the self-grade says. The `general` quiz keeps choosing the most informative
   words.
 - **Quiz timing:** when a pre-chapter quiz is scheduled, the corresponding page turn opens it
@@ -669,7 +669,7 @@ finished. The following features come after the developer-reading baseline.
 - Phrase-context quiz items did not raise estimated knowledge (no significant difference) and
   took ~65% longer → bare words, phrases only for homographs.
 - Follow-ups (multiple choice, self-test) decided before answering: answer-dependent checks made
-  "not sure" costly and biased answers.
+  "familiar" costly and biased answers.
 - Dictionary-feature model over embeddings: large, consistent gain vs none detectable.
 - Kimchi Reader data stays private until its author agrees otherwise (permission requested).
 - The model targets a hidden class of the word, not the click; made-up words and meaning checks
@@ -679,7 +679,7 @@ finished. The following features come after the developer-reading baseline.
   session stores a new copy each time and can't be diffed; the log is small, readable and pushes
   as tiny changes.
 - No backwards compatibility in code: replaced code is deleted; old data is converted once.
-- Learner model variant: difficulty-dependent "not sure" rate for known words (held-out likelihood
+- Learner model variant: difficulty-dependent "familiar" rate for known words (held-out likelihood
   and calibration both better than a constant rate); to be re-checked on the M3 validation set.
 - App skeleton moved to M3 (was last) so each later step is tried on the phone as it will be used.
 - Fact list and held-out questions from separate calls: same-call questions restate the facts the
@@ -750,8 +750,8 @@ flashcards and quizzes that reinforce it and each other.
 - **Flashcards and knowledge checks feel like one system.** Mixing spaced-repetition cards with
   knowledge checks across the whole frequency range, plus made-up words, removes the "I should have
   known that" discouragement of a pure review deck: a miss may be a made-up word, a word nobody
-  expected you to know, or the app scouting the next chapter. Same three answers (know / not sure /
-  don't know); sometimes a meaning check follows, sometimes the answer is simply shown. Exact
+  expected you to know, or the app scouting the next chapter. Same three answers (know / familiar /
+  new); sometimes a meaning check follows, sometimes the answer is simply shown. Exact
   mechanics to design later.
 - **Quiz breaks adapt** to chapter length and reading speed (§4).
 - **Time-based study budgets.** Flashcards and reading could be budgeted in minutes per day

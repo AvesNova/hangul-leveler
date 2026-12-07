@@ -4,7 +4,7 @@ A quiz type is plain data. To change what a quiz does (say, let the general quiz
 self-test instead of the multiple choice) edit its entry in `QUIZ_TYPES`; the session builder,
 the observation records and the phone's screens all follow from it.
 
-Follow-up paths (what comes after the know / not sure / don't know answer):
+Follow-up paths (what comes after the know / familiar / new answer):
   none             nothing more
   multiple_choice  pick the meaning among options, then see the answer
   self_test        see the meaning, then rate how well you knew it

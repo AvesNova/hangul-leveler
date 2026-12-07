@@ -30,7 +30,7 @@ from leveler.learner.model_checks import (
 from leveler.learner.observations import Observation
 from leveler.learner.occasions import FIRST_TAPS, OccasionData
 
-DISPLAY_ORDER = (2, 1, 0)  # know, not sure, don't know
+DISPLAY_ORDER = (2, 1, 0)  # know, familiar, new
 
 
 @dataclass

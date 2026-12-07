@@ -77,10 +77,10 @@ class ClassModel:
         prior_size = columns * (classes - 1)
         initial = np.zeros((classes, len(EMISSIONS)))
         # Break label symmetry using the expected ordering of the two binary targets.
-        for group, response in (("reading", "no_tap"), ("first", "know"), ("match", "match")):
+        for group, response in (("reading", "no_tap"), ("first", "know"), ("after_know", "match")):
             initial[:, EMISSION_INDEX[group, response]] = np.linspace(-1, 1, classes)
         if classes == 3:
-            initial[1, EMISSION_INDEX["first", "unsure"]] = 1
+            initial[1, EMISSION_INDEX["first", "familiar"]] = 1
 
         def objective(parameters: np.ndarray) -> tuple[float, np.ndarray]:
             coefficients = parameters[:prior_size].reshape(columns, classes - 1)
@@ -124,7 +124,7 @@ class ClassModel:
         read = self.log_probabilities[:, EMISSION_INDEX["reading", "no_tap"]]
         quiz = (
             self.log_probabilities[:, EMISSION_INDEX["first", "know"]]
-            + self.log_probabilities[:, EMISSION_INDEX["match", "match"]]
+            + self.log_probabilities[:, EMISSION_INDEX["after_know", "match"]]
         )
         return np.einsum("ij,ij->i", posterior, np.exp(np.array([read, quiz])[channel]))
 

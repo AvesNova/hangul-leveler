@@ -26,8 +26,8 @@ def recall_curve_chart(curve: list[dict], answered: list[dict]) -> dict:
     `curve` rows: rank, recall (theta), unknown, learning, known (binned means over the top
     100,000 words). `answered` rows: rank, answer (label), probability (the word's theta), height
     (probability plus a little jitter), details (text shown when a dot is tapped). The class
-    lines use the answer colours: known like "know", learning like "not sure", unknown like
-    "don't know".
+    lines use the answer colours: known like "know", learning like "familiar", unknown like
+    "new".
     """
     lowest = min((row["rank"] for row in answered), default=100)
     rank_axis = log_rank_axis(max(1.0, DOMAIN_MARGIN * lowest), RANK_LIMIT)
@@ -52,8 +52,8 @@ def recall_curve_chart(curve: list[dict], answered: list[dict]) -> dict:
             "encoding": {"x": rank_axis, "y": {"field": field, **probability_axis}},
         }
         for field, colour, style in (
-            ("unknown", answer_colour("dont_know"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
-            ("learning", answer_colour("unsure"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
+            ("unknown", answer_colour("new"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
+            ("learning", answer_colour("familiar"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
             ("known", answer_colour("know"), {"strokeDash": [5, 3], "strokeWidth": 1.5}),
             ("recall", ACCENT, {}),
         )
@@ -106,7 +106,7 @@ def calibration_chart(rows: list[dict]) -> dict:
                 "type": "nominal",
                 "scale": {
                     "domain": ['first tap "know"', 'reveal "Match"', 'reveal "Recognized"'],
-                    "range": [ACCENT, answer_colour("know"), answer_colour("unsure")],
+                    "range": [ACCENT, answer_colour("know"), answer_colour("familiar")],
                 },
             },
         },
