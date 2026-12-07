@@ -11,6 +11,7 @@ from pathlib import Path
 from leveler.learner.log_annotations import (
     CORRECTABLE_FIELDS,
     FIELD_ANSWER,
+    FIELD_MULTIPLE_CHOICE,
     FIELD_SELF_GRADE,
     CorrectionRecord,
     FlagRecord,
@@ -46,9 +47,9 @@ class PhoneCorrection:
     resent correction is recognised."""
 
     word: str
-    field: str  # FIELD_ANSWER or FIELD_SELF_GRADE
-    old: str
-    new: str
+    field: str
+    old: str | None
+    new: str | None
     number: int
     time: str  # when it was done: the phone's local time with its UTC offset
 
@@ -211,7 +212,13 @@ def corrections_from_phone(
         has_self_grade = SCREEN_SELF_GRADE in item.follow_up.screens
         if correction.field == FIELD_SELF_GRADE and not has_self_grade:
             raise ValueError(f"{item.word!r} has no self-grade to correct")
-        allowed = ANSWERS if correction.field == FIELD_ANSWER else SELF_GRADES
+        if correction.field == FIELD_MULTIPLE_CHOICE:
+            choice = item.follow_up.multiple_choice
+            if choice is None or SCREEN_MULTIPLE_CHOICE not in item.follow_up.screens:
+                raise ValueError(f"{item.word!r} has no multiple choice to correct")
+            allowed = (*choice.options, None) if choice.offers_dont_know else choice.options
+        else:
+            allowed = ANSWERS if correction.field == FIELD_ANSWER else SELF_GRADES
         if correction.old not in allowed or correction.new not in allowed:
             raise ValueError(f"unknown {correction.field} value in {correction!r}")
         target = _observation_id(plan, index)

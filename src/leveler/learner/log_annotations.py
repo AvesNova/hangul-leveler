@@ -7,7 +7,7 @@ All are appended after the answer they concern; the answer's own line is never e
               evidence about what the learner knows and never enter a model fit.
   learn_later the learner starred a word to learn later ("wanted" true) or took the star off
               again. The latest line of an item decides. Like flags, never enters a model fit.
-  correction  the learner changed an answer or a self-grade after giving it (a misclick). The
+  correction  the learner changed a response after giving it (a misclick). The
               original tap stays in the log, since misclicks are data; the reader applies the
               corrections so that models see the corrected value.
 """
@@ -24,7 +24,8 @@ KIND_LEARN_LATER = "learn_later"
 
 FIELD_ANSWER = "answer"
 FIELD_SELF_GRADE = "self_grade"
-CORRECTABLE_FIELDS = (FIELD_ANSWER, FIELD_SELF_GRADE)
+FIELD_MULTIPLE_CHOICE = "multiple_choice"
+CORRECTABLE_FIELDS = (FIELD_ANSWER, FIELD_SELF_GRADE, FIELD_MULTIPLE_CHOICE)
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ class CorrectionRecord:
 
     time       when the learner changed it, on the phone's local clock (with its UTC offset)
     target     id of the observation changed
-    field      FIELD_ANSWER or FIELD_SELF_GRADE
+    field      the response field being corrected
     old, new   the values before and after (the first change's `old` is the original tap)
     """
 
@@ -106,8 +107,8 @@ class CorrectionRecord:
     source: str
     target: str
     field: str
-    old: str
-    new: str
+    old: str | None
+    new: str | None
     kind: str = KIND_CORRECTION
 
     def __post_init__(self) -> None:
