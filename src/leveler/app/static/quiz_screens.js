@@ -4,7 +4,7 @@
 "use strict";
 
 const element = (id) => document.getElementById(id);
-const ZONES = ["answer-row", "choices", "grade-row", "next"];
+const ZONES = ["answer-row", "choices", "grade-row", "next", "fix-choice"];
 
 // Shows only the given action zones (the buttons at the bottom).
 function showZones(...visible) {
@@ -47,7 +47,7 @@ function multipleChoice(item, responses, done) {
   const choose = (chosen) => { responses.multiple_choice = { chosen }; done(); };
   container.replaceChildren();
   for (const option of options) container.append(choiceButton(option, () => choose(option)));
-  if (offersDontKnow) container.append(choiceButton("I don't know", () => choose(null)));
+  if (offersDontKnow) container.append(choiceButton(null, () => choose(null)));
   element("prompt").textContent = "What does it mean?";
   showZones("choices");
 }
@@ -56,8 +56,8 @@ function choiceButton(text, handler) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "choice";
-  button.textContent = text;
-  button.dataset.option = text;
+  button.textContent = text ?? "I don't know";
+  if (text !== null) button.dataset.option = text;
   button.onclick = handler;
   return button;
 }
@@ -70,8 +70,10 @@ function showOutcome(item, responses) {
   if (choice) {
     for (const button of element("choices").children) {
       button.disabled = true;
-      if (button.dataset.option === choice.correct_option) button.classList.add("right");
-      else if (button.dataset.option === chosen) button.classList.add("wrong");
+      const option = button.dataset.option ?? null;
+      const right = option === choice.correct_option;
+      button.classList.toggle("right", right);
+      button.classList.toggle("wrong", !right && option === chosen);
     }
     element("meaning").textContent = chosen === choice.correct_option ? "Right." : "Not quite.";
   } else if (meaning) {
@@ -84,11 +86,43 @@ function showOutcome(item, responses) {
 
 // Shows the meaning. When the item goes on (a self-grade follows), the meaning stays on screen
 // and the next screen takes over.
-function reveal(item, responses, done, isLast) {
+function enableChoiceEdits(item, responses, changed, done) {
+  for (const button of element("choices").children) {
+    button.disabled = false;
+    const option = button.dataset.option ?? null;
+    onTap(button, () => {
+      const old = responses.multiple_choice.chosen;
+      if (option !== old) {
+        responses.multiple_choice.chosen = option;
+        changed("multiple_choice", old, option);
+      }
+      showOutcome(item, responses);
+      done();
+    });
+  }
+}
+
+function allowChoiceCorrection(item, responses, changed) {
+  const button = element("fix-choice");
+  onTap(button, () => {
+    button.hidden = true;
+    element("prompt").textContent = "Which option did you mean to tap?";
+    enableChoiceEdits(item, responses, changed, () => {
+      element("prompt").textContent = "What does it mean?";
+      button.hidden = false;
+    });
+  });
+}
+
+function reveal(item, responses, done, isLast, changed) {
   const hasChoice = Boolean(item.follow_up.multiple_choice);
   showOutcome(item, responses);
-  showZones(...(hasChoice ? ["choices"] : []), ...(isLast ? ["next"] : []));
-  if (isLast) onTap(element("next"), done);
+  showZones(...(hasChoice ? ["choices"] : []), ...(isLast ? ["next"] : []),
+    ...(isLast && hasChoice ? ["fix-choice"] : []));
+  if (isLast) {
+    if (hasChoice) allowChoiceCorrection(item, responses, changed);
+    onTap(element("next"), done);
+  }
   else done();
 }
 
@@ -119,8 +153,7 @@ function madeUp(item, responses, done) {
   onTap(element("next"), done);
 }
 
-// The previous item again, to fix a misclick: its first answer and its self-grade can be changed;
-// a multiple choice is shown as it was answered (read-only). `changed(field, old, new)` is called
+// The previous item again, to fix a misclick. `changed(field, old, new)` is called
 // for each change; `done` leaves the view.
 export function editPrevious(item, responses, changed, done) {
   clearItem(item);
@@ -129,9 +162,13 @@ export function editPrevious(item, responses, changed, done) {
   const hasGrade = screens.includes("self_grade");
   if (choice) {
     for (const option of choice.options) element("choices").append(choiceButton(option, null));
-    if (choice.offers_dont_know) element("choices").append(choiceButton("I don't know", null));
+    if (choice.offers_dont_know) element("choices").append(choiceButton(null, null));
   }
   showOutcome(item, responses);
+  function enableEdits() {
+    enableChoiceEdits(item, responses, changed, enableEdits);
+  }
+  if (choice) enableEdits();
   const select = (buttons, field, attribute) => {
     for (const button of buttons) {
       const value = button.dataset[attribute];

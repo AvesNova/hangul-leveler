@@ -91,7 +91,7 @@ function showScreen() {
   element("back").hidden = !(screenIndex === 0 && state.previous);
   renderMarks();
   timeline.show(screenName);
-  SCREENS[screenName](item, responses, advance, isLast);
+  SCREENS[screenName](item, responses, advance, isLast, recordCorrection);
 }
 
 function advance() {
@@ -111,6 +111,8 @@ function submitItem() {
   submitted = true;
   const { shownAt, ...answer } = responses;
   const screenTimes = timeline.toRecord();
+  const originalChoice = screenTimes.screens.find((screen) => screen.screen === "multiple_choice");
+  if (originalChoice) answer.multiple_choice = { chosen: originalChoice.choice };
   submit(state.plan.session_id, "answer", { word: item.word, ...answer, screen_times: screenTimes });
   for (const [kind, record] of deferred) submit(state.plan.session_id, kind, record);
   deferred = [];
@@ -137,6 +139,10 @@ function record(kind, fields) {
   saveState();
 }
 
+function recordCorrection(field, old, value) {
+  record("correction", { field, old, new: value });
+}
+
 element("back").addEventListener("click", () => {
   const { index, responses: previousResponses } = state.previous;
   shownIndex = index;
@@ -145,9 +151,7 @@ element("back").addEventListener("click", () => {
   element("position").textContent = `${index + 1} / ${state.plan.items.length}`;
   element("back").hidden = true;
   renderMarks();
-  editPrevious(item, previousResponses, (field, old, value) => {
-    record("correction", { field, old, new: value });
-  }, showItem);
+  editPrevious(item, previousResponses, recordCorrection, showItem);
 });
 
 // ---- the star ("learn this later") and the flag ("this item seems odd", with a note) ------

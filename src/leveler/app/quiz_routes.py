@@ -47,8 +47,8 @@ class AnswerBody(BaseModel):
 class CorrectionBody(BaseModel):
     word: str
     field: str
-    old: str
-    new: str
+    old: str | None
+    new: str | None
     number: int
     time: str
 

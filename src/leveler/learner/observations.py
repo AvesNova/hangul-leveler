@@ -20,6 +20,7 @@ from pathlib import Path
 
 from leveler.learner.log_annotations import (
     FIELD_ANSWER,
+    FIELD_MULTIPLE_CHOICE,
     KIND_CORRECTION,
     KIND_FLAG,
     KIND_LEARN_LATER,
@@ -318,14 +319,18 @@ def read_log(path: Path, *, apply_corrections: bool = True) -> ObservationLog:
                 flags.append(record)
             else:
                 learn_later.append(record)
+    original = None if apply_corrections else list(observations.values())
     for correction in corrections:
         target = _target(observations, correction.target, correction.id, path)
-        effective = apply_correction(target, correction)
-        if apply_corrections:
-            observations[target.id] = effective
+        observations[target.id] = apply_correction(target, correction)
     for annotation in (*flags, *learn_later):
         _target(observations, annotation.target, annotation.id, path)
-    return ObservationLog(list(observations.values()), corrections, flags, learn_later)
+    return ObservationLog(
+        list(observations.values()) if original is None else original,
+        corrections,
+        flags,
+        learn_later,
+    )
 
 
 def _parse(data: dict) -> Record:
@@ -356,6 +361,16 @@ def apply_correction(observation: Observation, correction: CorrectionRecord) -> 
         if correction.new not in ANSWERS:
             raise ValueError(f"{correction.id!r}: unknown answer {correction.new!r}")
         return replace(observation, answer=correction.new)
+    if correction.field == FIELD_MULTIPLE_CHOICE:
+        choice = observation.follow_up.multiple_choice
+        if choice is None or choice.chosen != correction.old:
+            raise ValueError(f"{correction.id!r}: previous multiple choice does not match")
+        updated = replace(
+            choice, chosen=correction.new, correct=correction.new == choice.correct_option
+        )
+        return replace(
+            observation, follow_up=replace(observation.follow_up, multiple_choice=updated)
+        )
     if observation.follow_up.self_grade is None:
         raise ValueError(f"{correction.id!r}: the observation has no self-grade to correct")
     if correction.new not in SELF_GRADES:

@@ -654,3 +654,38 @@ def test_validation_mixes_balanced_reading_probes_with_the_broad_draw():
         share = params["reading_share"]
         expected = share * params["reading_probability"] + (1 - share) * params["broad_probability"]
         assert item.selection.probability == pytest.approx(expected)
+
+
+def test_multiple_choice_corrections_preserve_original_tap_and_validate_the_chain(tmp_path):
+    from leveler.learner.observations import read_log
+    from leveler.learner.quiz_answers import PhoneCorrection
+
+    plan, answers = plan_and_answers("general", seed=5)
+    answer = next(answer for answer in answers if answer.multiple_choice)
+    item = next(item for item in plan.items if item.word == answer.word)
+    choice = item.follow_up.multiple_choice
+    wrong = next(option for option in choice.options if option != choice.correct_option)
+    answer = replace(answer, multiple_choice=ChoiceResponse(wrong))
+    log = tmp_path / "observations.jsonl"
+    correct = PhoneCorrection(
+        item.word, "multiple_choice", wrong, choice.correct_option, 1, NOW.isoformat()
+    )
+    unknown = replace(correct, old=correct.new, new=None, number=2)
+    assert record_answers(log, plan, [answer], [correct], recorded_at=NOW) == 2
+    assert read_observations(log)[0].follow_up.multiple_choice.correct
+    assert record_answers(log, plan, [], [correct, unknown], recorded_at=NOW) == 1
+    effective = read_observations(log)[0].follow_up.multiple_choice
+    assert effective.chosen is None and not effective.correct
+    original = read_log(log, apply_corrections=False).observations[0].follow_up.multiple_choice
+    assert original.chosen == wrong and not original.correct
+    with pytest.raises(ValueError, match="previous multiple choice"):
+        record_answers(log, plan, [], [replace(correct, number=3)], recorded_at=NOW)
+    with pytest.raises(ValueError, match="unknown multiple_choice"):
+        record_answers(
+            log,
+            plan,
+            [],
+            [replace(unknown, old=None, new="not an option", number=3)],
+            recorded_at=NOW,
+        )
+    assert len(read_log(log).corrections) == 2
