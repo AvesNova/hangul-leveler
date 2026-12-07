@@ -36,9 +36,9 @@ from functools import lru_cache
 from pathlib import Path
 
 from leveler.text import tags
+from leveler.text.lexicon.krdict import KRDICT_FILE
 from leveler.text.lexicon.sources import _read_pipe, normalise_headword
 
-KRDICT_FILE = "external/glosses/krdict_glosses.csv"
 MASTER_FILE = "sources/master_words.csv"
 
 KRDICT_POS = {

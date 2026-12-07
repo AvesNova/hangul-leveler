@@ -68,26 +68,39 @@ def align_occurrences(
 def reading_evidence(
     events: Iterable[ReadingEvent], resolve_page: PageResolver
 ) -> list[ReadingEvidence]:
-    """Re-resolve every shown page's stored text with `resolve_page`; log unaligned occurrences."""
+    """Re-resolve every shown page's stored text with `resolve_page`; log unaligned occurrences.
+
+    A page (book, chapter, version, start, end) shown and completed more than once yields
+    outcomes only for its first completed view: later views of text the reader already knows
+    are not fresh evidence. Gloss exposures of every view are kept."""
     pages = sorted({event.id: event for event in events}.values(), key=lambda e: e.page_view)
-    evidence = []
-    unaligned_count = 0
+    views = []
     for _, page in groupby(pages, key=lambda event: event.page_view):
         ordered = sorted(page, key=lambda event: event.elapsed_ms)
         shown = next((event for event in ordered if event.kind == "shown"), None)
-        if shown is None:
-            continue
+        if shown is not None:
+            views.append((shown, ordered))
+    completed_pages = set()
+    evidence = []
+    unaligned_count = 0
+    for shown, ordered in sorted(views, key=lambda view: view[0].time):
         lemmas, unaligned = align_occurrences(shown, resolve_page(shown.book, shown.context_text))
         unaligned_count += len(unaligned)
-        evidence.extend(_page_evidence(shown, ordered, lemmas))
+        page = (shown.book, shown.chapter, shown.version, shown.start, shown.end)
+        evidence.extend(_page_evidence(shown, ordered, lemmas, page not in completed_pages))
+        if any(
+            event.kind == "advance" for event in ordered if event.elapsed_ms >= shown.elapsed_ms
+        ):
+            completed_pages.add(page)
     if unaligned_count:
         logger.warning("%d stored occurrences used their logged lemma (unaligned)", unaligned_count)
     return sorted(evidence, key=lambda item: item.time)
 
 
 def _page_evidence(
-    shown: ReadingEvent, events: list[ReadingEvent], lemmas: dict[str, str]
+    shown: ReadingEvent, events: list[ReadingEvent], lemmas: dict[str, str], outcomes: bool
 ) -> Iterable[ReadingEvidence]:
+    """Gloss exposures of one page view, and (if `outcomes`) its tap / no-tap outcomes."""
     marks = {}
     for event in events:
         if event.elapsed_ms < shown.elapsed_ms:
@@ -100,6 +113,8 @@ def _page_evidence(
         if event.kind == "advance":
             break
     else:
+        return
+    if not outcomes:
         return
     for word_id in shown.baseline or {}:
         word = lemmas.get(word_id)

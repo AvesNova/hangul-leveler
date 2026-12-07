@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
+from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -35,6 +36,7 @@ from leveler.paths import git_commit
 from leveler.text import names, tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
+from leveler.text.resolver import Resolver
 from leveler.text.scorer import unit_reading_probability
 
 router = APIRouter(prefix="/reader")
@@ -63,6 +65,7 @@ class Reader:
         self.load_model = lru_cache(maxsize=1)(self._load_model)
         self.prepare = lru_cache(maxsize=8)(self._prepare)
         self.analyse_chapter = lru_cache(maxsize=8)(self._analyse_chapter)
+        self.resolver = lru_cache(maxsize=4)(self._resolver)
         self.resolve_page = lru_cache(maxsize=512)(self._resolve_page)
 
     @cached_property
@@ -105,19 +108,16 @@ class Reader:
     def _load_chapters(self, path: Path, _modified: int):
         if not path.is_file():
             return []
-        source = names.normalise(path.read_text(encoding="utf-8"))
-        headings = re.findall(r"^(#{1,2}) +(.+)$", source, flags=re.MULTILINE)
-        main_headings = sum(level == "#" for level, _ in headings)
-        level = "##" if main_headings <= 1 and any(h == "##" for h, _ in headings) else "#"
-        sections = re.split(rf"^{level} +(.+)$", source, flags=re.MULTILINE)
-        if len(sections) == 1 and source.strip():
-            return [(book_title(path.parent.name), source)]
-        return list(zip(sections[1::2], sections[2::2], strict=True))
+        source = path.read_text(encoding="utf-8")
+        return split_chapters(source, book_title(path.parent.name))
 
     def _load_lexicon(self, _modified: int | None):
         from leveler.cli import load_lexicon
 
         return load_lexicon(self.settings.lexicon, self.settings.data_dir)
+
+    def _resolver(self, lexicon_revision: int | None, excluded: frozenset[str]) -> Resolver:
+        return Resolver(self.analyser, self.lexicon(lexicon_revision), excluded)
 
     def learner(self) -> StrengthLearner | None:
         """Return the cached joint model for the current evidence logs."""
@@ -174,15 +174,17 @@ class Reader:
 
     def _resolve_page(self, context_text: str, excluded, lexicon_revision) -> list[ResolvedSpan]:
         """Analyse a stored page context paragraph by paragraph, as the chapter analysis does."""
-        lexicon = self.lexicon(lexicon_revision)
         paragraphs = context_text.split(PARAGRAPH_SEPARATOR)
+        # Stored text is analysed as is (it may hold markup or headings from older splitting).
+        blocks = [Block(paragraph, scored=True) for paragraph in paragraphs]
         with self.preparation_lock:
-            analysed = self.analyse_paragraphs(paragraphs, excluded, lexicon)
+            analysed = self.analyse_blocks(blocks, excluded, lexicon_revision)
         resolved = []
         offset = 0
         for paragraph, words in zip(paragraphs, analysed, strict=True):
             resolved.extend(
-                ResolvedSpan(offset + start, offset + end, unit.lemma) for start, end, unit in words
+                ResolvedSpan(offset + start, offset + end, resolved.lemma)
+                for start, end, resolved in words
             )
             offset += len(paragraph) + len(PARAGRAPH_SEPARATOR)
         return resolved
@@ -212,11 +214,7 @@ class Reader:
         probabilities = {}
         if learner is not None:
             lemmas = sorted(
-                {
-                    unit.scored_entry.lemma
-                    for unit in resolved.values()
-                    if unit.scored_entry is not None
-                }
+                {entry.lemma for unit in resolved.values() for entry in unit.scored_entries}
             )
             probabilities = dict(zip(lemmas, learner.reading(lemmas).tolist(), strict=True))
         words = {
@@ -273,36 +271,40 @@ class Reader:
             "baseline_model": "shared_continuous_strength" if learner else None,
         }
 
-    def analyse_paragraphs(self, paragraphs: list[str], excluded, lexicon):
-        """The content words of each whole paragraph as (start, end, resolved unit), in order.
+    def analyse_blocks(self, blocks: list[Block], excluded, lexicon_revision):
+        """The content words of each block as (start, end, resolved unit), in order.
 
         The one place a paragraph becomes content words: the chapter analysis, the page
         snapshots built from it and the re-resolution of stored page contexts all use it.
+        Blocks that are not scored (headings, contents) are shown but have no words.
         """
+        resolver = self.resolver(lexicon_revision, excluded)
         analysed = []
-        for paragraph in paragraphs:
+        for block in blocks:
             words = []
             cursor = 0
-            for unit in self.analyser.analyse(paragraph, excluded, lexicon.has_noun):
+            units = resolver.resolve(block.text, prefer_longest=True) if block.scored else []
+            for resolved in units:
+                unit = resolved.unit
                 if unit.category != tags.CONTENT:
                     continue
                 start = max(cursor, min(m.start for m in unit.morphs))
                 end = max(m.end for m in unit.morphs)
                 if start >= end:
                     continue
-                words.append((start, end, lexicon.resolve(unit, prefer_longest=True)))
+                words.append((start, end, resolved))
                 cursor = end
             analysed.append(words)
         return analysed
 
     def _analyse_chapter(self, title, body, excluded, lexicon_revision):
-        lexicon = self.lexicon(lexicon_revision)
-        paragraphs = split_paragraphs(body)
+        blocks = split_blocks(body, title)
+        paragraphs = [block.text for block in blocks]
         words = {}
         places = {}
         rendered = []
         groups = []
-        for number, content in enumerate(self.analyse_paragraphs(paragraphs, excluded, lexicon)):
+        for number, content in enumerate(self.analyse_blocks(blocks, excluded, lexicon_revision)):
             paragraph = paragraphs[number]
             spans = {}
             for start, end, resolved in content:
@@ -384,13 +386,6 @@ class ReadingHistory:
             word for word, event in self.marks.get(chapter, {}).items() if event.kind == "tap"
         )
         return position.start if position else 0, marked
-
-
-def split_paragraphs(body: str) -> list[str]:
-    """The paragraphs of a chapter body as analysed and shown: blank-line separated, stripped."""
-    # This book uses level-one headings, paragraphs, and standalone image placeholders.
-    body = re.sub(r"^\s*(?:!\[.*?\]\(.*?\)|<img\b[^>]*>)\s*$", "", body, flags=re.MULTILINE)
-    return [p.strip() for p in re.split(r"\n[ \t]*\n", body) if p.strip()]
 
 
 def book_title(book: str) -> str:
