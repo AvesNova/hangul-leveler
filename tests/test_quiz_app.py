@@ -4,6 +4,7 @@ import json
 import random
 import shutil
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -142,12 +143,11 @@ def test_theme_defines_light_and_dark_palettes_for_pages_and_charts(client):
     assert PALETTES["light"] != PALETTES["dark"]
 
 
-def test_general_made_up_words_have_no_card_and_validation_ones_do(client):
-    for purpose, screens in (("general", ["answer"]), ("validation", ["answer", "made_up"])):
-        made_up = []  # made-up words are 6% of slots: collect them over a few sessions
-        for _ in range(5):
-            made_up += [i for i in start(client, purpose, 80)["items"] if not i["is_real_word"]]
-        assert made_up and all(i["follow_up"]["screens"] == screens for i in made_up)
+def test_general_made_up_words_have_no_card(client):
+    made_up = []
+    for _ in range(5):
+        made_up += [i for i in start(client, "general", 80)["items"] if not i["is_real_word"]]
+    assert made_up and all(i["follow_up"]["screens"] == ["answer"] for i in made_up)
     assert not QUIZ_TYPES["general"].offers_flag and QUIZ_TYPES["validation"].offers_flag
     assert 'data-flag="true"' in client.get("/quiz/validation").text
     assert 'data-flag="false"' in client.get("/quiz").text
@@ -186,21 +186,16 @@ def test_session_length_out_of_range_is_rejected(client, length):
     assert client.post("/quiz/sessions", json=body).status_code == 422
 
 
-def test_validation_plan_is_forced_choice_or_self_test(client):
+def test_validation_plan_self_tests_all_items(client):
     plan = start(client, "validation", 30)
     assert plan["purpose"] == "validation"
-    real = [item for item in plan["items"] if item["is_real_word"]]
-    assert real
-    for item in real:
+    assert len(plan["items"]) == 30
+    for item in plan["items"]:
+        assert item["is_real_word"]
         follow_up = item["follow_up"]
-        assert follow_up["path"] in ("self_test", "multiple_choice")
-        if follow_up["path"] == "multiple_choice":
-            assert follow_up["multiple_choice"]["offers_dont_know"] is False
-            assert follow_up["screens"] == ["answer", "multiple_choice", "reveal"]
-        else:
-            assert follow_up["screens"] == ["answer", "reveal", "self_grade"]
-    made_up = [item for item in plan["items"] if not item["is_real_word"]]
-    assert all(i["follow_up"]["screens"] == ["answer", "made_up"] for i in made_up)
+        assert follow_up["path"] == "self_test"
+        assert follow_up["path_probability"] == 1
+        assert follow_up["screens"] == ["answer", "reveal", "self_grade"]
 
 
 def test_unknown_purpose_is_rejected(client):
@@ -239,6 +234,62 @@ def test_a_prepared_plan_is_dropped_once_the_log_has_changed(preparing_client):
     quiz.wait_until_idle(120)
     again = start(client, "validation")  # prepared again, from the new log
     assert not {i["word"] for i in again["items"]} & {i["word"] for i in plan["items"][:3]}
+
+
+def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client, settings):
+    client = preparing_client
+    book = settings.private_repo / "books" / settings.validation_book / "book.md"
+    book.parent.mkdir(parents=True)
+    book.write_text("# First story\n\nTest page.", encoding="utf-8")
+    batch = []
+    words = [item.word for item in client.app.state.quiz.bank.items[:30]]
+    occurrence_lemmas = {f"0:{index}": word for index, word in enumerate(words)}
+    page = {
+        "visit": str(uuid4()),
+        "page_view": str(uuid4()),
+        "book": settings.validation_book,
+        "chapter": 0,
+        "version": "a" * 16,
+        "start": 0,
+        "end": len(words),
+    }
+    batch.append(
+        {
+            **page,
+            "id": str(uuid4()),
+            "kind": "shown",
+            "elapsed_ms": 0,
+            "time": "2026-12-03T09:15:00+09:00",
+            "lemmas": occurrence_lemmas,
+            "baseline": dict.fromkeys(occurrence_lemmas),
+        }
+    )
+    batch.append(
+        {
+            **page,
+            "id": str(uuid4()),
+            "kind": "advance",
+            "elapsed_ms": 1000,
+            "time": "2026-12-03T09:15:01+09:00",
+        }
+    )
+    assert client.post("/reader/events", json={"events": batch}).status_code == 200
+    plan = start(client, "validation", 25)
+    targeted = [
+        item for item in plan["items"] if item["selection"]["parameters"]["branch"] == "reading"
+    ]
+    assert targeted
+    for item in targeted:
+        parameters = item["selection"]["parameters"]
+        assert parameters["reading_book"] == settings.validation_book
+        assert parameters["reading_outcome"] == "no_tap"
+        assert item["word"] in words
+    response = client.post(
+        f"/quiz/sessions/{plan['session_id']}/answers", json={"answers": answers_for(plan)}
+    )
+    assert response.status_code == 200
+    logged = read_observations(settings.observations)[-len(plan["items"]) :]
+    assert any(answer.selection.parameters["branch"] == "reading" for answer in logged)
 
 
 @pytest.mark.parametrize("purpose", ["general", "validation"])
@@ -323,8 +374,6 @@ def test_summary_layout_counts_and_collapsed_review_list(client):
     assert 'href="/results"' in summary and 'href="/quiz/validation"' in summary
     assert "<details" in summary and "<details open" not in summary  # closed by default
     assert "Words to look at again" in summary
-    asked = sum(1 for i in plan["items"] if i["follow_up"]["multiple_choice"])
-    assert f"Multiple choice right: 0 of {asked}" in summary
     real = [i for i in plan["items"] if i["is_real_word"]]
     assert real[0]["word"] in summary and real[0]["follow_up"]["meaning"] in summary
     made_up = [i for i in plan["items"] if not i["is_real_word"]]

@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from leveler.app.computing import LogSignature, log_signature
+from leveler.app.reader import Reader
 from leveler.app.settings import AppSettings
 from leveler.learner.current import NoObservations, current_model
 from leveler.learner.model import LearnerModel
@@ -70,14 +71,17 @@ class QuizService:
     session ends). `start` uses a fresh prepared plan if there is one, else builds one now.
     """
 
-    def __init__(self, settings: AppSettings, load_bank: Callable[[], QuizBank]) -> None:
+    def __init__(
+        self, settings: AppSettings, load_bank: Callable[[], QuizBank], reader: Reader
+    ) -> None:
         self._settings = settings
+        self._reader = reader
         self._load_bank = load_bank
         self._bank: QuizBank | None = None
         self._lexicon = None
         self._bank_lock = threading.Lock()
         self._log_lock = threading.Lock()
-        self._prepared: dict[str, tuple[LogSignature, SessionPlan]] = {}
+        self._prepared: dict[str, tuple[tuple[LogSignature, ...], SessionPlan]] = {}
         self._prepared_lock = threading.Lock()
         self._preparing = False
         self._prepare_again = False
@@ -118,7 +122,7 @@ class QuizService:
             raise ValueError(f"a session has between 1 and {MAX_LENGTH} items")
         with self._prepared_lock:
             prepared = self._prepared.pop(purpose, None)
-        fresh = prepared and prepared[0] == log_signature(self._settings.observations)
+        fresh = prepared and prepared[0] == self._signature(quiz_type)
         if fresh and length <= len(prepared[1].items):
             plan = prepared[1].first(length)
         else:
@@ -162,8 +166,14 @@ class QuizService:
                     return
                 self._prepare_again = False
 
+    def _signature(self, quiz_type: QuizType) -> tuple[LogSignature, ...]:
+        quiz = (log_signature(self._settings.observations),)
+        if quiz_type.draw.reading_probes:
+            return (*quiz, log_signature(self._reader.log))
+        return quiz
+
     def _prepare_one(self, quiz_type: QuizType) -> None:
-        signature = log_signature(self._settings.observations)
+        signature = self._signature(quiz_type)
         with self._prepared_lock:
             current = self._prepared.get(quiz_type.purpose)
         if current and current[0] == signature:
@@ -183,9 +193,14 @@ class QuizService:
         log = self._settings.observations
         history = read_observations(log) if log.exists() else []
         model = self._model() if quiz_type.needs_model else None
+        reading = (
+            self._reader.measurements(self._settings.validation_book)
+            if quiz_type.draw.reading_probes
+            else ()
+        )
         now = datetime.now(UTC)
         return build_session(
-            quiz_type, self.bank, history, model, np.random.default_rng(), length, now
+            quiz_type, self.bank, history, model, np.random.default_rng(), length, now, reading
         )
 
     def _model(self) -> LearnerModel:

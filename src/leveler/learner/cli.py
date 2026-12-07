@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 from pathlib import Path
 
 from leveler.learner.current import DEFAULT_CACHE_DIR, DEFAULT_FACTS
@@ -24,6 +25,39 @@ def _check(args: argparse.Namespace) -> None:
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(format_report(results), encoding="utf-8")
+    print(f"report written to {args.report}")
+
+
+def _chronological_check(args: argparse.Namespace) -> None:
+    from leveler.app.reader import Reader, revision
+    from leveler.app.settings import AppSettings
+    from leveler.learner.chronological_check import compare, format_report
+    from leveler.learner.event_replay import occasions
+    from leveler.learner.features import WordFeatureSource
+    from leveler.learner.observations import read_log
+
+    if args.cutoff.utcoffset() is None:
+        raise SystemExit("--cutoff must include a UTC offset")
+    reader = Reader(
+        AppSettings(
+            private_repo=args.private_repo,
+            observations=args.observations,
+            lexicon=args.lexicon,
+            facts=args.facts,
+        )
+    )
+    facts = json.loads(args.facts.read_text(encoding="utf-8")) if args.facts.exists() else {}
+    source = WordFeatureSource(reader.lexicon(revision(args.lexicon)), facts)
+    reading = reader.measurements(args.book)
+    # Use the answers recorded at the time. Later corrections cannot enter earlier histories.
+    quizzes = read_log(args.observations, apply_corrections=False).observations
+    try:
+        scores = compare(occasions(reading, quizzes), args.cutoff, source)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    report = format_report(scores, args.cutoff, reading, quizzes)
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(report, encoding="utf-8")
     print(f"report written to {args.report}")
 
 
@@ -52,3 +86,14 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     )
     p.add_argument("--jobs", type=int, default=8, help="Parallel worker processes")
     p.set_defaults(handler=_check)
+
+    chronological = learner_sub.add_parser(
+        "compare", help="Compare reading and quiz models using a chronological split"
+    )
+    model_arguments(chronological)
+    chronological.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
+    chronological.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
+    chronological.add_argument("--book", help="Restrict reading evidence to this book")
+    chronological.add_argument("--cutoff", type=datetime.fromisoformat, required=True)
+    chronological.add_argument("--report", type=Path, required=True)
+    chronological.set_defaults(handler=_chronological_check)

@@ -48,7 +48,7 @@ class Draw:
     rank_target: SmoothRankTarget = SMOOTH_TARGET  # the smooth design's target; the floor's
     uncertainty_share: float = 0.0  # uncertainty design only: share following the sd of theta
     pool_includes_answered: bool = False  # words answered before stay in the pool
-    checkable_only: bool = False  # draw only words a multiple choice can be built for
+    reading_probes: bool = False
 
 
 @dataclass(frozen=True)
@@ -135,14 +135,11 @@ QUIZ_TYPES = {
     PURPOSE_VALIDATION: QuizType(
         purpose=PURPOSE_VALIDATION,
         title="Validation quiz",
-        draw=Draw(SMOOTH_DESIGN, checkable_only=True),
-        follow_ups=(
-            PathChance(PATH_SELF_TEST, base=0.5),
-            PathChance(PATH_MULTIPLE_CHOICE, base=0.5),
-        ),
+        draw=Draw(SMOOTH_DESIGN, reading_probes=True),
+        follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
         offers_dont_know=False,
         self_grade_after_multiple_choice=False,
-        show_made_up_card=True,
+        made_up_share=0.0,
         offers_flag=True,
         offers_learn_later=True,
     ),

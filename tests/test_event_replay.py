@@ -1,0 +1,86 @@
+"""Prevent future evidence and misclicks from leaking into the comparison."""
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+from leveler.learner.chronological_check import compare, format_report
+from leveler.learner.event_replay import QUIZ, READING, Occasion, occasions, replay
+from leveler.learner.features import WordFeatureSource
+from leveler.learner.reading_events import ReadingEvent
+from leveler.learner.reading_evidence import reading_evidence
+
+NOW = datetime(2026, 12, 3, tzinfo=UTC)
+
+
+def test_reader_replay_preserves_gloss_after_undo_and_waits_for_page_completion():
+    visit = uuid4()
+    page_view = uuid4()
+
+    def event(kind, seconds, **fields):
+        return ReadingEvent(
+            id=uuid4(),
+            visit=visit,
+            page_view=page_view,
+            book="book",
+            chapter=0,
+            version="a" * 16,
+            time=NOW + timedelta(seconds=seconds),
+            elapsed_ms=seconds * 1000,
+            kind=kind,
+            start=0,
+            end=3,
+            **fields,
+        )
+
+    shown = event(
+        "shown",
+        0,
+        baseline={"0:0": None, "0:1": None, "0:2": None},
+        lemmas={"0:0": "undo", "0:1": "tap", "0:2": "read"},
+    )
+    tap = event("tap", 1, word="0:0")
+    gloss = event("gloss", 2, word="0:0", meaning_shown=True)
+    undo = event("undo", 3, word="0:0")
+    second_tap = event("tap", 4, word="0:1")
+    advance = event("advance", 6)
+
+    def wrong_version(*args):
+        raise AssertionError("logged snapshots should not require chapter resolution")
+
+    assert [item.outcome for item in reading_evidence([shown, tap, gloss], wrong_version)] == [
+        "gloss"
+    ]
+    evidence = reading_evidence([advance, gloss, shown, undo, tap, second_tap, tap], wrong_version)
+    assert [(item.word, item.outcome) for item in evidence] == [
+        ("undo", "gloss"),
+        ("tap", "tap"),
+        ("read", "no_tap"),
+    ]
+    events = occasions(evidence, [])
+    scored = [event for event in events if event.result is not None]
+    assert all(event.at == shown.time and event.available_at == advance.time for event in scored)
+
+
+def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexicon):
+    events = []
+    words = sorted(lexicon.by_lemma)[:8]
+    for index, word in enumerate(words):
+        for phase, channel in enumerate((READING, QUIZ, READING, QUIZ)):
+            at = NOW + timedelta(hours=phase, seconds=index)
+            outcome = bool(index % 2)
+            evidence = (
+                (("reading", "no_tap" if outcome else "tap"),)
+                if channel == READING
+                else (("first", "know"), ("match", "match" if outcome else "miss"))
+            )
+            events.append(Occasion(word, channel, at, at + timedelta(seconds=1), outcome, evidence))
+    events.sort(key=lambda event: event.at)
+    assert all(row.history == "unseen" for row in replay(events)[: len(words)])
+    cutoff = NOW + timedelta(hours=2)
+    scores = compare(events, cutoff, WordFeatureSource(lexicon, {}))
+    assert len(scores) == 6
+    for score in scores:
+        assert len(score.rows) == len(words) * 2
+        assert all(row.history == "both" for row in score.rows)
+        assert all(0 < value < 1 for value in score.probabilities)
+    assert "Calibration by forecast band" in format_report(scores, cutoff, [], [])

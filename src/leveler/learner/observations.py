@@ -230,6 +230,17 @@ class Observation:
         return cls(**data)
 
 
+def quiz_window(observation: Observation) -> tuple[datetime, datetime]:
+    """Quiz presentation and completion times, falling back to the time logged."""
+    if observation.screen_times is None:
+        recorded = datetime.fromisoformat(observation.time)
+        return recorded, recorded
+    screens = observation.screen_times.screens
+    shown = datetime.fromisoformat(screens[0].shown_at)
+    completed = max(datetime.fromisoformat(screen.answered_at) for screen in screens)
+    return shown, max(shown, completed)
+
+
 @dataclass(frozen=True)
 class ObservationLog:
     """The whole log: observations with corrections applied, the correction lines, the flag lines
@@ -280,9 +291,9 @@ def read_observations(path: Path) -> list[Observation]:
     return read_log(path).observations
 
 
-def read_log(path: Path) -> ObservationLog:
+def read_log(path: Path, *, apply_corrections: bool = True) -> ObservationLog:
     """Every record in the log. Raises on a malformed line, a duplicate id, or a correction, flag or
-    learn-later line whose target is not in the log. Corrections are applied in file order."""
+    learn-later line whose target is not in the log. By default, apply corrections in file order."""
     observations: dict[str, Observation] = {}
     corrections: list[CorrectionRecord] = []
     flags: list[FlagRecord] = []
@@ -309,7 +320,9 @@ def read_log(path: Path) -> ObservationLog:
                 learn_later.append(record)
     for correction in corrections:
         target = _target(observations, correction.target, correction.id, path)
-        observations[target.id] = apply_correction(target, correction)
+        effective = apply_correction(target, correction)
+        if apply_corrections:
+            observations[target.id] = effective
     for annotation in (*flags, *learn_later):
         _target(observations, annotation.target, annotation.id, path)
     return ObservationLog(list(observations.values()), corrections, flags, learn_later)

@@ -23,6 +23,7 @@ class AppSettings:
     cache_dir: Path = DEFAULT_CACHE_DIR
     private_repo: Path = field(default_factory=lambda: DATA_DIR / "external")
     data_dir: Path = DATA_DIR  # item lists, glosses and relations (the item bank's inputs)
+    validation_book: str = "the-hand-in-the-darkness"
     bootstrap_repetitions: int = 50
     backup_on_shutdown: bool = True
     prepare_plans_on_startup: bool = True  # load the bank and prepare the next quizzes at once
