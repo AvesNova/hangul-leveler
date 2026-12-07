@@ -2,8 +2,8 @@
 
 Edit here to change it everywhere. `css_variables()` hands the palettes to the page stylesheet
 (injected in the base template), so charts and quiz buttons never disagree; both light and dark
-are defined here. Legend position: `CHART_CONFIG["legend"]["orient"]`. Answer colours and labels:
-`PALETTES` and `ANSWER_LABELS`.
+are defined here. Legend position: `CHART_CONFIG["legend"]["orient"]`. Answer colours:
+`PALETTES`.
 """
 
 from __future__ import annotations
@@ -27,11 +27,11 @@ PALETTES = {
         "muted": "#6b7780",
         "line": "#d9d6cf",
         "know": "#2a9d8f",
-        "unsure": "#e9c46a",
-        "dont-know": "#e76f51",
+        "familiar": "#e9c46a",
+        "new": "#e76f51",
         "made-up": "#7b6fa8",
-        "on-answer": "#ffffff",  # text on the know / don't know buttons
-        "on-unsure": "#1d2b36",
+        "on-answer": "#ffffff",  # text on the know / new buttons
+        "on-familiar": "#1d2b36",
     },
     "dark": {
         "ink": "#e8e6e1",
@@ -42,11 +42,11 @@ PALETTES = {
         "muted": "#9aa5ad",
         "line": "#343d44",
         "know": "#2f9e90",
-        "unsure": "#d9b24f",
-        "dont-know": "#d9604a",
+        "familiar": "#d9b24f",
+        "new": "#d9604a",
         "made-up": "#9b8fd0",
         "on-answer": "#ffffff",
-        "on-unsure": "#14181c",
+        "on-familiar": "#14181c",
     },
 }
 SCHEMES = tuple(PALETTES)
@@ -59,15 +59,6 @@ def colour(name: str) -> str:
 
 INK, ACCENT, MUTED, LINE = (colour(name) for name in ("ink", "accent", "muted", "line"))
 
-# Answer name (as in the observation log) -> label shown to the learner.
-ANSWER_LABELS = {
-    "know": "know",
-    "unsure": "familiar",
-    "dont_know": "new",
-    "made_up": "made up",
-}
-
-
 # The reveal shows the two responses for the question actually asked.
 SELF_GRADE_LABELS = {
     "match": "Match",
@@ -77,19 +68,15 @@ SELF_GRADE_LABELS = {
 }
 
 
-def answer_label(answer: str) -> str:
-    return ANSWER_LABELS[answer]
-
-
 def answer_colour(answer: str) -> str:
-    return colour(answer.replace("_", "-"))
+    return colour(answer)
 
 
 ANSWER_COLOUR_SCALE = {
-    "domain": [answer_label(a) for a in ANSWER_CLASSES],
+    "domain": list(ANSWER_CLASSES),
     "range": [answer_colour(a) for a in ANSWER_CLASSES],
 }
-# Encoding for a field holding answer labels (`answer_label`).
+# Encoding for a field holding answer names.
 ANSWER_COLOUR = {"field": "answer", "type": "nominal", "scale": ANSWER_COLOUR_SCALE}
 
 CHART_CONFIG = {

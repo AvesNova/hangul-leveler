@@ -129,7 +129,7 @@ def held_out_predictions(
 @dataclass(frozen=True)
 class TransitionTable:
     """Rows: the word's first answer; columns: the later answer's first tap (FIRST_TAPS
-    order dont_know, unsure, know). `expected` sums the predicted probabilities."""
+    order new, familiar, know). `expected` sums the predicted probabilities."""
 
     observed: np.ndarray  # (3, 3) counts
     expected: np.ndarray  # (3, 3)

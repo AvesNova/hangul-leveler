@@ -101,7 +101,7 @@ def answers_for(plan, count=None) -> list[dict]:
     answers = []
     for index, item in enumerate(plan["items"][:count]):
         follow_up = item["follow_up"]
-        answer = {"word": item["word"], "answer": "know" if index % 2 else "dont_know",
+        answer = {"word": item["word"], "answer": "know" if index % 2 else "new",
                   "response_ms": 900 + index}  # fmt: skip
         if "multiple_choice" in follow_up["screens"]:
             choice = follow_up["multiple_choice"]
@@ -119,7 +119,7 @@ def test_home_and_quiz_pages(client):
     assert 'href="/quiz"' in home and 'href="/quiz/validation"' in home
     page = client.get("/quiz").text
     assert 'data-purpose="general"' in page and "/static/quiz.js" in page
-    assert 'data-answer="dont_know"' in page and ">Familiar<" in page
+    assert 'data-answer="new"' in page and ">Familiar<" in page
     assert [f'data-length="{n}"' in page for n in (20, 40, 80)] == [True] * 3
     assert 'id="length"' in page and ">Finish early<" in page and "Abandon" not in page
     for label in ("Match", "Miss", "Recognized", "New"):
@@ -359,7 +359,7 @@ def test_summary_layout_counts_and_collapsed_review_list(client):
     session_id = plan["session_id"]
     answers = []
     for item in plan["items"]:
-        answer = {"word": item["word"], "answer": "dont_know"}
+        answer = {"word": item["word"], "answer": "new"}
         follow_up = item["follow_up"]
         if not item["is_real_word"]:
             answer["answer"] = "know"  # fooled by made-up words
@@ -412,7 +412,7 @@ def test_corrections_and_flags_are_written_and_read_back(client, settings):
     graded = next(a for a in answers if "self_grade" in a)
     corrected_grade = "miss" if graded["self_grade"] == "match" else "recognized"
     changes = [
-        {"word": first["word"], "field": "answer", "old": answers[0]["answer"], "new": "unsure",
+        {"word": first["word"], "field": "answer", "old": answers[0]["answer"], "new": "familiar",
          "number": 1, "time": LATER},
         {"word": graded["word"], "field": "self_grade", "old": graded["self_grade"],
          "new": corrected_grade, "number": 2, "time": LATER},
@@ -440,7 +440,7 @@ def test_corrections_and_flags_are_written_and_read_back(client, settings):
     assert post_records(client, plan, corrections=changes, flags=flags).json()["recorded"] == 0
     log = read_log(settings.observations)
     effective = {o.word: o for o in log.observations}
-    assert effective[first["word"]].answer == "unsure"
+    assert effective[first["word"]].answer == "familiar"
     assert effective[graded["word"]].follow_up.self_grade == corrected_grade
     assert [(c.field, c.old, c.new) for c in log.corrections][0][0] == "answer"
     assert [f.note for f in log.flags] == [None, "odd"]

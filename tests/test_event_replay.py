@@ -101,7 +101,7 @@ def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexic
             evidence = (
                 (("reading", "no_tap" if outcome else "tap"),)
                 if channel == READING
-                else (("first", "know"), ("match", "match" if outcome else "miss"))
+                else (("first", "know"), ("after_know", "match" if outcome else "miss"))
             )
             events.append(Occasion(word, channel, at, at + timedelta(seconds=1), outcome, evidence))
     events.sort(key=lambda event: event.at)

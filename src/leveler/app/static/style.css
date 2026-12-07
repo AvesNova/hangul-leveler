@@ -23,7 +23,7 @@ h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; }
   border-radius: var(--radius); background: var(--surface); }
 .value { font-size: 2rem; font-weight: 700; color: var(--accent); }
 .label { font-weight: 600; } .range, .note { color: var(--muted); font-size: 0.9rem; }
-.error { color: var(--dont-know); }
+.error { color: var(--new); }
 .chart { width: 100%; min-height: 200px; }
 details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-height: var(--tap); }
 
@@ -37,10 +37,10 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .choice.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .answer, .grade { font-weight: 600; border-color: transparent; color: var(--on-answer); }
 .answer.know, .grade.match, .grade.recognized { background: var(--know); }
-.answer.unsure { background: var(--unsure); color: var(--on-unsure); }
-.answer.dont-know, .grade.miss, .grade.unrecognized { background: var(--dont-know); }
+.answer.familiar { background: var(--familiar); color: var(--on-familiar); }
+.answer.new, .grade.miss, .grade.unrecognized { background: var(--new); }
 .choice.right { border-color: var(--know); background: var(--know); color: var(--on-answer); }
-.choice.wrong { border-color: var(--dont-know); background: var(--dont-know); color: var(--on-answer); }
+.choice.wrong { border-color: var(--new); background: var(--new); color: var(--on-answer); }
 .link { background: none; border: 0; color: var(--muted); font: inherit; font-size: 0.9rem;
   text-decoration: underline; }
 .custom-length { display: flex; gap: var(--gap); align-items: center; margin-top: 1rem; }
@@ -64,8 +64,8 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .mark { background: none; border: 0; color: var(--muted); font-size: 1.4rem; line-height: 1;
   min-width: 2.75rem; min-height: 2.75rem; border-radius: var(--radius); opacity: 0.6; }
 .mark.on { opacity: 1; }
-.flag.on { color: var(--dont-know); }
-.star.on { color: var(--unsure); }
+.flag.on { color: var(--new); }
+.star.on { color: var(--familiar); }
 .flag-note { width: 100%; min-height: 2.25rem; padding: 0 0.6rem; font: inherit; font-size: 0.9rem;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
 .stage { flex: 1; padding-top: clamp(0.5rem, 4dvh, 3rem); text-align: center; }
@@ -83,10 +83,10 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .review-box { margin-top: 1rem; }
 .review { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
 .review li { display: grid; gap: 0.1rem; padding: 0.6rem 0.8rem; background: var(--surface);
-  border-left: 0.35rem solid var(--dont-know); border-radius: 0.3rem; }
-.flag-mark { color: var(--dont-know); }
+  border-left: 0.35rem solid var(--new); border-radius: 0.3rem; }
+.flag-mark { color: var(--new); }
 .review li.made-up { border-left-color: var(--made-up); }
-.review li.starred { border-left-color: var(--unsure); }
+.review li.starred { border-left-color: var(--familiar); }
 .word-small { font-size: 1.4rem; } .reason { color: var(--muted); font-size: 0.85rem; }
 .button-row.two { margin: 1rem 0; }
 /* Short screens: slightly tighter options so a five-option question fits without scrolling. */

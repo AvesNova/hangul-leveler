@@ -39,7 +39,7 @@ PURPOSE_VALIDATION = "validation"
 PURPOSES = (PURPOSE_GENERAL, PURPOSE_VALIDATION)
 
 # What was actually pressed; the buttons are never merged in the data.
-ANSWERS = ("know", "unsure", "dont_know", "looks_made_up")
+ANSWERS = ("know", "familiar", "new")
 
 PATH_NONE = "none"
 PATH_MULTIPLE_CHOICE = "multiple_choice"

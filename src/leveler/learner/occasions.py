@@ -28,13 +28,12 @@ from leveler.learner.observations import (
     meaning_was_shown,
 )
 
-# First taps ordered from least to most claimed knowledge; "looks_made_up" counts as don't know.
-FIRST_TAPS = ("dont_know", "unsure", "know")
-FIRST_TAP_OF = {"dont_know": 0, "looks_made_up": 0, "unsure": 1, "know": 2}
-DONT_KNOW_TAP, UNSURE_TAP, KNOW_TAP = range(3)
+# First taps ordered from least to most claimed knowledge.
+FIRST_TAPS = ("new", "familiar", "know")
+FIRST_TAP_OF = {answer: tap for tap, answer in enumerate(FIRST_TAPS)}
+NEW_TAP, FAMILIAR_TAP, KNOW_TAP = range(3)
 # The same three answers from most to least claimed knowledge, for charts and summaries.
 ANSWER_CLASSES = FIRST_TAPS[::-1]
-ANSWER_CLASS_OF = {answer: FIRST_TAPS[tap] for answer, tap in FIRST_TAP_OF.items()}
 # Each pair is a different reveal question, negative outcome then positive.
 MISS_GRADE, MATCH_GRADE, UNRECOGNIZED_GRADE, RECOGNIZED_GRADE = range(len(SELF_GRADES))
 NO_GRADE = -1

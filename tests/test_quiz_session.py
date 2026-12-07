@@ -406,12 +406,12 @@ def test_the_general_draw_records_what_it_knew_about_the_word():
     model = make_model(bank.items)
     word = bank.items[3].word
     five_hours_ago = (NOW - timedelta(hours=5)).isoformat()
-    history = history_of([word, word], time=five_hours_ago, answer="unsure")
+    history = history_of([word, word], time=five_hours_ago, answer="familiar")
     history[0] = replace(history[0], answer="know", time=(NOW - timedelta(hours=9)).isoformat())
     plan = plan_of("general", bank, model, 2, 50, history=history)
     recorded = {i.word: i.selection.parameters for i in plan.items if i.is_real_word}
     parameters = recorded[word]
-    assert parameters["earlier_answer_count"] == 2 and parameters["last_answer"] == "unsure"
+    assert parameters["earlier_answer_count"] == 2 and parameters["last_answer"] == "familiar"
     assert parameters["hours_since_last_answer"] == pytest.approx(5.0)
     assert parameters["meaning_shown_before"] is False
     assert parameters["uncertainty_share"] == 0.75 and parameters["made_up_share"] == 0.06
@@ -452,7 +452,7 @@ def plan_and_answers(purpose="general", seed=5):
     for index, item in enumerate(plan.items):
         follow_up = item.follow_up
         response = grade = None
-        answer = "know" if index % 3 else "dont_know"
+        answer = "know" if index % 3 else "new"
         if "multiple_choice" in follow_up.screens:
             response = ChoiceResponse(
                 follow_up.multiple_choice.correct_option if index % 2 else None
@@ -460,7 +460,7 @@ def plan_and_answers(purpose="general", seed=5):
             if not follow_up.multiple_choice.offers_dont_know and response.chosen is None:
                 response = ChoiceResponse(follow_up.multiple_choice.options[0])
         if "self_grade" in follow_up.screens:
-            grade = "unrecognized" if answer == "dont_know" else ("miss", "match")[index % 2]
+            grade = "unrecognized" if answer == "new" else ("miss", "match")[index % 2]
         times = timeline_for(item)
         answers.append(PhoneAnswer(item.word, answer, 1500 + index, response, grade, times))
     return plan, answers
@@ -606,7 +606,7 @@ def synthetic_observation(identifier, **changes) -> Observation:
 
 
 def test_every_answer_enters_the_fit_and_its_cache_key(tmp_path, lexicon):
-    general = [synthetic_observation("a"), synthetic_observation("b", answer="dont_know")]
+    general = [synthetic_observation("a"), synthetic_observation("b", answer="new")]
     validation = synthetic_observation("c", purpose=PURPOSE_VALIDATION)
     facts = tmp_path / "facts.json"
     facts.write_text("{}", encoding="utf-8")
