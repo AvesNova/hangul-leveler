@@ -5,13 +5,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
 
 from .. import __version__
-from ..paths import REPO_ROOT
+from ..paths import git_commit
 from .check import Criteria
 from .chunking import DEFAULT_HARD_CAP, DEFAULT_TARGET, chunk_text, paragraph_separator
 from .prompts import BEST_OF_N, CONDITIONS, FEEDBACK, PLAN, PROMPT_VERSION
@@ -140,20 +139,6 @@ def _sha256(path: Path) -> str | None:
         return None
 
 
-def _git_commit() -> str | None:
-    root = REPO_ROOT
-    try:
-        head = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True
-        ).stdout.strip()
-    except OSError:
-        return None
-    return (head + ("+dirty" if dirty else "")) or None
-
-
 def _run(args: argparse.Namespace) -> None:
     from datetime import UTC, datetime
 
@@ -194,7 +179,7 @@ def _run(args: argparse.Namespace) -> None:
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "label": args.label,
         "leveler_version": __version__,
-        "git_commit": _git_commit(),
+        "git_commit": git_commit(),
         "file": str(args.file),
         "file_sha256": hashlib.sha256(s["text"].encode("utf-8")).hexdigest(),
         "n_chunks": len(chunks),

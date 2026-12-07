@@ -34,7 +34,15 @@ class ReadingEvent(BaseModel):
     # A snapshot of the available quiz-based baseline, in reading order.
     baseline: dict[WordId, Probability | None] | None = None
     baseline_model: Literal["shared_continuous_strength"] | None = None
-    lemmas: dict[WordId, str] | None = None
+    # What a page view showed, so later changes to the analysis cannot orphan its evidence.
+    # The context is every paragraph the page touches, in full, joined with "\n"; the window is
+    # the visible page within it. Analysis works on whole paragraphs, so the context is stored.
+    context_text: str | None = None
+    page_window: tuple[int, int] | None = None  # character offsets into context_text
+    spans: dict[WordId, tuple[int, int]] | None = None  # character offsets into context_text
+    surfaces: dict[WordId, str] | None = None
+    lemmas: dict[WordId, str] | None = None  # the lemma each occurrence had when shown
+    analysis_version: str | None = None  # identifies the code and lexicon that produced lemmas
 
     @model_validator(mode="after")
     def validate_event(self):
@@ -52,11 +60,40 @@ class ReadingEvent(BaseModel):
             raise ValueError("A page view must carry its baseline snapshot")
         if self.baseline_model is not None and self.kind != "shown":
             raise ValueError("Only a page view can identify its prediction model")
-        if self.lemmas is not None and (
-            self.baseline is None or self.lemmas.keys() != self.baseline.keys()
-        ):
-            raise ValueError("A lemma snapshot must cover the page's occurrences")
+        snapshot = (
+            self.context_text,
+            self.page_window,
+            self.spans,
+            self.surfaces,
+            self.lemmas,
+            self.analysis_version,
+        )
+        present = [field is not None for field in snapshot]
+        if self.kind == "shown":
+            if not all(present):
+                raise ValueError(
+                    "A page view must carry its context, window, spans, surfaces and lemmas"
+                )
+            self.validate_snapshot()
+        elif any(present):
+            raise ValueError("Only a page view can carry what it showed")
         return self
+
+    def validate_snapshot(self):
+        """Check that the stored window, spans, surfaces and lemmas describe the stored context."""
+        window_start, window_end = self.page_window
+        if not 0 <= window_start < window_end <= len(self.context_text):
+            raise ValueError("The page window must be a non-empty range of the context")
+        for name in ("spans", "surfaces", "lemmas"):
+            if getattr(self, name).keys() != self.baseline.keys():
+                raise ValueError(f"The {name} must cover the page's occurrences")
+        for word, (start, end) in self.spans.items():
+            if not 0 <= start < end <= len(self.context_text):
+                raise ValueError(f"The span of {word} must lie within the context")
+            if start >= window_end or end <= window_start:
+                raise ValueError(f"The span of {word} must overlap the page window")
+            if self.context_text[start:end] != self.surfaces[word]:
+                raise ValueError(f"The surface of {word} must be its span of the context")
 
 
 class ReadingBatch(BaseModel):

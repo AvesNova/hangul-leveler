@@ -8,6 +8,7 @@ from leveler.learner.model import LearnerModel
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon.table import Lexicon
 from occasion_simulation import parametric_model
+from reading_snapshots import page_snapshot_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "tests" / "data"
@@ -142,7 +143,7 @@ def joint_learner_args(learner_args, tmp_path_factory) -> list[str]:
             "shown",
             0,
             baseline=dict.fromkeys(measured),
-            lemmas={key: row.word for key, row in measured.items()},
+            **page_snapshot_fields({key: row.word for key, row in measured.items()}),
         )
         for index, (key, row) in enumerate(measured.items(), start=1):
             if row.answer != "know":

@@ -17,6 +17,7 @@ from leveler.learner.item_bank import Item, MeaningOptions
 from leveler.learner.observations import meaning_was_shown, read_log, read_observations
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.quiz_types import QUIZ_TYPES
+from reading_snapshots import page_snapshot_fields
 
 
 def _letters(number: int) -> str:
@@ -262,7 +263,7 @@ def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client,
             "kind": "shown",
             "elapsed_ms": 0,
             "time": "2026-12-03T09:15:00+09:00",
-            "lemmas": occurrence_lemmas,
+            **page_snapshot_fields(occurrence_lemmas),
             "baseline": dict.fromkeys(occurrence_lemmas),
         }
     )
