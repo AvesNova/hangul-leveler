@@ -61,6 +61,36 @@ def test_reader_replay_preserves_gloss_after_undo_and_waits_for_page_completion(
     assert all(event.at == shown.time and event.available_at == advance.time for event in scored)
 
 
+def test_repeated_completed_views_of_a_page_count_once_but_glosses_stay():
+    visit = uuid4()
+
+    def view(minutes, *, complete=True, version="a" * 16, end=2):
+        page_view = uuid4()
+
+        def event(kind, ms, **fields):
+            return ReadingEvent(
+                id=uuid4(), visit=visit, page_view=page_view, book="book", chapter=0,
+                version=version, time=NOW + timedelta(minutes=minutes, milliseconds=ms),
+                elapsed_ms=ms, kind=kind, start=0, end=end, **fields,
+            )  # fmt: skip
+
+        events = [
+            event("shown", 0, baseline={"0:0": None}, **page_snapshot_fields({"0:0": "word"})),
+            event("gloss", 1, word="0:0", meaning_shown=True),
+        ]
+        return events + ([event("advance", 5)] if complete else [])
+
+    def outcomes(*views):
+        found = reading_evidence([e for v in views for e in v], word_per_token_resolver)
+        return [item.outcome for item in found]
+
+    assert outcomes(view(0), view(10)) == ["gloss", "no_tap", "gloss"]  # second view: gloss only
+    assert outcomes(view(10), view(0)) == ["gloss", "no_tap", "gloss"]  # the earlier one is first
+    assert outcomes(view(0, complete=False), view(10)) == ["gloss", "gloss", "no_tap"]
+    assert outcomes(view(0), view(10, end=3)).count("no_tap") == 2  # another span: another page
+    assert outcomes(view(0), view(10, version="b" * 16)).count("no_tap") == 2
+
+
 def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexicon):
     events = []
     words = sorted(lexicon.by_lemma)[:8]

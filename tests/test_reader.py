@@ -1,6 +1,7 @@
 """The reader's private chapter and event endpoints."""
 
 import json
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -181,3 +182,61 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
     features = [learner.source.features("학교")]
     assert reader.learner() is learner
     assert learner.word_reading("학교") > learner.readout(["학교"], features).recall[0]
+
+
+def test_reader_removes_markup_and_does_not_score_headings_or_contents(tmp_path, lexicon_path):
+    private = tmp_path / "external"
+    app = create_app(
+        AppSettings(
+            lexicon=lexicon_path,
+            private_repo=private,
+            data_dir=tmp_path,
+            observations=tmp_path / "no-observations.jsonl",
+            prepare_plans_on_startup=False,
+        )
+    )
+    client = TestClient(app)
+    book = private / "books" / "markup-book" / "book.md"
+    book.parent.mkdir(parents=True)
+    book.write_text(
+        '# 처음으로\n\n<image src="a1" width="10" height="20" /> \n\n<pagebreak />\n\n'
+        "**[목차]**\n\n학교\n\n1. 학생들\n\n"
+        '# 본문\n\n본문\n\n학교에 갔다.<pagebreak /> 그리고 <img src="b.png"> 집에 왔다.',
+        encoding="utf-8",
+    )
+    contents = client.get("/reader/books/markup-book/chapters/0").json()
+    assert contents["words"] == {} and contents["difficulty"]["content_tokens"] == 0
+    assert [group[0][0][0] for group in contents["paragraphs"]] == ["**[목차]**", "학교", "1."]
+    body = client.get("/reader/books/markup-book/chapters/1").json()
+    shown = json.dumps(body["paragraphs"], ensure_ascii=False)
+    assert "<" not in shown and "image" not in shown and "pagebreak" not in shown
+    assert {word["lemma"] for word in body["words"].values()} >= {"학교", "집"}
+    assert body["words"] and all(key.startswith("1:") for key in body["words"])  # 0: the title
+
+
+def test_decomposed_hangul_and_zero_width_text_keeps_spans_and_layout_in_agreement(
+    tmp_path, lexicon_path
+):
+    private = tmp_path / "external"
+    app = create_app(
+        AppSettings(
+            lexicon=lexicon_path,
+            private_repo=private,
+            data_dir=tmp_path,
+            observations=tmp_path / "no-observations.jsonl",
+            prepare_plans_on_startup=False,
+        )
+    )
+    client = TestClient(app)
+    book = private / "books" / "odd-text" / "book.md"
+    book.parent.mkdir(parents=True)
+    decomposed = unicodedata.normalize("NFD", "학교에")
+    book.write_text(f"# 장\n\n집​에서 {decomposed} 갔다.", encoding="utf-8")
+    data = client.get("/reader/books/odd-text/chapters/0").json()
+    layout = data["layout"]
+    text = layout["paragraphs"][0]["text"]
+    assert text == "집에서 학교에 갔다."
+    assert data["words"]
+    for word in layout["words"].values():
+        assert text[word["start"] : word["end"]] == word["surface"]
+    assert {word["lemma"] for word in data["words"].values()} >= {"학교"}

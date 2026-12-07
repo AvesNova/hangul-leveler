@@ -33,12 +33,21 @@ from leveler.text.validity import Validity, check
 type WordProbability = Callable[[str], float | None]
 
 
+# A compound is read as the product of its parts' probabilities times this factor. 1.0 is the
+# plain product (knowing every part is assumed to be enough); a fitted discount goes here.
+COMPOUND_DISCOUNT = 1.0
+
+
 def unit_reading_probability(r: Resolved, probability: WordProbability) -> float:
-    """Return the word prediction, treating unusable lexical matches as unknown."""
-    entry = r.scored_entry
-    if entry is None:
+    """Return the word prediction, treating unusable lexical matches as unknown. A compound's
+    probability is the product of its parts'."""
+    entries = r.scored_entries
+    if not entries:
         return 0.0
-    return probability(entry.lemma) or 0.0
+    result = COMPOUND_DISCOUNT if r.parts else 1.0
+    for entry in entries:
+        result *= probability(entry.lemma) or 0.0
+    return result
 
 
 @dataclass

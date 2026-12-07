@@ -115,20 +115,27 @@ def test_slug_rule():
     assert not is_valid_slug("double--hyphen")
 
 
-def test_import_uses_the_epubs_folder_as_slug_and_keeps_the_epub(tmp_path, capsys):
+def lexicon_options(tmp_path, lexicon_path):
+    return ["--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
+
+
+def test_import_uses_the_epubs_folder_as_slug_and_keeps_the_epub(tmp_path, lexicon_path, capsys):
     folder = tmp_path / "books" / "test-book"
     folder.mkdir(parents=True)
     epub = make_epub(folder / "book.epub")
-    main(["books", "import", str(epub), "--books-dir", str(tmp_path / "books")])
+    books = ["--books-dir", str(tmp_path / "books"), *lexicon_options(tmp_path, lexicon_path)]
+    main(["books", "import", str(epub), *books])
     assert (folder / "book.md").read_text(encoding="utf-8").startswith("# 첫째 장")
     assert epub.exists()
-    assert "2 chapters" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "2 chapters" in output and "intake report" in output and "result: ok" in output
 
 
-def test_import_copies_an_outside_epub_under_the_given_slug(tmp_path):
+def test_import_copies_an_outside_epub_under_the_given_slug(tmp_path, lexicon_path):
     epub = make_epub(tmp_path / "download.epub")
     books = tmp_path / "books"
-    main(["books", "import", str(epub), "--slug", "new-book", "--books-dir", str(books)])
+    options = lexicon_options(tmp_path, lexicon_path)
+    main(["books", "import", str(epub), "--slug", "new-book", "--books-dir", str(books), *options])
     assert (books / "new-book" / "book.md").is_file()
     assert (books / "new-book" / "book.epub").is_file()
 
@@ -139,11 +146,39 @@ def test_import_needs_a_slug_for_an_outside_epub(tmp_path):
         main(["books", "import", str(epub), "--books-dir", str(tmp_path / "books")])
 
 
-def test_import_refuses_to_overwrite_without_force(tmp_path):
+def test_import_refuses_to_overwrite_without_force(tmp_path, lexicon_path):
     epub = make_epub(tmp_path / "download.epub")
     arguments = ["books", "import", str(epub), "--slug", "new-book", "--books-dir"]
-    arguments.append(str(tmp_path / "books"))
+    arguments += [str(tmp_path / "books"), *lexicon_options(tmp_path, lexicon_path)]
     main(arguments)
     with pytest.raises(SystemExit, match="--force"):
         main(arguments)
     main([*arguments, "--force"])
+
+
+def test_inline_markup_never_reaches_the_markdown(tmp_path):
+    documents = {
+        "OEBPS/Text/one.xhtml": PAGE.format(
+            '<h1>장</h1><p>그가 왔다.<image src="a" width="1" height="2"/><pagebreak/>'
+            "<img src='b.png'/> 그리고 갔다.&lt;image src=&quot;c&quot; /&gt;</p>"
+        ),
+        "OEBPS/Text/two.xhtml": PAGE.format("<p>끝.</p>"),
+    }
+    markdown = to_markdown(read_epub(make_epub(tmp_path / "m.epub", documents=documents)))
+    assert "<" not in markdown and "image" not in markdown and "그가 왔다." in markdown
+
+
+def test_check_command_fails_on_markup_and_unplaceable_text(tmp_path, lexicon_path, capsys):
+    folder = tmp_path / "books" / "dirty"
+    folder.mkdir(parents=True)
+    (folder / "book.md").write_text(
+        '# 장\n\n그는 학교에 갔다.<image src="a" width="1" />\n\n<pagebreak />\n', encoding="utf-8"
+    )
+    options = lexicon_options(tmp_path, lexicon_path)
+    with pytest.raises(SystemExit, match="failed"):
+        main(["books", "check", "dirty", "--books-dir", str(tmp_path / "books"), *options])
+    output = capsys.readouterr().out
+    assert "HTML markup left in the text: <image> x1, <pagebreak> x1" in output
+    (folder / "book.md").write_text("# 장\n\n그는 학교에 갔다.\n", encoding="utf-8")
+    main(["books", "check", "dirty", "--books-dir", str(tmp_path / "books"), *options])
+    assert "result: ok" in capsys.readouterr().out

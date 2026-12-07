@@ -247,3 +247,16 @@ def test_compound_join_uses_the_lexicon(analyser):
     # not joined when the joined form is unknown, or across a space
     units = analyser.analyse("학교애 갔다. 구조 조정", known_noun=known.__contains__)
     assert {"학교", "애", "구조", "조정"} <= set(_by_cat(units, "content"))
+
+
+def test_placeholder_letters_are_names_with_their_titles(analyser):
+    units = analyser.analyse("A양은 웃었다. X한테 말했다. ㄱ군이 왔다. ㅋ 하하")
+    by_form = {u.morphs[0].form: u.category for u in units}
+    assert by_form["A"] == by_form["X"] == by_form["ㄱ"] == "proper"
+    assert by_form["양"] == by_form["군"] == "grammar"  # the title is part of the name
+    assert by_form["ㅋ"] == "other"  # laughter, not a name
+    english = {u.morphs[0].form: u.category for u in analyser.analyse("나는 Apple 을 샀다")}
+    assert english["Apple"] == "content"  # only a single capital letter is a placeholder
+    assert [u.category for u in analyser.analyse("양은 많다") if u.morphs[0].form == "양"] == [
+        "content"
+    ]

@@ -31,6 +31,34 @@ def _slug(args: argparse.Namespace, books_dir: Path) -> str:
     return slug
 
 
+def _report(args: argparse.Namespace, markdown_path: Path) -> None:
+    """Print the intake report of `markdown_path`; exit non-zero if it fails the thresholds."""
+    from leveler.app.settings import AppSettings
+    from leveler.books.intake_report import build_report
+    from leveler.cli import load_lexicon
+    from leveler.text import names as names_mod
+    from leveler.text.analyser import Analyser
+    from leveler.text.resolver import Resolver
+
+    settings = AppSettings()
+    lexicon = load_lexicon(args.lexicon or settings.lexicon, args.data_dir or settings.data_dir)
+    glossary = markdown_path.with_name("names.txt")
+    names = names_mod.load(glossary) if glossary.is_file() else frozenset()
+    resolver = Resolver(Analyser(), lexicon, names)
+    markdown = names_mod.normalise(markdown_path.read_text(encoding="utf-8"))
+    report = build_report(markdown_path.parent.name, markdown, resolver)
+    print(report.format())
+    if report.problems:
+        raise SystemExit(f"{markdown_path.parent.name}: intake report failed")
+
+
+def _check(args: argparse.Namespace) -> None:
+    path = args.book if args.book.suffix == ".md" else _books_dir(args) / args.book / "book.md"
+    if not path.is_file():
+        raise SystemExit(f"{path} does not exist")
+    _report(args, path)
+
+
 def _import(args: argparse.Namespace) -> None:
     books_dir = _books_dir(args)
     slug = _slug(args, books_dir)
@@ -58,6 +86,12 @@ def _import(args: argparse.Namespace) -> None:
     if book.textless_documents:
         print(f"skipped {len(book.textless_documents)} documents with no text (covers, images)")
     print("check the shortest chapters: copyright pages and adverts are converted like the rest")
+    _report(args, markdown_path)
+
+
+def _report_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--lexicon", type=Path, help="Default: the app's lexicon table")
+    parser.add_argument("--data-dir", type=Path, help="Default: the app's data directory (KRDict)")
 
 
 def add_parser(sub) -> None:
@@ -72,4 +106,12 @@ def add_parser(sub) -> None:
     )
     p.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
     p.add_argument("--force", action="store_true", help="Replace an existing book.md")
+    _report_options(p)
     p.set_defaults(handler=_import)
+    p = books_sub.add_parser(
+        "check", help="Intake quality report for an existing book (exits 1 if it fails)"
+    )
+    p.add_argument("book", type=Path, help="A book slug, or the path of a book.md")
+    p.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
+    _report_options(p)
+    p.set_defaults(handler=_check)

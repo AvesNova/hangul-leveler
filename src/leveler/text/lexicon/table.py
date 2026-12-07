@@ -3,11 +3,19 @@
 Lookup order for one (lemma, POS) candidate:
   exact      the row (lemma, POS)
   no-pos     the row (lemma, "") — words only POS-less sources know
+  krdict-pos the lemma has rows only under other POS, but KRDict has it with this POS:
+             a row whose difficulty is KRDict's level for this POS and which has no
+             rank (DET 수 "several" is not the rank-9 bound noun 수)
   other-pos  any row with that lemma, best rank — covers Kiwi/list POS
              disagreements (그래서 MAJ vs TOPIK 불, 그 NP vs 관)
 A unit's candidates are tried in order (공부하다 before 공부); the first
 candidate that matches anything wins, except that among candidates of the
 same group (사람들 / 사람: they differ only by 들 or 님) the best rank wins.
+
+Units that match nothing here can still be resolved by `leveler.text.resolver`, which adds the
+match types derived (-게/-히/-이 adverb -> its adjective or verb), compound (parts all in the
+lexicon), corrected (one jamo away from a frequent word) and may replace a Kiwi lemma that
+exists nowhere by an alternative analysis's lemma.
 
 A match on a `partial` candidate (a prefix or a non-transparent suffix was
 dropped: 불확정성 -> 확정) has match "partial" and never counts as known
@@ -27,6 +35,7 @@ from pathlib import Path
 
 from leveler.text import tags
 from leveler.text.analyser import Unit
+from leveler.text.lexicon.krdict import KrdictIndex
 
 META_PREFIX = "# leveler-lexicon "
 _NOUN_POS = {tags.NOUN, ""}
@@ -49,7 +58,11 @@ class Resolved:
     lemma: str
     pos: str
     entry: Entry | None
-    match: str  # exact | no-pos | other-pos | partial | none | n/a (never looked up)
+    # exact | no-pos | krdict-pos | other-pos | partial | none | n/a (never looked up), and from
+    # the resolver: derived | compound | corrected
+    match: str
+    parts: tuple[Entry, ...] = ()  # compound: the entry of each part
+    matched_from: str | None = None  # the text's own lemma when `lemma` was derived or corrected
 
     @property
     def rank(self) -> int | None:
@@ -59,6 +72,15 @@ class Resolved:
     def scored_entry(self) -> Entry | None:
         """The entry the known-word model sees: none for a partial match."""
         return None if self.match == "partial" else self.entry
+
+    @property
+    def scored_entries(self) -> tuple[Entry, ...]:
+        """Every entry whose word probability the unit's reading probability is made of:
+        the matched entry, or the parts of a compound, or none."""
+        if self.parts:
+            return self.parts
+        entry = self.scored_entry
+        return (entry,) if entry else ()
 
 
 def _int(v: str) -> int | None:
@@ -79,8 +101,11 @@ def read_meta(path: Path) -> dict | None:
 
 
 class Lexicon:
-    def __init__(self, entries: list[Entry], meta: dict | None = None):
+    def __init__(
+        self, entries: list[Entry], meta: dict | None = None, krdict: KrdictIndex | None = None
+    ):
         self.meta = meta
+        self.krdict = krdict or KrdictIndex()
         self.entries = {(e.lemma, e.pos): e for e in entries}
         self.by_lemma: dict[str, list[Entry]] = {}
         for e in entries:
@@ -90,7 +115,7 @@ class Lexicon:
         return len(self.entries)
 
     @classmethod
-    def load(cls, path: Path) -> Lexicon:
+    def load(cls, path: Path, krdict: KrdictIndex | None = None) -> Lexicon:
         entries = []
         meta = read_meta(path)
         with open(path, encoding="utf-8", newline="") as f:
@@ -112,12 +137,16 @@ class Lexicon:
                         headwords=row.get("headwords", ""),
                     )
                 )
-        return cls(entries, meta)
+        return cls(entries, meta, krdict)
 
     def has_noun(self, lemma: str) -> bool:
         """A noun or POS-less row exists. Decides whether Kiwi's pieces of a
         compound are joined (구조 + 조정 -> 구조조정)."""
         return any(e.pos in _NOUN_POS for e in self.by_lemma.get(lemma, ()))
+
+    def has_lemma(self, lemma: str) -> bool:
+        """The lemma is a word the lexicon or KRDict knows, under any POS."""
+        return lemma in self.by_lemma or self.krdict.has_lemma(lemma)
 
     def lookup(self, lemma: str, pos: str) -> tuple[Entry | None, str]:
         if (lemma, pos) in self.entries:
@@ -126,6 +155,10 @@ class Lexicon:
             return self.entries[(lemma, "")], "no-pos"
         others = self.by_lemma.get(lemma)
         if others:
+            level = self.krdict.level(lemma, pos)
+            if level is not None:
+                entry = Entry(lemma, pos, None, "krdict", {}, {"krdict": level})
+                return entry, "krdict-pos"
             return min(others, key=_rank_key), "other-pos"
         return None, "none"
 

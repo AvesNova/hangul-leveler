@@ -5,8 +5,9 @@ spine lists the chapter documents (XHTML) in reading order, and the table of con
 `nav` document or EPUB 2 `toc.ncx`) gives them titles.
 
 Output: one `# title` heading per chapter, then its paragraphs separated by blank lines.
-Images, ruby annotations, scripts and styles are dropped; fonts and other resources are never
-read. Assumes the chapters are text: image-only (scanned) books have nothing to convert.
+Images, ruby annotations, scripts, styles and leftover inline markup are dropped; fonts and
+other resources are never read. Assumes the chapters are text: image-only (scanned) books
+have nothing to convert.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from pathlib import Path
 from urllib.parse import unquote, urldefrag
 
 from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
+
+from leveler.books.blocks import strip_markup
 
 # Encryption methods that only obfuscate embedded fonts; anything else in encryption.xml is DRM.
 _FONT_OBFUSCATION = {"http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}
@@ -166,7 +169,7 @@ def _add_document(
 ) -> bool:
     """Append one chapter document's text to `chapters`; return False if it has no text."""
     body = document.body or document
-    for tag in body.find_all(["rt", "rp", "script", "style"]):
+    for tag in body.find_all(["rt", "rp", "script", "style", "img", "image", "svg", "pagebreak"]):
         tag.decompose()
     for line_break in body.find_all("br"):
         line_break.replace_with(_LINE_BREAK)
@@ -210,4 +213,6 @@ def _block_text(block: Tag) -> str:
     """Text of one block: <br> lines kept, other whitespace collapsed, Unicode normalised."""
     separator = " " if block.name in _HEADINGS else ""
     lines = (_collapse(line) for line in block.get_text(separator).split(_LINE_BREAK))
-    return unicodedata.normalize("NFC", "\n".join(line for line in lines if line))
+    text = "\n".join(line for line in lines if line)
+    # escaped markup that survived as literal text (&lt;image .../&gt;) is removed too
+    return unicodedata.normalize("NFC", strip_markup(text)).strip()

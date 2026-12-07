@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field
 
 from leveler.text import tags
 from leveler.text.lexicon.table import Lexicon, Resolved
+from leveler.text.resolver import Resolver
 from leveler.text.scorer import Score, WordProbability, score
 
 from .chunking import Chunk, eojeol
@@ -48,10 +49,10 @@ class TextScorer:
         # the names list: names and invented terms, matched whole and excluded
         # from coverage (every other proper noun counts as a word; see names.py)
         self.names = frozenset(names)
+        self.resolver = Resolver(analyser, lexicon, self.names)
 
     def resolve(self, text: str) -> list[Resolved]:
-        units = self.analyser.analyse(text, self.names, self.lexicon.has_noun)
-        return [self.lexicon.resolve(u) for u in units]
+        return self.resolver.resolve(text)
 
     def score(
         self, text: str, allowed: frozenset[str] = frozenset(), resolved=None

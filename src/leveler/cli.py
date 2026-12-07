@@ -79,6 +79,7 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR):
     """Load a lexicon table. The default table (`<data_dir>/lexicon.csv`) is
     built when missing and rebuilt when its recorded source fingerprint no
     longer matches the source files on disk."""
+    from leveler.text.lexicon.krdict import KrdictIndex
     from leveler.text.lexicon.provenance import FALLBACK_WARNING, fingerprint
     from leveler.text.lexicon.table import Lexicon, read_meta
 
@@ -89,7 +90,7 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR):
         if meta is None or meta.get("fingerprint") != expected:
             why = "missing" if not path.exists() else "stale (sources changed)"
             print(f"lexicon {why}: " + build_lexicon(path, data_dir=data_dir), file=sys.stderr)
-    lex = Lexicon.load(path)
+    lex = Lexicon.load(path, KrdictIndex.load(data_dir))
     if lex.meta and not lex.meta.get("full_list"):
         print(f"warning: {FALLBACK_WARNING}", file=sys.stderr)
     return lex
@@ -103,10 +104,10 @@ def _names(args: argparse.Namespace) -> frozenset[str]:
 
 def _resolve(text: str, lexicon_path: Path, names: frozenset[str] = frozenset()):
     from leveler.text.analyser import Analyser
+    from leveler.text.resolver import Resolver
 
     lex = load_lexicon(lexicon_path)
-    units = Analyser().analyse(text, names, lex.has_noun)
-    return lex, [lex.resolve(u) for u in units]
+    return lex, Resolver(Analyser(), lex, names).resolve(text)
 
 
 def _identity(lex, path: Path) -> dict:
