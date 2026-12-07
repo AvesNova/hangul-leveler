@@ -1,9 +1,10 @@
-"""Backup of the observation log: commit and push it in the private data repository."""
+"""Commit and push learner logs to the private data repository."""
 
 from __future__ import annotations
 
 import logging
 import subprocess
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -14,31 +15,43 @@ class BackupError(Exception):
     """A git command failed."""
 
 
-def backup_observations(private_repo: Path, log_path: Path, today: date | None = None) -> str:
-    """Commit `log_path` in the git repository `private_repo` if it changed, then push.
-
-    Only that file is committed. Returns a one-line summary. Does nothing (and says so) if
-    `private_repo` is not a git repository or does not contain `log_path`. Raises BackupError
-    if git fails, e.g. on a rejected push.
-    """
+def backup_logs(private_repo: Path, log_paths: Sequence[Path], today: date | None = None) -> str:
+    """Commit only the configured logs in the private checkout, then push."""
     if not (private_repo / ".git").exists():
         return _skip(f"{private_repo} is not a git repository")
-    try:
-        relative = str(log_path.resolve().relative_to(private_repo.resolve()))
-    except ValueError:
-        return _skip(f"{log_path} is not inside {private_repo}")
-    _git(private_repo, "add", relative)
-    if (
-        _git(private_repo, "diff", "--cached", "--quiet", "--", relative, check=False).returncode
-        == 0
-    ):
-        message = "observation log unchanged; nothing to back up"
-    else:
-        new_answers = _line_count(log_path) - _committed_line_count(private_repo, relative)
-        day = (today or date.today()).isoformat()
-        commit = f"Observations: {new_answers} new answers ({day})"
-        _git(private_repo, "commit", "-m", commit, "--", relative)
+    root = private_repo.resolve()
+    relatives = {}
+    for log_path in log_paths:
+        try:
+            relative = str(log_path.resolve().relative_to(root))
+        except ValueError:
+            continue
+        relatives[relative] = log_path
+    if not relatives:
+        return _skip(f"no configured logs are inside {private_repo}")
+
+    day = (today or date.today()).isoformat()
+    changes = {}
+    for relative, log_path in relatives.items():
+        if not log_path.is_file():
+            continue
+        _git(private_repo, "add", "--", relative)
+        diff = _git(private_repo, "diff", "--cached", "--quiet", "--", relative, check=False)
+        if diff.returncode == 0:
+            continue
+        if diff.returncode != 1:
+            raise BackupError(f"git diff failed: {diff.stderr.strip()}")
+        new_records = _line_count(log_path) - _committed_line_count(private_repo, relative)
+        label = "Reading" if log_path.name == "events.jsonl" else "Observations"
+        noun = "events" if label == "Reading" else "answers"
+        changes[relative] = f"{label}: {new_records} new {noun}"
+
+    if changes:
+        commit = ", ".join(changes.values()) + f" ({day})"
+        _git(private_repo, "commit", "-m", commit, "--", *changes)
         message = f"committed '{commit}'"
+    else:
+        message = "learner logs unchanged; nothing to back up"
     _git(private_repo, "push")
     logger.info("backup: %s; pushed", message)
     return f"{message}; pushed"

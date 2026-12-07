@@ -27,4 +27,4 @@ class AppSettings:
     bootstrap_repetitions: int = 50
     backup_on_shutdown: bool = True
     prepare_plans_on_startup: bool = True  # load the bank and prepare the next quizzes at once
-    backup_interval_seconds: float | None = 600  # while there are new answers; None: never
+    backup_interval_seconds: float | None = 600  # while either log has changes; None: never

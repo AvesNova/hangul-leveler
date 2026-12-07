@@ -55,6 +55,6 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument(
         "--no-backup-on-shutdown",
         action="store_true",
-        help="do not commit and push the observation log when the server stops",
+        help="do not commit and push learner logs when the server stops",
     )
     p.set_defaults(handler=_run)

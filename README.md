@@ -74,8 +74,8 @@ probabilities, whether the multiple choice offers "I don't know"). The server pl
 (and keeps the next plan of each type ready in the background); the phone walks each word's screens
 in `static/quiz.js` and queues the answers in localStorage until the server confirms them
 (`POST /quiz/sessions`, `.../answers`, `.../finish`, `GET .../summary`). Backups never block: the
-observation log is committed and pushed in a background thread when a session ends, every ten
-minutes while there are new answers, and when the server stops (unless `--no-backup-on-shutdown`);
+quiz and reading logs are committed and pushed to the private repo in a background thread when a
+quiz ends, every ten minutes while either log has changes, and when the server stops (unless `--no-backup-on-shutdown`);
 `GET /backup/status` reports how the last one went. Colours (both palettes), fonts and the chart
 theme live in `src/leveler/app/chart_theme.py`. The results are computed in a background thread and
 recomputed when the observation log changes; the page keeps showing the previous numbers and swaps
