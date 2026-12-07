@@ -6,6 +6,7 @@ don't just report results.
 
 ## Working with the owner
 
+- In a conversation with the owner, read `data/external/notes/working-with-owner.md` if present.
 - Before building anything non-trivial, propose the approach, the alternatives and their trade-offs,
   and a recommendation; wait for agreement.
 - After building, explain the method (key code, the maths, assumptions and how they could be wrong),
