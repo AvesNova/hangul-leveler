@@ -9,7 +9,7 @@ from datetime import datetime
 
 import numpy as np
 
-from leveler.learner.comparison_models import DirectPredictors, TwoClassModel
+from leveler.learner.comparison_models import ClassModel, DirectPredictors
 from leveler.learner.event_replay import (
     CHANNELS,
     EMISSION_INDEX,
@@ -30,6 +30,7 @@ from leveler.learner.features import (
 )
 from leveler.learner.observations import Observation
 from leveler.learner.reading_evidence import ReadingEvidence
+from leveler.learner.strength_models import StrengthModel
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class ScoredRows:
     history_mode: str
     rows: list[ReplayRow]
     probabilities: np.ndarray
+    correlation: float | None = None
 
 
 class LexicalDesign:
@@ -80,9 +82,17 @@ def compare(
         for emission in event.emissions:
             if emission in EMISSION_INDEX:
                 counts_by_word[event.word][EMISSION_INDEX[emission]] += 1
-    latent = TwoClassModel.fit(
-        lexical.transform(words), np.array([counts_by_word[word] for word in words])
-    )
+    training_lexical = lexical.transform(words)
+    training_counts = np.array([counts_by_word[word] for word in words])
+    latent_models = {
+        "two-class": ClassModel.fit(training_lexical, training_counts, classes=2),
+        "three-class": ClassModel.fit(training_lexical, training_counts, classes=3),
+        "three-point strength": StrengthModel.fit(training_lexical, training_counts, points=3),
+        "continuous strength": StrengthModel.fit(training_lexical, training_counts, points=17),
+        "coupled strengths": StrengthModel.fit(
+            training_lexical, training_counts, points=9, coupled=True
+        ),
+    }
     scores = []
     for mode in HISTORY_MODES:
         training_rows = replay(training, mode)
@@ -100,22 +110,25 @@ def compare(
             _channels(training_rows),
             np.array([row.occasion.result for row in training_rows], dtype=float),
         )
-        scores.extend(
-            (
-                ScoredRows(
-                    "direct",
-                    mode,
-                    test_rows,
-                    direct.predict(test_lexical, history_features(test_rows), channels),
-                ),
-                ScoredRows(
-                    "two-class",
-                    mode,
-                    test_rows,
-                    latent.predict(test_lexical, emission_counts(test_rows), channels),
-                ),
+        test_counts = emission_counts(test_rows)
+        scores.append(
+            ScoredRows(
+                "direct",
+                mode,
+                test_rows,
+                direct.predict(test_lexical, history_features(test_rows), channels),
             )
         )
+        for name, model in latent_models.items():
+            scores.append(
+                ScoredRows(
+                    name,
+                    mode,
+                    test_rows,
+                    model.predict(test_lexical, test_counts, channels),
+                    model.correlation if isinstance(model, StrengthModel) else None,
+                )
+            )
     return scores
 
 
@@ -186,4 +199,9 @@ def format_report(
                 f"{(index + 1) / 5:.1f} | {len(pairs)} | "
                 f"{forecasts.mean():.3f} | {observed.mean():.3f} |"
             )
-    return "\n".join((*lines, *calibration, ""))
+    correlations = [
+        f"Fitted reading–quiz residual correlation ({score.model}): {score.correlation:.3f}."
+        for score in scores
+        if score.history_mode == "joint" and score.correlation is not None
+    ]
+    return "\n".join((*lines, *calibration, "", *correlations, ""))
