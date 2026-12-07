@@ -24,7 +24,14 @@ from leveler.learner.reading_events import (
     ReadingEvent,
     read_reading_events,
 )
-from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
+from leveler.learner.reading_evidence import ReadingEvidence, ResolvedSpan, reading_evidence
+from leveler.learner.reading_pages import (
+    PARAGRAPH_SEPARATOR,
+    ChapterLayout,
+    PageGroup,
+    WordPlace,
+)
+from leveler.paths import git_commit
 from leveler.text import names, tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
@@ -56,6 +63,7 @@ class Reader:
         self.load_model = lru_cache(maxsize=1)(self._load_model)
         self.prepare = lru_cache(maxsize=8)(self._prepare)
         self.analyse_chapter = lru_cache(maxsize=8)(self._analyse_chapter)
+        self.resolve_page = lru_cache(maxsize=512)(self._resolve_page)
 
     @cached_property
     def analyser(self):
@@ -66,6 +74,12 @@ class Reader:
     @cached_property
     def meanings(self):
         return glosses.reader_meaning_lookup(self.settings.data_dir)
+
+    @cached_property
+    def analysis_version(self) -> str:
+        """Identify the code and lexicon behind the lemmas recorded with each page view."""
+        meta = self.lexicon(revision(self.settings.lexicon)).meta or {}
+        return f"{git_commit() or 'unknown'};lexicon={meta.get('fingerprint', 'unknown')}"
 
     @cached_property
     def history(self):
@@ -149,23 +163,41 @@ class Reader:
             events = read_reading_events(self.log)
         return reading_evidence(
             (event for event in events if book is None or event.book == book),
-            self.occurrence_lemmas,
+            self.resolve_page_in_book,
         )
 
-    def occurrence_lemmas(self, book: str, chapter: int, version: str) -> dict[str, str]:
-        """Resolve old log IDs against the identical chapter version."""
+    def resolve_page_in_book(self, book: str, context_text: str) -> list[ResolvedSpan]:
+        """Resolve a stored page context with the current analysis, excluding the book's names."""
+        path = self.books().get(book)
+        excluded = self.excluded_names(path) if path else frozenset()
+        return self.resolve_page(context_text, excluded, revision(self.settings.lexicon))
+
+    def _resolve_page(self, context_text: str, excluded, lexicon_revision) -> list[ResolvedSpan]:
+        """Analyse a stored page context paragraph by paragraph, as the chapter analysis does."""
+        lexicon = self.lexicon(lexicon_revision)
+        paragraphs = context_text.split(PARAGRAPH_SEPARATOR)
+        with self.preparation_lock:
+            analysed = self.analyse_paragraphs(paragraphs, excluded, lexicon)
+        resolved = []
+        offset = 0
+        for paragraph, words in zip(paragraphs, analysed, strict=True):
+            resolved.extend(
+                ResolvedSpan(offset + start, offset + end, unit.lemma) for start, end, unit in words
+            )
+            offset += len(paragraph) + len(PARAGRAPH_SEPARATOR)
+        return resolved
+
+    def rendered_chapter(self, book: str, chapter: int):
+        """The analysed rendering of a chapter of the current book file, if it exists."""
         path = self.books().get(book)
         chapters = self.chapters(path) if path else []
         if not 0 <= chapter < len(chapters):
-            return {}
+            return None
         title, body = chapters[chapter]
         with self.preparation_lock:
-            analysed = self.analyse_chapter(
+            return self.analyse_chapter(
                 title, body, self.excluded_names(path), revision(self.settings.lexicon)
             )
-        if analysed["version"] != version:
-            return {}
-        return {key: unit.lemma for key, unit in analysed["words"].items()}
 
     def _prepare(
         self,
@@ -216,39 +248,75 @@ class Reader:
             "content_tokens": len(words),
             "paragraphs": paragraphs,
         }
+        paragraph_texts, groups, word_places = chapter["layout"]
+        layout = {
+            "separator": PARAGRAPH_SEPARATOR,
+            "paragraphs": [{"text": text, "length": len(text)} for text in paragraph_texts],
+            "groups": [{"paragraph": g.paragraph, "start": g.start, "end": g.end} for g in groups],
+            "words": {
+                word: {
+                    "paragraph": place.paragraph,
+                    "start": place.start,
+                    "end": place.end,
+                    "surface": paragraph_texts[place.paragraph][place.start : place.end],
+                }
+                for word, place in word_places.items()
+            },
+        }
         return {
-            **chapter,
+            "version": chapter["version"],
+            "paragraphs": chapter["paragraphs"],
             "words": words,
+            "layout": layout,
+            "analysis_version": self.analysis_version,
             "difficulty": difficulty,
             "baseline_model": "shared_continuous_strength" if learner else None,
         }
 
-    def _analyse_chapter(self, title, body, excluded, lexicon_revision):
-        lexicon = self.lexicon(lexicon_revision)
-        # This book uses level-one headings, paragraphs, and standalone image placeholders.
-        body = re.sub(r"^\s*(?:!\[.*?\]\(.*?\)|<img\b[^>]*>)\s*$", "", body, flags=re.MULTILINE)
-        paragraphs = [p.strip() for p in re.split(r"\n[ \t]*\n", body) if p.strip()]
-        words = {}
-        rendered = []
-        for number, paragraph in enumerate(paragraphs):
-            units = self.analyser.analyse(paragraph, excluded, lexicon.has_noun)
-            spans = {}
+    def analyse_paragraphs(self, paragraphs: list[str], excluded, lexicon):
+        """The content words of each whole paragraph as (start, end, resolved unit), in order.
+
+        The one place a paragraph becomes content words: the chapter analysis, the page
+        snapshots built from it and the re-resolution of stored page contexts all use it.
+        """
+        analysed = []
+        for paragraph in paragraphs:
+            words = []
             cursor = 0
-            for unit in units:
+            for unit in self.analyser.analyse(paragraph, excluded, lexicon.has_noun):
                 if unit.category != tags.CONTENT:
                     continue
                 start = max(cursor, min(m.start for m in unit.morphs))
                 end = max(m.end for m in unit.morphs)
                 if start >= end:
                     continue
-                resolved = lexicon.resolve(unit, prefer_longest=True)
+                words.append((start, end, lexicon.resolve(unit, prefer_longest=True)))
+                cursor = end
+            analysed.append(words)
+        return analysed
+
+    def _analyse_chapter(self, title, body, excluded, lexicon_revision):
+        lexicon = self.lexicon(lexicon_revision)
+        paragraphs = split_paragraphs(body)
+        words = {}
+        places = {}
+        rendered = []
+        groups = []
+        for number, content in enumerate(self.analyse_paragraphs(paragraphs, excluded, lexicon)):
+            paragraph = paragraphs[number]
+            spans = {}
+            for start, end, resolved in content:
                 word_id = f"{number}:{start}"
                 words[word_id] = resolved
+                places[word_id] = WordPlace(number, start, end)
                 spans[start] = (end, word_id)
-                cursor = end
-            groups = []
+            paragraph_groups = []
             for match in re.finditer(r"\S+", paragraph):
                 start, end = match.span()
+                group_words = tuple(
+                    spans[offset][1] for offset in range(start, end) if offset in spans
+                )
+                groups.append(PageGroup(number, start, end, group_words))
                 pieces = []
                 for offset in range(start, end):
                     if offset not in spans:
@@ -260,11 +328,16 @@ class Reader:
                     start = word_end
                 if start < end:
                     pieces.append([paragraph[start:end], None])
-                groups.append(pieces)
-            rendered.append(groups)
+                paragraph_groups.append(pieces)
+            rendered.append(paragraph_groups)
         identity = [title, rendered, {key: value.lemma for key, value in words.items()}]
         version = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
-        return {"version": version, "paragraphs": rendered, "words": words}
+        return {
+            "version": version,
+            "paragraphs": rendered,
+            "words": words,
+            "layout": ChapterLayout(paragraphs, groups, places),
+        }
 
     def append(self, events: list[ReadingEvent]):
         with self.lock:
@@ -311,6 +384,13 @@ class ReadingHistory:
             word for word, event in self.marks.get(chapter, {}).items() if event.kind == "tap"
         )
         return position.start if position else 0, marked
+
+
+def split_paragraphs(body: str) -> list[str]:
+    """The paragraphs of a chapter body as analysed and shown: blank-line separated, stripped."""
+    # This book uses level-one headings, paragraphs, and standalone image placeholders.
+    body = re.sub(r"^\s*(?:!\[.*?\]\(.*?\)|<img\b[^>]*>)\s*$", "", body, flags=re.MULTILINE)
+    return [p.strip() for p in re.split(r"\n[ \t]*\n", body) if p.strip()]
 
 
 def book_title(book: str) -> str:

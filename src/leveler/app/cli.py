@@ -39,6 +39,25 @@ def _run(args: argparse.Namespace) -> None:
     uvicorn.run(create_app(settings), host=HOST, port=args.port)
 
 
+def _convert_reading_log(args: argparse.Namespace) -> None:
+    from leveler.app.reader import Reader
+    from leveler.app.reading_log_conversion import ConversionError, convert_reading_log
+    from leveler.learner.reading_events import read_reading_events
+    from leveler.learner.reading_evidence import alignment_audit
+
+    reader = Reader(AppSettings(lexicon=args.lexicon, private_repo=args.private_repo))
+    try:
+        report = convert_reading_log(args.source, args.destination, reader)
+    except ConversionError as error:
+        raise SystemExit(f"Not converted:\n{error}") from error
+    audit = alignment_audit(read_reading_events(args.destination), reader.resolve_page_in_book)
+    print(
+        f"{report.lines} lines; {report.converted_page_views} page views converted "
+        f"({report.occurrences} occurrences). Re-resolving every page: {audit.unaligned} "
+        f"unaligned, {audit.changed} with a changed lemma. Written to {args.destination}"
+    )
+
+
 def add_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("app", help=f"Run the web app on http://{HOST}:{DEFAULT_PORT}")
     model_arguments(p)
@@ -58,3 +77,13 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         help="do not commit and push learner logs when the server stops",
     )
     p.set_defaults(handler=_run)
+
+    convert = sub.add_parser(
+        "convert-reading-log",
+        help="Make an old reading log self-describing (writes a new file; run once)",
+    )
+    convert.add_argument("source", type=Path)
+    convert.add_argument("destination", type=Path)
+    convert.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
+    convert.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
+    convert.set_defaults(handler=_convert_reading_log)

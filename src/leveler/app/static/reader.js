@@ -247,7 +247,35 @@ function showPage(index, preserveAnchor = false) {
     baseline_model: data.baseline_model,
     baseline: Object.fromEntries(page.words.map((word) => [word, data.words[word].baseline])),
     lemmas: Object.fromEntries(page.words.map((word) => [word, data.words[word].lemma])),
+    analysis_version: data.analysis_version,
+    ...pageContext(page),
   });
+}
+
+// Copies the server's precomputed paragraphs and word places; offsets add its character counts.
+function pageContext(page) {
+  const { separator, paragraphs, groups: layoutGroups, words } = data.layout;
+  const first = layoutGroups[page.start];
+  const last = layoutGroups[page.end - 1];
+  const starts = {};
+  let offset = 0;
+  for (let paragraph = first.paragraph; paragraph <= last.paragraph; paragraph++) {
+    starts[paragraph] = offset;
+    offset += paragraphs[paragraph].length + separator.length;
+  }
+  const spans = {};
+  const surfaces = {};
+  for (const word of page.words) {
+    const place = words[word];
+    spans[word] = [starts[place.paragraph] + place.start, starts[place.paragraph] + place.end];
+    surfaces[word] = place.surface;
+  }
+  return {
+    context_text: paragraphs.slice(first.paragraph, last.paragraph + 1).map(({ text }) => text).join(separator),
+    page_window: [starts[first.paragraph] + first.start, starts[last.paragraph] + last.end],
+    spans,
+    surfaces,
+  };
 }
 
 function paginate() {

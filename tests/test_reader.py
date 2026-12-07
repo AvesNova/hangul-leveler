@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from leveler.app.main import create_app
 from leveler.app.reader import BOOK
 from leveler.app.settings import AppSettings
+from reading_snapshots import page_snapshot_fields
 
 
 def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
@@ -81,6 +82,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
         "word": None,
         "start": 2,
         "baseline": {school[0]: None},
+        **page_snapshot_fields({school[0]: "학교"}),
     }
     assert client.post("/reader/events", json={"events": [viewed]}).status_code == 200
     lines = (private / "reader" / "events.jsonl").read_text().splitlines()
@@ -164,7 +166,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
                 elapsed_ms=0,
                 **page,
                 baseline=dict.fromkeys(old["words"]),
-                lemmas={word: row["lemma"] for word, row in old["words"].items()},
+                **page_snapshot_fields({word: row["lemma"] for word, row in old["words"].items()}),
             ),
             ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=1000, **page),
         ]

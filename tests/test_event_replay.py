@@ -8,6 +8,7 @@ from leveler.learner.event_replay import QUIZ, READING, Occasion, occasions, rep
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import reading_evidence
+from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
 
@@ -36,7 +37,7 @@ def test_reader_replay_preserves_gloss_after_undo_and_waits_for_page_completion(
         "shown",
         0,
         baseline={"0:0": None, "0:1": None, "0:2": None},
-        lemmas={"0:0": "undo", "0:1": "tap", "0:2": "read"},
+        **page_snapshot_fields({"0:0": "undo", "0:1": "tap", "0:2": "read"}),
     )
     tap = event("tap", 1, word="0:0")
     gloss = event("gloss", 2, word="0:0", meaning_shown=True)
@@ -44,13 +45,12 @@ def test_reader_replay_preserves_gloss_after_undo_and_waits_for_page_completion(
     second_tap = event("tap", 4, word="0:1")
     advance = event("advance", 6)
 
-    def wrong_version(*args):
-        raise AssertionError("logged snapshots should not require chapter resolution")
-
-    assert [item.outcome for item in reading_evidence([shown, tap, gloss], wrong_version)] == [
-        "gloss"
-    ]
-    evidence = reading_evidence([advance, gloss, shown, undo, tap, second_tap, tap], wrong_version)
+    assert [
+        item.outcome for item in reading_evidence([shown, tap, gloss], word_per_token_resolver)
+    ] == ["gloss"]
+    evidence = reading_evidence(
+        [advance, gloss, shown, undo, tap, second_tap, tap], word_per_token_resolver
+    )
     assert [(item.word, item.outcome) for item in evidence] == [
         ("undo", "gloss"),
         ("tap", "tap"),
