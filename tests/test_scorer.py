@@ -64,6 +64,8 @@ def test_counts_and_coverage():
     assert [u.lemma for u in s.unknown] == ["쿠키", "사료", "고양이"]  # ties: rarest first
     assert [u.lemma for u in s.out_of_lexicon] == ["쿠키"]
     assert [u.lemma for u in s.proper] == ["서울"]
+    assert s.expected_lookups == pytest.approx(3)  # 고양이, 사료, 쿠키 once each
+    assert s.expected_first_lookups == pytest.approx(3)
 
 
 def test_ranked_and_out_of_lexicon_unknowns_are_disjoint():
@@ -87,6 +89,10 @@ def test_probabilistic_model_gives_expected_coverage():
     s = score(TEXT, half_known.word_recall)
     assert s.token_coverage == pytest.approx(0.5 * 5 / 6)
     assert s.type_coverage == pytest.approx(0.5 * 4 / 5)
+    # a repeated word costs a lookup every time, or only the first time
+    assert s.expected_lookups == pytest.approx(s.content_tokens * (1 - s.token_coverage))
+    assert s.expected_first_lookups == pytest.approx(s.content_types * (1 - s.type_coverage))
+    assert s.expected_first_lookups < s.expected_lookups
 
 
 def test_no_content_tokens_has_no_coverage():

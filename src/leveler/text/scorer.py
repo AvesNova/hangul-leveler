@@ -78,6 +78,11 @@ class Score:
         return self.content_tokens - self.known_tokens
 
     @property
+    def expected_first_lookups(self) -> float:
+        """Expected lookups if each word is looked up only the first time it appears."""
+        return self.content_types - self.known_types
+
+    @property
     def type_coverage(self) -> float | None:
         return self.known_types / self.content_types if self.content_types else None
 

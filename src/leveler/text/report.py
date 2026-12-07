@@ -139,6 +139,10 @@ def _validity_lines(s: Score) -> list[str]:
     return out
 
 
+def _per_hundred(count: float, content_tokens: int) -> str:
+    return f"{100 * count / content_tokens:.1f}" if content_tokens else "-"
+
+
 def format_score(s: Score, header: list[str], limit: int | None) -> str:
     cats = ", ".join(f"{c} {n}" for c, n in s.category_tokens.items())
     out = [
@@ -146,7 +150,10 @@ def format_score(s: Score, header: list[str], limit: int | None) -> str:
         f"tokens by category: {cats}",
         f"content tokens: {s.content_tokens}   distinct content units: {s.content_types}",
         f"token coverage: {_pct(s.token_coverage)}   type coverage: {_pct(s.type_coverage)}",
-        f"expected lookups: {s.expected_lookups:.1f}",
+        f"expected lookups: {s.expected_lookups:.1f}   "
+        f"({_per_hundred(s.expected_lookups, s.content_tokens)} per 100 content tokens)",
+        f"expected first lookups: {s.expected_first_lookups:.1f}   "
+        f"({_per_hundred(s.expected_first_lookups, s.content_tokens)} per 100 content tokens)",
         *_validity_lines(s),
         "",
         f"unknown units in the lexicon ({len(s.ranked_unknown)}), most frequent first:",
@@ -165,6 +172,7 @@ def format_score(s: Score, header: list[str], limit: int | None) -> str:
 def score_json(s: Score, lexicon: dict | None = None) -> dict:
     d = asdict(s)
     d["expected_lookups"] = s.expected_lookups
+    d["expected_first_lookups"] = s.expected_first_lookups
     d["token_coverage"] = s.token_coverage
     d["type_coverage"] = s.type_coverage
     if lexicon is not None:
