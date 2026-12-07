@@ -46,7 +46,8 @@ leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
 leveler lexicon kimchi-from-master       # regenerate data/sources/kimchi_from_master.csv
 leveler names FILE > FILE.names          # propose a names list; edit it by hand
-leveler score FILE --names FILE.names    # coverage, unknowns, validity
+leveler score FILE --names FILE.names    # coverage, lookups (all, and first-time only), unknowns, validity
+leveler books import BOOK.epub           # convert an epub to books/<slug>/book.md (private repo)
 leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다." --names names.txt
 leveler learner check --report PATH      # the model's checks: held-out words, later answers, calibration
 leveler app                              # the web app on http://127.0.0.1:8765

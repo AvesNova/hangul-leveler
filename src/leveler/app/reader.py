@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
+from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
 from leveler.learner.reading_events import (
@@ -78,7 +79,7 @@ class Reader:
         return {
             path.parent.name: path
             for path in sorted(self.books_dir.glob("*/book.md"))
-            if re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", path.parent.name)
+            if is_valid_slug(path.parent.name)
             and path.resolve().is_relative_to(root)
             and path.is_file()
         }
