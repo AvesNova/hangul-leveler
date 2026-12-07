@@ -8,16 +8,21 @@ import re
 from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
-from typing import Annotated, Literal
-from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.learner.current import NoObservations, current_model
+from leveler.learner.reading_events import (
+    BOOK,
+    BookId,
+    ReadingBatch,
+    ReadingEvent,
+    read_reading_events,
+)
+from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
 from leveler.text import names, tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
@@ -25,10 +30,6 @@ from leveler.text.scorer import unit_recall
 
 router = APIRouter(prefix="/reader")
 PRIVATE = {"Cache-Control": "no-store"}
-BOOK = "dallergut-dream-department-store"
-BookId = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
-WordId = Annotated[str, Field(pattern=r"^\d+:\d+$")]
-Probability = Annotated[float, Field(ge=0, le=1)]
 
 
 def revision(path: Path) -> int | None:
@@ -36,47 +37,6 @@ def revision(path: Path) -> int | None:
         return path.stat().st_mtime_ns
     except FileNotFoundError:
         return None
-
-
-class ReadingEvent(BaseModel):
-    id: UUID
-    visit: UUID
-    # Events recorded when there was a single book belong to this book.
-    book: BookId = BOOK
-    chapter: int = Field(ge=0)
-    version: str = Field(pattern=r"^[0-9a-f]{16}$")
-    time: AwareDatetime
-    elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
-    kind: Literal["shown", "advance", "tap", "gloss", "undo", "rating", "hidden", "visible"]
-    page_view: UUID
-    start: int = Field(ge=0)
-    end: int = Field(gt=0)
-    word: WordId | None = None
-    tap_area: Literal["word", "attachment"] | None = None
-    rating: Literal["knew", "figured_out", "didnt_know"] | None = None
-    meaning_shown: bool | None = None
-    # A snapshot of the available quiz-based baseline, in reading order.
-    baseline: dict[WordId, Probability | None] | None = None
-
-    @model_validator(mode="after")
-    def validate_event(self):
-        if self.start >= self.end:
-            raise ValueError("A page must contain text")
-        if (self.kind in {"tap", "gloss", "undo", "rating"}) != (self.word is not None):
-            raise ValueError("Word events must identify an occurrence")
-        if (self.kind == "rating") != (self.rating is not None):
-            raise ValueError("Ratings must identify an outcome")
-        if self.tap_area is not None and self.kind != "tap":
-            raise ValueError("Only tap events can identify the tapped area")
-        if (self.kind == "gloss") != (self.meaning_shown is not None):
-            raise ValueError("Gloss events must say whether a meaning was shown")
-        if (self.kind == "shown") != (self.baseline is not None):
-            raise ValueError("A page view must carry its baseline snapshot")
-        return self
-
-
-class ReadingBatch(BaseModel):
-    events: list[ReadingEvent] = Field(min_length=1, max_length=100)
 
 
 class Reader:
@@ -89,8 +49,10 @@ class Reader:
         self.lock = Lock()
         self.preparation_lock = Lock()
         self.load_chapters = lru_cache(maxsize=16)(self._load_chapters)
+        self.lexicon = lru_cache(maxsize=2)(self._load_lexicon)
         self.load_model = lru_cache(maxsize=1)(self._load_model)
         self.prepare = lru_cache(maxsize=8)(self._prepare)
+        self.analyse_chapter = lru_cache(maxsize=8)(self._analyse_chapter)
 
     @cached_property
     def analyser(self):
@@ -105,11 +67,8 @@ class Reader:
     @cached_property
     def history(self):
         history = ReadingHistory()
-        if self.log.exists():
-            with self.log.open(encoding="utf-8") as file:
-                for line in file:
-                    if line.strip():
-                        history.apply(ReadingEvent.model_validate_json(line))
+        for event in read_reading_events(self.log):
+            history.apply(event)
         return history
 
     def books(self) -> dict[str, Path]:
@@ -138,10 +97,13 @@ class Reader:
             return [(book_title(path.parent.name), source)]
         return list(zip(sections[1::2], sections[2::2], strict=True))
 
-    def _load_model(self, _modifications: tuple[int | None, ...]):
+    def _load_lexicon(self, _modified: int | None):
         from leveler.cli import load_lexicon
 
-        lexicon = load_lexicon(self.settings.lexicon, self.settings.data_dir)
+        return load_lexicon(self.settings.lexicon, self.settings.data_dir)
+
+    def _load_model(self, _modifications: tuple[int | None, ...]):
+        lexicon = self.lexicon(_modifications[0])
         try:
             learner = current_model(
                 lexicon, self.settings.observations, self.settings.facts, self.settings.cache_dir
@@ -152,8 +114,7 @@ class Reader:
 
     def chapter_data(self, path: Path, chapter: int, title: str, body: str):
         book = path.parent.name
-        glossary = path.with_name("names.txt")
-        excluded = names.load(glossary) if glossary.is_file() else frozenset()
+        excluded = self.excluded_names(path)
         settings = self.settings
         with self.preparation_lock:
             # A model fit or Kiwi analysis can be expensive. Serialize cache misses so
@@ -166,8 +127,50 @@ class Reader:
             position, marks = self.history.chapter(book, chapter, data["version"])
         return {**data, "book": book, "chapter": chapter, "position": position, "marks": marks}
 
+    @staticmethod
+    def excluded_names(path: Path) -> frozenset[str]:
+        glossary = path.with_name("names.txt")
+        return names.load(glossary) if glossary.is_file() else frozenset()
+
+    def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
+        """Materialize evidence from a consistent read of the append-only log."""
+        with self.lock:
+            events = read_reading_events(self.log)
+        return reading_evidence(
+            (event for event in events if book is None or event.book == book),
+            self.occurrence_lemmas,
+        )
+
+    def occurrence_lemmas(self, book: str, chapter: int, version: str) -> dict[str, str]:
+        """Resolve old log IDs against the identical chapter version."""
+        path = self.books().get(book)
+        chapters = self.chapters(path) if path else []
+        if not 0 <= chapter < len(chapters):
+            return {}
+        title, body = chapters[chapter]
+        with self.preparation_lock:
+            analysed = self.analyse_chapter(
+                title, body, self.excluded_names(path), revision(self.settings.lexicon)
+            )
+        if analysed["version"] != version:
+            return {}
+        return {key: unit.lemma for key, unit in analysed["words"].items()}
+
     def _prepare(self, title, body, excluded, model_key):
-        lexicon, learner = self.load_model(model_key)
+        _, learner = self.load_model(model_key)
+        chapter = self.analyse_chapter(title, body, excluded, model_key[0])
+        words = {
+            key: {
+                "lemma": unit.lemma,
+                "meanings": self.meanings(unit.lemma, unit.pos),
+                "baseline": unit_recall(unit, learner) if learner is not None else None,
+            }
+            for key, unit in chapter["words"].items()
+        }
+        return {**chapter, "words": words}
+
+    def _analyse_chapter(self, title, body, excluded, lexicon_revision):
+        lexicon = self.lexicon(lexicon_revision)
         # This book uses level-one headings, paragraphs, and standalone image placeholders.
         body = re.sub(r"^\s*(?:!\[.*?\]\(.*?\)|<img\b[^>]*>)\s*$", "", body, flags=re.MULTILINE)
         paragraphs = [p.strip() for p in re.split(r"\n[ \t]*\n", body) if p.strip()]
@@ -186,11 +189,7 @@ class Reader:
                     continue
                 resolved = lexicon.resolve(unit, prefer_longest=True)
                 word_id = f"{number}:{start}"
-                words[word_id] = {
-                    "lemma": resolved.lemma,
-                    "meanings": self.meanings(resolved.lemma, resolved.pos),
-                    "baseline": unit_recall(resolved, learner) if learner is not None else None,
-                }
+                words[word_id] = resolved
                 spans[start] = (end, word_id)
                 cursor = end
             groups = []
@@ -209,7 +208,7 @@ class Reader:
                     pieces.append([paragraph[start:end], None])
                 groups.append(pieces)
             rendered.append(groups)
-        identity = [title, rendered, {key: value["lemma"] for key, value in words.items()}]
+        identity = [title, rendered, {key: value.lemma for key, value in words.items()}]
         version = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
         return {"version": version, "paragraphs": rendered, "words": words}
 

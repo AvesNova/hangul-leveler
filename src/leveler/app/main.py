@@ -45,8 +45,10 @@ def create_app(
     app.state.backup = BackgroundBackup(
         settings.private_repo, settings.observations, settings.backup_interval_seconds
     )
-    app.state.quiz = QuizService(settings, load_quiz_bank or default_bank_loader(settings))
     app.state.reader = Reader(settings)
+    app.state.quiz = QuizService(
+        settings, load_quiz_bank or default_bank_loader(settings), app.state.reader
+    )
     app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
     app.include_router(router)
     app.include_router(quiz_router)

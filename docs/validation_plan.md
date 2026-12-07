@@ -1,3 +1,30 @@
+# Reading-to-quiz validation
+
+The developer validation quiz self-tests every card and records the reveal grade. While eligible
+reading probes remain, each draw defaults to 75% targeted and 25% broad. The targeted branch
+balances populated groups defined by tapped versus untapped and delay under a day, one to seven
+days, or seven days and longer. The broad branch samples unanswered words with the smooth rank
+target. The log records the branch, the item's per-slot selection probability, and any eligible
+reading outcome and its time. A word is eligible for a targeted probe after a completed page and
+until a later quiz presents it. All cards need a bank gloss. The app currently targets
+`the-hand-in-the-darkness`. Pre-reading probes belong to a separate collection.
+
+Run the first spatial comparison without an explicit temporal term using a cutoff chosen before
+inspecting the test outcomes:
+
+```sh
+uv run leveler learner compare --book the-hand-in-the-darkness \
+  --cutoff 2026-12-06T00:00:00+09:00 --report /tmp/learner-comparison.md
+```
+
+The command fits the regularized direct predictors and the shared two-class model once on earlier
+events, then replays quiz-only, reading-only and joint word histories. It reports log loss and
+calibration on the same later events by target, history, delay and validation branch. The report
+describes the logged sample. Historical chapters must match the recorded version to recover their
+lemmas, and the initial evaluator uses original quiz responses so later corrections cannot enter
+earlier histories. Further comparisons will add temporal models and uncertainty estimates
+that account for repeated words and passages.
+
 # Validation batch 1: analysis plan
 
 Written 2026-12-03, before looking at the batch. The analysis follows this plan; anything else is

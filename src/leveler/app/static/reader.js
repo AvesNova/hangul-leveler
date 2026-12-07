@@ -243,9 +243,10 @@ function showPage(index, preserveAnchor = false) {
   save(resumeKey(data.book), data.chapter);
   pageView = crypto.randomUUID();
   status.textContent = `${index + 1} / ${pages.length}`;
-  record("shown", { baseline: Object.fromEntries(
-    page.words.map((word) => [word, data.words[word].baseline]),
-  ) });
+  record("shown", {
+    baseline: Object.fromEntries(page.words.map((word) => [word, data.words[word].baseline])),
+    lemmas: Object.fromEntries(page.words.map((word) => [word, data.words[word].lemma])),
+  });
 }
 
 function paginate() {

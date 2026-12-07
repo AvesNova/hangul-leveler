@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from leveler.learner import quiz_design as design
+from leveler.learner import validation_draw
 from leveler.learner.class_model import Readout
 from leveler.learner.item_bank import Bank, Item, MeaningOptions
 from leveler.learner.model import LearnerModel
@@ -36,6 +37,7 @@ from leveler.learner.quiz_plan import (
     SessionPlan,
 )
 from leveler.learner.quiz_types import QuizType
+from leveler.learner.reading_evidence import ReadingEvidence
 
 QUIZ_SOURCE = "quiz_app_v1"
 MADE_UP_PROBABILITY_KNOWN = 0.0  # made-up words are never known
@@ -64,6 +66,7 @@ def build_session(
     generator: np.random.Generator,
     length: int | None = None,
     now: datetime | None = None,
+    reading: Sequence[ReadingEvidence] = (),
 ) -> SessionPlan:
     """Plan a session of `length` items (default: the type's usual size).
 
@@ -82,12 +85,26 @@ def build_session(
     histories = word_histories(history)
     answered = {o.word for o in history}
     draw_setting = quiz_type.draw
-    items = [
-        i
-        for i in quiz_bank.items
-        if (draw_setting.pool_includes_answered or i.word not in answered)
-        and (not draw_setting.checkable_only or i.word in quiz_bank.checkable)
-    ]
+    validation = None
+    if draw_setting.reading_probes:
+        probes = validation_draw.probe_candidates(reading, history, now)
+        items = [
+            item
+            for item in quiz_bank.items
+            if item.gloss and (item.word not in answered or item.word in probes)
+        ]
+        validation = validation_draw.ValidationDraw(
+            [item.word for item in items],
+            np.array([item.word not in answered for item in items], dtype=bool),
+            probes,
+            now,
+        )
+    else:
+        items = [
+            item
+            for item in quiz_bank.items
+            if draw_setting.pool_includes_answered or item.word not in answered
+        ]
     made_up = [m for m in quiz_bank.made_up if m["word"] not in answered]
     available = np.ones(len(items), dtype=bool)
     rank_weights = design.smooth_rank_weights(
@@ -99,19 +116,25 @@ def build_session(
         recall, recall_sd = readout.recall, np.sqrt(readout.recall_variance)
     planned: list[PlannedItem] = []
     for _ in range(length):
-        if made_up and generator.random() < quiz_type.made_up_share:
+        made_up_share = quiz_type.made_up_share if made_up else 0.0
+        if made_up_share and generator.random() < made_up_share:
             planned.append(_made_up_item(quiz_type, made_up, generator))
             continue
         if not available.any():
             raise ValueError("the pool has too few words left for this session")
-        if draw_setting.design == design.UNCERTAINTY_FLOOR_DESIGN:
+        remaining = int(available.sum())
+        extra_parameters = {}
+        if validation is not None:
+            index, weight, extra_parameters = validation.draw(available, rank_weights, generator)
+            extra_parameters.update(validation.metadata(items[index].word))
+        elif draw_setting.design == design.UNCERTAINTY_FLOOR_DESIGN:
             weights = design.uncertainty_floor_weights(
                 recall_sd, rank_weights, available, draw_setting.uncertainty_share
             )
+            index, weight = design.draw(weights, generator)
         else:
             weights = design.normalised_weights(rank_weights, available)
-        remaining = int(available.sum())
-        index, weight = design.draw(weights, generator)
+            index, weight = design.draw(weights, generator)
         available[index] = False
         word_recall = None if recall is None else float(recall[index])
         parameters = _drawn_parameters(
@@ -123,7 +146,11 @@ def build_session(
             None if recall_sd is None else float(recall_sd[index]),
         )
         selection = Selection(
-            draw_setting.design, parameters, (1 - quiz_type.made_up_share) * weight
+            validation_draw.DESIGN
+            if validation and extra_parameters["reading_share"]
+            else draw_setting.design,
+            parameters | extra_parameters | {"made_up_share": made_up_share},
+            (1 - made_up_share) * weight,
         )
         planned.append(
             _real_item(quiz_type, items[index], selection, word_recall, quiz_bank, generator)
