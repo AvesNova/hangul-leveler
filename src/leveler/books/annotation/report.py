@@ -5,37 +5,61 @@ from __future__ import annotations
 
 from collections import Counter
 
+from leveler.books.annotation.store import record_passes
+
 COST_WARNING_RATIO = 1.5  # billed cost above this multiple of the estimate is a warning
 
 
-def usage_totals(records: list[dict]) -> dict:
-    """Token, cost and reliability counts over the records' own attempts (copied records are
-    counted: they are part of the run's result, though paid for by the base run)."""
+def usage_totals(records: list[dict], only_pass: str | None = None) -> dict:
+    """Token, cost and reliability counts over the records' own attempts, of every pass or of
+    one (copied records are counted: they are part of the run's result, though paid for by the
+    base run)."""
     totals = Counter()
     for record in records:
         totals["steps"] += 1
         totals[f"status_{record['status']}"] += 1
         totals["copied"] += bool(record.get("copied_from"))
-        totals["unanswered"] += len(record.get("unanswered", []))
-        totals["misaligned"] += len(record.get("misaligned", []))
-        totals["dropped"] += len(record.get("dropped", []))
-        for attempt in record.get("attempts", []):
-            totals["attempts"] += 1
-            totals[f"attempts_{attempt['kind']}"] += 1
-            totals["errors"] += "error" in attempt
-            totals["network_retries"] += len(attempt.get("network_errors", []))
-            totals["cut_off"] += bool(attempt.get("cut_off"))
-            for name in (
-                "input_tokens",
-                "cached_input_tokens",
-                "output_tokens",
-                "reasoning_tokens",
-                "cost_usd",
-                "latency_ms",
-            ):
-                totals[name] += attempt.get(name) or 0
-            totals["billed_attempts"] += attempt.get("cost_source") == "billed"
+        for name, part in record_passes(record).items():
+            if only_pass is not None and name != only_pass:
+                continue
+            totals["unanswered"] += len(part.get("unanswered", []))
+            totals["misaligned"] += len(part.get("misaligned", []))
+            totals["dropped"] += len(part.get("dropped", []))
+            for attempt in part.get("attempts", []):
+                totals["attempts"] += 1
+                totals[f"attempts_{attempt['kind']}"] += 1
+                totals["errors"] += "error" in attempt
+                totals["network_retries"] += len(attempt.get("network_errors", []))
+                totals["cut_off"] += bool(attempt.get("cut_off"))
+                for field_name in (
+                    "input_tokens",
+                    "cached_input_tokens",
+                    "output_tokens",
+                    "reasoning_tokens",
+                    "cost_usd",
+                    "latency_ms",
+                ):
+                    totals[field_name] += attempt.get(field_name) or 0
+                totals["billed_attempts"] += attempt.get("cost_source") == "billed"
     return dict(totals)
+
+
+def pass_names(records: list[dict]) -> list[str]:
+    """The passes of these records, in run order."""
+    names: list[str] = []
+    for record in records:
+        names += [name for name in record_passes(record) if name not in names]
+    return names
+
+
+def _prompt_versions(run: dict) -> str:
+    """`glossary-4-names + glossary-4-words`, or a one-call run's single version."""
+    prompt = run.get("prompt", {})
+    if "version" in prompt:
+        return str(prompt["version"])
+    return " + ".join(
+        p["version"] for p in prompt.values() if isinstance(p, dict) and "version" in p
+    )
 
 
 def run_summary(run: dict, records: list[dict]) -> list[str]:
@@ -43,12 +67,16 @@ def run_summary(run: dict, records: list[dict]) -> list[str]:
     totals = usage_totals(records)
     settings = run.get("settings", {})
     lines = [
-        f"run {run.get('run_id')}  task {run.get('task')}  "
-        f"prompt {run.get('prompt', {}).get('version')}",
+        f"run {run.get('run_id')}  task {run.get('task')}  prompt {_prompt_versions(run)}",
         f"model {settings.get('model')} via {settings.get('provider')} "
         f"(order {settings.get('provider_order') or 'not pinned'}), "
         f"reasoning {settings.get('reasoning_effort')}, occurrences {settings.get('occurrences')}, "
         f"step size {settings.get('step_characters')}",
+        *[
+            f"pass {name}: model {each.get('model')}, reasoning {each.get('reasoning_effort')}, "
+            f"temperature {each.get('temperature')}"
+            for name, each in (settings.get("passes") or {}).items()
+        ],
         f"steps {totals.get('steps', 0)}: ok {totals.get('status_ok', 0)}, "
         f"failed {totals.get('status_failed', 0)}, copied from the base run "
         f"{totals.get('copied', 0)}",
@@ -64,6 +92,14 @@ def run_summary(run: dict, records: list[dict]) -> list[str]:
         f"{totals.get('attempts', 0)} calls billed by the provider, the rest from the price "
         f"table); seconds per call "
         f"{totals.get('latency_ms', 0) / 1000 / max(totals.get('attempts', 0), 1):.1f}",
+        *[
+            f"  pass {name}: calls {part.get('attempts', 0)}, tokens input "
+            f"{part.get('input_tokens', 0):,} (cached {part.get('cached_input_tokens', 0):,}), "
+            f"output {part.get('output_tokens', 0):,} (reasoning "
+            f"{part.get('reasoning_tokens', 0):,}), cost ${part.get('cost_usd', 0):.5f}"
+            for name in pass_names(records)
+            for part in [usage_totals(records, name)]
+        ],
         f"unanswered keys {totals.get('unanswered', 0)}, misaligned echoes "
         f"{totals.get('misaligned', 0)}, dropped fields or items {totals.get('dropped', 0)}",
     ]

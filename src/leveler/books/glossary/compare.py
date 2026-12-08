@@ -24,7 +24,7 @@ from leveler.books.annotation.steps import TITLE_BLOCK, Step, book_steps, chapte
 from leveler.books.annotation.store import RunStore
 from leveler.books.blocks import split_chapters
 from leveler.books.glossary.candidates import word_spans
-from leveler.books.glossary.entries import Entry, Glossary
+from leveler.books.glossary.entries import Entry, Glossary, glossary_passes
 from leveler.books.glossary.reader import ReaderStep, reader_step
 from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
@@ -80,17 +80,27 @@ def find_entry(term: str, lemma: str | None, glossary: Glossary) -> Entry | None
 
 
 def items_said(term: str, records: list[dict]) -> list[tuple[str, dict]]:
-    """(section, item) of every accepted item about `term` in these records."""
+    """(section, item) of every accepted item about `term` in these records: the names pass's
+    known, new and added items, the words pass's words and known-word exceptions."""
     bare = _bare(term)
+
+    def about(item: dict) -> bool:
+        word = _bare(item.get("word", ""))
+        return _bare(item["term"]) == bare or bool(word and word.startswith(bare))
+
     said = []
     for record in records:
-        accepted = record.get("accepted") or {}
-        for section in ("known", "new"):
-            said += [(section, i) for i in accepted.get(section, []) if _bare(i["term"]) == bare]
-        for item in accepted.get("added", []):
-            word = _bare(item.get("word", ""))
-            if _bare(item["term"]) == bare or (word and (word == bare or word.startswith(bare))):
-                said.append(("added", item))
+        for name, part in glossary_passes(record):
+            accepted = part.get("accepted") or {}
+            if name == "names":
+                for section in ("known", "new"):
+                    said += [
+                        (section, i) for i in accepted.get(section, []) if _bare(i["term"]) == bare
+                    ]
+                said += [("added", i) for i in accepted.get("added", []) if about(i)]
+            else:
+                said += [("words", i) for i in accepted.get("words", []) if about(i)]
+                said += [("known word", i) for i in accepted.get("known", []) if about(i)]
     return said
 
 

@@ -1,15 +1,18 @@
-"""The run loop shared by annotation tasks (docs/glossary.md sections 6.6, 8, 10 and 12).
+"""The run loop shared by annotation tasks (docs/glossary.md sections 3, 6.6, 8, 10 and 12).
 
-For each step in reading order: the task prepares the user message and the items it sends from
-the records before the step; the model is called; the reply is checked. A reply that does not
-parse or was cut off (finish reason `length`) gets one full retry; a reply with invalid or missing
-items gets one targeted repair in the same conversation. Network and rate-limit failures are
-retried with backoff, separately. Every attempt is saved whole in the step record.
+A run has one or more **passes**, each a task with its own provider, call parameters and
+prices. For each step in reading order, every pass in turn: the task prepares the user message
+and the items it sends from the records so far (earlier steps, and this step's earlier passes);
+the model is called; the reply is checked. A reply that does not parse or was cut off (finish
+reason `length`) gets one full retry; a reply with invalid or missing items gets one targeted
+repair in the same conversation. Network and rate-limit failures are retried with backoff,
+separately. One record per step holds every pass under `passes`, each with every attempt whole.
 
-A run resumes at the first step without a record. `--from-step K --base RUN` copies the base
-run's records before K while their input hashes still match. A step with no valid item is
-`failed`; the run goes on. `max_cost` is a hard stop before the call that would pass it; a
-request the API refuses (bad key, unknown model) stops the run too.
+A run resumes at the first step without a record (a step is recorded once all its passes are
+done). `--from-step K --base RUN` copies the base run's records before K while the input hashes
+of all their passes still match. A pass with no valid item is `failed`, and so is its step; the
+run goes on. `max_cost` is a hard stop before the call that would pass it; a request the API
+refuses (bad key, unknown model) stops the run too.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from leveler.books.annotation.reply import (
+    KEYED_SECTIONS,
     AddedCheck,
     ItemCheck,
     ReplyCheck,
@@ -29,7 +33,7 @@ from leveler.books.annotation.reply import (
     repair_message,
 )
 from leveler.books.annotation.steps import Step
-from leveler.books.annotation.store import RunStore, now, sha256_json
+from leveler.books.annotation.store import RunStore, now, record_passes, sha256_json
 from leveler.rewrite.providers import Completion, Provider, ProviderError
 
 NETWORK_RETRY_DELAYS = (2.0, 4.0, 8.0, 16.0, 32.0, 64.0)  # seconds between tries
@@ -61,8 +65,9 @@ class PreparedStep:
     record: dict  # task fields stored in the step record (candidates, known terms, term set)
     state_hash: str  # the annotation state as of the previous step
     check_item: Callable[[SentItem, dict], ItemCheck]
-    check_added: Callable[[dict], AddedCheck]
+    check_unkeyed: dict[str, Callable[[dict], AddedCheck]]  # unkeyed section -> its check
     estimated_input_tokens: float = 0.0
+    keyed_sections: tuple[str, ...] = KEYED_SECTIONS
 
 
 class Task(Protocol):
@@ -70,9 +75,23 @@ class Task(Protocol):
     prompt_version: str
     system_prompt: str
 
-    def prepare(self, step: Step, records: list[dict]) -> PreparedStep: ...
+    def prepare(self, step: Step, records: list[dict]) -> PreparedStep:
+        """`records` are the earlier steps' records and, last, this step's record so far
+        (its earlier passes)."""
+        ...
 
     def accept(self, prepared: PreparedStep, check: ReplyCheck, records: list[dict]) -> dict: ...
+
+
+@dataclass
+class Pass:
+    """One task of a run with what its calls are made with."""
+
+    task: Task
+    provider: Provider
+    settings: dict  # covered by the input hash
+    params: dict  # call parameters (max_tokens, temperature)
+    prices: Prices = Prices()
 
 
 class CostCeilingReached(RuntimeError):
@@ -84,17 +103,16 @@ class Budget:
     """Spending so far against the hard ceiling (None: no ceiling)."""
 
     max_cost: float | None
-    prices: Prices
     spent: float = 0.0
     output_tokens_seen: list[float] = field(default_factory=list)
     stopped: str | None = None  # set when a step was cut short by the ceiling
 
-    def check(self, input_tokens: float) -> None:
+    def check(self, input_tokens: float, prices: Prices) -> None:
         if self.max_cost is None:
             return
         seen = self.output_tokens_seen
         output_tokens = max(seen) if seen else DEFAULT_OUTPUT_TOKENS_GUESS
-        expected = self.prices.cost(input_tokens, output_tokens)
+        expected = prices.cost(input_tokens, output_tokens)
         if self.spent + expected > self.max_cost:
             raise CostCeilingReached(
                 f"spent ${self.spent:.4f}; the next call (about ${expected:.4f}) could pass "
@@ -112,9 +130,9 @@ class RunOutcome:
 
 
 def input_hash(prepared: PreparedStep, task: Task, settings: dict) -> str:
-    """Hash of everything a step's answer depends on: the state as of the previous step, the
-    term set and items sent (both in the user message), the step text, the prompts, the model,
-    the provider and the settings."""
+    """Hash of everything a pass's answer depends on: the state as of the previous step (and
+    this step's earlier passes), the term set and items sent (both in the user message), the
+    step text, the prompts, the model, the provider and the settings."""
     return sha256_json(
         {
             "state": prepared.state_hash,
@@ -193,14 +211,13 @@ def _attempt(
 
 def annotate_step(
     prepared: PreparedStep,
-    task: Task,
-    provider: Provider,
-    params: dict,
+    one_pass: Pass,
     budget: Budget,
     records: list[dict],
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
-    """Ask, check, retry or repair once, and build the step's record."""
+    """Ask, check, retry or repair once, and build the pass's part of the step record."""
+    task, provider, params = one_pass.task, one_pass.provider, one_pass.params
     system = task.system_prompt
     messages = [{"role": "user", "content": prepared.user_message}]
     attempts: list[dict] = []
@@ -211,7 +228,7 @@ def annotate_step(
         nonlocal error
         estimate = sum(len(m["content"]) for m in conversation) * 0.7 + len(system) * 0.25
         try:
-            budget.check(max(estimate, prepared.estimated_input_tokens))
+            budget.check(max(estimate, prepared.estimated_input_tokens), one_pass.prices)
         except CostCeilingReached as stop:
             if not attempts:
                 raise  # nothing spent on this step yet: stop before it
@@ -235,7 +252,7 @@ def annotate_step(
             )
             return None
         attempt = _attempt(
-            kind, conversation[-1]["content"], completion, errors, latency, budget.prices
+            kind, conversation[-1]["content"], completion, errors, latency, one_pass.prices
         )
         budget.spent += attempt["cost_usd"]
         budget.output_tokens_seen.append(attempt["output_tokens"])
@@ -248,7 +265,11 @@ def annotate_step(
                 attempts[-1]["problems"].append("cut off: the step may be too large")
             return None
         result = check_reply(
-            completion.text, prepared.sent, prepared.check_item, prepared.check_added
+            completion.text,
+            prepared.sent,
+            prepared.check_item,
+            prepared.check_unkeyed,
+            prepared.keyed_sections,
         )
         attempts[-1]["problems"] += result.problems if result else ["reply does not parse"]
         return result
@@ -268,10 +289,6 @@ def annotate_step(
         repaired = ask("repair", conversation)
         result = merge_repair(result, checked(repaired))
     record = {
-        "step": prepared.step.number,
-        "chapter": prepared.step.chapter,
-        "blocks": prepared.step.blocks,
-        "characters": prepared.step.characters,
         "time": now(),
         "task": task.name,
         "prompt_version": task.prompt_version,
@@ -292,7 +309,7 @@ def annotate_step(
             record["error"] = error
         return record
     accepted = task.accept(prepared, result, records)
-    any_valid = bool(result.accepted or result.added)
+    any_valid = bool(result.accepted or any(result.added.values()))
     record |= {
         **accepted,
         "unanswered": list(result.retry_keys),
@@ -305,13 +322,41 @@ def annotate_step(
     return record
 
 
+def _step_record(step: Step, passes: dict[str, dict]) -> dict:
+    return {
+        "step": step.number,
+        "chapter": step.chapter,
+        "blocks": step.blocks,
+        "characters": step.characters,
+        "time": now(),
+        "passes": passes,
+        "status": "ok" if all(p["status"] == "ok" for p in passes.values()) else "failed",
+        "input_hash": sha256_json({name: p["input_hash"] for name, p in passes.items()}),
+    }
+
+
+def _stopped_pass(task: Task, prepared: PreparedStep, reason: str) -> dict:
+    """The part of a pass the cost ceiling kept from being called."""
+    return {
+        "task": task.name,
+        "prompt_version": task.prompt_version,
+        **prepared.record,
+        "system_prompt": task.system_prompt,
+        "user_message": prepared.user_message,
+        "attempts": [],
+        "accepted": {},
+        "unanswered": [i.key for i in prepared.sent],
+        "misaligned": [],
+        "dropped": [],
+        "status": "failed",
+        "error": reason,
+    }
+
+
 def run_steps(
     store: RunStore,
     steps: list[Step],
-    task: Task,
-    provider: Provider,
-    settings: dict,
-    params: dict,
+    passes: list[Pass],
     budget: Budget,
     *,
     from_step: int | None = None,
@@ -325,8 +370,9 @@ def run_steps(
     budget.spent += sum(
         attempt.get("cost_usd", 0)
         for record in records
-        for attempt in record["attempts"]
         if not record.get("copied_from")
+        for part in record_passes(record).values()
+        for attempt in part["attempts"]
     )
     done = {record["step"] for record in records}
     base_records = {r["step"]: r for r in base.records()} if base is not None else {}
@@ -334,26 +380,39 @@ def run_steps(
     for step in steps:
         if step.number in done:
             continue
-        prepared = task.prepare(step, records)
-        hash_value = input_hash(prepared, task, settings)
         base_record = base_records.get(step.number)
         if copying and step.number < from_step:
-            if base_record is not None and base_record.get("input_hash") == hash_value:
+            if base_record is not None and _inputs_match(step, base_record, passes, records):
                 record = {**base_record, "copied_from": base.run_id}
                 store.append(record)
                 records.append(record)
                 outcome.copied_steps.append(step.number)
                 continue
             copying = False  # inputs changed: everything from here is re-run
+        parts: dict[str, dict] = {}
         try:
-            record = annotate_step(prepared, task, provider, params, budget, records, sleep)
+            for one_pass in passes:
+                partial = {"step": step.number, "chapter": step.chapter, "passes": parts}
+                prepared = one_pass.task.prepare(step, [*records, partial])
+                hash_value = input_hash(prepared, one_pass.task, one_pass.settings)
+                if budget.stopped:  # an earlier pass of this step reached the ceiling
+                    part = _stopped_pass(one_pass.task, prepared, budget.stopped)
+                else:
+                    try:
+                        part = annotate_step(prepared, one_pass, budget, records, sleep)
+                    except CostCeilingReached as stop:
+                        if not parts:
+                            raise
+                        budget.stopped = str(stop)  # keep the passes this step paid for
+                        part = _stopped_pass(one_pass.task, prepared, str(stop))
+                parts[one_pass.task.name] = {**part, "input_hash": hash_value}
         except CostCeilingReached as stop:
             outcome.stopped = f"cost ceiling before step {step.number}: {stop}"
             break
         except ProviderError as refused:
             outcome.stopped = f"request refused at step {step.number}: {refused}"
             break
-        record = {**record, "input_hash": hash_value}
+        record = _step_record(step, parts)
         store.append(record)
         records.append(record)
         outcome.steps_done += 1
@@ -364,3 +423,21 @@ def run_steps(
             break
     outcome.failed_steps = [r["step"] for r in records if r["status"] == "failed"]
     return outcome
+
+
+def _inputs_match(step: Step, base_record: dict, passes: list[Pass], records: list[dict]) -> bool:
+    """Every pass of the base record has the input hash this run would give it."""
+    base_parts = record_passes(base_record)
+    parts: dict[str, dict] = {}
+    for one_pass in passes:
+        name = one_pass.task.name
+        if name not in base_parts:
+            return False
+        partial = {"step": step.number, "chapter": step.chapter, "passes": parts}
+        prepared = one_pass.task.prepare(step, [*records, partial])
+        if base_parts[name].get("input_hash") != input_hash(
+            prepared, one_pass.task, one_pass.settings
+        ):
+            return False
+        parts[name] = base_parts[name]
+    return True

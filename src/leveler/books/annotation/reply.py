@@ -1,6 +1,7 @@
 """Reply checks shared by every task (docs/glossary.md sections 6.6 and 7).
 
-A reply is one JSON object with lists of keyed items ("known", "new") and unkeyed "added" items.
+A reply is one JSON object with lists of keyed items (the names pass: "known", "new") and of
+unkeyed items, which the task names (the names pass: "added"; the words pass: "words", "known").
 The shared part checks keys (every key sent exactly once, no unknown keys) and term echoes; the
 task checks each item's fields. Valid items are kept (partial acceptance); keys without a valid
 answer are asked again in one targeted repair, whose answers are accepted only for those keys,
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 
 from leveler.books.annotation.keys import compare_echo, echo_form
 
-KEYED_SECTIONS = ("known", "new")
+KEYED_SECTIONS = ("known", "new")  # the default
 MAXIMUM_LISTED_PROBLEMS = 8
 _CODE_FENCE = re.compile(r"^\s*```[A-Za-z]*\s*\n?(.*?)\n?```\s*$", re.S)
 
@@ -54,7 +55,7 @@ class AddedCheck:
 @dataclass
 class ReplyCheck:
     accepted: dict[str, dict] = field(default_factory=dict)  # key -> accepted item
-    added: list[dict] = field(default_factory=list)
+    added: dict[str, list[dict]] = field(default_factory=dict)  # unkeyed section -> items
     problems: list[str] = field(default_factory=list)
     misaligned: list[dict] = field(default_factory=list)  # {"key", "echo", "swapped_with"?}
     dropped: list[dict] = field(default_factory=list)
@@ -84,9 +85,11 @@ def check_reply(
     text: str,
     sent: list[SentItem],
     check_item: Callable[[SentItem, dict], ItemCheck],
-    check_added: Callable[[dict], AddedCheck],
+    check_unkeyed: dict[str, Callable[[dict], AddedCheck]],
+    keyed_sections: tuple[str, ...] = KEYED_SECTIONS,
 ) -> ReplyCheck | None:
-    """Check a reply against the items sent. None when it does not parse (full retry)."""
+    """Check a reply against the items sent: keyed sections by key and echo, unkeyed sections
+    by their task checks. None when it does not parse (full retry)."""
     data = parse_json_object(text)
     if data is None:
         return None
@@ -97,7 +100,7 @@ def check_reply(
     check = ReplyCheck()
     swapped: set[str] = set()
     seen: set[str] = set()
-    for section in KEYED_SECTIONS:
+    for section in keyed_sections:
         items = data.get(section) or []
         if not isinstance(items, list):
             check.problems.append(f'"{section}" is not a list')
@@ -137,21 +140,23 @@ def check_reply(
                 check.accepted[key] = result.item
     for key in swapped:
         check.accepted.pop(key, None)
-    added = data.get("added") or []
-    if not isinstance(added, list):
-        check.problems.append('"added" is not a list')
-        added = []
-    for raw in added:
-        if not isinstance(raw, dict):
-            check.problems.append('an item of "added" is not an object')
-            continue
-        result = check_added(raw)
-        check.problems += result.problems
-        check.dropped += result.dropped
-        if result.item is not None:
-            check.added.append(result.item)
-        elif result.ask_again:
-            check.retry_added.append(result.label)
+    for section, check_unkeyed_item in check_unkeyed.items():
+        items = data.get(section) or []
+        if not isinstance(items, list):
+            check.problems.append(f'"{section}" is not a list')
+            items = []
+        check.added[section] = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                check.problems.append(f'an item of "{section}" is not an object')
+                continue
+            result = check_unkeyed_item(raw)
+            check.problems += result.problems
+            check.dropped += result.dropped
+            if result.item is not None:
+                check.added[section].append(result.item)
+            elif result.ask_again:
+                check.retry_added.append(result.label)
     missing = [item.key for item in sent if item.key not in check.accepted]
     for key in missing:
         if key not in seen:
@@ -165,7 +170,7 @@ def merge_repair(first: ReplyCheck, repair: ReplyCheck | None) -> ReplyCheck:
     that were asked again; everything else in the repair is ignored."""
     merged = ReplyCheck(
         accepted=dict(first.accepted),
-        added=list(first.added),
+        added={section: list(items) for section, items in first.added.items()},
         problems=list(first.problems),
         misaligned=list(first.misaligned),
         dropped=list(first.dropped),
@@ -179,11 +184,12 @@ def merge_repair(first: ReplyCheck, repair: ReplyCheck | None) -> ReplyCheck:
             merged.accepted[key] = repair.accepted[key]
     asked_added = set(first.retry_added)
     answered_added = set()
-    for item in repair.added:
-        label = item.get("word") or item.get("term")
-        if label in asked_added:
-            merged.added.append(item)
-            answered_added.add(label)
+    for section, items in repair.added.items():
+        for item in items:
+            label = item.get("word") or item.get("term")
+            if label in asked_added:
+                merged.added.setdefault(section, []).append(item)
+                answered_added.add(label)
     merged.misaligned += [m for m in repair.misaligned if m["key"] in first.retry_keys]
     merged.dropped += repair.dropped
     merged.whitespace_echoes += repair.whitespace_echoes
