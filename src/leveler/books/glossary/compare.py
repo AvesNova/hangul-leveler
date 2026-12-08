@@ -88,20 +88,20 @@ def load_run(directory: Path) -> LoadedRun:
     return LoadedRun(label, store, run, records, Glossary.fold(records, initial), base_records)
 
 
-def _bare(text: str) -> str:
+def bare_text(text: str) -> str:
     return normalise(text).strip(_PUNCTUATION)
 
 
 def find_entry(term: str, lemma: str | None, glossary: Glossary) -> Entry | None:
     """The run's entry for an expected term: by term, by written form, by a written form that
     starts with it (a word with particles), or keyed by the expected lemma."""
-    bare = _bare(term)
+    bare = bare_text(term)
     entries = glossary.entries
     for entry_term, entry in entries.items():
-        if _bare(entry_term) == bare and not entry.keyed_by_lemma:
+        if bare_text(entry_term) == bare and not entry.keyed_by_lemma:
             return entry
     for entry in entries.values():
-        if any(_bare(form) == bare for form in entry.written):
+        if any(bare_text(form) == bare for form in entry.written):
             return entry
     for entry in entries.values():
         if entry.keyed_by_lemma and any(form.startswith(bare) for form in entry.written):
@@ -114,11 +114,11 @@ def find_entry(term: str, lemma: str | None, glossary: Glossary) -> Entry | None
 def items_said(term: str, records: list[dict]) -> list[tuple[str, dict]]:
     """(section, item) of every accepted item about `term` in these records: the names pass's
     known, new and added items, the words pass's words and known-word exceptions."""
-    bare = _bare(term)
+    bare = bare_text(term)
 
     def about(item: dict) -> bool:
-        word = _bare(item.get("word", ""))
-        return _bare(item["term"]) == bare or bool(word and word.startswith(bare))
+        word = bare_text(item.get("word", ""))
+        return bare_text(item["term"]) == bare or bool(word and word.startswith(bare))
 
     said = []
     for record in records:
@@ -126,9 +126,8 @@ def items_said(term: str, records: list[dict]) -> list[tuple[str, dict]]:
             accepted = part.get("accepted") or {}
             if name == "names":
                 for section in ("known", "new"):
-                    said += [
-                        (section, i) for i in accepted.get(section, []) if _bare(i["term"]) == bare
-                    ]
+                    items = accepted.get(section, [])
+                    said += [(section, i) for i in items if bare_text(i["term"]) == bare]
                 said += [("added", i) for i in accepted.get("added", []) if about(i)]
             else:
                 said += [("words", i) for i in accepted.get("words", []) if about(i)]

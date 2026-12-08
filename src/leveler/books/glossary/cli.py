@@ -215,6 +215,39 @@ def _compare(args: argparse.Namespace) -> None:
     print(compare_runs(args.expected, args.runs, args.book, _resolver(args)))
 
 
+def _adjudicate(args: argparse.Namespace) -> None:
+    from leveler.books.glossary.adjudication import make_sheet
+
+    book_path = _book_path(args)
+    _, lines = make_sheet(
+        _glossary_dir(args, book_path),
+        args.base,
+        args.references,
+        args.candidates or [],
+        _resolver(args),
+        seed=args.seed,
+        checks=args.checks,
+        book_path=book_path,
+    )
+    print("\n".join(lines))
+
+
+def _adjudication_import(args: argparse.Namespace) -> None:
+    from leveler.books.glossary.adjudication import import_sheet
+
+    print("\n".join(import_sheet(args.sheet_dir, args.date)))
+
+
+def _score(args: argparse.Namespace) -> None:
+    from leveler.books.glossary.scoring import score_runs
+
+    book_path = _book_path(args)
+    compare = tuple(args.compare) if args.compare else None
+    print(
+        score_runs(_glossary_dir(args, book_path), args.sheet, args.runs, _resolver(args), compare)
+    )
+
+
 def add_parser(books_sub) -> None:
     from leveler.books.cli import _report_options
 
@@ -312,3 +345,44 @@ def add_parser(books_sub) -> None:
     p.add_argument("--book", type=Path, help="Default: the book recorded in the first run")
     _report_options(p)
     p.set_defaults(handler=_compare)
+
+    p = books_sub.add_parser(
+        "glossary-adjudicate",
+        help="Reference agreement and the native speaker's adjudication sheet (section 13.3)",
+    )
+    p.add_argument("book", type=Path, help="A book slug, or the path of a book markdown file")
+    p.add_argument("--books-dir", type=Path)
+    p.add_argument("--glossary-dir", type=Path, help="Default: glossary/ next to the book")
+    p.add_argument("--base", required=True, help="The base run of the isolated runs")
+    p.add_argument("--references", nargs=3, required=True, help="Three isolated reference runs")
+    p.add_argument(
+        "--candidates", nargs="*", help="Isolated runs whose notes join the quality sample"
+    )
+    p.add_argument("--seed", type=int, default=1, help="For the 3-0 checks and option order")
+    p.add_argument("--checks", type=int, default=30, help="3-0 decisions she checks")
+    _report_options(p)
+    p.set_defaults(handler=_adjudicate)
+
+    p = books_sub.add_parser(
+        "glossary-adjudication-import", help="Store the answers of a filled adjudication sheet"
+    )
+    p.add_argument("sheet_dir", type=Path, help="The sheet's directory (holding sheet.md)")
+    p.add_argument("--date", help="The date she answered (default: today)")
+    p.set_defaults(handler=_adjudication_import)
+
+    p = books_sub.add_parser(
+        "glossary-score", help="Score isolated runs against the reference labels (section 13.7)"
+    )
+    p.add_argument("book", type=Path, help="A book slug, or the path of a book markdown file")
+    p.add_argument("--books-dir", type=Path)
+    p.add_argument("--glossary-dir", type=Path, help="Default: glossary/ next to the book")
+    p.add_argument("--sheet", type=Path, required=True, help="The adjudication sheet directory")
+    p.add_argument("--runs", nargs="+", required=True, help="Isolated runs to score")
+    p.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("CONFIGURATION", "CONFIGURATION"),
+        help="McNemar between two configurations (a unique part of their names)",
+    )
+    _report_options(p)
+    p.set_defaults(handler=_score)
