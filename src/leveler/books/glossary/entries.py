@@ -119,6 +119,13 @@ class Glossary:
             glossary.apply(record)
         return glossary
 
+    @classmethod
+    def isolated(cls, base_records: list[dict], record: dict, initial: list[dict] = ()) -> Glossary:
+        """The glossary of an isolated run at one step (section 13.4): the base run's records
+        before the step, then this run's record of it (never its own earlier steps)."""
+        before = [base for base in base_records if base["step"] < record["step"]]
+        return cls.fold([*before, record], initial)
+
     def patch(
         self,
         term: str,

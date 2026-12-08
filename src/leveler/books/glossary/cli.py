@@ -12,7 +12,7 @@ import json
 import urllib.request
 from pathlib import Path
 
-from leveler.books.annotation.run import Prices
+from leveler.books.annotation.run import DEFAULT_PARALLEL, Prices
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
 from leveler.books.annotation.store import RunStore, active_run, default_glossary_dir
 from leveler.books.glossary.candidates import DEFAULT_RANK_THRESHOLD
@@ -110,6 +110,18 @@ def _provider(args: argparse.Namespace, request, pass_name: str):
     )
 
 
+def step_range(text: str) -> tuple[int, int]:
+    """`4` or `1-4` as (first, last)."""
+    first, _, last = text.partition("-")
+    try:
+        bounds = (int(first), int(last or first))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a step range: {text!r} (e.g. 1-4)") from None
+    if bounds[0] < 1 or bounds[1] < bounds[0]:
+        raise argparse.ArgumentTypeError(f"not a step range: {text!r}")
+    return bounds
+
+
 def _glossary(args: argparse.Namespace) -> None:
     from leveler.books.glossary.build import GlossaryBuilder, GlossaryRequest, ResumeRefused
     from leveler.books.glossary.dry_run import estimate_run, format_estimate
@@ -119,6 +131,12 @@ def _glossary(args: argparse.Namespace) -> None:
         raise SystemExit("--from-step and --base go together")
     if not args.dry_run and not args.model and args.provider != "fake":
         raise SystemExit("--model is required")
+    if args.isolated_from and (args.from_step or args.activate):
+        raise SystemExit("an isolated run takes no --from-step, --base or --activate")
+    if args.batch and args.provider != "openrouter":
+        raise SystemExit("--batch uses OpenRouter's batch API: --provider openrouter")
+    if args.batch and not (args.isolated_from or args.resume):
+        raise SystemExit("--batch is for isolated runs (--isolated-from)")
     request = GlossaryRequest(
         book_path=book_path,
         glossary_dir=_glossary_dir(args, book_path),
@@ -150,6 +168,10 @@ def _glossary(args: argparse.Namespace) -> None:
         base_run=args.base,
         resume_run=args.resume,
         activate=args.activate,
+        steps=args.steps,
+        isolated_from=args.isolated_from,
+        parallel=args.parallel,
+        batch=args.batch,
     )
     resolver = _resolver(args)
     providers = (
@@ -254,6 +276,23 @@ def add_parser(books_sub) -> None:
     p.add_argument("--base", help="Run id whose records before --from-step are reused")
     p.add_argument("--resume", help="Run id to continue")
     p.add_argument("--activate", action="store_true", help="Make the finished run active")
+    p.add_argument("--steps", type=step_range, help="Only these steps, e.g. 1-4")
+    p.add_argument(
+        "--isolated-from",
+        metavar="RUN",
+        help="An isolated run: every step from this sequential run's state before it",
+    )
+    p.add_argument(
+        "--parallel",
+        type=int,
+        default=DEFAULT_PARALLEL,
+        help=f"Isolated runs: concurrent calls (default {DEFAULT_PARALLEL})",
+    )
+    p.add_argument(
+        "--batch",
+        action="store_true",
+        help="Isolated runs: each pass's first calls as one OpenRouter batch job",
+    )
     p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
     _report_options(p)
     p.set_defaults(handler=_glossary)

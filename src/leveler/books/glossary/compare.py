@@ -9,6 +9,10 @@ with a gloss where the lemma is not in the dictionary. Their lemma, spelling and
 secondary checks, reported apart. Story and other traps are checked field by field (type,
 verdict, lemma, spelling, register, exceptions found).
 
+An isolated run (section 13.4) is scored step by step on its own glossary for that step: the
+base run's records before it plus the run's record of it. Its entry fields are those of the
+chapter's last step; its exceptions and word readings are each step's own.
+
 Expected steps are matched to the book's chapters by title. A term is matched to a run's
 entry by term, then by written form (an added real word is keyed by its lemma: 킹받네 -> 킹받다).
 """
@@ -16,7 +20,7 @@ entry by term, then by written form (an added real word is keyed by its lemma: �
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from leveler.books.annotation.report import usage_totals
@@ -41,19 +45,47 @@ class LoadedRun:
     store: RunStore
     run: dict
     records: list[dict]
-    glossary: Glossary
+    glossary: Glossary  # every record folded (a sequential run's glossary)
+    base_records: list[dict] | None = None  # an isolated run's base run records
+    _by_step: dict[int, Glossary] = field(default_factory=dict)
+
+    def glossary_at(self, step: int) -> Glossary:
+        """The glossary step `step` is scored on: a sequential run's whole fold (read as of
+        the step), an isolated run's base state before the step plus its own record."""
+        if self.base_records is None:
+            return self.glossary
+        if step not in self._by_step:
+            record = next(r for r in self.records if r["step"] == step)
+            initial = self.run.get("initial_glossary", {}).get("entries", [])
+            self._by_step[step] = Glossary.isolated(self.base_records, record, initial)
+        return self._by_step[step]
+
+    def marks(self, steps: list[int]) -> list[dict]:
+        """Occurrence annotations and word readings of these steps' scoring glossaries; an
+        isolated run's only from each step's own record."""
+        if self.base_records is None:
+            return self.glossary.annotations + self.glossary.readings
+        return [
+            mark
+            for step in steps
+            for glossary in [self.glossary_at(step)]
+            for mark in glossary.annotations + glossary.readings
+            if mark["step"] == step
+        ]
 
 
 def load_run(directory: Path) -> LoadedRun:
     store = RunStore(directory)
     run, records = store.run(), store.records()
     settings = run.get("settings", {})
+    isolated = run.get("mode") == "isolated"
     label = (
         f"{settings.get('model')} [{settings.get('reasoning_effort') or '-'}, "
-        f"{settings.get('occurrences')}] {store.run_id}"
+        f"{settings.get('occurrences')}{', isolated' if isolated else ''}] {store.run_id}"
     )
     initial = run.get("initial_glossary", {}).get("entries", [])
-    return LoadedRun(label, store, run, records, Glossary.fold(records, initial))
+    base_records = RunStore(directory.parent / run["base_run"]).records() if isolated else None
+    return LoadedRun(label, store, run, records, Glossary.fold(records, initial), base_records)
 
 
 def _bare(text: str) -> str:
@@ -113,7 +145,7 @@ def locate_quote(quote: str, pieces) -> tuple[int, int, int] | None:
     return None
 
 
-def exception_found(expected: dict, chapter: int, pieces, glossary: Glossary) -> str:
+def exception_found(expected: dict, chapter: int, pieces, marks: list[dict]) -> str:
     """ "ok", "wrong" (found with other fields), "missed", or "quote not found".
 
     Any exception annotation or word reading inside the quote counts, whether it came from an
@@ -126,7 +158,7 @@ def exception_found(expected: dict, chapter: int, pieces, glossary: Glossary) ->
     block, start, end = located
     marks = [
         m
-        for m in glossary.annotations + glossary.readings
+        for m in marks
         if m["chapter"] == chapter and m.get("block") == block
         and start <= m["start"] and m["end"] <= end
         and (m.get("source") == "exception" or "kind" in m)
@@ -264,7 +296,9 @@ def compare_runs(
         for number in sorted({r["step"] for r in records}):
             key = (id(run), number)
             if key not in reader_cache:
-                reader_cache[key] = reader_step(steps[number - 1], run.glossary, resolver)
+                reader_cache[key] = reader_step(
+                    steps[number - 1], run.glossary_at(number), resolver
+                )
             shown.append(reader_cache[key])
         return shown
 
@@ -286,7 +320,7 @@ def compare_runs(
                     continue
                 last_step = max(r["step"] for r in records)
                 said = items_said(term["term"], records)
-                entry = find_entry(term["term"], term.get("lemma"), run.glossary)
+                entry = find_entry(term["term"], term.get("lemma"), run.glossary_at(last_step))
                 if "reader" in term:
                     occurrences = reader_occurrences(
                         term, reader_steps(run, records), pieces, resolver
@@ -300,7 +334,8 @@ def compare_runs(
                     judged = judge(term, entry, last_step, said)
                 checks = judged["checks"]
                 for exception in [] if "reader" in term else term.get("exceptions", []):
-                    result = exception_found(exception, chapter, pieces, run.glossary)
+                    marks = run.marks([r["step"] for r in records])
+                    result = exception_found(exception, chapter, pieces, marks)
                     checks[f"exception {exception['quote']}"] = result == "ok"
                     if result != "ok":
                         checks[f"exception {exception['quote']}"] = False

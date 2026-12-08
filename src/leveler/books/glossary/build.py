@@ -6,6 +6,9 @@ A run is resumable (same run id: it continues at the first step without a record
 to resume when a setting, the code commit, the book, a dictionary or the starting glossary
 changed. When steps fail, the run is re-run once from the first failed step (a new run with the
 first as its base); if steps still fail, the last run is activated anyway and marked degraded.
+
+An isolated run (section 13.4, for comparing models) gives every step the state of a sequential
+base run before it; it is never activated and has no automatic re-run.
 """
 
 from __future__ import annotations
@@ -17,10 +20,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from leveler.books.annotation.batch import OpenRouterBatch
 from leveler.books.annotation.report import run_summary
-from leveler.books.annotation.run import Budget, Pass, Prices, RunOutcome, run_steps
+from leveler.books.annotation.run import (
+    DEFAULT_PARALLEL,
+    Budget,
+    Pass,
+    Prices,
+    RunOutcome,
+    run_isolated,
+    run_steps,
+)
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS, book_steps
 from leveler.books.annotation.store import (
+    IDENTITY_KEYS,
     RunStore,
     code_version,
     identity_differences,
@@ -79,6 +92,10 @@ class GlossaryRequest:
     resume_run: str | None = None
     activate: bool = False
     rerun_failed: bool = True
+    steps: tuple[int, int] | None = None  # only steps first..last (inclusive)
+    isolated_from: str | None = None  # base run id: an isolated run (section 13.4)
+    parallel: int = DEFAULT_PARALLEL  # concurrent calls of an isolated run
+    batch: bool = False  # an isolated run's first calls as OpenRouter batch jobs
 
     def settings(self) -> dict:
         """The settings that every step's input hash covers. The top-level model, reasoning
@@ -200,9 +217,32 @@ def glossary_report_lines(records: list[dict], glossary: Glossary) -> list[str]:
 
 
 def format_report(store: RunStore) -> str:
-    run, records = store.run(), store.records()
+    run, records = {**store.run(), "batches": store.batches()}, store.records()
     glossary = Glossary.fold(records, run.get("initial_glossary", {}).get("entries", []))
-    return "\n".join(run_summary(run, records) + glossary_report_lines(records, glossary))
+    lines = run_summary(run, records)
+    if run.get("mode") == "isolated":
+        lines.append("(isolated: the glossary lines fold this run's steps alone, without the base)")
+    return "\n".join(lines + glossary_report_lines(records, glossary))
+
+
+def base_identity_hash(run: dict) -> str:
+    """Hash of a run's identity keys: what an isolated run's inputs were made from."""
+    return sha256_json({key: run.get(key) for key in IDENTITY_KEYS})
+
+
+def isolated_base_problems(base: dict, identity: dict) -> list[str]:
+    """Why a run cannot be the base of an isolated run with this identity."""
+    problems = []
+    if base.get("mode") == "isolated":
+        problems.append("it is itself isolated")
+    if base.get("book", {}).get("sha256") != identity["book"]["sha256"]:
+        problems.append("another book")
+    base_size = base.get("settings", {}).get("step_characters")
+    if base_size != identity["settings"]["step_characters"]:
+        problems.append(f"another step size ({base_size})")
+    if base.get("initial_glossary", {}).get("sha256") != identity["initial_glossary"]["sha256"]:
+        problems.append("another starting glossary")
+    return problems
 
 
 class GlossaryBuilder:
@@ -225,6 +265,9 @@ class GlossaryBuilder:
         self.log = log
         self.markdown = normalise(request.book_path.read_text(encoding="utf-8"))
         self.steps = book_steps(self.markdown, request.step_characters)
+        if request.steps is not None:
+            first, last = request.steps
+            self.steps = [step for step in self.steps if first <= step.number <= last]
         self.initial = load_initial_glossary(request.initial_glossary)
         self.names_task = NamesTask(
             resolver, NamesSettings(request.occurrences, request.rank_threshold), self.initial
@@ -264,6 +307,11 @@ class GlossaryBuilder:
     def build(self) -> list[RunOutcome]:
         """Run (or resume), re-run failed steps once, write reports, activate."""
         request = self.request
+        if request.isolated_from or (
+            request.resume_run
+            and RunStore(request.glossary_dir / request.resume_run).run().get("mode") == "isolated"
+        ):
+            return [self.build_isolated()]
         estimate = estimate_run(self.steps, self.names_task, self.words_task)
         estimated_cost = self.estimated_cost(estimate)
         max_cost = request.max_cost
@@ -330,6 +378,90 @@ class GlossaryBuilder:
             self.log(f"active run: {store.run_id}" + (" (DEGRADED)" if degraded else ""))
         return outcomes
 
+    def build_isolated(self) -> RunOutcome:
+        """An isolated run on a sequential base run (or its resume): each step from the base
+        state before it. Steps whose earlier steps the base run lacks are left out."""
+        request = self.request
+        resumed = (
+            RunStore(request.glossary_dir / request.resume_run) if request.resume_run else None
+        )
+        base_id = resumed.run()["base_run"] if resumed else request.isolated_from
+        base = RunStore(request.glossary_dir / base_id)
+        if not base.exists():
+            raise ResumeRefused(f"no base run at {base.directory}")
+        base_run = base.run()
+        identity = {
+            **self.identity(),
+            "mode": "isolated",
+            "base_identity_sha256": base_identity_hash(base_run),
+        }
+        problems = isolated_base_problems(base_run, identity)
+        if problems:
+            raise ResumeRefused(f"run {base_id} cannot be the base: {', '.join(problems)}")
+        base_records = base.records()
+        recorded = {record["step"] for record in base_records}
+        steps = [s for s in self.steps if all(n in recorded for n in range(1, s.number))]
+        left_out = [s.number for s in self.steps if s not in steps]
+        if left_out:
+            self.log(f"steps {left_out} left out: the base run lacks steps before them")
+        estimate = estimate_run(steps, self.names_task, self.words_task)
+        estimated_cost = self.estimated_cost(estimate)
+        max_cost = request.max_cost
+        if max_cost is None and estimated_cost > 0:
+            max_cost = DEFAULT_MAX_COST_MULTIPLE * estimated_cost
+        if resumed:
+            store = resumed
+            differences = identity_differences(store.run(), identity)
+            if differences:
+                raise ResumeRefused(
+                    f"run {request.resume_run} was made with other {', '.join(differences)}: "
+                    "start a new isolated run"
+                )
+        else:
+            store = self._new_store(
+                identity, estimate.as_dict(), estimated_cost, max_cost, base_id, None
+            )
+        store.update_run(batch=request.batch, parallel=request.parallel)
+        self.log(f"isolated run {store.run_id} on {base_id}: {len(steps)} steps")
+        budget = Budget(max_cost)
+        batch = OpenRouterBatch(store, self.sleep, self.log) if request.batch else None
+        outcome = run_isolated(
+            store,
+            steps,
+            self._passes(),
+            base_records,
+            budget,
+            parallel=request.parallel,
+            batch=batch,
+            sleep=self.sleep,
+            log=self.log,
+        )
+        store.update_run(
+            outcome={
+                "finished": now(),
+                "failed_steps": outcome.failed_steps,
+                "stopped": outcome.stopped,
+                "spent_usd": round(budget.spent, 6),
+            }
+        )
+        report = format_report(store)
+        store.report_path.write_text(report + "\n", encoding="utf-8")
+        self.log(report)
+        return outcome
+
+    def _passes(self) -> list[Pass]:
+        settings = self.request.settings()
+        return [
+            Pass(
+                self.tasks[name],
+                self.providers[name],
+                settings,
+                self.request.call_parameters(name),
+                self.request.pass_prices(name),
+            )
+            for name in PASSES
+        ]
+
     def estimated_cost(self, estimate) -> float:
         """The estimate's cost before reasoning, each pass at its own prices."""
         return sum(
@@ -368,6 +500,7 @@ class GlossaryBuilder:
                 "max_cost_usd": max_cost,
                 "base_run": base_run,
                 "from_step": from_step,
+                "step_range": list(self.request.steps) if self.request.steps else None,
             }
         )
         return store
@@ -388,21 +521,10 @@ class GlossaryBuilder:
             )
 
         self.log(f"run {store.run_id}: {len(self.steps)} steps -> {store.directory}")
-        settings = self.request.settings()
-        passes = [
-            Pass(
-                self.tasks[name],
-                self.providers[name],
-                settings,
-                self.request.call_parameters(name),
-                self.request.pass_prices(name),
-            )
-            for name in PASSES
-        ]
         return run_steps(
             store,
             self.steps,
-            passes,
+            self._passes(),
             budget,
             from_step=from_step,
             base=base,
