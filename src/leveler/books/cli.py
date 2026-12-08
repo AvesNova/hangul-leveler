@@ -134,3 +134,6 @@ def add_parser(sub) -> None:
     p.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
     _report_options(p)
     p.set_defaults(handler=_check)
+    from leveler.books.glossary.cli import add_parser as add_glossary_parser
+
+    add_glossary_parser(books_sub)

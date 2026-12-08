@@ -11,7 +11,14 @@ the stop reason, so every attempt can be logged and costed.
   openai-compatible  POST {base_url}/chat/completions with urllib; for Ollama,
                      LM Studio, llama.cpp server, vLLM ... Optional key from
                      OPENAI_API_KEY
+  openrouter         the openai-compatible provider pointed at OpenRouter, key from
+                     OPENROUTER_API_KEY, with OpenRouter's request extras (pinned
+                     provider order, no data collection, reasoning effort, usage with
+                     billed cost)
   fake               deterministic, for tests and dry runs
+
+Network, rate-limit and server failures of the HTTP providers raise `ProviderError` with
+`retryable=True`; callers decide how to back off.
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -27,14 +35,32 @@ from typing import Protocol
 ANTHROPIC_MODELS = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 
 
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+_RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
+
+
 @dataclass
 class Completion:
     text: str
-    model: str
+    model: str  # the model that answered, as the API reports it
     stop_reason: str | None = None
-    # input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens
-    usage: dict[str, int] = field(default_factory=dict)
+    # input_tokens, output_tokens; anthropic: cache_read_input_tokens,
+    # cache_creation_input_tokens; openai-compatible when reported: cached_input_tokens,
+    # reasoning_tokens, cost_usd (billed US dollars, OpenRouter)
+    usage: dict[str, float] = field(default_factory=dict)
     request_id: str | None = None
+    provider: str | None = None  # the host that served it (OpenRouter reports it)
+    reasoning: str | None = None  # reasoning text, when the API returns it
+
+
+class ProviderError(RuntimeError):
+    """A failed request. `retryable`: network, rate limit or server trouble, worth retrying
+    after a pause; otherwise the request itself is wrong."""
+
+    def __init__(self, message: str, retryable: bool, status: int | None = None):
+        super().__init__(message)
+        self.retryable = retryable
+        self.status = status
 
 
 class Provider(Protocol):
@@ -111,7 +137,11 @@ class AnthropicProvider:
 class OpenAICompatibleProvider:
     """Chat Completions over plain HTTP. base_url ends before /chat/completions,
     e.g. http://localhost:11434/v1 (Ollama), http://localhost:1234/v1 (LM Studio),
-    http://localhost:8080/v1 (llama.cpp server)."""
+    http://localhost:8080/v1 (llama.cpp server), `OPENROUTER_BASE_URL`.
+
+    `extra_body` is merged into every request (OpenRouter's `provider`, `reasoning`,
+    `usage`, `response_format`, `seed`). The key is read from the environment variable
+    `api_key_env` at call time and never stored or logged."""
 
     name = "openai-compatible"
 
@@ -122,25 +152,37 @@ class OpenAICompatibleProvider:
         max_tokens: int = 4096,
         temperature: float | None = None,
         timeout: float = 600.0,
+        api_key_env: str = "OPENAI_API_KEY",
+        extra_body: dict | None = None,
+        name: str = "openai-compatible",
     ):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.timeout = timeout
+        self.api_key_env = api_key_env
+        self.extra_body = extra_body or {}
+        self.name = name
 
-    def complete(self, system: str, messages: list[dict], **params) -> Completion:
+    def request_body(self, system: str, messages: list[dict], **params) -> dict:
+        """The JSON body of one request."""
         body = {
             "model": self.model,
             "messages": [{"role": "system", "content": system}, *messages],
             "max_tokens": params.get("max_tokens", self.max_tokens),
             "stream": False,
+            **self.extra_body,
         }
         temperature = params.get("temperature", self.temperature)
         if temperature is not None:
             body["temperature"] = temperature
+        return body
+
+    def complete(self, system: str, messages: list[dict], **params) -> Completion:
+        body = self.request_body(system, messages, **params)
         headers = {"Content-Type": "application/json"}
-        if key := os.environ.get("OPENAI_API_KEY"):
+        if key := os.environ.get(self.api_key_env):
             headers["Authorization"] = f"Bearer {key}"
         req = urllib.request.Request(
             f"{self.base_url}/chat/completions",
@@ -148,20 +190,80 @@ class OpenAICompatibleProvider:
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        choice = data["choices"][0]
-        u = data.get("usage") or {}
-        return Completion(
-            text=choice["message"].get("content") or "",
-            model=data.get("model", self.model),
-            stop_reason=choice.get("finish_reason"),
-            usage={
-                "input_tokens": u.get("prompt_tokens", 0),
-                "output_tokens": u.get("completion_tokens", 0),
-            },
-            request_id=data.get("id"),
-        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")[:500]
+            raise ProviderError(
+                f"HTTP {error.code}: {detail}", error.code in _RETRYABLE_STATUS, error.code
+            ) from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            raise ProviderError(f"network: {error}", retryable=True) from None
+        except json.JSONDecodeError as error:
+            raise ProviderError(f"unreadable response: {error}", retryable=True) from None
+        return parse_chat_completion(data, self.model)
+
+
+def parse_chat_completion(data: dict, requested_model: str) -> Completion:
+    """A Chat Completions response as a Completion. An `error` object in the body (OpenRouter
+    returns some upstream failures with status 200) raises ProviderError."""
+    error = data.get("error")
+    if error:
+        code = error.get("code") if isinstance(error, dict) else None
+        message = error.get("message") if isinstance(error, dict) else str(error)
+        status = code if isinstance(code, int) else None
+        raise ProviderError(f"API error {code}: {message}", status in _RETRYABLE_STATUS, status)
+    if not data.get("choices"):
+        raise ProviderError("response without choices", retryable=True)
+    choice = data["choices"][0]
+    if choice.get("error"):
+        raise ProviderError(f"choice error: {choice['error']}", retryable=True)
+    message = choice.get("message") or {}
+    u = data.get("usage") or {}
+    usage: dict[str, float] = {
+        "input_tokens": u.get("prompt_tokens", 0),
+        "output_tokens": u.get("completion_tokens", 0),
+    }
+    cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+    if cached is not None:
+        usage["cached_input_tokens"] = cached
+    reasoning_tokens = (u.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if reasoning_tokens is not None:
+        usage["reasoning_tokens"] = reasoning_tokens
+    if u.get("cost") is not None:
+        usage["cost_usd"] = u["cost"]
+    return Completion(
+        text=message.get("content") or "",
+        model=data.get("model", requested_model),
+        stop_reason=choice.get("finish_reason"),
+        usage=usage,
+        request_id=data.get("id"),
+        provider=data.get("provider"),
+        reasoning=message.get("reasoning") or None,
+    )
+
+
+def openrouter_extras(
+    provider_order: list[str] | None = None,
+    reasoning_effort: str | None = None,
+    seed: int | None = None,
+    json_output: bool = False,
+) -> dict:
+    """OpenRouter's request extras: providers pinned in `provider_order` with no fallback to
+    other hosts (some serve cheaper, reduced-precision copies), never a host that may train on
+    the prompt, the reasoning effort, and usage accounting with the billed cost."""
+    routing: dict = {"allow_fallbacks": False, "data_collection": "deny"}
+    if provider_order:
+        routing["order"] = list(provider_order)
+    extras: dict = {"provider": routing, "usage": {"include": True}}
+    if reasoning_effort:
+        extras["reasoning"] = {"effort": reasoning_effort}
+    if seed is not None:
+        extras["seed"] = seed
+    if json_output:
+        extras["response_format"] = {"type": "json_object"}
+    return extras
 
 
 # --- fake --------------------------------------------------------------------
@@ -180,7 +282,9 @@ class FakeProvider:
 
     `script` is a list of replies used in order (then repeated from the last);
     a reply may contain {source}, replaced by the chunk's source text. `fn`, if
-    given, is called as fn(system, messages) -> str instead.
+    given, is called as fn(system, messages) instead. A reply may also be a whole
+    Completion (to script a finish reason, usage or cost); `fn` may raise
+    ProviderError to simulate a failed request.
     """
 
     name = "fake"
@@ -188,8 +292,8 @@ class FakeProvider:
     def __init__(
         self,
         model: str = "echo",
-        script: list[str] | None = None,
-        fn: Callable[[str, list[dict]], str] | None = None,
+        script: list[str | Completion] | None = None,
+        fn: Callable[[str, list[dict]], str | Completion] | None = None,
     ):
         self.model = model
         self.script = script or []
@@ -203,9 +307,11 @@ class FakeProvider:
             text = self.fn(system, messages)
         elif self.script:
             reply = self.script[min(len(self.calls) - 1, len(self.script) - 1)]
-            text = reply.replace("{source}", src)
+            text = reply if isinstance(reply, Completion) else reply.replace("{source}", src)
         else:
             text = src
+        if isinstance(text, Completion):
+            return text
         usage = {
             "input_tokens": sum(len(m["content"]) for m in messages) + len(system),
             "output_tokens": len(text),
@@ -229,6 +335,23 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
             max_tokens=opts.get("max_tokens") or 4096,
             temperature=opts.get("temperature"),
         )
+    if name == "openrouter":
+        if not model:
+            raise SystemExit("--model is required for the openrouter provider")
+        return OpenAICompatibleProvider(
+            model,
+            base_url=opts.get("base_url") or OPENROUTER_BASE_URL,
+            max_tokens=opts.get("max_tokens") or 4096,
+            temperature=opts.get("temperature"),
+            api_key_env="OPENROUTER_API_KEY",
+            extra_body=openrouter_extras(
+                opts.get("provider_order"),
+                opts.get("effort"),
+                opts.get("seed"),
+                bool(opts.get("json_output")),
+            ),
+            name="openrouter",
+        )
     if name == "fake":
         script = None
         if path := opts.get("fake_script"):
@@ -238,4 +361,4 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
     raise SystemExit(f"unknown provider {name!r}")
 
 
-PROVIDERS = ("anthropic", "openai-compatible", "fake")
+PROVIDERS = ("anthropic", "openai-compatible", "openrouter", "fake")

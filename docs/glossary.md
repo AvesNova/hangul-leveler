@@ -378,12 +378,13 @@ Use the same JSON shape. Copy each key and term exactly as listed. Do not repeat
 | Confidence | a number, required except for `unsure` | missing → repair. Outside 0–1: stored as given, marked invalid, type kept (a 90 isn't 1.0) |
 | Required fields | per type (section 6.1), as strings | item dropped, repair |
 | Lengths | `gloss` ≤ 6 words, `description` ≤ 40 words (twice the prompt's norm) | **kept**, counted in the report |
-| `lemma` | a headword in the lexicon or KRDict | the field is dropped and logged; the rest of the item is kept. Exception: an added real word whose lemma is not a headword is kept **with** its gloss, as a word missing from dictionaries; without a gloss it is dropped |
+| `lemma` | a single word (no spaces), and a headword in the lexicon or KRDict | the field is dropped and logged; the rest of the item is kept. Exception: an added real word whose lemma is not a headword is kept **with** its gloss, as a word missing from dictionaries; without a gloss it is dropped. A lemma with a space (라고 합니다) is always dropped, gloss or not; `spelling` may contain spaces (할 수 없이) |
+| English | `gloss` and `description` are English: at most 50% of their letters Hangul (Korean terms quoted inside an English description are fine) | invalid, targeted repair ("write gloss/description in English") |
 | `spelling` | the Resolver analyses it into matched units only (됐다 → 되다 + endings). A weak check: almost any string of real pieces passes, so plausible-but-wrong corrections are only caught by the evaluation | the field is dropped and logged |
 | Enumerations | `register`, `origin` from their lists | the field is dropped and logged |
 | Exceptions (occurrence keys) | the key `Nx.y` / `Kx.y` belongs to that item and exists; corrections checked as above | the exception is dropped, problem |
 | Added name or invented term | normalised through `term_of` (a stray particle is removed); matches at least one Resolver unit, or a contiguous run of units, in the step; not a known or new term; type `name` or `invented_term` | dropped and logged |
-| Added real word | `word` equals a whole space-separated word of the step (surrounding punctuation and quotes ignored); type `real_word` | dropped and logged |
+| Added real word | `word` equals a whole space-separated word of the step (surrounding punctuation and quotes ignored); type `real_word`. Its reading then applies to every word of the step with the same stem (section 8.4) | dropped and logged |
 | Exceptions (quotes) | the quote occurs exactly once in the step and contains the form | that exception is dropped and logged |
 | `null` | allowed in a known update (deletes the field); treated as absent in a new or added item | — |
 | Known update | changes at least one field | treated as `same`, problem |
@@ -453,8 +454,9 @@ record must stand alone.
   the fields the new type needs is dropped and logged.
 - The entry's `lemma`, `spelling` and `register` are the **main reading** of the written form. An
   occurrence that reads differently (애기 as 얘기) is an exception with its own correction.
-- Added real words are keyed by their lemma: 킹받네 and, later, 킹받아 join one entry 킹받다, with both
-  written forms. A later step finds it as known by its written forms (section 5.2).
+- Added real words are keyed by their lemma: 킹받네 and, later, 킹받아 join one entry 킹받다. Its
+  written forms are the stems (킹받; section 8.4), by which a later step finds it as known
+  (section 5.2).
 
 ### 8.3 Fold order within a step
 
@@ -478,8 +480,14 @@ term in the term set) whose term equals it, or a contiguous run of units for a m
 Where a multi-word term overlaps a single-word one, the longer wins and the conflict is logged.
 Substring search is never used. 하늘색 stays one unit and is never a 하늘 occurrence (section 13.1).
 
-**Word readings** come from added real words. Code, not the model, compares the model's reading
-with Kiwi's for each space-separated word with that written form:
+**Word readings** come from added real words. The reading applies to every space-separated word
+of the step whose **stem** equals the added word's stem: the word with trailing particles and
+endings stripped, by the same stripping as added terms (애기를 → 애기), so 애기를, 애기는 and 애기가
+all get it. An exception by quote overrides the reading for its occurrence. When two added words
+claim one word (애기를 with lemma 아기, and 애기 with spelling 얘기), an exception wins over the
+exact written word, which wins over a shared stem; the loser is logged. The entry stays keyed by
+the lemma, with the stems as its written forms. Code, not the model, compares the model's reading
+with Kiwi's for each such word:
 
 | Case | Example | Result |
 |---|---|---|
@@ -594,7 +602,7 @@ disagreed with Kiwi are reported as their own lines.
 | Provider | pinned with `provider.order` and `allow_fallbacks: false`: some hosts serve cheaper, reduced-precision copies of the same model |
 | Data policy | `provider.data_collection: "deny"`; never a "contributor" price tier, which may train on what we send (novel text) |
 | Reasoning | `--reasoning-effort`, recorded. Budget models start at low, references at high |
-| Temperature | 0 or the lowest supported; seed fixed where supported; both recorded |
+| Temperature | 0 for models without reasoning. With reasoning, not sent: the vendor default (greedy decoding can make reasoning models loop, and several providers ignore or refuse it). `--temperature` overrides. Seed fixed where supported. Both recorded |
 | Output format | `response_format: {"type": "json_object"}`. A strict JSON schema only where the provider supports optional fields without forcing `null` (null means delete). Application validation stays the real check |
 | Max output tokens | per model, from the first measurements: the largest reply plus reasoning, with headroom |
 | Tools, streaming | none |
@@ -648,6 +656,29 @@ Once the pipeline is built, it runs end to end on the stress story with all thre
 the cheap candidates, once each: at most about $0.70, most of it the references at high reasoning.
 This checks that the pipeline works and that each model handles the traps, before any real text is
 paid for. It doesn't measure accuracy: the traps are far denser than in a real book.
+
+**Phase 0 results** (2026-12-08, `markers`, 8k steps, starting from `glossary_before.json`;
+checks from `leveler books glossary-compare`, split into language traps (slang, dialect, typos,
+rare words) and story traps (names, invented terms, the 하늘/바다/등불 senses)):
+
+| Model | Reasoning | All | Language | Story | Billed |
+|---|---|---|---|---|---|
+| DeepSeek V4.1 Flash `-1017` | low | 59/71 | 21/27 | 29/35 | $0.0019 |
+| Claude Opus 5.5 | high | 57/71 | 15/27 | 33/35 | $0.1354 |
+| GPT-6.2 Sol | high | 57/71 | 16/27 | 32/35 | $0.1023 |
+| Claude Haiku 5.5 | low | 52/71 | 20/27 | 23/35 | $0.0039 |
+| GPT-6 Luna | low | 47/71 | 10/27 | 28/35 | $0.0019 |
+| Solar Pro 4 | low | 43/71 | 10/27 | 24/35 | $0.0092 |
+| GLM 5.3 Flash | low | 43/71 | 14/27 | 20/35 | $0.0004 |
+| Solar Mini 4.5 | low | 36/71 | 5/27 | 22/35 | $0.0006 |
+| Qwen 3.7 Flash | low | 30/71 | 3/27 | 18/35 | $0.0026 |
+| Gemma 4 26B | low | 13/71 | 0/27 | 5/35 | $0.0163 |
+| Gemini 4 Argon | high | 26/29 (chapter 1 only) | 12/14 | 8/9 | $0.3296 |
+
+Gemini 4 Argon hit the $0.40 cost ceiling after chapter 1 (15k reasoning tokens in one call).
+Gemma failed every step. Solar Pro wrote descriptions in Korean, which validation now sends to
+repair. The comparison counts a real word the run left alone as correct, and accepts a correction
+given as a separate added word at the right place.
 
 ### 13.2 Reference set
 
@@ -732,12 +763,15 @@ uses 155k in / 35k out. Re-check before any paid run.
 |---|---|---|---|
 | Solar Mini 4.5 | 0.01 / 0.04 | 0.3¢ | Upstage, trained for Korean |
 | GLM 5.3 Flash | 0.04 / 0.078 | 0.9¢ | reasoning use decides its real cost |
-| Qwen 3.7 Flash | 0.03 / 0.13 | 0.9¢ | |
 | DeepSeek V4.1 Flash `-1017` | 0.02 / 0.20 | 1.0¢ | pinned snapshot; the floating ID costs 0.05 / 0.48 |
-| Gemma 4 26B | 0.045 / 0.163 | 1.3¢ | open weights; could run locally later |
 | GPT-6 Luna | 0.10 / 0.50 | 3.3¢ | batch halves it |
 | Claude Haiku 5.5 | 0.10 / 0.50 | 3.3¢ | baseline; batch halves it |
 | Solar Pro 4 | 0.15 / 0.60 | 4.4¢ | Korean-trained, slightly above Haiku |
+
+Removed after phase 0:
+
+- Gemma 4 26B: looped in reasoning and was cut off twice at 32k tokens.
+- Qwen 3.7 Flash: added almost no items.
 
 **Alternates:** Ling 3.0 Flash, Inkling 2 Mini, Nemotron 3.5 Lightning, Hunyuan 4 Flash, Qwen 4
 35B-A3B, MiMo v2.6 Flash, GPT-6 Luna Pro, Meta Muse Ember, Qwen 3.8 Flash, MiniMax M3.1 Flash.
