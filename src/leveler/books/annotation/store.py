@@ -4,6 +4,10 @@
     <glossary dir>/<run id>/steps.jsonl   one record per step, append-only; its passes
                                           (names, words) under "passes"
     <glossary dir>/<run id>/report.txt    the run report
+    <glossary dir>/<run id>/parts.jsonl   isolated runs: each pass's part of a step as it is
+                                          done (steps finish out of order)
+    <glossary dir>/<run id>/batches.json  isolated runs with --batch: the batch jobs
+    <glossary dir>/<run id>/batch-<id>.jsonl  a batch job's results, as returned
     <glossary dir>/active                 the run id the app uses (one line)
 
 The glossary directory is `glossary/` next to the book file unless given.
@@ -27,6 +31,8 @@ IDENTITY_KEYS = (
     "kiwi",
     "prompt",
     "initial_glossary",
+    "mode",
+    "base_identity_sha256",
 )
 
 
@@ -94,6 +100,14 @@ class RunStore:
     def report_path(self) -> Path:
         return self.directory / "report.txt"
 
+    @property
+    def parts_path(self) -> Path:
+        return self.directory / "parts.jsonl"
+
+    @property
+    def batches_path(self) -> Path:
+        return self.directory / "batches.json"
+
     def exists(self) -> bool:
         return self.run_path.is_file()
 
@@ -122,6 +136,29 @@ class RunStore:
     def append(self, record: dict) -> None:
         with self.steps_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def parts(self) -> dict[tuple[int, str], dict]:
+        """An isolated run's pass parts so far, by (step, pass name)."""
+        if not self.parts_path.exists():
+            return {}
+        lines = self.parts_path.read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(line) for line in lines if line.strip()]
+        return {(row["step"], row["pass"]): row["part"] for row in rows}
+
+    def append_part(self, step: int, pass_name: str, part: dict) -> None:
+        with self.parts_path.open("a", encoding="utf-8") as handle:
+            row = {"step": step, "pass": pass_name, "part": part}
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def batches(self) -> dict:
+        """The batch jobs of an isolated run, by pass name."""
+        if not self.batches_path.exists():
+            return {}
+        return json.loads(self.batches_path.read_text(encoding="utf-8"))
+
+    def write_batches(self, batches: dict) -> None:
+        text = json.dumps(batches, ensure_ascii=False, indent=1)
+        self.batches_path.write_text(text + "\n", encoding="utf-8")
 
 
 def record_passes(record: dict) -> dict[str, dict]:

@@ -518,6 +518,9 @@ Everything lives in the private repo, under the book:
 ```
 books/<book>/glossary/<run id>/run.json        # every setting (section 11), code commit, hashes, prices
 books/<book>/glossary/<run id>/steps.jsonl     # one record per step, append-only
+books/<book>/glossary/<run id>/parts.jsonl     # isolated runs: each pass's part as it is done
+books/<book>/glossary/<run id>/batches.json    # isolated runs with --batch: the batch jobs
+books/<book>/glossary/<run id>/batch-<id>.jsonl  # a batch job's results, as returned
 books/<book>/glossary/active                   # the run id the app uses (one line)
 ```
 
@@ -759,6 +762,8 @@ disagreed with Kiwi are reported as their own lines.
 | Max output tokens | per model, from the first measurements: the largest reply plus reasoning, with headroom |
 | Tools, streaming | none |
 | Credentials | `with-secrets openrouter`; never logged |
+| Batch | isolated runs only (`--batch`, section 13.4): routing is sent once per job at the top level, where OpenRouter accepts only `only` (from `--provider-order`) and `allow_fallbacks: false`; **`data_collection: "deny"` can't be sent with a batch**, so the account's privacy setting must deny training. Model, reasoning, temperature, seed, output format and max tokens are as in synchronous calls. Polling: 15 s, then ×1.5, at most 5 minutes |
+| Concurrency | isolated runs: `--parallel N` concurrent calls (default 8) |
 | Per pass | the words pass may use its own model, reasoning effort and temperature (`--words-model`, `--words-reasoning-effort`, `--words-temperature`), each defaulting to the names pass's; its prices are read for its model, or given with `--words-price-input/--words-price-output`. Provider, data policy, seed, output format and max tokens are shared |
 
 `run.json` records all of these (each pass's model, reasoning effort and temperature under
@@ -804,6 +809,12 @@ are in section 13.6.
 
 - `--max-cost USD`: a hard stop. The run stops before the call that would exceed it. Default 10×
   the dry-run estimate: a guard against runaway reasoning, not a budget.
+- **Batch.** With `--batch` (isolated runs, section 13.4) the first calls are billed at about half
+  the per-token price (OpenRouter: "typically 50%"; web search and some image models excepted;
+  check the model's batch price on the batch model list). Repairs, full retries and requests the
+  batch failed are synchronous, at full price. Before submitting a job, the ceiling is checked
+  against half the estimate of all its requests; the job's billed total is in `batches.json` and
+  the report. Only models with a batch variant can be used: the job is refused otherwise.
 - The run report shows actual billed cost (from the provider's usage data) against the estimate,
   and warns above 1.5×.
 
@@ -933,6 +944,67 @@ the other two references agree with the final label too.
 | Accuracy per step; clean paired comparison | How errors carry forward and get corrected |
 | Phases 1–3 | Phase 4 and the whole-book check |
 
+**Isolated runs, as built.** `--isolated-from RUN` makes an isolated run of a configuration (model,
+reasoning, temperature, prompt variant) on a **base run**, a finished sequential run of the same
+book, step size and starting glossary (an isolated run can't be a base). Production runs stay
+sequential; an isolated run is never activated.
+
+- **Inputs.** Step N's names pass is prepared from the base run's records before step N (its term
+  set, known terms and readings), never from this run's own earlier steps. Step N's words pass is
+  prepared from the same records plus *this run's* names pass of step N, so it sees the names this
+  configuration found there. Given the same settings as the base run, step N's names input (user
+  message and input hash) is byte-identical to the base run's.
+- **Order and concurrency.** The steps don't depend on each other, so all names-pass calls are
+  made at once, `--parallel N` at a time (default 8; threads), then all words-pass calls.
+  Rate-limit and network errors go through the usual backoff (section 10) inside each thread. The
+  cost ceiling is checked before each call, but up to N calls can be in flight when it is reached.
+- **Storage.** `run.json` records `"mode": "isolated"`, `"base_run"` and `base_identity_sha256`
+  (a hash of the base run's identity keys: settings, book, code, dictionaries, Kiwi, prompts,
+  starting glossary), both part of this run's identity, so a resume refuses a changed base, plus
+  `batch` and `parallel`. Step records are the same as a sequential run's. Because steps finish out
+  of order, each pass's part is first appended to `parts.jsonl` as it is done; a step record goes
+  to `steps.jsonl` once both its parts exist. A resume (`--resume RUN`) skips every part already in
+  `parts.jsonl`.
+- **Which steps.** `--steps A-B` limits any run to steps A to B. An isolated run also leaves out
+  each step whose earlier steps the base run lacks (an isolated run of the whole book on a base
+  limited to steps 1–4 does steps 1–5).
+- **No automatic re-run.** Failed steps are reported; there is no base state to re-run from that
+  differs from the first attempt. A resume does not redo failed parts either.
+- **Scoring.** `glossary-compare` scores an isolated run step by step on that step's glossary: the
+  base run's records before the step, folded, then the run's record of the step
+  (`Glossary.isolated`). That glossary feeds `reader_step` for the language traps, the entry
+  fields (as of the chapter's last step) and the exceptions and word readings (each step's own
+  only, never the base's). A sequential run is scored on its whole fold, as before. Isolated runs
+  are labelled `isolated` in the table.
+
+**Batch (`--batch`, isolated runs only, OpenRouter).** OpenRouter's Batch API
+(https://openrouter.ai/docs/guides/features/batch-api) takes up to 200 MB of requests for one
+model and one endpoint, answers within 24 hours (most in minutes) and bills about half the
+standard per-token price. Each pass's **first calls** for all steps go as one batch job:
+
+- `POST /api/v1/batches` with `endpoint: "/v1/chat/completions"`, `model` (the plain model id, not
+  a `:batch` variant: those are refused by the synchronous endpoint), a top-level `provider` and
+  `requests: [{custom_id: "names-step-3", body}]`; the body is the synchronous request without
+  `model`, `stream` and `provider`.
+- The job is written to `batches.json` (per pass: id, status, request counts, usage, estimated
+  cost) as soon as it's submitted. `GET /batches/{id}` is polled 15 s after submission, then every
+  1.5× longer, at most every 5 minutes; each change of status or counts is logged.
+- When it ends, `GET /batches/{id}/results` is paged through (by `next_cursor`) and every row is
+  kept whole in `batch-<id>.jsonl`. Rows are matched by `custom_id` (they come in no order) and
+  each answer goes through the same checks as a synchronous reply.
+- **Repairs and full retries are synchronous**, through the thread pool. They are few (a handful
+  per book), a second batch round would add another wait of minutes to hours per pass, and their
+  extra cost at full price is small. A request the batch answered with an error, or didn't answer
+  (an expired or cancelled job), is called synchronously too, with the batch error kept in the
+  attempt's `network_errors`. A job that failed as a whole stops the run; a resume submits a new
+  one.
+- A resume polls the job in `batches.json` instead of submitting it again, and reads collected
+  results from `batch-<id>.jsonl`.
+- Each batch-answered attempt is marked `"batch": {"id", "custom_id"}`. Its cost is the billed
+  `usage.cost` of the response body where present, else the price table × 0.5 (`cost_source`
+  says which). The job's own billed `usage.cost` (the whole batch) is kept in `batches.json` and
+  shown in the report next to the sum of the attempts.
+
 ### 13.5 Phases
 
 One factor at a time. Three runs per configuration, to measure run-to-run variation.
@@ -1022,7 +1094,9 @@ books/annotation/            # the shared framework (section 3)
     steps.py                 # steps from split_chapters / split_blocks, long-paragraph cuts
     keys.py                  # K/N keys, occurrence keys, echo normalisation
     reply.py                 # JSON parsing, key and echo checks, partial acceptance, targeted repair
-    run.py                   # run loop over passes, resume, --from-step, input hashes, calls, cost ceiling
+    run.py                   # run loop over passes, resume, --from-step, input hashes, calls, cost ceiling;
+                             # isolated runs (concurrent calls)
+    batch.py                 # OpenRouter batch jobs for an isolated run's first calls
     store.py                 # run.json, steps.jsonl (passes per record), active run
     report.py                # per-run report with warnings
 books/glossary/              # the glossary: names pass and words pass
@@ -1045,7 +1119,7 @@ books/glossary/evaluation/   # reference storage with provenance, alignment, met
 [--reasoning-effort low|high] [--temperature T] [--words-model MODEL]
 [--words-reasoning-effort low|high] [--words-temperature T] [--price-input/--price-output USD]
 [--words-price-input/--words-price-output USD] [--max-cost USD] [--from-step K --base RUN]
-[--activate]` (each `--words-*` setting defaults to the names pass's) and
+[--steps A-B] [--isolated-from RUN [--parallel N] [--batch]] [--resume RUN] [--activate]` (each `--words-*` setting defaults to the names pass's) and
 `leveler books glossary-report BOOK [--run ID]` and `leveler books glossary-compare EXPECTED RUN...
 [--book PATH] [--lexicon PATH --data-dir PATH]`.
 
@@ -1075,6 +1149,10 @@ books/glossary/evaluation/   # reference storage with provenance, alignment, met
 - both passes per step, the words pass seeing the step's new names; a word inside a name dropped;
   a name beating a word reading on the same span; known-word exceptions; fold order and the
   reading of old one-call records; resume across the pair; per-pass settings in run.json;
+- isolated runs: names inputs identical to the base run's, a change in step 1's answer not reaching
+  step 2, the words pass seeing its own step's names, scoring on the base state plus the step,
+  resume calling only what is missing, concurrent calls, `--steps`; batch submit, poll, paged
+  results, per-request fallback and resume against a local fake of the batch API;
 - both prompts byte-identical with this document;
 - the contract test.
 

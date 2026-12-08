@@ -17,8 +17,10 @@ refuses (bad key, unknown model) stops the run too.
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -39,6 +41,8 @@ from leveler.rewrite.providers import Completion, Provider, ProviderError
 NETWORK_RETRY_DELAYS = (2.0, 4.0, 8.0, 16.0, 32.0, 64.0)  # seconds between tries
 CUT_OFF_REASONS = ("length", "max_tokens")
 DEFAULT_OUTPUT_TOKENS_GUESS = 1500  # for the cost-ceiling check before the first call
+DEFAULT_PARALLEL = 8  # concurrent calls of an isolated run
+BATCH_PRICE_FACTOR = 0.5  # batch calls without a billed cost: this share of the price table
 
 
 @dataclass(frozen=True)
@@ -106,18 +110,42 @@ class Budget:
     spent: float = 0.0
     output_tokens_seen: list[float] = field(default_factory=list)
     stopped: str | None = None  # set when a step was cut short by the ceiling
+    # concurrent calls (isolated runs) charge and check under this lock
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+    def output_guess(self) -> float:
+        seen = self.output_tokens_seen
+        return max(seen) if seen else DEFAULT_OUTPUT_TOKENS_GUESS
 
     def check(self, input_tokens: float, prices: Prices) -> None:
+        self.check_cost(prices.cost(input_tokens, self.output_guess()), "the next call")
+
+    def check_cost(self, expected: float, what: str) -> None:
+        """Raise when `expected` more dollars could pass the ceiling."""
         if self.max_cost is None:
             return
-        seen = self.output_tokens_seen
-        output_tokens = max(seen) if seen else DEFAULT_OUTPUT_TOKENS_GUESS
-        expected = prices.cost(input_tokens, output_tokens)
-        if self.spent + expected > self.max_cost:
-            raise CostCeilingReached(
-                f"spent ${self.spent:.4f}; the next call (about ${expected:.4f}) could pass "
-                f"the ceiling of ${self.max_cost:.4f}"
-            )
+        with self.lock:
+            if self.spent + expected > self.max_cost:
+                raise CostCeilingReached(
+                    f"spent ${self.spent:.4f}; {what} (about ${expected:.4f}) could pass "
+                    f"the ceiling of ${self.max_cost:.4f}"
+                )
+
+    def charge(self, cost: float, output_tokens: float) -> None:
+        with self.lock:
+            self.spent += cost
+            self.output_tokens_seen.append(output_tokens)
+
+
+@dataclass(frozen=True)
+class BatchAnswer:
+    """A pass's first call for one step, answered by a batch job: the completion, or the
+    error the batch gave for this request (the call is then made synchronously)."""
+
+    batch_id: str
+    custom_id: str
+    completion: Completion | None = None
+    error: str | None = None
 
 
 @dataclass
@@ -179,12 +207,20 @@ def _attempt(
     errors: list[str],
     latency_ms: float,
     prices: Prices,
+    batch: BatchAnswer | None = None,
 ) -> dict:
     usage = completion.usage
     input_tokens = usage.get("input_tokens", 0)
     output_tokens = usage.get("output_tokens", 0)
     billed = usage.get("cost_usd")
-    cost = billed if billed is not None else prices.cost(input_tokens, output_tokens)
+    if billed is not None:
+        cost, source = billed, "billed"
+    elif batch is not None:
+        cost = prices.cost(input_tokens, output_tokens) * BATCH_PRICE_FACTOR
+        source = f"price table x{BATCH_PRICE_FACTOR} (batch)"
+    else:
+        cost, source = prices.cost(input_tokens, output_tokens), "price table"
+    marks = {"batch": {"id": batch.batch_id, "custom_id": batch.custom_id}} if batch else {}
     return {
         "kind": kind,
         "request": request,
@@ -202,10 +238,11 @@ def _attempt(
         "output_tokens": output_tokens,
         "reasoning_tokens": usage.get("reasoning_tokens", 0),
         "cost_usd": cost,
-        "cost_source": "billed" if billed is not None else "price table",
+        "cost_source": source,
         "latency_ms": round(latency_ms),
         "network_errors": errors,
         "problems": [],
+        **marks,
     }
 
 
@@ -215,8 +252,11 @@ def annotate_step(
     budget: Budget,
     records: list[dict],
     sleep: Callable[[float], None] = time.sleep,
+    first_answer: BatchAnswer | None = None,
 ) -> dict:
-    """Ask, check, retry or repair once, and build the pass's part of the step record."""
+    """Ask, check, retry or repair once, and build the pass's part of the step record. With
+    `first_answer` the first call was made by a batch job; a batch error for this request is
+    kept and the first call is made synchronously."""
     task, provider, params = one_pass.task, one_pass.provider, one_pass.params
     system = task.system_prompt
     messages = [{"role": "user", "content": prepared.user_message}]
@@ -226,6 +266,14 @@ def annotate_step(
 
     def ask(kind: str, conversation: list[dict]) -> Completion | None:
         nonlocal error
+        batch = first_answer if kind == "first" else None
+        if batch is not None and batch.completion is not None:
+            attempt = _attempt(
+                kind, conversation[-1]["content"], batch.completion, [], 0, one_pass.prices, batch
+            )
+            budget.charge(attempt["cost_usd"], attempt["output_tokens"])
+            attempts.append(attempt)
+            return batch.completion
         estimate = sum(len(m["content"]) for m in conversation) * 0.7 + len(system) * 0.25
         try:
             budget.check(max(estimate, prepared.estimated_input_tokens), one_pass.prices)
@@ -234,6 +282,7 @@ def annotate_step(
                 raise  # nothing spent on this step yet: stop before it
             budget.stopped = str(stop)  # keep what this step already paid for
             return None
+        batch_errors = [f"batch {batch.batch_id}: {batch.error}"] if batch else []
         try:
             completion, errors, latency = call_with_retries(
                 provider, system, conversation, params, sleep
@@ -241,7 +290,7 @@ def annotate_step(
         except ProviderError as failure:
             if not failure.retryable:
                 raise
-            error = str(failure)
+            error = "; ".join([*batch_errors, str(failure)])
             attempts.append(
                 {
                     "kind": kind,
@@ -252,10 +301,14 @@ def annotate_step(
             )
             return None
         attempt = _attempt(
-            kind, conversation[-1]["content"], completion, errors, latency, one_pass.prices
+            kind,
+            conversation[-1]["content"],
+            completion,
+            batch_errors + errors,
+            latency,
+            one_pass.prices,
         )
-        budget.spent += attempt["cost_usd"]
-        budget.output_tokens_seen.append(attempt["output_tokens"])
+        budget.charge(attempt["cost_usd"], attempt["output_tokens"])
         attempts.append(attempt)
         return completion
 
@@ -441,3 +494,146 @@ def _inputs_match(step: Step, base_record: dict, passes: list[Pass], records: li
             return False
         parts[name] = base_parts[name]
     return True
+
+
+# --- isolated runs (docs/glossary.md section 13.4) ----------------------------------------
+
+
+class BatchCalls(Protocol):
+    def first_answers(
+        self, one_pass: Pass, requests: dict[str, PreparedStep], budget: Budget
+    ) -> dict[str, BatchAnswer]:
+        """The first call of every request (by custom id), made as one batch job."""
+        ...
+
+
+def isolated_context(base_records: list[dict], step_number: int) -> list[dict]:
+    """The records an isolated step is prepared from: the base run's records before it."""
+    return [record for record in base_records if record["step"] < step_number]
+
+
+def batch_custom_id(pass_name: str, step_number: int) -> str:
+    return f"{pass_name}-step-{step_number}"
+
+
+def run_isolated(
+    store: RunStore,
+    steps: list[Step],
+    passes: list[Pass],
+    base_records: list[dict],
+    budget: Budget,
+    *,
+    parallel: int = DEFAULT_PARALLEL,
+    batch: BatchCalls | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    log: Callable[[str], None] = print,
+    on_step: Callable[[dict], None] | None = None,
+) -> RunOutcome:
+    """Every step from the base run's state before it, not from this run's earlier steps:
+    each pass's calls for all steps at once (`parallel` at a time, or the first calls as one
+    batch job), the names pass before the words pass, which also sees its own step's names.
+
+    Each pass's part is kept in parts.jsonl as it is done; a step's record is appended once
+    all its passes are done. A resume skips the parts already there."""
+    outcome = RunOutcome(store.run_id)
+    records = store.records()
+    done = {record["step"] for record in records}
+    parts = store.parts()
+    budget.spent += sum(
+        attempt.get("cost_usd", 0) for part in parts.values() for attempt in part["attempts"]
+    )
+    todo = [step for step in steps if step.number not in done]
+    stops: list[str] = []
+    for index, one_pass in enumerate(passes):
+        name = one_pass.task.name
+        jobs: dict[str, tuple[Step, PreparedStep, list[dict], str]] = {}
+        for step in todo:
+            if (step.number, name) in parts:
+                continue
+            earlier = {p.task.name: parts.get((step.number, p.task.name)) for p in passes[:index]}
+            if any(part is None for part in earlier.values()):
+                continue  # an earlier pass of this step was not done
+            context = isolated_context(base_records, step.number)
+            partial = {"step": step.number, "chapter": step.chapter, "passes": earlier}
+            prepared = one_pass.task.prepare(step, [*context, partial])
+            hash_value = input_hash(prepared, one_pass.task, one_pass.settings)
+            jobs[batch_custom_id(name, step.number)] = (step, prepared, context, hash_value)
+        if not jobs:
+            continue
+        log(
+            f"{name} pass: {len(jobs)} steps" + (" (batch)" if batch else f", {parallel} at a time")
+        )
+        answers: dict[str, BatchAnswer] = {}
+        if batch is not None:
+            try:
+                prepared_steps = {custom_id: job[1] for custom_id, job in jobs.items()}
+                answers = batch.first_answers(one_pass, prepared_steps, budget)
+            except CostCeilingReached as stop:
+                outcome.stopped = f"cost ceiling before the {name} batch: {stop}"
+                break
+            except ProviderError as refused:
+                outcome.stopped = f"{name} batch: {refused}"
+                break
+
+        stops += _call_pass(store, one_pass, jobs, answers, budget, parts, parallel, sleep, log)
+        if stops:
+            outcome.stopped = stops[0]
+            break
+    for step in todo:
+        step_parts = {p.task.name: parts.get((step.number, p.task.name)) for p in passes}
+        if any(part is None for part in step_parts.values()):
+            continue
+        record = _step_record(step, step_parts)
+        store.append(record)
+        records.append(record)
+        outcome.steps_done += 1
+        if on_step is not None:
+            on_step(record)
+    outcome.failed_steps = sorted(r["step"] for r in records if r["status"] == "failed")
+    return outcome
+
+
+def _call_pass(
+    store: RunStore,
+    one_pass: Pass,
+    jobs: dict[str, tuple[Step, PreparedStep, list[dict], str]],
+    answers: dict[str, BatchAnswer],
+    budget: Budget,
+    parts: dict[tuple[int, str], dict],
+    parallel: int,
+    sleep: Callable[[float], None],
+    log: Callable[[str], None],
+) -> list[str]:
+    """One pass of an isolated run over its steps, `parallel` calls at a time; each part is
+    kept as it is done. Returns why it stopped early (cost ceiling, refused request), if so."""
+    name = one_pass.task.name
+    write_lock = threading.Lock()
+    stops: list[str] = []
+
+    def work(item: tuple[str, tuple[Step, PreparedStep, list[dict], str]]) -> None:
+        custom_id, (step, prepared, context, hash_value) = item
+        if stops:
+            return
+        try:
+            part = annotate_step(prepared, one_pass, budget, context, sleep, answers.get(custom_id))
+        except CostCeilingReached as stop:
+            stops.append(f"cost ceiling before step {step.number} ({name}): {stop}")
+            return
+        except ProviderError as refused:
+            stops.append(f"request refused at step {step.number} ({name}): {refused}")
+            return
+        part = {**part, "input_hash": hash_value}
+        with write_lock:
+            store.append_part(step.number, name, part)
+            parts[(step.number, name)] = part
+        if budget.stopped:
+            stops.append(f"cost ceiling during step {step.number}: {budget.stopped}")
+        cost = sum(attempt.get("cost_usd") or 0 for attempt in part["attempts"])
+        log(
+            f"step {step.number} {name}: {part['status']}, "
+            f"{len(part['attempts'])} calls, ${cost:.5f}"
+        )
+
+    with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
+        list(pool.map(work, jobs.items()))
+    return stops

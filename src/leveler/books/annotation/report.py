@@ -41,6 +41,7 @@ def usage_totals(records: list[dict], only_pass: str | None = None) -> dict:
                 ):
                     totals[field_name] += attempt.get(field_name) or 0
                 totals["billed_attempts"] += attempt.get("cost_source") == "billed"
+                totals["batch_attempts"] += "batch" in attempt
     return dict(totals)
 
 
@@ -68,6 +69,11 @@ def run_summary(run: dict, records: list[dict]) -> list[str]:
     settings = run.get("settings", {})
     lines = [
         f"run {run.get('run_id')}  task {run.get('task')}  prompt {_prompt_versions(run)}",
+        *(
+            [f"isolated on base run {run.get('base_run')}: each step from the base state"]
+            if run.get("mode") == "isolated"
+            else []
+        ),
         f"model {settings.get('model')} via {settings.get('provider')} "
         f"(order {settings.get('provider_order') or 'not pinned'}), "
         f"reasoning {settings.get('reasoning_effort')}, occurrences {settings.get('occurrences')}, "
@@ -90,7 +96,7 @@ def run_summary(run: dict, records: list[dict]) -> list[str]:
         f"(reasoning {totals.get('reasoning_tokens', 0):,})",
         f"cost ${totals.get('cost_usd', 0):.5f} ({totals.get('billed_attempts', 0)} of "
         f"{totals.get('attempts', 0)} calls billed by the provider, the rest from the price "
-        f"table); seconds per call "
+        f"table; {totals.get('batch_attempts', 0)} by batch); seconds per call "
         f"{totals.get('latency_ms', 0) / 1000 / max(totals.get('attempts', 0), 1):.1f}",
         *[
             f"  pass {name}: calls {part.get('attempts', 0)}, tokens input "
@@ -110,6 +116,13 @@ def run_summary(run: dict, records: list[dict]) -> list[str]:
         lines.append(f"estimate before reasoning ${estimate:.5f}: billed is {ratio:.1f}x")
         if ratio > COST_WARNING_RATIO:
             warnings.append(f"billed cost is {ratio:.1f}x the estimate")
+    for name, jobs in (run.get("batches") or {}).items():
+        for job in jobs:
+            cost = (job.get("usage") or {}).get("cost")
+            lines.append(
+                f"batch {name} {job['id']}: {job['status']}, {job.get('request_counts')}, "
+                f"billed for the batch {'$' + format(cost, '.5f') if cost is not None else '-'}"
+            )
     if totals.get("cut_off"):
         warnings.append("replies were cut off: the step size may be too large for this model")
     failed = [r["step"] for r in records if r["status"] == "failed"]

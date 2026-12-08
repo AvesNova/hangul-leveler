@@ -180,19 +180,23 @@ class OpenAICompatibleProvider:
         return body
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
-        body = self.request_body(system, messages, **params)
+        data = self.http("POST", "/chat/completions", self.request_body(system, messages, **params))
+        return parse_chat_completion(data, self.model)
+
+    def http(self, method: str, path: str, body: dict | None = None) -> dict:
+        """One JSON request to `{base_url}{path}` (also the batch API's endpoints)."""
         headers = {"Content-Type": "application/json"}
         if key := os.environ.get(self.api_key_env):
             headers["Authorization"] = f"Bearer {key}"
         req = urllib.request.Request(
-            f"{self.base_url}/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
+            f"{self.base_url}{path}",
+            data=json.dumps(body).encode("utf-8") if body is not None else None,
             headers=headers,
-            method="POST",
+            method=method,
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", "replace")[:500]
             raise ProviderError(
@@ -202,7 +206,22 @@ class OpenAICompatibleProvider:
             raise ProviderError(f"network: {error}", retryable=True) from None
         except json.JSONDecodeError as error:
             raise ProviderError(f"unreadable response: {error}", retryable=True) from None
-        return parse_chat_completion(data, self.model)
+
+    def batch_request(self, system: str, messages: list[dict], **params) -> tuple[dict, dict]:
+        """(the body of one request in an OpenRouter batch, the batch's top-level `provider`).
+        A batch names its model once and takes host routing at the top level, with only
+        `only` and `allow_fallbacks` (a pinned order becomes `only`; `data_collection` cannot
+        be sent: the account's privacy settings apply)."""
+        body = self.request_body(system, messages, **params)
+        for name in ("model", "stream"):
+            body.pop(name, None)
+        routing = body.pop("provider", None) or {}
+        provider = {}
+        if routing.get("order"):
+            provider["only"] = list(routing["order"])
+        if "allow_fallbacks" in routing:
+            provider["allow_fallbacks"] = routing["allow_fallbacks"]
+        return body, provider
 
 
 def parse_chat_completion(data: dict, requested_model: str) -> Completion:
