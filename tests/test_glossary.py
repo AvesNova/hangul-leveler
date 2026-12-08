@@ -840,11 +840,11 @@ def test_report_and_compare_against_the_expected_file(tmp_path, resolver):
     run_dir = tmp_path / "glossary" / outcomes[-1].run_id
     report = (run_dir / "report.txt").read_text()
     assert "steps 3: ok 3" in report and "word readings" in report
-    table = compare_runs(STRESS / "expected.json", [run_dir, run_dir], None)
+    table = compare_runs(STRESS / "expected.json", [run_dir, run_dir], None, resolver)
     assert "## chapter 0: 1장 은빛고래 상회" in table
     assert "- 은빛고래 상회" in table and "added:name" in table
     assert "checks:" in table and "## totals" in table
-    assert "exception 무슨 애기 했는지: missed" in table
+    assert "reader: 애기를 ['애기'] X" in table  # nothing said: the reader shows Kiwi's 애기
 
 
 def test_report_warns_about_many_added_items():
@@ -1085,12 +1085,18 @@ def test_exact_word_beats_a_shared_stem_and_compare_accepts_it(tmp_path, resolve
         "애기": ("애기", "word"),  # the exact word wins over 애기를's stem
     }
     assert any(d["reason"] == "another added word claims this word" for d in record["dropped"])
-    table = compare_runs(STRESS / "expected.json", [run_dir], None)
-    assert "exception 무슨 애기 했는지 ok" in table
+    table = compare_runs(STRESS / "expected.json", [run_dir], None, resolver)
+    aegi = table.split("- 애기  expected")[1].split("\n- ")[0]
+    assert (
+        "reader: 애기를 ['아기'] ok; 애기는 ['아기'] ok; 애기가 ['아기'] ok; 애기 ['얘기'] ok"
+        in aegi
+    )
+    assert "checks: reader ok" in aegi
     sky = table.split("- 하늘  expected")[1].split("\n- ")[0]
     assert "said: not asked or added" in sky and "checks: type ok" in sky
     totals = table.split("## totals")[1]
     assert re.search(r"checks all \d+/\d+, language \d+/\d+, story \d+/\d+, other \d+/\d+", totals)
+    assert re.search(r"language secondary \d+/\d+", totals)
 
 
 def test_acceptable_lemmas_and_groups_in_the_expected_file():
@@ -1121,3 +1127,120 @@ def test_temperature_is_zero_without_reasoning_and_unsent_with_it(tmp_path):
     assert "temperature" not in request(reasoning_effort="low").call_parameters()
     assert request(reasoning_effort="low").settings()["temperature"] is None
     assert request(reasoning_effort="high", temperature=0.6).call_parameters()["temperature"] == 0.6
+
+
+# --- the reader view and scoring language traps by it --------------------------------------
+
+
+def test_reading_kind():
+    from leveler.books.glossary.readings import reading_kind
+
+    assert reading_kind(["되다"], ["되다"]) == "agrees"
+    assert reading_kind(["애기"], ["아기"]) == "relemma"
+    assert reading_kind(["킹", "받다"], ["킹받다"]) == "merge"
+    assert reading_kind(["무겁다", "이"], ["무겁다"]) == "merge"  # Kiwi's stray 이 ("this")
+    assert reading_kind([], ["오다"]) == "no_units"
+    assert reading_kind(["하다"], ["하다", "없이"]) == "unmapped"
+    assert reading_kind(["애기"], None) == "no_target"
+
+
+def _shown(reader, word: str) -> list[list[str]]:
+    """The content lemmas the reader shows for each occurrence of a whole word."""
+    from leveler.books.glossary.candidates import word_spans
+
+    return [
+        [unit.lemma for unit in reader.units_between(start, end)]
+        for start, end, found in word_spans(reader.step.text)
+        if found == word
+    ]
+
+
+def test_reader_view_applies_readings_stems_merges_and_exceptions(tmp_path, resolver, steps):
+    from leveler.books.glossary.reader import reader_step
+
+    baby = {
+        "word": "애기를",
+        "type": "real_word",
+        "confidence": 0.9,
+        "lemma": "아기",
+        "register": "casual",
+        "exceptions": [
+            {
+                "quote": "무슨 애기 했는지",
+                "type": "real_word",
+                "confidence": 0.9,
+                "lemma": "얘기",
+                "spelling": "얘기",
+            }
+        ],
+    }
+    typo = {
+        "word": "됬다",
+        "type": "real_word",
+        "confidence": 0.9,
+        "lemma": "되다",
+        "spelling": "됐다",
+    }
+    tasty = {
+        "word": "존맛이었다",
+        "type": "real_word",
+        "confidence": 0.9,
+        "lemma": "존맛",
+        "register": "slang",
+        "gloss": "super tasty",
+    }
+    king = {"word": "킹받네", "type": "real_word", "confidence": 0.9, "lemma": "킹받다",
+            "register": "slang", "gloss": "infuriating"}  # fmt: skip
+    _, glossary, _ = run_story(
+        tmp_path, resolver, steps,
+        {1: lambda m: answer(m[0]["content"], added=[baby, typo, tasty]),
+         3: lambda m: answer(m[0]["content"], added=[king])},
+    )  # fmt: skip
+    first = reader_step(steps[0], glossary, resolver)
+    assert _shown(first, "애기를") == [["아기"]]  # relemma, the added word itself
+    assert _shown(first, "애기는") == [["아기"]] and _shown(first, "애기가") == [["아기"]]  # stem
+    assert _shown(first, "애기") == [["얘기"]]  # the quote exception overrides the stem
+    assert _shown(first, "됬다") == [["되다"]]  # agrees: units unchanged
+    tasty_unit = first.units_between(*_span(first, "존맛이었다"))
+    assert [u.lemma for u in tasty_unit] == ["존맛"] and tasty_unit[0].fields["gloss"]  # merge
+    third = reader_step(steps[2], glossary, resolver)
+    assert [u.lemma for u in third.units_between(*_span(third, "킹받네"))] == ["킹받다"]
+    # without the glossary the reader shows Kiwi's units
+    bare = reader_step(steps[0], Glossary(), resolver)
+    assert _shown(bare, "애기는") == [["애기"]]
+    assert [u.lemma for u in bare.units_between(*_span(bare, "존맛이었다"))] == ["존", "맛"]
+
+
+def _span(reader, word: str) -> tuple[int, int]:
+    from leveler.books.glossary.candidates import word_spans
+
+    return next((start, end) for start, end, found in word_spans(reader.step.text) if found == word)
+
+
+def _trap_lines(table: str, term: str) -> str:
+    return table.split(f"- {term}  expected")[1].split("\n- ")[0]
+
+
+def test_language_traps_are_scored_by_what_the_reader_shows(tmp_path, resolver):
+    from leveler.books.glossary.compare import compare_runs
+
+    for name in ("plain", "added"):
+        (tmp_path / name).mkdir()
+    plain = _builder(_request(tmp_path / "plain"), resolver, scripted({})).build()
+    tasty = {"word": "존맛이었다", "type": "real_word", "confidence": 0.9, "lemma": "존맛",
+             "register": "slang", "gloss": "super tasty"}  # fmt: skip
+    added = _builder(
+        _request(tmp_path / "added"), resolver,
+        scripted({1: lambda m: answer(m[0]["content"], added=[tasty])}),
+    ).build()  # fmt: skip
+    runs = [
+        tmp_path / "plain" / "glossary" / plain[-1].run_id,
+        tmp_path / "added" / "glossary" / added[-1].run_id,
+    ]
+    table = compare_runs(STRESS / "expected.json", runs, None, resolver)
+    dwaetda = _trap_lines(table, "됬다")
+    assert dwaetda.count("checks: reader ok") == 2  # Kiwi reads it right: nothing to add
+    tasty_lines = _trap_lines(table, "존맛")
+    checks = [line.strip() for line in tasty_lines.split("\n") if "checks:" in line]
+    assert checks == ["checks: reader X", "checks: reader ok"]  # nothing said; added with gloss
+    assert "존맛이었다 ['존', '맛'] X" in tasty_lines and "존맛이었다 ['존맛'] ok" in tasty_lines

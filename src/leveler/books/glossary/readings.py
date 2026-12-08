@@ -1,13 +1,18 @@
-"""Locating added items and comparing word readings with Kiwi (docs/glossary.md section 8.4).
+"""Locating added items, and the reading rule shared by validation and the reader view
+(docs/glossary.md section 8.4).
 
 An added name or invented term is located by the Resolver units of the step, re-resolved with
 the term in the term set: units whose term equals it, or a contiguous run of units for a
 multi-word term. Substring search is never used. An added real word must be a whole
 space-separated word of the step; its reading applies to every word whose stem (the word with
-trailing particles and endings stripped, as for added terms) is the same. For each such word,
-code (not the model) compares the model's lemma with Kiwi's: `agrees` (one content unit has
-it), `relemma` (a single unit gets the model's lemma), `merge` (several content units become
-one), or `no_lemma` / `no_units`.
+trailing particles and endings stripped, as for added terms) is the same.
+
+A reading's **target** is the lemma it says the word has: its lemma, else the lemmas of its
+correct spelling as Kiwi reads it. Code (not the model) compares the target with the word's
+content units: `agrees` (the units' lemmas are the target), `relemma` (one unit gets the
+target's lemma), `merge` (several content units become one), `no_units` (no content unit: one
+is made over the span), `unmapped` (a several-lemma target that differs: units unchanged) or
+`no_target`.
 """
 
 from __future__ import annotations
@@ -21,6 +26,8 @@ from leveler.books.glossary.candidates import (
     word_spans,
 )
 from leveler.text.resolver import Resolver
+
+READING_PRIORITY = {"exception": 2, "word": 1, "stem": 0}  # who wins one word
 
 
 def bare_term(term: str, resolver: Resolver) -> str:
@@ -71,7 +78,33 @@ def locate_word(word: str, analysis: StepAnalysis) -> list[Occurrence]:
     ]
 
 
-def compare_reading(occurrence: Occurrence, lemma: str | None, analysis: StepAnalysis) -> dict:
+def reading_target(fields: dict, resolver: Resolver) -> list[str] | None:
+    """The content lemmas a reading says its word has: [lemma], else the content lemmas of its
+    spelling (됬다 with spelling 됐다 -> [되다]); None when it gives neither."""
+    if fields.get("lemma"):
+        return [fields["lemma"]]
+    if fields.get("spelling"):
+        units = resolver.resolve(fields["spelling"])
+        return [u.lemma for u in units if u.unit.category in TERM_CATEGORIES] or None
+    return None
+
+
+def reading_kind(lemmas: list[str], target: list[str] | None) -> str:
+    """How a target applies to units with these content lemmas (module docstring)."""
+    if not target:
+        return "no_target"
+    if lemmas == target:
+        return "agrees"
+    if len(target) > 1:
+        return "unmapped"
+    if not lemmas:
+        return "no_units"
+    return "relemma" if len(lemmas) == 1 else "merge"
+
+
+def compare_reading(
+    occurrence: Occurrence, fields: dict, analysis: StepAnalysis, resolver: Resolver
+) -> dict:
     """How the model's reading of one word compares with Kiwi's units of it."""
     content = [
         unit
@@ -79,15 +112,10 @@ def compare_reading(occurrence: Occurrence, lemma: str | None, analysis: StepAna
         if unit.category in TERM_CATEGORIES
     ]
     kiwi_lemmas = [unit.resolved.lemma for unit in content]
-    reading = {"kiwi_lemmas": kiwi_lemmas}
-    if not lemma:
-        reading["kind"] = "no_lemma"
-    elif not content:
-        reading["kind"] = "no_units"
-    elif lemma in kiwi_lemmas:
-        reading["kind"] = "agrees"
-    elif len(content) == 1:
-        reading |= {"kind": "relemma", "unit_start": content[0].start, "unit_end": content[0].end}
-    else:
-        reading |= {"kind": "merge", "unit_start": content[0].start, "unit_end": content[-1].end}
+    target = reading_target(fields, resolver)
+    reading = {"kiwi_lemmas": kiwi_lemmas, "kind": reading_kind(kiwi_lemmas, target)}
+    if target:
+        reading["target"] = target
+    if reading["kind"] in ("relemma", "merge"):
+        reading |= {"unit_start": content[0].start, "unit_end": content[-1].end}
     return reading

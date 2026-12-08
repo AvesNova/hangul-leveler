@@ -12,7 +12,6 @@ from leveler.books.annotation.steps import Step
 from leveler.books.annotation.store import sha256_json
 from leveler.books.glossary.candidates import (
     DEFAULT_RANK_THRESHOLD,
-    KnownForms,
     Occurrence,
     TermInStep,
     analyse_step,
@@ -31,6 +30,7 @@ from leveler.books.glossary.prompt import (
     system_prompt,
     user_message,
 )
+from leveler.books.glossary.readings import READING_PRIORITY
 from leveler.books.glossary.validate import StepContext, check_added, check_item
 from leveler.text.resolver import Resolver
 
@@ -53,18 +53,6 @@ def glossary_state(glossary: Glossary) -> dict:
     }
 
 
-def known_forms(glossary: Glossary) -> dict[str, KnownForms]:
-    """How each entry is found in text: its term as a unit (unless keyed by a lemma) and its
-    written forms."""
-    forms = {}
-    for term, entry in glossary.entries.items():
-        written = set(entry.written)
-        if not entry.keyed_by_lemma:
-            written.add(term)
-        forms[term] = KnownForms(frozenset(written), by_unit=not entry.keyed_by_lemma)
-    return forms
-
-
 class NamesTask:
     name = "names"
     prompt_version = PROMPT_VERSION
@@ -85,7 +73,7 @@ class NamesTask:
         term_set = glossary.term_set(step.number)
         resolver = resolver_with_terms(self.resolver, term_set)
         analysis = analyse_step(step, resolver)
-        known = find_known(analysis, known_forms(glossary))
+        known = find_known(analysis, glossary.known_forms())
         candidates = find_candidates(
             analysis,
             known,
@@ -257,9 +245,6 @@ def resolve_added(items: list[dict]) -> tuple[list[dict], list[dict]]:
             continue
         result.append(item)
     return result, dropped
-
-
-READING_PRIORITY = {"exception": 2, "word": 1, "stem": 0}
 
 
 def _resolve_readings(items: list[dict]) -> list[dict]:

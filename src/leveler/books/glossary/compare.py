@@ -1,7 +1,13 @@
 """Compare glossary runs with an expected file in the stress-test format
 (`tests/data/glossary_stress/expected.json`): for each expected term and chapter, what each run
-said and whether it matches where that is mechanically checkable (type, verdict, lemma,
-spelling, register, exceptions found). Descriptions and glosses are shown for reading by hand.
+said and whether it matches where that is mechanically checkable. Descriptions and glosses are
+shown for reading by hand.
+
+Language traps (slang, dialect, typos, rare words) are scored by what the reader shows: every
+occurrence's content lemmas, from `reader_step`, must be one of the trap's `reader` readings,
+with a gloss where the lemma is not in the dictionary. Their lemma, spelling and register are
+secondary checks, reported apart. Story and other traps are checked field by field (type,
+verdict, lemma, spelling, register, exceptions found).
 
 Expected steps are matched to the book's chapters by title. A term is matched to a run's
 entry by term, then by written form (an added real word is keyed by its lemma: 킹받네 -> 킹받다).
@@ -14,14 +20,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from leveler.books.annotation.report import usage_totals
-from leveler.books.annotation.steps import TITLE_BLOCK, chapter_pieces
+from leveler.books.annotation.steps import TITLE_BLOCK, Step, book_steps, chapter_pieces
 from leveler.books.annotation.store import RunStore
 from leveler.books.blocks import split_chapters
+from leveler.books.glossary.candidates import word_spans
 from leveler.books.glossary.entries import Entry, Glossary
+from leveler.books.glossary.reader import ReaderStep, reader_step
 from leveler.text.names import normalise
+from leveler.text.resolver import Resolver
 
 CHECKED_FIELDS = ("lemma", "spelling", "register")
 GROUPS = ("all", "language", "story", "other")  # trap groups of the expected file
+SECONDARY = "language secondary"  # lemma, spelling, register of language traps
 _PUNCTUATION = " .,!?\"'"
 
 
@@ -153,14 +163,101 @@ def judge(expected: dict, entry: Entry | None, step: int, said: list[tuple[str, 
     return {"fields": fields, "checks": checks}
 
 
-def compare_runs(expected_path: Path, run_directories: list[Path], book: Path | None) -> str:
-    """The per-trap comparison table and per-run totals, as text."""
+def reader_occurrences(
+    expected: dict, reader_steps: list[ReaderStep], pieces, resolver: Resolver
+) -> list[dict]:
+    """Every occurrence of a language trap's word (a word starting with it) in these steps: the
+    content lemmas the reader shows, whether they are acceptable, and whether a needed gloss
+    is there. An occurrence inside an exception's quote is held to the exception's `reader`."""
+    term = normalise(expected["term"])
+    quotes = [
+        (located, exception["reader"])
+        for exception in expected.get("exceptions", [])
+        if "reader" in exception
+        and (located := locate_quote(normalise(exception["quote"]), pieces)) is not None
+    ]
+    occurrences = []
+    for shown in reader_steps:
+        step = shown.step
+        for start, end, word in word_spans(step.text):
+            if not normalise(word).startswith(term):
+                continue
+            span = step.locate(start, end)
+            acceptable = expected["reader"]
+            for (block, quote_start, quote_end), reader in quotes:
+                if span and span[0] == block and quote_start <= span[1] and span[2] <= quote_end:
+                    acceptable = reader
+            units = shown.units_between(start, end)
+            lemmas = [unit.lemma for unit in units]
+            gloss_missing = [
+                unit.lemma
+                for unit in units
+                if not resolver.lexicon.has_lemma(unit.lemma) and not unit.fields.get("gloss")
+            ]
+            occurrences.append(
+                {
+                    "word": word,
+                    "lemmas": lemmas,
+                    "acceptable": lemmas in acceptable,
+                    "gloss_missing": gloss_missing,
+                    "glosses": [unit.fields["gloss"] for unit in units if "gloss" in unit.fields],
+                }
+            )
+    return occurrences
+
+
+def judge_language(
+    expected: dict,
+    entry: Entry | None,
+    step: int,
+    said: list[tuple[str, dict]],
+    occurrences: list[dict],
+) -> dict:
+    """A language trap: pass/fail by the reader; lemma, spelling and register as secondary."""
+    passed = bool(occurrences) and all(
+        o["acceptable"] and not o["gloss_missing"] for o in occurrences
+    )
+    secondary = {
+        name: passed_field
+        for name, passed_field in judge(expected, entry, step, said)["checks"].items()
+        if name in CHECKED_FIELDS
+    }
+    fields = entry.fields_after(step) if entry else {}
+    return {"fields": fields, "checks": {"reader": passed}, "secondary": secondary}
+
+
+def _steps_of(run: LoadedRun, markdown: str, cache: dict) -> list[Step]:
+    size = run.run.get("settings", {}).get("step_characters")
+    if size not in cache:
+        cache[size] = book_steps(markdown, size) if size else book_steps(markdown)
+    return cache[size]
+
+
+def compare_runs(
+    expected_path: Path, run_directories: list[Path], book: Path | None, resolver: Resolver
+) -> str:
+    """The per-trap comparison table and per-run totals, as text. `resolver` is the base
+    Resolver (lexicon and Kiwi) the reader view is computed with."""
     expected = json.loads(expected_path.read_text(encoding="utf-8"))
     runs = [load_run(directory) for directory in run_directories]
     book_path = book or Path(runs[0].run["book"]["path"])
-    chapters = split_chapters(normalise(book_path.read_text(encoding="utf-8")), "")
+    markdown = normalise(book_path.read_text(encoding="utf-8"))
+    chapters = split_chapters(markdown, "")
     titles = [normalise(title).strip() for title, _ in chapters]
-    scores = {run.label: {group: [0, 0] for group in GROUPS} for run in runs}
+    scores = {id(run): {group: [0, 0] for group in (*GROUPS, SECONDARY)} for run in runs}
+    steps_by_size: dict = {}
+    reader_cache: dict[tuple[str, int], ReaderStep] = {}
+
+    def reader_steps(run: LoadedRun, records: list[dict]) -> list[ReaderStep]:
+        steps = _steps_of(run, markdown, steps_by_size)
+        shown = []
+        for number in sorted({r["step"] for r in records}):
+            key = (id(run), number)
+            if key not in reader_cache:
+                reader_cache[key] = reader_step(steps[number - 1], run.glossary, resolver)
+            shown.append(reader_cache[key])
+        return shown
+
     lines = [f"runs: {len(runs)}; expected: {expected_path}"]
     for expected_step in expected["steps"]:
         title = normalise(expected_step["chapter"]).strip()
@@ -180,23 +277,33 @@ def compare_runs(expected_path: Path, run_directories: list[Path], book: Path | 
                 last_step = max(r["step"] for r in records)
                 said = items_said(term["term"], records)
                 entry = find_entry(term["term"], term.get("lemma"), run.glossary)
-                judged = judge(term, entry, last_step, said)
+                if "reader" in term:
+                    occurrences = reader_occurrences(
+                        term, reader_steps(run, records), pieces, resolver
+                    )
+                    judged = judge_language(term, entry, last_step, said, occurrences)
+                    judged["reader"] = occurrences
+                    secondary = scores[id(run)][SECONDARY]
+                    secondary[0] += sum(judged["secondary"].values())
+                    secondary[1] += len(judged["secondary"])
+                else:
+                    judged = judge(term, entry, last_step, said)
                 checks = judged["checks"]
-                for exception in term.get("exceptions", []):
+                for exception in [] if "reader" in term else term.get("exceptions", []):
                     result = exception_found(exception, chapter, pieces, run.glossary)
                     checks[f"exception {exception['quote']}"] = result == "ok"
                     if result != "ok":
                         checks[f"exception {exception['quote']}"] = False
                         judged.setdefault("notes", []).append(f"{exception['quote']}: {result}")
                 for group in ("all", term.get("group", "other")):
-                    scores[run.label][group][0] += sum(checks.values())
-                    scores[run.label][group][1] += len(checks)
+                    scores[id(run)][group][0] += sum(checks.values())
+                    scores[id(run)][group][1] += len(checks)
                 lines += _run_lines(run.label, entry, judged, said)
     lines.append("\n## totals")
     for run in runs:
         totals = usage_totals(run.records)
         checks = ", ".join(
-            f"{group} {passed}/{total}" for group, (passed, total) in scores[run.label].items()
+            f"{group} {passed}/{total}" for group, (passed, total) in scores[id(run)].items()
         )
         failed = [r["step"] for r in run.records if r["status"] == "failed"]
         lines.append(
@@ -224,6 +331,7 @@ def _expected_line(term: dict) -> str:
             *CHECKED_FIELDS,
             "acceptable_lemmas",
             "not_a_glossary_term",
+            "reader",
         )
     }
     if term.get("exceptions"):
@@ -258,6 +366,17 @@ def _run_lines(label: str, entry: Entry | None, judged: dict, said: list) -> lis
     ]
     if exceptions:
         lines.append(f"      exceptions: {json.dumps(exceptions, ensure_ascii=False)}")
+    if "reader" in judged:
+        shown_occurrences = "; ".join(
+            f"{o['word']} {o['lemmas']} {'ok' if o['acceptable'] else 'X'}"
+            + (f" gloss missing for {o['gloss_missing']}" if o["gloss_missing"] else "")
+            for o in judged["reader"]
+        )
+        lines.append(f"      reader: {shown_occurrences or 'no occurrence found'}")
+        secondary = "  ".join(
+            f"{name} {'ok' if passed else 'X'}" for name, passed in judged["secondary"].items()
+        )
+        lines.append(f"      secondary: {secondary or 'none'}")
     for note in judged.get("notes", []):
         lines.append(f"      exception {note}")
     descriptions = [
