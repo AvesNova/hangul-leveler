@@ -1,0 +1,10 @@
+{
+  "note": "The glossary as if earlier chapters had been read: the known terms sent with chapter 1.",
+  "entries": [
+    {"term": "솔미", "type": "name", "confidence": 0.95,
+     "description": "Young woman who works at a shop."},
+    {"term": "밤지기", "type": "invented_term", "confidence": 0.9, "gloss": "night keeper",
+     "description": "Workers who guard the shop at night."},
+    {"term": "갸우뚱", "type": "real_word", "confidence": 0.95}
+  ]
+}
