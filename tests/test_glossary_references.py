@@ -107,6 +107,9 @@ def test_decisions_of_each_kind(world, resolver):
     assert reading.answers[opus] == "존맛"  # the reader shows content units only
     assert reading.answers[sol] == reading.answers[gemini] == reading.detail["kiwi"]
     assert "【존맛이었다】" in reading.context
+    covered = next(d for d in decisions.values() if d.kind == "reading" and d.subject == "은빛고래")
+    assert covered.answers[opus] == "name 은빛고래 상회"  # the name holds the word
+    assert covered.answers[gemini] != "name 은빛고래 상회"
     assert decisions["new|1|김밥천국"].context.startswith("두 사람은 길 건너 【김밥천국】")
 
 

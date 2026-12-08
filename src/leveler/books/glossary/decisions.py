@@ -11,7 +11,8 @@ side by side, decision by decision:
 - `occurrence`: at each occurrence of a listed or added term, what the reader shows there
   after exceptions: a type, `part of <longer term>`, or `no entry`.
 - `reading`: every space-separated word where some run's reader reading differs from Kiwi's
-  (and is not a name or invented term): the reader lemmas, `아기 + 를`-style.
+  (and is not a name or invented term): the reader's content lemmas (`아기`, `은빛 + 고래`), or
+  `name <term>` / `invented_term <term>` in a run that has a term there.
 
 An answer is a normalised string (NFC, no surrounding punctuation); None means the run gave
 none (unanswered, or never asked). Each run is read through `LoadedRun.glossary_at` and
@@ -234,8 +235,7 @@ class DecisionTable:
             return occurrence_answer(
                 view.shown, decision.start, decision.end, term, view.glossary, step.number
             )
-        return reading_of(view.shown, decision.start, decision.end)
-
+        return word_answer(view.shown, decision.start, decision.end)
 
     @staticmethod
     def _word_reading(decision: Decision, view: _RunStep, step: Step, item: dict) -> str:
@@ -273,6 +273,15 @@ def occurrence_answer(
             return unit.fields["type"]
     entry = glossary.entries.get(term)
     return (entry.fields_after(step).get("type") if entry else None) or NO_ENTRY
+
+
+def word_answer(shown: ReaderStep, start: int, end: int) -> str:
+    """A word's reader reading; `name 은빛고래 상회` (or `invented_term ...`) when a name or
+    invented term covers it or part of it."""
+    for unit in shown.units:
+        if unit.start < end and start < unit.end and unit.fields.get("type") in TERM_SET_TYPES:
+            return f"{unit.fields['type']} {normalise(unit.lemma)}"
+    return reading_of(shown, start, end)
 
 
 def build_decisions(runs: list[LoadedRun], steps: list[Step], resolver: Resolver) -> list[Decision]:

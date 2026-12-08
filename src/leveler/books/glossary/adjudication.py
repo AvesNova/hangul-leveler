@@ -112,7 +112,11 @@ def plain_answer(kind: str, answer: str) -> str:
     if answer.startswith("part of "):
         return f"part of the longer name “{answer.removeprefix('part of ')}”"
     if kind == "reading":
-        return f"read as {answer}"
+        for term_type in ("name", "invented_term"):
+            if answer.startswith(term_type + " "):
+                label = "name" if term_type == "name" else "invented word"
+                return f"part of the {label} “{answer.split(' ', 1)[1]}”"
+        return f"read as {answer}" if answer else "no dictionary reading"
     return PLAIN.get(answer, answer)
 
 
@@ -299,8 +303,8 @@ def format_sheet(items: list[dict]) -> str:
 
 
 def quality_items(runs: list[LoadedRun], steps: list[Step], rng: random.Random, size: int):
-    """`size` glosses and `size` descriptions drawn at random from these runs, each with the
-    sentence of its first occurrence."""
+    """`size` distinct glosses and `size` distinct descriptions drawn at random from these
+    runs, each with the sentence of its first occurrence (quality.jsonl keeps which run)."""
     by_number = {step.number: step for step in steps}
     pool: dict[str, list[dict]] = {"gloss": [], "description": []}
     for run in runs:
@@ -323,7 +327,9 @@ def quality_items(runs: list[LoadedRun], steps: list[Step], rng: random.Random, 
                          "context": context}
                     )  # fmt: skip
     chosen = []
-    for field_name, items in pool.items():
+    for field_name, found in pool.items():
+        unique = {(i["step"], i["term"], normalise(i["text"])): i for i in found}
+        items = list(unique.values())  # the same note from repeat runs is rated once
         for index, item in enumerate(rng.sample(items, min(size, len(items))), start=1):
             chosen.append({"id": f"{field_name[0].upper()}{index}", **item})
     return chosen

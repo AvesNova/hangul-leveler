@@ -936,6 +936,48 @@ Every reference family has a small sibling in the candidate pool (Gemini/Gemma, 
 GPT/Luna). A reference may favour its sibling, so a sibling's score is computed on decisions where
 the other two references agree with the final label too.
 
+**As built.** The references are three isolated runs (section 13.4) on one sequential base run,
+so they answer the same questions at every step. `leveler books glossary-adjudicate BOOK --base RUN
+--references RUN RUN RUN [--candidates RUN...] [--checks 30] [--seed 1]` lines up their answers
+as **decisions** (`books/glossary/decisions.py`), each read through the run's scoring glossary
+and `reader_step`, as `glossary-compare` reads it:
+
+| Kind | One decision per | Answer |
+|---|---|---|
+| `new` | new candidate of a step | its type; a real word with its reader reading (`real_word: 아기`) at its first occurrence no name covers |
+| `known` | known term of a step | `same` or `update` |
+| `known_type` | known term some run re-typed | its type after the step |
+| `added` | name or invented term any run added in the step | its type, or `not added` (absent counts) |
+| `occurrence` | occurrence of a listed or added term | what the reader shows there after exceptions: a type, `part of <longer term>`, or the entry's type |
+| `reading` | space-separated word where some run's reader reading differs from Kiwi's (not because of a name) | the content lemmas (`은빛 + 고래`), or `name <term>` where a run has a name over it |
+
+Answers are NFC strings without surrounding punctuation, terms matched as in `glossary-compare`.
+A run that didn't answer (unanswered, or a candidate never asked) has no answer: it counts against
+agreement, and a scored run without an answer is wrong. Each decision is **3–0** (all three
+references give the same answer), **2–1** (two do) or **split**. The command prints the counts
+per kind and writes `glossary/adjudication/<sheet id>/`:
+
+- `sheet.md`, for the native speaker: instructions in plain English (name, invented term,
+  ordinary word, reading, each with an example), then every 2–1 and split decision and a random
+  sample of 30 3–0 decisions, mixed in and not marked, grouped by passage. Each item shows the
+  sentence with the word marked 【...】 (a window of 45 characters each side when the sentence is
+  long), a question, the distinct reference answers in plain English, shuffled and labelled A,
+  B, ... with no model names (a check gets one plausible alternative), then "other: ___", and an
+  `answer:` line.
+- `items.jsonl` (each item's options, which are checks, the references' answers),
+  `decisions.jsonl` (every decision with its class), `meta.json` (runs, seed, counts).
+- `quality.md` and `quality.jsonl`: 20 distinct glosses and 20 distinct descriptions drawn at
+  random from the references and `--candidates`, each with the sentence of its first occurrence,
+  to rate wrong / usable / good and, for descriptions, whether it says something the text so far
+  doesn't. Glosses and descriptions are not voted on.
+
+`leveler books glossary-adjudication-import SHEET_DIR [--date YYYY-MM-DD]` reads the filled
+`sheet.md` and appends her verdicts to `verdicts.jsonl` with provenance (`"by": "native speaker"`,
+the date, the raw answer). It reads `A`, `a`, `(b)`, `B 맞아요`, `C: 이야기` (C being "other"),
+`other: 이야기` and Korean text without a letter (as other), leaves empty answers out and lists
+every answer it can't read (a letter with no option, Latin text that isn't a letter). The last
+verdict for a decision wins.
+
 ### 13.4 Two kinds of test
 
 | Isolated | Sequential |
@@ -1074,6 +1116,30 @@ budget (cut-off replies) and costing far above their list price.
 | Gloss quality | native speaker's 3-point rating (wrong / usable / good) on a sample of 20 glosses |
 | Cost | billed $ per novel including reasoning, repairs counted separately; seconds per step |
 
+**Built so far** (`leveler books glossary-score BOOK --sheet SHEET_DIR --runs RUN...
+[--compare CONFIGURATION CONFIGURATION]`, `books/glossary/scoring.py`). The decisions are rebuilt
+from the three references and the scored runs together, so a term only a candidate added is a
+decision too (label `not added`, 3–0, when no reference added it). A decision's label is her
+verdict where there is one, else the 3–0 answer, else the 2–1 majority, marked **provisional**
+and reported apart; a split without a verdict has no label. An "other" verdict matches an answer
+equal to it or whose dictionary form is. The report gives, per configuration (repeat runs of the
+same models, reasoning, temperatures, variant and step size grouped):
+
+- accuracy per decision kind and overall on confirmed labels (verdict or 3–0), as mean ± SD over
+  the repeats, accuracy on provisional labels, and billed cost per run;
+- McNemar's exact test between two configurations (`--compare`, default when there are two) on
+  per-decision correctness, a configuration being right on a decision when most of its repeats
+  are: the p-value is the two-sided binomial tail of the discordant pairs;
+- the sibling rule: a configuration whose model shares a family (vendor) with a reference is also
+  scored on the decisions where the other two references match the label;
+- how often the 2–1 majority (and the 3–0 answer, for the checks) matched her verdict, which
+  decides whether later sets send her every 2–1 split.
+
+Type accuracy, name recovery, occurrence accuracy and word readings above map to the `new`,
+`known_type`, `added`, `occurrence` and `reading` kinds; precision/recall, macro F1, calibration
+and the description metrics are not computed yet (gloss and description quality come from the
+rated sample).
+
 ### 13.8 Decision rule (fixed before phase 1)
 
 - The candidate with the best type accuracy is the leader.
@@ -1109,6 +1175,9 @@ books/glossary/              # the glossary: names pass and words pass
     readings.py              # locating added items; the reading target and kind (section 8.4)
     reader.py                # reader_step: what the reader shows, for every consumer (9.2–9.3)
     compare.py               # stress-test comparison with expected.json (section 13.1)
+    decisions.py             # comparable decisions of isolated runs on one base (13.3)
+    adjudication.py          # reference agreement, the adjudication sheet, its import (13.3)
+    scoring.py               # labels, accuracy per kind, McNemar, sibling rule (13.7)
     dry_run.py               # free token and cost estimate of both passes
     cli.py                   # leveler books glossary ...
 books/glossary/evaluation/   # reference storage with provenance, alignment, metrics (section 13)
@@ -1121,7 +1190,10 @@ books/glossary/evaluation/   # reference storage with provenance, alignment, met
 [--words-price-input/--words-price-output USD] [--max-cost USD] [--from-step K --base RUN]
 [--steps A-B] [--isolated-from RUN [--parallel N] [--batch]] [--resume RUN] [--activate]` (each `--words-*` setting defaults to the names pass's) and
 `leveler books glossary-report BOOK [--run ID]` and `leveler books glossary-compare EXPECTED RUN...
-[--book PATH] [--lexicon PATH --data-dir PATH]`.
+[--book PATH] [--lexicon PATH --data-dir PATH]` and
+`leveler books glossary-adjudicate BOOK --base RUN --references RUN RUN RUN [--candidates RUN...]
+[--checks 30] [--seed 1]`, `leveler books glossary-adjudication-import SHEET_DIR [--date DATE]`
+and `leveler books glossary-score BOOK --sheet SHEET_DIR --runs RUN... [--compare A B]`.
 
 **Order:**
 
@@ -1153,6 +1225,10 @@ books/glossary/evaluation/   # reference storage with provenance, alignment, met
   step 2, the words pass seeing its own step's names, scoring on the base state plus the step,
   resume calling only what is missing, concurrent calls, `--steps`; batch submit, poll, paged
   results, per-request fallback and resume against a local fake of the batch API;
+- reference labels: decisions of every kind from synthetic isolated runs, agreement classes, the
+  sheet (every disagreement, anonymous shuffled options, hidden 3–0 checks recorded in
+  `items.jsonl`, the quality sample), reading messy answers, scoring with verdict, 3–0 and
+  provisional labels, McNemar, the sibling rule and the commands;
 - both prompts byte-identical with this document;
 - the contract test.
 
