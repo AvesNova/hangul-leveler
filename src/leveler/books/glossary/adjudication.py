@@ -5,8 +5,8 @@ Three reference runs (isolated, on one base run) answer every decision (`decisio
 decision is `3-0` when all three give the same answer, `2-1` when two do, `split` otherwise (a
 reference with no answer counts against agreement). The sheet asks the native speaker about
 every 2-1 and split decision, plus a random sample of 3-0 ones mixed in unmarked (agreement
-isn't correctness). An occurrence whose disagreement only repeats its term's (the references
-split the same way) is not asked: her verdict on the term decides it. Options are the
+isn't correctness). An occurrence or word whose disagreement only repeats a term's (the
+references split the same way) is not asked: her verdict on the term decides it. Options are the
 references' answers in plain English, shuffled and
 labelled A, B, C ... without model names, then "other".
 
@@ -113,22 +113,29 @@ TERM_KINDS = ("new", "added", "known_type")  # decisions an occurrence's type ca
 def follows_term(
     decision: Decision, by_id: dict[str, Decision], reference_ids: list[str]
 ) -> Decision | None:
-    """The term decision of the same step that an occurrence's disagreement only repeats: the
-    references split the same way on both (whoever agrees on the term agrees here). Her
-    verdict on the term then decides the occurrence; it isn't asked again."""
-    if decision.kind != "occurrence":
+    """The term decision of the same step that an occurrence's or a word's disagreement only
+    repeats: the references split the same way on both (whoever agrees on the term agrees
+    here). The term is the occurrence's own, or a longer term some answer puts the word in
+    (`part of 은빛고래 상회`, `name 은빛고래 상회`). Her verdict on the term then decides it."""
+    if decision.kind not in ("occurrence", "reading"):
         return None
-    for kind in TERM_KINDS:
-        term = by_id.get(f"{kind}|{decision.step}|{decision.subject}")
-        if term is None or agreement([term.answers.get(r) for r in reference_ids])[0] == "3-0":
-            continue
-        pairs = [(a, b) for i, a in enumerate(reference_ids) for b in reference_ids[i + 1 :]]
-        if all(
-            (term.answers.get(a) == term.answers.get(b))
-            == (decision.answers.get(a) == decision.answers.get(b))
-            for a, b in pairs
-        ):
-            return term
+    terms = [decision.subject] if decision.kind == "occurrence" else []
+    for answer in decision.answers.values():
+        for prefix in ("part of ", "name ", "invented_term "):
+            if answer and answer.startswith(prefix):
+                terms.append(answer.removeprefix(prefix))
+    pairs = [(a, b) for i, a in enumerate(reference_ids) for b in reference_ids[i + 1 :]]
+    for term_name in dict.fromkeys(terms):
+        for kind in TERM_KINDS:
+            term = by_id.get(f"{kind}|{decision.step}|{term_name}")
+            if term is None or agreement([term.answers.get(r) for r in reference_ids])[0] == "3-0":
+                continue
+            if all(
+                (term.answers.get(a) == term.answers.get(b))
+                == (decision.answers.get(a) == decision.answers.get(b))
+                for a, b in pairs
+            ):
+                return term
     return None
 
 
@@ -276,8 +283,8 @@ def make_sheet(
     lines.append(f"{'all':<11} " + " ".join(f"{total.get(c, 0):>5}" for c in CLASSES))
     lines.append(
         f"sheet: {len(items)} questions ({len(items) - len(sampled)} disagreements, "
-        f"{len(sampled)} checks of 3-0; {len(following)} occurrence disagreements follow their "
-        f"term's and are decided with it); quality sample: {len(quality)} -> {directory}"
+        f"{len(sampled)} checks of 3-0; {len(following)} occurrence and word disagreements "
+        f"follow a term's and are decided with it); quality sample: {len(quality)} -> {directory}"
     )
     return directory, lines
 

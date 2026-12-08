@@ -4,8 +4,8 @@ The decisions are rebuilt from the sheet's three reference runs and the scored r
 (a term only a candidate added is a decision too: if no reference added it, the label is
 `not added`, 3-0). A decision's label is, in order:
 
-1. the native speaker's verdict, where she gave one (`verdict`); for an occurrence whose
-   disagreement follows its term's, the occurrence answer of the references her verdict on
+1. the native speaker's verdict, where she gave one (`verdict`); for an occurrence or word
+   whose disagreement follows a term's, the occurrence answer of the references her verdict on
    the term sided with;
 2. the references' answer when all three agree (`3-0`);
 3. the 2-1 majority, **provisional** (reported apart, until she has seen it).
