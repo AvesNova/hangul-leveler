@@ -8,10 +8,13 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from leveler.text.tags import KIND_CONTENT, TAPPABLE_KINDS
+
 BOOK = "dallergut-dream-department-store"
 BookId = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
 WordId = Annotated[str, Field(pattern=r"^\d+:\d+$")]
 Probability = Annotated[float, Field(ge=0, le=1)]
+Kind = Literal[*TAPPABLE_KINDS]  # what an occurrence is: content, grammar, title or name
 
 
 class ReadingEvent(BaseModel):
@@ -28,7 +31,9 @@ class ReadingEvent(BaseModel):
     start: int = Field(ge=0)
     end: int = Field(gt=0)
     word: WordId | None = None
-    tap_area: Literal["word", "attachment"] | None = None
+    # Only in converted old logs: the tap was on grammar attached to `word` (before every unit was
+    # its own button), so it is not a tap on the word itself and is no vocabulary evidence.
+    attachment_tap: Literal[True] | None = None
     rating: Literal["knew", "figured_out", "didnt_know"] | None = None
     meaning_shown: bool | None = None
     # A snapshot of the available quiz-based baseline, in reading order.
@@ -42,6 +47,8 @@ class ReadingEvent(BaseModel):
     spans: dict[WordId, tuple[int, int]] | None = None  # character offsets into context_text
     surfaces: dict[WordId, str] | None = None
     lemmas: dict[WordId, str] | None = None  # the lemma each occurrence had when shown
+    kinds: dict[WordId, Kind] | None = None  # the kind of each occurrence when shown
+    tappable_kinds: list[Kind] | None = None  # the kinds that were tappable on the page
     analysis_version: str | None = None  # identifies the code and lexicon that produced lemmas
 
     @model_validator(mode="after")
@@ -52,8 +59,8 @@ class ReadingEvent(BaseModel):
             raise ValueError("Word events must identify an occurrence")
         if (self.kind == "rating") != (self.rating is not None):
             raise ValueError("Ratings must identify an outcome")
-        if self.tap_area is not None and self.kind != "tap":
-            raise ValueError("Only tap events can identify the tapped area")
+        if self.attachment_tap is not None and self.kind != "tap":
+            raise ValueError("Only tap events can be attachment taps")
         if (self.kind == "gloss") != (self.meaning_shown is not None):
             raise ValueError("Gloss events must say whether a meaning was shown")
         if (self.kind == "shown") != (self.baseline is not None):
@@ -66,13 +73,15 @@ class ReadingEvent(BaseModel):
             self.spans,
             self.surfaces,
             self.lemmas,
+            self.kinds,
+            self.tappable_kinds,
             self.analysis_version,
         )
         present = [field is not None for field in snapshot]
         if self.kind == "shown":
             if not all(present):
                 raise ValueError(
-                    "A page view must carry its context, window, spans, surfaces and lemmas"
+                    "A page view must carry its context, window, spans, surfaces, lemmas and kinds"
                 )
             self.validate_snapshot()
         elif any(present):
@@ -80,13 +89,18 @@ class ReadingEvent(BaseModel):
         return self
 
     def validate_snapshot(self):
-        """Check that the stored window, spans, surfaces and lemmas describe the stored context."""
+        """Check that the stored window, spans, surfaces, lemmas, kinds fit the stored context."""
         window_start, window_end = self.page_window
         if not 0 <= window_start < window_end <= len(self.context_text):
             raise ValueError("The page window must be a non-empty range of the context")
-        for name in ("spans", "surfaces", "lemmas"):
+        for name in ("spans", "surfaces", "lemmas", "kinds"):
             if getattr(self, name).keys() != self.baseline.keys():
                 raise ValueError(f"The {name} must cover the page's occurrences")
+        if not set(self.kinds.values()) <= set(self.tappable_kinds):
+            raise ValueError("Every occurrence's kind must be among the page's tappable kinds")
+        for word, kind in self.kinds.items():
+            if kind != KIND_CONTENT and self.baseline[word] is not None:
+                raise ValueError(f"{word} is not a content word and has no baseline prediction")
         for word, (start, end) in self.spans.items():
             if not 0 <= start < end <= len(self.context_text):
                 raise ValueError(f"The span of {word} must lie within the context")

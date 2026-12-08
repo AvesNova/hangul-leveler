@@ -72,3 +72,22 @@ def test_coarse_pos_merges_verbs_and_adjectives():
 
 def test_topik_pos_covers_every_code_in_the_list():
     assert set(tags.TOPIK_POS) == set("명동부형의관고대수감보불")
+
+
+def test_tappable_kind_covers_every_category_but_other():
+    assert [tags.tappable_kind(c) for c in tags.CATEGORIES] == ["content", "grammar", "name", None]
+    assert tags.tappable_kind("grammar", is_title=True) == "title"
+    assert tags.TAPPABLE_KINDS == ("content", "grammar", "title", "name")
+    assert {
+        "양",
+        "군",
+        "씨",
+        "님",
+        "선생",
+        "선생님",
+        "형",
+        "언니",
+        "오빠",
+        "누나",
+        "양반",
+    } == tags.TITLES

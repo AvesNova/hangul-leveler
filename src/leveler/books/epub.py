@@ -5,16 +5,16 @@ spine lists the chapter documents (XHTML) in reading order, and the table of con
 `nav` document or EPUB 2 `toc.ncx`) gives them titles.
 
 Output: one `# title` heading per chapter, then its paragraphs separated by blank lines.
-Images, ruby annotations, scripts, styles and leftover inline markup are dropped; fonts and
-other resources are never read. Assumes the chapters are text: image-only (scanned) books
-have nothing to convert.
+Each image stays as an image block, a paragraph `![image](file name)` at its position (the image
+files are not extracted). Ruby annotations, scripts, styles and leftover inline markup are
+dropped; fonts and other resources are never read. Assumes the chapters are text: image-only
+(scanned) books have nothing to convert.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
-import unicodedata
 import warnings
 import zipfile
 from dataclasses import dataclass, field
@@ -23,7 +23,7 @@ from urllib.parse import unquote, urldefrag
 
 from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
 
-from leveler.books.blocks import strip_markup
+from leveler.books.blocks import clean_markdown, image_block, is_image_block
 
 # Encryption methods that only obfuscate embedded fonts; anything else in encryption.xml is DRM.
 _FONT_OBFUSCATION = {"http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}
@@ -44,7 +44,7 @@ class Chapter:
 
     @property
     def characters(self) -> int:
-        return sum(len(paragraph) for paragraph in self.paragraphs)
+        return sum(len(p) for p in self.paragraphs if not is_image_block(p))
 
 
 @dataclass
@@ -164,29 +164,52 @@ def _toc_titles(archive, package, manifest, package_dir: str) -> dict[str, str]:
     return titles
 
 
+def _mark_images(body: Tag) -> None:
+    """Replace each `<img>` (or SVG `<image>`) by the text of its image block, so it flows
+    through the same cleaning as the surrounding text; an image without a file is dropped."""
+    for tag in body.find_all(["svg", "img", "image"]):
+        if tag.name != "svg" and tag.find_parent("svg"):
+            continue  # already replaced with its SVG
+        source = tag.find(["img", "image"]) if tag.name == "svg" else tag
+        name = ""
+        if source is not None:
+            name = source.get("src") or source.get("xlink:href") or source.get("href") or ""
+        name = posixpath.basename(unquote(name)).strip()
+        if name:
+            tag.replace_with(f" {image_block(name)} ")
+        else:
+            tag.decompose()
+
+
 def _add_document(
     chapters: list[Chapter], document: BeautifulSoup, toc_title: str | None, book_title: str
 ) -> bool:
     """Append one chapter document's text to `chapters`; return False if it has no text."""
     body = document.body or document
-    for tag in body.find_all(["rt", "rp", "script", "style", "img", "image", "svg", "pagebreak"]):
+    for tag in body.find_all(["rt", "rp", "script", "style", "pagebreak"]):
         tag.decompose()
+    _mark_images(body)
     for line_break in body.find_all("br"):
         line_break.replace_with(_LINE_BREAK)
     blocks = [b for b in body.find_all(_BLOCKS) if b.find(_BLOCKS) is None] or [body]
-    texts = [(block, _block_text(block)) for block in blocks]
-    texts = [(block, text) for block, text in texts if text]
-    if not texts:
-        return False
+    texts = [(block, text) for block in blocks for text in _block_paragraphs(block)]
+    if not any(not is_image_block(text) for _, text in texts):
+        if not chapters:
+            return False  # a cover page
+        for _, text in texts:
+            chapters[-1].paragraphs.append(text)
+        return bool(texts)
 
     # The document's own top-level headings start chapters; deeper headings become bold lines.
-    levels = [_heading_level(block) for block, _ in texts if _heading_level(block)]
+    levels = [_heading_level(block) for block, text in texts if _heading_level(block)]
     top_level = min(levels, default=None)
     if toc_title and (_heading_level(texts[0][0]) != top_level or top_level is None):
         chapters.append(Chapter(toc_title))
     for block, text in texts:
         level = _heading_level(block)
-        if level is not None and level == top_level:
+        if is_image_block(text):
+            _current(chapters, book_title).paragraphs.append(text)
+        elif level is not None and level == top_level:
             chapters.append(Chapter(_collapse(text)))
         elif level is not None:
             _current(chapters, book_title).paragraphs.append(f"**{_collapse(text)}**")
@@ -209,10 +232,11 @@ def _collapse(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _block_text(block: Tag) -> str:
-    """Text of one block: <br> lines kept, other whitespace collapsed, Unicode normalised."""
+def _block_paragraphs(block: Tag) -> list[str]:
+    """Paragraphs of one block: <br> lines kept, other whitespace collapsed, markup cleaned
+    (`clean_markdown`); an image inside the block is a paragraph of its own, in position."""
     separator = " " if block.name in _HEADINGS else ""
     lines = (_collapse(line) for line in block.get_text(separator).split(_LINE_BREAK))
-    text = "\n".join(line for line in lines if line)
-    # escaped markup that survived as literal text (&lt;image .../&gt;) is removed too
-    return unicodedata.normalize("NFC", strip_markup(text)).strip()
+    text = clean_markdown("\n".join(line for line in lines if line))
+    # escaped markup that survived as literal text (&lt;image .../&gt;) was cleaned too
+    return [p.strip() for p in re.split(r"\n[ \t]*\n", text) if p.strip()]

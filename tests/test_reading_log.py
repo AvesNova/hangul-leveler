@@ -47,6 +47,18 @@ def test_shown_event_must_describe_the_page_consistently():
         "span outside the text": {"spans": {"0:0": (0, 2), "0:3": (3, 9)}},
         "empty span": {"spans": {"0:0": (0, 2), "0:3": (3, 3)}},
         "lemmas missing an occurrence": {"lemmas": {"0:0": "학교"}},
+        "kinds missing an occurrence": {"kinds": {"0:0": "content"}},
+        "kind that was not tappable": {"kinds": {"0:0": "content", "0:3": "grammar"}},
+        "unknown kind": {
+            "kinds": {"0:0": "content", "0:3": "verb"},
+            "tappable_kinds": ["content", "verb"],
+        },
+        "missing tappable kinds": {"tappable_kinds": None},
+        "baseline for a non-content word": {
+            "kinds": {"0:0": "content", "0:3": "name"},
+            "tappable_kinds": ["content", "name"],
+            "baseline": {"0:0": None, "0:3": 0.5},
+        },
         "spans for another occurrence": {"spans": {"0:0": (0, 2), "0:9": (3, 5)}},
         "missing context": {"context_text": None},
         "missing window": {"page_window": None},
@@ -81,6 +93,8 @@ _SNAPSHOT_FIELDS = (
     "spans",
     "surfaces",
     "lemmas",
+    "kinds",
+    "tappable_kinds",
     "analysis_version",
 )
 
@@ -93,24 +107,44 @@ def aligned(stored_span, resolved, stored_lemma="저장"):
         spans={"0:0": stored_span},
         surfaces={"0:0": "가나다라마"[stored_span[0] : stored_span[1]]},
         lemmas={"0:0": stored_lemma},
+        kinds={"0:0": "content"},
     )
-    lemmas, unaligned = align_occurrences(event, [ResolvedSpan(*unit) for unit in resolved])
-    return lemmas["0:0"], unaligned
+    alignment = align_occurrences(event, [ResolvedSpan(*unit) for unit in resolved])
+    return alignment.lemmas.get("0:0"), alignment.unaligned, alignment.excluded
 
 
 def test_stored_span_is_matched_exactly_then_by_first_character_then_by_overlap():
-    assert aligned((0, 2), [(0, 2, "새"), (2, 5, "다른")]) == ("새", [])
+    assert aligned((0, 2), [(0, 2, "새"), (2, 5, "다른")]) == ("새", [], {})
     # Now two words where one was stored: the word containing the first character wins.
-    assert aligned((1, 5), [(0, 3, "앞"), (3, 5, "뒤")]) == ("앞", [])
+    assert aligned((1, 5), [(0, 3, "앞"), (3, 5, "뒤")]) == ("앞", [], {})
     # The first character falls between words: the earliest overlapping word wins.
-    assert aligned((1, 5), [(2, 3, "가운데"), (3, 5, "뒤")]) == ("가운데", [])
+    assert aligned((1, 5), [(2, 3, "가운데"), (3, 5, "뒤")]) == ("가운데", [], {})
     # A stored span inside a larger word belongs to that word.
-    assert aligned((1, 3), [(0, 5, "큰")]) == ("큰", [])
+    assert aligned((1, 3), [(0, 5, "큰")]) == ("큰", [], {})
 
 
-def test_occurrence_without_an_overlapping_word_keeps_its_logged_lemma_and_is_counted():
-    assert aligned((1, 3), [(3, 5, "멀리")]) == ("저장", ["0:0"])
-    assert aligned((1, 3), []) == ("저장", ["0:0"])
+def test_occurrence_without_an_overlapping_unit_keeps_its_logged_lemma_and_is_counted():
+    assert aligned((1, 3), [(3, 5, "멀리")]) == ("저장", ["0:0"], {})
+    assert aligned((1, 3), []) == ("저장", ["0:0"], {})
+
+
+def test_occurrence_that_is_not_content_now_is_excluded_and_never_mapped_to_a_content_word():
+    assert aligned((0, 1), [(0, 1, "A", "name"), (1, 3, "양", "title")]) == (
+        None,
+        [],
+        {"0:0": "name"},
+    )
+    # The unit that wins the alignment decides, even if a content word also overlaps.
+    assert aligned((0, 2), [(0, 2, "한테", "grammar"), (1, 5, "다른")]) == (
+        None,
+        [],
+        {"0:0": "grammar"},
+    )
+    assert aligned((1, 3), [(0, 1, "앞"), (1, 3, "에", "grammar")]) == (
+        None,
+        [],
+        {"0:0": "grammar"},
+    )
 
 
 def test_evidence_uses_the_current_analysis_of_the_stored_page_text():
@@ -136,7 +170,10 @@ def test_evidence_uses_the_current_analysis_of_the_stored_page_text():
 
 
 def make_reader(
-    tmp_path, lexicon_path, text="# 장\n\n나는 학교에 갔다. 친구를 만났다.\n\n집에 있었다."
+    tmp_path,
+    lexicon_path,
+    text="# 장\n\n나는 학교에 갔다. 친구를 만났다.\n\n집에 있었다.",
+    data_dir=None,
 ):
     private = tmp_path / "private"
     settings = AppSettings(
@@ -146,6 +183,7 @@ def make_reader(
         facts=tmp_path / "no-facts.json",
         cache_dir=tmp_path / "cache",
         prepare_plans_on_startup=False,
+        **({} if data_dir is None else {"data_dir": data_dir}),
     )
     reader = create_app(settings).state.reader
     book = private / "books" / "book" / "book.md"
@@ -191,12 +229,14 @@ def test_server_precomputes_whole_paragraph_context_window_and_spans(tmp_path, l
     assert across.context_text[slice(*across.page_window)].endswith("집에 있었다.")
     # What a page-view event would carry round-trips through the validator.
     shown_event(
-        baseline=dict.fromkeys(everything.spans),
+        baseline={word: None for word in everything.spans},
         context_text=everything.context_text,
         page_window=everything.page_window,
         spans=everything.spans,
         surfaces=everything.surfaces,
         lemmas={word: row["lemma"] for word, row in data["words"].items()},
+        kinds={word: row["kind"] for word, row in data["words"].items()},
+        tappable_kinds=sorted({row["kind"] for row in data["words"].values()}),
         analysis_version=data["analysis_version"],
     )
 
@@ -208,27 +248,29 @@ def test_stored_context_is_analysed_by_whole_paragraphs_like_the_chapter(tmp_pat
     snapshot = page_snapshot(layout, 0, len(layout.groups))
     resolved = reader.resolve_page_in_book("book", snapshot.context_text)
     by_span = {(unit.start, unit.end): unit.lemma for unit in resolved}
-    assert by_span == {snapshot.spans[word]: row.lemma for word, row in analysed["words"].items()}
+    assert by_span == {
+        snapshot.spans[word]: row.resolved.lemma for word, row in analysed["units"].items()
+    }
     # A page cut mid-paragraph resolves exactly as the whole first paragraph does.
     cut = page_snapshot(layout, 1, 2)
     first_paragraph = [unit for unit in resolved if unit.end <= len(cut.context_text)]
     assert reader.resolve_page_in_book("book", cut.context_text) == first_paragraph
 
 
-def old_log_line(kind, version, **fields):
+def log_line(kind, **fields):
     return json.dumps(
         dict(
             id=str(uuid4()),
             visit="00000000-0000-0000-0000-000000000001",
             book="book",
             chapter=0,
-            version=version,
+            version="a" * 16,
             time=f"2026-12-01T00:00:0{fields.pop('second')}+00:00",
             elapsed_ms=fields.pop("elapsed_ms"),
             kind=kind,
-            page_view="00000000-0000-0000-0000-000000000002",
-            start=fields.pop("start", 0),
-            end=fields.pop("end", 3),
+            page_view=fields.pop("page_view", "00000000-0000-0000-0000-000000000002"),
+            start=0,
+            end=3,
             **fields,
         ),
         ensure_ascii=False,
@@ -236,49 +278,79 @@ def old_log_line(kind, version, **fields):
     )
 
 
-def test_conversion_keeps_other_lines_and_preserves_the_evidence(tmp_path, lexicon_path):
-    reader, book = make_reader(tmp_path, lexicon_path)
-    analysed = reader.rendered_chapter("book", 0)
-    words = list(analysed["words"])
-    page_groups_in_chapter = sum(len(paragraph) for paragraph in analysed["paragraphs"])
-    version = analysed["version"]
-    page = dict(start=0, end=page_groups_in_chapter)
+def old_page_view(second, **fields):
+    """A page view as logged before kinds were recorded (but already self-describing)."""
+    snapshot = page_snapshot_fields({"0:0": "학교", "0:3": "친구"})
+    for name in ("kinds", "tappable_kinds"):
+        del snapshot[name]
+    return log_line(
+        "shown", second=second, elapsed_ms=0, baseline={"0:0": None, "0:3": None}, **snapshot
+    )
+
+
+def test_conversion_adds_kinds_marks_attachment_taps_and_keeps_every_other_line(tmp_path):
     lines = [
-        old_log_line(
-            "shown", version, second=0, elapsed_ms=0, baseline=dict.fromkeys(words), **page
-        ),
-        old_log_line("tap", version, second=1, elapsed_ms=1000, word=words[0], **page),
-        old_log_line("advance", version, second=2, elapsed_ms=2000, **page),
+        old_page_view(0),
+        log_line("tap", second=1, elapsed_ms=1000, word="0:0", tap_area="word"),
+        log_line("tap", second=2, elapsed_ms=2000, word="0:3", tap_area="attachment"),
+        log_line("gloss", second=3, elapsed_ms=3000, word="0:3", meaning_shown=True),
+        log_line("tap", second=4, elapsed_ms=4000, word="0:3"),
+        log_line("advance", second=5, elapsed_ms=5000),
     ]
     source = tmp_path / "old.jsonl"
     source.write_text("\n".join(lines) + "\n", encoding="utf-8")
     destination = tmp_path / "new.jsonl"
 
-    report = convert_reading_log(source, destination, reader)
-    assert (report.converted_page_views, report.occurrences) == (1, len(words))
-    converted = destination.read_text(encoding="utf-8").splitlines()
-    assert converted[1:] == lines[1:]
-    old_fields = json.loads(lines[0])
-    new_fields = json.loads(converted[0])
-    assert {key: new_fields[key] for key in old_fields} == old_fields
-    assert new_fields["lemmas"] == {word: row.lemma for word, row in analysed["words"].items()}
-
-    # The old log can no longer be read; the converted one gives the evidence the chapter implies.
-    evidence = reading_evidence(read_reading_events(destination), reader.resolve_page_in_book)
-    assert {row.word for row in evidence} == {row.lemma for row in analysed["words"].values()}
-    assert [row.outcome for row in evidence].count("tap") >= 1
-
-
-def test_conversion_refuses_page_views_that_cannot_be_reproduced(tmp_path, lexicon_path):
-    reader, _ = make_reader(tmp_path, lexicon_path)
-    source = tmp_path / "old.jsonl"
-    source.write_text(
-        old_log_line("shown", "f" * 16, second=0, elapsed_ms=0, baseline={"0:0": None}) + "\n",
-        encoding="utf-8",
+    report = convert_reading_log(source, destination)
+    assert (report.converted_page_views, report.attachment_taps, report.word_taps_unmarked) == (
+        1,
+        1,
+        1,
     )
-    destination = tmp_path / "new.jsonl"
-    with pytest.raises(ConversionError, match="cannot be reproduced"):
-        convert_reading_log(source, destination, reader)
-    assert not destination.exists()
+    converted = destination.read_text(encoding="utf-8").splitlines()
+    assert [converted[3], converted[4], converted[5]] == [lines[3], lines[4], lines[5]]
+    shown = json.loads(converted[0])
+    assert shown["kinds"] == {"0:0": "content", "0:3": "content"}
+    assert shown["tappable_kinds"] == ["content"]
+    assert "tap_area" not in converted[1] and "attachment_tap" not in converted[1]
+    assert json.loads(converted[2])["attachment_tap"] is True
+    assert "tap_area" not in converted[2]
+    events = read_reading_events(destination)  # every converted line passes the validator
+    assert [event.attachment_tap for event in events if event.kind == "tap"] == [None, True, None]
+
+    # The attachment tap is neither evidence the word was unknown nor that it was known.
+    outcomes = reading_evidence([events[0], events[1], events[5]], word_per_token_resolver)
+    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "tap"), ("친구", "no_tap")]
+    # A later real tap on the same word still counts.
+    outcomes = reading_evidence(events, word_per_token_resolver)
+    assert [(row.word, row.outcome) for row in outcomes if row.outcome != "gloss"] == [
+        ("학교", "tap"),
+        ("친구", "tap"),
+    ]
+
+
+def test_attachment_tap_alone_leaves_the_word_without_evidence(tmp_path):
+    lines = [
+        old_page_view(0),
+        log_line("tap", second=2, elapsed_ms=2000, word="0:3", tap_area="attachment"),
+        log_line("advance", second=5, elapsed_ms=5000),
+    ]
+    source = tmp_path / "old.jsonl"
+    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    convert_reading_log(source, tmp_path / "new.jsonl")
+    events = read_reading_events(tmp_path / "new.jsonl")
+    outcomes = reading_evidence(events, word_per_token_resolver)
+    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "no_tap")]
+
+
+def test_conversion_never_writes_over_its_source_or_guesses_a_page_view(tmp_path):
+    source = tmp_path / "old.jsonl"
+    source.write_text(old_page_view(0) + "\n", encoding="utf-8")
     with pytest.raises(ConversionError, match="never modified"):
-        convert_reading_log(source, source, reader)
+        convert_reading_log(source, source)
+    legacy = tmp_path / "legacy.jsonl"
+    legacy.write_text(
+        log_line("shown", second=0, elapsed_ms=0, baseline={"0:0": None}) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ConversionError, match="does not describe itself"):
+        convert_reading_log(legacy, tmp_path / "new.jsonl")

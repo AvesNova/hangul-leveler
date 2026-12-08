@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from leveler.books.blocks import split_blocks
 from leveler.books.epub import EpubError, read_epub, to_markdown
 from leveler.books.slug import is_valid_slug
 from leveler.cli import main
@@ -165,7 +166,28 @@ def test_inline_markup_never_reaches_the_markdown(tmp_path):
         "OEBPS/Text/two.xhtml": PAGE.format("<p>끝.</p>"),
     }
     markdown = to_markdown(read_epub(make_epub(tmp_path / "m.epub", documents=documents)))
-    assert "<" not in markdown and "image" not in markdown and "그가 왔다." in markdown
+    assert markdown == (
+        "# 장\n\n그가 왔다.\n\n![image](a)\n\n![image](b.png)\n\n그리고 갔다.\n\n"
+        "![image](c)\n\n# 둘째 장\n\n끝.\n"
+    )
+
+
+def test_images_stay_as_image_blocks_at_their_position_and_are_not_counted(tmp_path):
+    documents = {
+        "OEBPS/Text/one.xhtml": PAGE.format(
+            '<h1>장</h1><p>앞.</p><div><svg><image xlink:href="../Images/d%201.jpg"/></svg></div>'
+            "<p>뒤.</p>"
+        ),
+    }
+    book = read_epub(make_epub(tmp_path / "m.epub", documents=documents))
+    assert book.chapters[0].paragraphs == ["앞.", "![image](d 1.jpg)", "뒤."]
+    assert book.chapters[0].characters == len("앞.") + len("뒤.")
+    blocks = split_blocks("\n\n".join(book.chapters[0].paragraphs), "장")
+    assert [(block.text, block.image, block.scored) for block in blocks] == [
+        ("앞.", False, True),
+        ("![image](d 1.jpg)", True, False),
+        ("뒤.", False, True),
+    ]
 
 
 def test_check_command_fails_on_markup_and_unplaceable_text(tmp_path, lexicon_path, capsys):
@@ -182,3 +204,24 @@ def test_check_command_fails_on_markup_and_unplaceable_text(tmp_path, lexicon_pa
     (folder / "book.md").write_text("# 장\n\n그는 학교에 갔다.\n", encoding="utf-8")
     main(["books", "check", "dirty", "--books-dir", str(tmp_path / "books"), *options])
     assert "result: ok" in capsys.readouterr().out
+
+
+def test_import_cleans_an_existing_book_markdown_like_an_epub(tmp_path, lexicon_path, capsys):
+    source = tmp_path / "old" / "book.md"
+    source.parent.mkdir()
+    source.write_text(
+        '<image src="cover-1" width="1" /> \n\n# 장\n\n그는 학교에 갔다.<pagebreak />\n\n'
+        '<image src="pic-2" width="1" />\n\n그는 집에 갔다.\n',
+        encoding="utf-8",
+    )
+    books = tmp_path / "books"
+    arguments = ["books", "import", str(source), "--slug", "old-book", "--books-dir", str(books)]
+    main([*arguments, *lexicon_options(tmp_path, lexicon_path)])
+    cleaned = (books / "old-book" / "book.md").read_text(encoding="utf-8")
+    assert cleaned == (
+        "![image](cover-1)\n\n# 장\n\n그는 학교에 갔다.\n\n![image](pic-2)\n\n그는 집에 갔다.\n"
+    )
+    output = capsys.readouterr().out
+    assert "1 chapters" in output and "2 image blocks" in output and "result: ok" in output
+    assert not (books / "old-book" / "book.epub").exists()
+    assert source.read_text(encoding="utf-8").startswith("<image")  # the source is not touched

@@ -599,13 +599,32 @@ rewrite from a book the learner wants to read before building the whole chapter 
   of contents, font, text size, line spacing and left or justified alignment. Layout changes can
   change page numbers. Identify word occurrences independently of pagination. Prefetch adjacent
   chapters. Reopening a book restores its bookmark and marks.
-- A single tap marks the occurrence as **not understood** and opens its meaning. Tapping an
-  attached particle or ending opens the same meaning. Show the main dictionary meaning first,
-  followed by other available senses. **Undo** clears the mark after a misclick. Advancing completes
+- Every unit except punctuation, numbers and symbols is its own tappable button, with a **kind**:
+  `content` (words), `grammar` (particles, endings, affixes, copula, auxiliary and grammatical
+  bound nouns), `title` (an address term right after a name: 양 군 씨 님 선생 선생님 형 언니 오빠 누나
+  양반, closed list in `text/tags.py`) and `name` (a name or placeholder such as A, X, ㄱ). The
+  server computes each popup: a content word shows its dictionary meanings first; a particle or
+  ending shows the KRDict definition (its English equivalent is only a romanisation), with the
+  label "particle", "ending" or "grammar point"; a title shows its KRDict gloss; a name shows
+  "name". A single tap marks the occurrence as **not understood** and opens that popup, whatever
+  its kind. Show the main dictionary meaning first, followed by other available senses. **Undo**
+  clears the mark after a misclick. Only `content` occurrences are vocabulary evidence and have a
+  baseline prediction; taps on the other kinds stay in the raw log. Advancing completes
   the page, where unmarked occurrences count as **understood**. Word highlights should remain
   clear and avoid overlap. Keep statistics and glossary maintenance outside the reading flow.
 - Log page spans and timestamps for page views, advances, taps, gloss panels, undo and visibility
-  changes in the private reader event log. A gloss with a meaning is an exposure even after undo.
+  changes in the private reader event log. A page view (`shown`) is self-describing: besides the
+  context, window, `spans`, `surfaces`, `lemmas` and `baseline` of each occurrence it records
+  `kinds` (`{word_id: kind}`, same keys as `spans`; baseline is null for every kind but content)
+  and `tappable_kinds` (the kinds that were tappable on that page). Evidence re-resolves the
+  stored text and counts an occurrence only if it is a content word in the current analysis; one
+  that now aligns to a grammar, title or name unit yields no vocabulary evidence (the audit
+  counts it as excluded, with the kind). Logs from before every unit was tappable were converted
+  once (`leveler convert-reading-log`): `kinds` all content, and taps on trailing grammar that
+  used to be logged on the preceding word (`tap_area: "attachment"`) are marked
+  `attachment_tap`, which evidence counts as neither a tap nor a no-tap of that word.
+  `leveler learner reading-summary` reports taps, tap rate and undo rate (a mis-tap proxy) per
+  kind, titles as their own row. A gloss with a meaning is an exposure even after undo.
   Keep old ratings in the log and the pre-reading quiz-based baseline with each viewed span.
   Compare predictions with binary reading outcomes after the session. Exclude breaks when
   deriving timing estimates, using visibility changes and a cap on idle gaps. Treat elapsed time
@@ -709,6 +728,18 @@ finished. The following features come after the developer-reading baseline.
   already excluded from quizzes and the total; only the base word's rank is affected.
 - Grammar items (particles, endings) as a quiz item type in context, fitted in the same model
   with a unit-type feature; bare cards stay content words only.
+- Grammar points are noisier than words: a tap on a particle or ending may be a tap on its
+  parts (reasoning from components) or on the whole pattern, and the learner often cannot say
+  which. Grammar taps need their own noise model before they feed anything.
+- Word/grammar boundary coupling: Kiwi's split of a word from its endings decides what counts as
+  a word tap and what as a grammar tap, so an analysis change moves evidence between the two.
+- Non-compositional grammar (patterns whose meaning is not the sum of the pieces) may need
+  comprehension questions rather than taps.
+- Grammar glosses could come from kimchi-grammar
+  (https://github.com/Alaanor/kimchi-grammar, CC-BY 4.0; YAML grammar points without matching
+  patterns; credit required) in place of or beside KRDict definitions.
+- Titles should become predicted items together with grammar and senses once items are keyed by
+  more than spelling (today a title tap is only logged, never modelled).
 
 ## 10. Getting started
 

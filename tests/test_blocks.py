@@ -2,7 +2,13 @@
 
 import unicodedata
 
-from leveler.books.blocks import markup_tag_names, split_blocks, split_chapters, strip_markup
+from leveler.books.blocks import (
+    clean_markdown,
+    markup_tag_names,
+    split_blocks,
+    split_chapters,
+    strip_markup,
+)
 
 
 def test_inline_markup_is_removed_by_a_parser():
@@ -11,8 +17,28 @@ def test_inline_markup_is_removed_by_a_parser():
     assert markup_tag_names(text) == ["image", "b", "b", "pagebreak"]
     assert strip_markup("<img\nsrc='x'\n>끝") == "끝"  # a tag may span lines
     assert strip_markup("첫 줄<br>둘째 줄") == "첫 줄\n둘째 줄"
-    assert strip_markup("![표지](cover.png)본문") == "본문"
     assert strip_markup("A &amp; B") == "A & B"
+
+
+def test_clean_markdown_turns_every_image_into_an_image_block_and_strips_other_markup():
+    text = (
+        '그가 왔다.<image src="a.png" width="1" />그리고 <b>갔다</b>.<pagebreak />\n![표지](b.png)'
+    )
+    assert (
+        clean_markdown(text) == "그가 왔다.\n\n![image](a.png)\n\n그리고 갔다.\n\n![image](b.png)"
+    )
+    assert clean_markdown(clean_markdown(text)) == clean_markdown(text)
+
+
+def test_image_blocks_are_never_scored_and_do_not_disturb_the_neighbouring_rules():
+    body = "작가의 말\n\n![image](a.png)\n\n사람은 왜 꿈을 꿀까? ![표지](x.png)\n\n![image](b.png)"
+    blocks = split_blocks(body, "작가의 말")
+    assert [(b.text, b.scored, b.image) for b in blocks] == [
+        ("작가의 말", False, False),  # the repeated title, even with an image after it
+        ("![image](a.png)", False, True),
+        ("사람은 왜 꿈을 꿀까?", True, False),  # an inline image is dropped from prose
+        ("![image](b.png)", False, True),
+    ]
 
 
 def test_angle_brackets_that_are_not_tags_are_kept():
