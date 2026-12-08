@@ -136,7 +136,7 @@ def names_report_lines(records: list[dict], glossary: Glossary) -> list[str]:
     )
     final_types = Counter(entry.fields().get("type") for entry in glossary.entries.values())
     flip_flops = [term for term, entry in glossary.entries.items() if entry.type_changes() > 2]
-    compared = sum(readings.values()) - readings.get("no_lemma", 0)
+    compared = sum(readings.values()) - readings.get("no_target", 0)
     lines = [
         f"entries {len(glossary.entries)}: "
         + ", ".join(f"{t} {n}" for t, n in sorted(final_types.items(), key=str)),

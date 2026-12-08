@@ -448,7 +448,7 @@ def _check_added_word(raw: dict, context: StepContext) -> AddedCheck:
         }
         if exception is not None:
             reading_fields |= {k: exception[k] for k in EXCEPTION_FIELDS if k in exception}
-        comparison = compare_reading(occurrence, reading_fields.get("lemma"), context.analysis)
+        comparison = compare_reading(occurrence, reading_fields, context.analysis, context.resolver)
         for name in ("unit_start", "unit_end"):
             if name in comparison:
                 comparison[name] += span["start"] - occurrence.start

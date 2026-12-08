@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 
-PROMPT_VERSION = "glossary-3"
+PROMPT_VERSION = "glossary-3.1"
 OCCURRENCE_VARIANTS = ("markers", "quotes")
 QUOTE_CONTEXT_CHARACTERS = 15  # on each side of an occurrence, within its sentence
 KOREAN_TOKENS_PER_CHARACTER = 0.70  # measured for one tokenizer; calibrate per model
@@ -118,11 +118,14 @@ Under "added", list what the passage contains but the lists above miss, only whe
 gives evidence for it:
 - a name or invented term: "term" in its bare form, without particles or endings (철수는 → 철수),
   exactly as in the passage, with the fields of a new candidate. Multi-word names are allowed.
-- a non-standard or rare real word: slang, dialect, a misspelling, a contraction, a missing space,
-  or a word an intermediate learner would not know. "word": the whole word exactly as written
-  between spaces, with its particles and endings (킹받네), plus "type": "real_word", "confidence",
-  "lemma", "register" and "spelling" as for a new candidate, and "gloss" when the lemma is not a
-  standard dictionary word. Standard, common words are never added.
+- every real word that is not written as standard Korean, however common it is: misspellings and
+  typos, slang, dialect, contractions and casual spellings, missing or extra spaces; and rare words
+  a learner would not find in a dictionary as written. List each one; do not judge whether it
+  matters. "word": the whole word exactly as written between spaces, with its particles and
+  endings (킹받네), plus "type": "real_word", "confidence", "lemma" (the dictionary form of the
+  word, 킹받다; give it unless the word stands for several words), "register" and "spelling" as for
+  a new candidate, and "gloss" when the lemma is not a standard dictionary word. Ordinary,
+  correctly written standard words are never added.
 If an added form is also used differently elsewhere in the passage, list those places under
 "exceptions", each with "quote" (a few words from the passage containing it, appearing only once in
 the passage), "type", "confidence", and for a real word any "lemma" or "spelling" that differs.

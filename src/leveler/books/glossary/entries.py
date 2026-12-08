@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from leveler.books.glossary.candidates import KnownForms
+
 TYPES = ("name", "invented_term", "real_word", "unsure")
 TERM_SET_TYPES = ("name", "invented_term")  # kept whole by the Resolver
 FIELDS = ("type", "confidence", "gloss", "description", "lemma", "spelling", "register", "origin")
@@ -196,6 +198,19 @@ class Glossary:
             [a for a in self.annotations if a["step"] <= step],
             [r for r in self.readings if r["step"] <= step],
         )
+
+    def known_forms(self, step: int | None = None) -> dict[str, KnownForms]:
+        """How each entry is found in text, as of `step` (None: everything folded): its term
+        as a unit (unless keyed by a lemma) and its written forms."""
+        forms = {}
+        for term, entry in self.entries.items():
+            if step is not None and entry.first_step() > step:
+                continue
+            written = {f for f, first in entry.written.items() if step is None or first <= step}
+            if not entry.keyed_by_lemma:
+                written.add(term)
+            forms[term] = KnownForms(frozenset(written), by_unit=not entry.keyed_by_lemma)
+        return forms
 
     def term_set(self, step: int) -> frozenset[str]:
         """The Resolver's terms for step `step`: names and invented terms folded before it."""

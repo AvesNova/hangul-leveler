@@ -176,7 +176,7 @@ def _report(args: argparse.Namespace) -> None:
 def _compare(args: argparse.Namespace) -> None:
     from leveler.books.glossary.compare import compare_runs
 
-    print(compare_runs(args.expected, args.runs, args.book))
+    print(compare_runs(args.expected, args.runs, args.book, _resolver(args)))
 
 
 def add_parser(books_sub) -> None:
@@ -244,4 +244,5 @@ def add_parser(books_sub) -> None:
     p.add_argument("expected", type=Path, help="e.g. tests/data/glossary_stress/expected.json")
     p.add_argument("runs", type=Path, nargs="+", help="Run directories")
     p.add_argument("--book", type=Path, help="Default: the book recorded in the first run")
+    _report_options(p)
     p.set_defaults(handler=_compare)

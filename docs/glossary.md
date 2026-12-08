@@ -154,7 +154,7 @@ pieces. Those are found by the model: section 6.4 (`added`).
 
 ## 6. The prompt
 
-### 6.1 System prompt (names task, `glossary-3`)
+### 6.1 System prompt (names task, `glossary-3.1`)
 
 ```
 You are building a glossary while reading a Korean novel in order, one passage at a time, for an
@@ -229,11 +229,14 @@ Under "added", list what the passage contains but the lists above miss, only whe
 gives evidence for it:
 - a name or invented term: "term" in its bare form, without particles or endings (철수는 → 철수),
   exactly as in the passage, with the fields of a new candidate. Multi-word names are allowed.
-- a non-standard or rare real word: slang, dialect, a misspelling, a contraction, a missing space,
-  or a word an intermediate learner would not know. "word": the whole word exactly as written
-  between spaces, with its particles and endings (킹받네), plus "type": "real_word", "confidence",
-  "lemma", "register" and "spelling" as for a new candidate, and "gloss" when the lemma is not a
-  standard dictionary word. Standard, common words are never added.
+- every real word that is not written as standard Korean, however common it is: misspellings and
+  typos, slang, dialect, contractions and casual spellings, missing or extra spaces; and rare words
+  a learner would not find in a dictionary as written. List each one; do not judge whether it
+  matters. "word": the whole word exactly as written between spaces, with its particles and
+  endings (킹받네), plus "type": "real_word", "confidence", "lemma" (the dictionary form of the
+  word, 킹받다; give it unless the word stands for several words), "register" and "spelling" as for
+  a new candidate, and "gloss" when the lemma is not a standard dictionary word. Ordinary,
+  correctly written standard words are never added.
 If an added form is also used differently elsewhere in the passage, list those places under
 "exceptions", each with "quote" (a few words from the passage containing it, appearing only once in
 the passage), "type", "confidence", and for a real word any "lemma" or "spelling" that differs.
@@ -255,6 +258,15 @@ Reply with JSON only:
 `<EXAMPLES>` holds 3–4 one-line **invented** examples of `lemma`, `spelling` and `register` (the
 repo is public: no words taken from the reference novels). Use only forms whose corrections pass
 section 7. The system prompt is byte-identical across a run's calls, so the provider can cache it.
+
+`glossary-3.1` changed only the added-real-word bullet. `glossary-3` asked for words "an
+intermediate learner would not know" and said "standard, common words are never added"; in phase 0
+the strong models then skipped common slang and typos (존맛, 어떻해) as not worth adding, while
+Haiku added them. The model can't know how Kiwi reads a word, so it should not judge whether an
+addition matters: it now adds every word not written as standard Korean, and code decides what
+changes by comparing the reading with Kiwi's (section 8.4). The bullet also asks for a lemma on
+every added word, because the reader's lemma comes from it (a rare standard word such as 는개 has
+no correction, but Kiwi mis-reads it).
 
 ### 6.2 The memory rule
 
@@ -416,7 +428,7 @@ dictionary version changed.
 
 ```json
 {"step": 12, "chapter": 3, "blocks": [0, 41], "characters": 7812,
- "time": "2026-12-09T03:12:44Z", "task": "names", "prompt_version": "glossary-3",
+ "time": "2026-12-09T03:12:44Z", "task": "names", "prompt_version": "glossary-3.1",
  "input_hash": "sha256:...", "terms_added_before": ["하늘", "꿈병"],
  "candidates": [{"key": "N1", "term": "하늘", "written": ["하늘이", "하늘은"], "reasons": ["rare"],
                  "not_in_dictionary": false,
@@ -487,13 +499,20 @@ all get it. An exception by quote overrides the reading for its occurrence. When
 claim one word (애기를 with lemma 아기, and 애기 with spelling 얘기), an exception wins over the
 exact written word, which wins over a shared stem; the loser is logged. The entry stays keyed by
 the lemma, with the stems as its written forms. Code, not the model, compares the model's reading
-with Kiwi's for each such word:
+with Kiwi's for each such word. The reading's **target** is its lemma, or else the content lemmas
+Kiwi gives its correct spelling (됬다 with spelling 됐다 → 되다); a reading with neither changes
+nothing:
 
 | Case | Example | Result |
 |---|---|---|
-| Kiwi agrees: one content unit of the word has the model's lemma | 됬다 → Kiwi 되다, model 되다 (spelling 됐다) | units unchanged; the annotation adds the spelling and register for display |
-| Kiwi has another lemma for a single unit | 애기 → Kiwi 애기, model 아기 | the unit's lemma becomes 아기 |
-| Kiwi split the word into several content units | 킹받네 → 킹 + 받다 + 네, model 킹받다 | the content units are merged into one unit, from the start of the first to the end of the last; grammar after it (네) stays |
+| `agrees`: the word's content lemmas are the target | 됬다 → Kiwi 되다, model 되다 (spelling 됐다) | units unchanged; the reading adds the spelling and register for display |
+| `relemma`: one content unit, another lemma | 애기 → Kiwi 애기, model 아기 | the unit's lemma becomes 아기 |
+| `merge`: several content units, one target | 킹받네 → 킹 + 받다 + 네, model 킹받다; 무겁데이 → 무겁다 + 데 + 이 ("this"), model 무겁다 | the content units become one unit, from the start of the first to the end of the last; grammar after it (네) stays |
+| `no_units`: no content unit | 왔어예 → Kiwi reads 오 as an auxiliary (grammar) | one unit over the word, with the target |
+| `unmapped`: a several-lemma target that differs | a spelling with two content words | units unchanged |
+
+`merge` also covers a word where one unit already has the target but Kiwi added a spurious
+content unit (무겁데이's 이): the model says the word is one word, so the reader shows one.
 
 Agreements are logged; their share is a report line. The model never needs to know how Kiwi split
 a word: it says what the word is, and the comparison is deterministic.
@@ -541,7 +560,11 @@ the final glossary.
 The glossary replaces `names.txt`, which no book has because the owner can't make one. The Resolver
 takes the active run's final term set (names and invented terms), and `names.txt` support is
 deleted. Kind, lemma and merged units are then set by the order above, in one shared function used
-by the reader, the evidence re-resolution and the intake report.
+by the reader, the evidence re-resolution, the intake report and the stress-test scoring:
+`reader_step(step, glossary, resolver)` in `books/glossary/reader.py`. It applies, each layer
+overriding the one before on its span: Kiwi's content units (with the step's term set), entries
+at their occurrences as of the step, word readings (stem, then word, then exception), then
+occurrence annotations (a real-word or unsure annotation first goes back to Kiwi's units).
 
 ### 9.4 Scorer and learner model
 
@@ -657,28 +680,47 @@ the cheap candidates, once each: at most about $0.70, most of it the references 
 This checks that the pipeline works and that each model handles the traps, before any real text is
 paid for. It doesn't measure accuracy: the traps are far denser than in a real book.
 
-**Phase 0 results** (2026-12-08, `markers`, 8k steps, starting from `glossary_before.json`;
-checks from `leveler books glossary-compare`, split into language traps (slang, dialect, typos,
-rare words) and story traps (names, invented terms, the 하늘/바다/등불 senses)):
+**Phase 0 results** (2026-12-08, prompt `glossary-3`, `markers`, 8k steps, starting from
+`glossary_before.json`; `leveler books glossary-compare`). Story traps (names, invented terms,
+the 하늘/바다/등불 senses) are checked field by field. Language traps (slang, dialect, typos, a rare
+word) are scored by **what the reader shows**: for every occurrence of the trap's word, the content
+lemmas from `reader_step` (section 9.3) must be one of the trap's `reader` readings in
+`expected.json`, with a gloss where the shown lemma is not in the dictionary. One check per trap;
+the trap's lemma, spelling and register are secondary checks, counted apart. A trap Kiwi already
+reads right (됬다 → 되다, 할수없이 → 하다 + 없이) passes when the model says nothing.
 
-| Model | Reasoning | All | Language | Story | Billed |
-|---|---|---|---|---|---|
-| DeepSeek V4.1 Flash `-1017` | low | 59/71 | 21/27 | 29/35 | $0.0019 |
-| Claude Opus 5.5 | high | 57/71 | 15/27 | 33/35 | $0.1354 |
-| GPT-6.2 Sol | high | 57/71 | 16/27 | 32/35 | $0.1023 |
-| Claude Haiku 5.5 | low | 52/71 | 20/27 | 23/35 | $0.0039 |
-| GPT-6 Luna | low | 47/71 | 10/27 | 28/35 | $0.0019 |
-| Solar Pro 4 | low | 43/71 | 10/27 | 24/35 | $0.0092 |
-| GLM 5.3 Flash | low | 43/71 | 14/27 | 20/35 | $0.0004 |
-| Solar Mini 4.5 | low | 36/71 | 5/27 | 22/35 | $0.0006 |
-| Qwen 3.7 Flash | low | 30/71 | 3/27 | 18/35 | $0.0026 |
-| Gemma 4 26B | low | 13/71 | 0/27 | 5/35 | $0.0163 |
-| Gemini 4 Argon | high | 26/29 (chapter 1 only) | 12/14 | 8/9 | $0.3296 |
+Mean over each configuration's final runs (a run with an automatic re-run counts as its re-run):
 
-Gemini 4 Argon hit the $0.40 cost ceiling after chapter 1 (15k reasoning tokens in one call).
-Gemma failed every step. Solar Pro wrote descriptions in Korean, which validation now sends to
-repair. The comparison counts a real word the run left alone as correct, and accepts a correction
-given as a separate added word at the right place.
+| Model | Reasoning | Runs | All /54 | Language /10 | Story /35 | Secondary /16 | Billed per run |
+|---|---|---|---|---|---|---|---|
+| Claude Opus 5.5 | high | 1 | 49.0 | 6.0 | 34.0 | 9.0 | $0.1354 |
+| GPT-6.2 Sol | high | 1 | 48.0 | 6.0 | 33.0 | 9.0 | $0.1023 |
+| DeepSeek V4.1 Flash `-1017` | low | 3 | 44.3 | 5.3 | 30.0 | 12.0 | $0.0020 |
+| Muse Ember | low | 3 | 44.3 | 4.3 | 31.0 | 6.0 | $0.0030 |
+| GPT-6 Luna | low | 3 | 44.0 | 5.3 | 29.7 | 6.7 | $0.0017 |
+| Qwen 4 35B A3B | low | 3 | 44.0 | 3.7 | 31.3 | 6.0 | $0.0049 |
+| MiMo V2.6 Flash | low | 1 | 43.0 | 4.0 | 31.0 | 7.0 | $0.0046 |
+| Gemini 3.1 Flash Lite | low | 3 | 40.0 | 7.0 | 24.0 | 8.0 | $0.0150 |
+| Claude Haiku 5.5 | low | 3 | 39.0 | 8.0 | 22.0 | 10.7 | $0.0036 |
+| Inkling 2 Mini | low | 3 | 38.0 | 4.0 | 25.0 | 6.0 | $0.0033 |
+| Solar Pro 4 | low | 3 | 37.3 | 4.0 | 24.7 | 8.3 | $0.0093 |
+| GLM 5.3 Flash | low | 3 | 36.0 | 3.3 | 23.7 | 8.3 | $0.0004 |
+| Solar Mini 4.5 | low | 3 | 35.7 | 2.7 | 24.0 | 4.3 | $0.0006 |
+| Claude Haiku 5.5 | none | 3 | 31.3 | 3.0 | 19.3 | 5.0 | $0.0017 |
+| Qwen 3.7 Flash | low | 1 | 30.0 | 3.0 | 18.0 | 2.0 | $0.0026 |
+| DeepSeek V4.1 Flash `-1017` | none | 3 | 29.0 | 3.0 | 17.0 | 7.3 | $0.0003 |
+| Gemma 4 26B | low | 1 | 15.0 | 2.0 | 5.0 | 0.0 | $0.0163 |
+
+Not in the table: Gemini 4 Argon (high) hit the $0.40 cost ceiling after chapter 1 (20/20 there,
+$0.33); all three Hunyuan 4 Flash runs and two of the three MiMo runs failed a step and then hit
+their $0.02 cost ceiling in the re-run (22–24 of 41 checks over chapters 1–2, or 10/20). Gemma failed every step; its 2 language passes are the two traps Kiwi
+already reads right. Solar Pro wrote descriptions in Korean, which validation now sends to repair.
+
+These runs predate prompt `glossary-3.1` (section 6.1), which asks for every non-standard word,
+and stem readings (section 8.4), which spread an added word's reading to its other forms: they
+have exact-word readings only. That costs 애기 in two runs (DeepSeek low `083119`, GPT-6.2 Sol),
+which read 애기를 as 아기 and the quote as 이야기 but left 애기는 and 애기가 as Kiwi's 애기. Some
+also kept lemmas the current validation drops (고 합니다, 할 수 없이: not single words).
 
 ### 13.2 Reference set
 
@@ -831,7 +873,9 @@ books/glossary/              # the names task
     prompt.py                # section 6, both occurrence variants
     validate.py              # task-specific field rules (section 7)
     entries.py               # patch log, fold order, visibility, causal view (sections 8.2–8.3, 9.1)
-    readings.py              # occurrence annotations and word readings (section 8.4)
+    readings.py              # locating added items; the reading target and kind (section 8.4)
+    reader.py                # reader_step: what the reader shows, for every consumer (9.2–9.3)
+    compare.py               # stress-test comparison with expected.json (section 13.1)
     dry_run.py               # free token and cost estimate
     cli.py                   # leveler books glossary ...
 books/glossary/evaluation/   # reference storage with provenance, alignment, metrics (section 13)
@@ -840,7 +884,8 @@ books/glossary/evaluation/   # reference storage with provenance, alignment, met
 `leveler books glossary BOOK --provider openrouter --model MODEL [--dry-run]
 [--step-characters 8000] [--occurrences quotes|markers] [--rank-threshold 20000]
 [--reasoning-effort low|high] [--max-cost USD] [--from-step K --base RUN] [--activate]` and
-`leveler books glossary-report BOOK [--run ID]`.
+`leveler books glossary-report BOOK [--run ID]` and `leveler books glossary-compare EXPECTED RUN...
+[--book PATH] [--lexicon PATH --data-dir PATH]`.
 
 **Order:**
 
