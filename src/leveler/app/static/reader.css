@@ -100,7 +100,6 @@ main:has(.reader) {
   border-radius: 0.28em;
   pointer-events: none;
 }
-.reading-attachment { cursor: pointer; }
 .reader-status {
   overflow: hidden;
   align-self: center;
@@ -126,6 +125,7 @@ main:has(.reader) {
   box-shadow: 0 0.7rem 2rem #0003;
   font-size: 0.86rem;
 }
+.reading-kind { flex: 1; margin-inline: 0.5rem; color: var(--muted); font-size: 0.75rem; }
 .reading-gloss-heading { display: flex; justify-content: space-between; align-items: center; }
 .reading-gloss-actions { display: flex; flex: none; align-items: center; }
 #reading-meanings { overflow-y: auto; overscroll-behavior: contain; }

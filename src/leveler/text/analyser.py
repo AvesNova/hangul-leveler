@@ -30,7 +30,8 @@ dictionary forms (공부하다). The steps:
 4. Everything else is one morpheme = one unit, lemma = surface form.
 
 A placeholder name (a single Latin capital: A양, X한테; or a single consonant jamo
-directly before a title or particle: ㄱ군) is a `proper` unit; a title after it is grammar.
+directly before a title or particle: ㄱ군) is a `proper` unit. A title (`tags.TITLES`) right
+after a name or placeholder is a grammar unit flagged `is_title` (never part of the name).
 
 The unit's category (content/grammar/proper/other) comes from the root or
 the single morpheme's tag (`tags.py`), except that a root tagged NNP is
@@ -67,8 +68,7 @@ _TRANSPARENT = {("XSN", s) for s in "들 님 쯤 씩 째 끼리 경 짜리 당 �
     ("XSA", "하"),
 }
 _JOINABLE = {"NNG", "NNP", "NNB"}
-# Titles that follow a placeholder letter (A양, ㄱ군): part of the name, not words to learn.
-_PLACEHOLDER_TITLES = {"양", "군", "씨", "님", "선생", "선생님"}
+_TITLE_TAGS = _JOINABLE | {"XSN"}
 _SINGLE_JAMO = re.compile(r"^[ㄱ-ㅎ]$")
 _SINGLE_CAPITAL = re.compile(r"^[A-Z]$")
 
@@ -99,6 +99,7 @@ class Unit:
     # (endings, particles, punctuation, foreign script...).
     candidates: tuple[Candidate, ...]
     word: int  # index of the whitespace-separated word (eojeol) it starts in
+    is_title: bool = False  # a title right after a name (see `tags.TITLES`); category grammar
 
     @property
     def lemma(self) -> str:
@@ -122,6 +123,11 @@ class Unit:
     def kind(self) -> str | None:
         """See `tags.kind`."""
         return tags.kind(self.morphs[0].tag, self.morphs[0].form)
+
+    @property
+    def tappable_kind(self) -> str | None:
+        """See `tags.tappable_kind`."""
+        return tags.tappable_kind(self.category, self.is_title)
 
     @property
     def morph_str(self) -> str:
@@ -199,7 +205,7 @@ def _is_placeholder(m: Morph, following: Morph | None) -> bool:
         return tags.base_tag(m.tag) == "SL"
     if not _SINGLE_JAMO.match(m.form) or following is None or not _adjacent(m, following):
         return False
-    return following.form in _PLACEHOLDER_TITLES or tags.base_tag(following.tag).startswith("J")
+    return following.form in tags.TITLES or tags.base_tag(following.tag).startswith("J")
 
 
 def _root_category(root: Morph, suffixes: list[Morph], names: frozenset[str]) -> str:
@@ -222,7 +228,7 @@ def units_from_morphs(
         return max(bisect.bisect_right(word_starts, m.start) - 1, 0)
 
     units: list[Unit] = []
-    placeholder_end = -1  # end offset of the last placeholder name
+    after_name = False  # the previous unit is a name or placeholder (a title may follow)
     i, n = 0, len(morphs)
     while i < n:
         m = morphs[i]
@@ -232,11 +238,11 @@ def units_from_morphs(
         if _is_placeholder(m, morphs[i + 1] if i + 1 < n else None):
             cands = (Candidate(m.form, tags.PROPN),)
             units.append(Unit((m,), tags.PROPER, cands, word_of(m)))
-            placeholder_end, i = m.end, i + 1
+            after_name, i = True, i + 1
             continue
-        if m.form in _PLACEHOLDER_TITLES and t in _JOINABLE and m.start <= placeholder_end:
-            units.append(Unit((m,), tags.GRAMMAR, (), word_of(m)))
-            i += 1
+        if after_name and m.form in tags.TITLES and t in _TITLE_TAGS:
+            units.append(Unit((m,), tags.GRAMMAR, (), word_of(m), is_title=True))
+            i += 1  # after_name stays set: 선생 + 님
             continue
 
         # --- derivation group: [XPN] root [XS*]* ---------------------------
@@ -252,6 +258,7 @@ def units_from_morphs(
                 j < n
                 and tags.base_tag(morphs[j].tag) in _SUFFIX_POS
                 and _adjacent(morphs[j - 1], morphs[j])
+                and not (t == "NNP" and morphs[j].form in tags.TITLES)  # 달러구트 + 님
             ):
                 suffixes.append(morphs[j])
                 j += 1
@@ -264,7 +271,7 @@ def units_from_morphs(
             else:
                 cands = _group_candidates(prefix, root, suffixes)
             units.append(Unit(group, cat, cands, word_of(group[0])))
-            i = j
+            after_name, i = t == "NNP", j
             continue
 
         # --- single-morpheme units -----------------------------------------
@@ -278,6 +285,7 @@ def units_from_morphs(
         else:
             cands = ()  # particles, endings, stray affixes
         units.append(Unit((m,), cat, cands, word_of(m)))
+        after_name = False
         i += 1
     return units
 

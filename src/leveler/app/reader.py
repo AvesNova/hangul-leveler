@@ -8,12 +8,14 @@ import re
 from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
+from typing import NamedTuple
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
+from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
@@ -36,6 +38,7 @@ from leveler.paths import git_commit
 from leveler.text import names, tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
+from leveler.text.lexicon.table import Resolved
 from leveler.text.resolver import Resolver
 from leveler.text.scorer import unit_reading_probability
 
@@ -48,6 +51,15 @@ def revision(path: Path) -> int | None:
         return path.stat().st_mtime_ns
     except FileNotFoundError:
         return None
+
+
+class TappableUnit(NamedTuple):
+    """An analysed unit the learner can tap: its span in the block, resolution and kind."""
+
+    start: int
+    end: int
+    resolved: Resolved
+    kind: str  # one of `tags.TAPPABLE_KINDS`
 
 
 class Reader:
@@ -77,6 +89,10 @@ class Reader:
     @cached_property
     def meanings(self):
         return glosses.reader_meaning_lookup(self.settings.data_dir)
+
+    @cached_property
+    def popups(self) -> UnitPopups:
+        return UnitPopups(self.meanings, glosses.grammar_definition_lookup(self.settings.data_dir))
 
     @cached_property
     def analysis_version(self) -> str:
@@ -183,8 +199,8 @@ class Reader:
         offset = 0
         for paragraph, words in zip(paragraphs, analysed, strict=True):
             resolved.extend(
-                ResolvedSpan(offset + start, offset + end, resolved.lemma)
-                for start, end, resolved in words
+                ResolvedSpan(offset + unit.start, offset + unit.end, unit.resolved.lemma, unit.kind)
+                for unit in words
             )
             offset += len(paragraph) + len(PARAGRAPH_SEPARATOR)
         return resolved
@@ -210,32 +226,39 @@ class Reader:
         learner: StrengthLearner | None,
     ):
         chapter = self.analyse_chapter(title, body, excluded, lexicon_revision)
-        resolved = chapter["words"]
+        units = chapter["units"]
+        content = {
+            key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
+        }
         probabilities = {}
         if learner is not None:
             lemmas = sorted(
-                {entry.lemma for unit in resolved.values() for entry in unit.scored_entries}
+                {entry.lemma for unit in content.values() for entry in unit.scored_entries}
             )
             probabilities = dict(zip(lemmas, learner.reading(lemmas).tolist(), strict=True))
-        words = {
-            key: {
-                "lemma": unit.lemma,
-                "meanings": self.meanings(unit.lemma, unit.pos),
-                "baseline": unit_reading_probability(unit, probabilities.get)
-                if learner is not None
-                else None,
+        words = {}
+        for key, unit in units.items():
+            popup = self.popups.popup(unit.kind, unit.resolved)
+            baseline = None
+            if key in content and learner is not None:
+                baseline = unit_reading_probability(unit.resolved, probabilities.get)
+            words[key] = {
+                "lemma": unit.resolved.lemma,
+                "kind": unit.kind,
+                "label": popup.label,
+                "meanings": popup.meanings,
+                "meaning_found": popup.meaning_found,
+                "baseline": baseline,
             }
-            for key, unit in resolved.items()
-        }
         paragraphs = [
             dict(content_tokens=0, expected_lookups=0.0 if learner else None)
             for _ in chapter["paragraphs"]
         ]
-        for key, word in words.items():
+        for key in content:
             row = paragraphs[int(key.split(":")[0])]
             row["content_tokens"] += 1
-            if word["baseline"] is not None:
-                row["expected_lookups"] += 1 - word["baseline"]
+            if words[key]["baseline"] is not None:
+                row["expected_lookups"] += 1 - words[key]["baseline"]
         for row in paragraphs:
             count = row["content_tokens"]
             row["lookup_rate"] = row["expected_lookups"] / count if learner and count else None
@@ -243,7 +266,7 @@ class Reader:
             "expected_lookups": sum(row["expected_lookups"] for row in paragraphs)
             if learner
             else None,
-            "content_tokens": len(words),
+            "content_tokens": len(content),
             "paragraphs": paragraphs,
         }
         paragraph_texts, groups, word_places = chapter["layout"]
@@ -272,72 +295,83 @@ class Reader:
         }
 
     def analyse_blocks(self, blocks: list[Block], excluded, lexicon_revision):
-        """The content words of each block as (start, end, resolved unit), in order.
+        """The tappable units of each block (`TappableUnit`), in order.
 
-        The one place a paragraph becomes content words: the chapter analysis, the page
-        snapshots built from it and the re-resolution of stored page contexts all use it.
-        Blocks that are not scored (headings, contents) are shown but have no words.
+        The one place a paragraph becomes units: the chapter analysis, the page snapshots built
+        from it and the re-resolution of stored page contexts all use it. Every unit except
+        punctuation, numbers and symbols is tappable. Blocks that are not scored (headings,
+        contents, images) are shown but have no units.
         """
         resolver = self.resolver(lexicon_revision, excluded)
         analysed = []
         for block in blocks:
-            words = []
+            units = []
             cursor = 0
-            units = resolver.resolve(block.text, prefer_longest=True) if block.scored else []
-            for resolved in units:
+            resolved_units = (
+                resolver.resolve(block.text, prefer_longest=True) if block.scored else []
+            )
+            for resolved in resolved_units:
                 unit = resolved.unit
-                if unit.category != tags.CONTENT:
+                kind = unit.tappable_kind
+                if kind is None:
                     continue
                 start = max(cursor, min(m.start for m in unit.morphs))
                 end = max(m.end for m in unit.morphs)
                 if start >= end:
                     continue
-                words.append((start, end, resolved))
+                units.append(TappableUnit(start, end, resolved, kind))
                 cursor = end
-            analysed.append(words)
+            analysed.append(units)
         return analysed
 
     def _analyse_chapter(self, title, body, excluded, lexicon_revision):
-        blocks = split_blocks(body, title)
+        blocks = [block for block in split_blocks(body, title) if not block.image]
         paragraphs = [block.text for block in blocks]
-        words = {}
+        units = {}
         places = {}
         rendered = []
+        content_rendered = []
         groups = []
-        for number, content in enumerate(self.analyse_blocks(blocks, excluded, lexicon_revision)):
+        for number, block_units in enumerate(
+            self.analyse_blocks(blocks, excluded, lexicon_revision)
+        ):
             paragraph = paragraphs[number]
             spans = {}
-            for start, end, resolved in content:
-                word_id = f"{number}:{start}"
-                words[word_id] = resolved
-                places[word_id] = WordPlace(number, start, end)
-                spans[start] = (end, word_id)
+            for unit in block_units:
+                word_id = f"{number}:{unit.start}"
+                units[word_id] = unit
+                places[word_id] = WordPlace(number, unit.start, unit.end)
+                spans[unit.start] = (unit.end, word_id)
+            content_spans = {
+                start: span
+                for start, span in spans.items()
+                if units[span[1]].kind == tags.KIND_CONTENT
+            }
             paragraph_groups = []
+            content_groups = []
             for match in re.finditer(r"\S+", paragraph):
                 start, end = match.span()
                 group_words = tuple(
                     spans[offset][1] for offset in range(start, end) if offset in spans
                 )
                 groups.append(PageGroup(number, start, end, group_words))
-                pieces = []
-                for offset in range(start, end):
-                    if offset not in spans:
-                        continue
-                    word_end, word_id = spans[offset]
-                    if start < offset:
-                        pieces.append([paragraph[start:offset], None])
-                    pieces.append([paragraph[offset : min(word_end, end)], word_id])
-                    start = word_end
-                if start < end:
-                    pieces.append([paragraph[start:end], None])
-                paragraph_groups.append(pieces)
+                paragraph_groups.append(group_pieces(paragraph, start, end, spans))
+                content_groups.append(group_pieces(paragraph, start, end, content_spans))
             rendered.append(paragraph_groups)
-        identity = [title, rendered, {key: value.lemma for key, value in words.items()}]
+            content_rendered.append(content_groups)
+        # Only content words identify a chapter version: other kinds do not change what a
+        # bookmark or a visual mark refers to.
+        content_lemmas = {
+            key: unit.resolved.lemma
+            for key, unit in units.items()
+            if unit.kind == tags.KIND_CONTENT
+        }
+        identity = [title, content_rendered, content_lemmas]
         version = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
         return {
             "version": version,
             "paragraphs": rendered,
-            "words": words,
+            "units": units,
             "layout": ChapterLayout(paragraphs, groups, places),
         }
 
@@ -351,6 +385,23 @@ class Reader:
                         file.write(event.model_dump_json(exclude_none=True) + "\n")
                         file.flush()
                         history.apply(event)
+
+
+def group_pieces(paragraph: str, start: int, end: int, spans: dict[int, tuple[int, str]]):
+    """One whitespace group as [text, word id or None] pieces: each unit in `spans` (start ->
+    (end, word id)) is a piece of its own, the text between them has no id."""
+    pieces = []
+    for offset in range(start, end):
+        if offset not in spans:
+            continue
+        unit_end, word_id = spans[offset]
+        if start < offset:
+            pieces.append([paragraph[start:offset], None])
+        pieces.append([paragraph[offset : min(unit_end, end)], word_id])
+        start = unit_end
+    if start < end:
+        pieces.append([paragraph[start:end], None])
+    return pieces
 
 
 class ReadingHistory:
@@ -373,7 +424,7 @@ class ReadingHistory:
             if last is None or event.time >= last.time:
                 self.last_views.pop(event.book, None)
                 self.last_views[event.book] = event
-        if event.word is not None and event.kind in {"tap", "undo"}:
+        if event.word is not None and event.kind in {"tap", "undo"} and not event.attachment_tap:
             word_events = self.marks.setdefault(chapter, {})
             previous = word_events.get(event.word)
             if previous is None or event.time >= previous.time:

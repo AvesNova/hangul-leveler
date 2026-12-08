@@ -21,6 +21,8 @@ def page_snapshot_fields(lemmas: dict[str, str], analysis_version: str = "test")
         "spans": spans,
         "surfaces": dict(lemmas),
         "lemmas": dict(lemmas),
+        "kinds": dict.fromkeys(lemmas, "content"),
+        "tappable_kinds": ["content"],
         "analysis_version": analysis_version,
     }
 

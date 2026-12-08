@@ -124,21 +124,10 @@ function prepareChapter(content) {
       const group = document.createElement("span");
       group.className = "reading-group";
       group.inert = true;
-      const firstWord = pieces.find(([, word]) => word)?.[1];
       const words = [];
-      const targets = new Map();
-      let precedingWord;
       for (const [text, word] of pieces) {
         if (!word) {
-          if (firstWord) {
-            const attachment = document.createElement("span");
-            attachment.className = "reading-attachment";
-            attachment.dataset.lookup = precedingWord ?? firstWord;
-            attachment.textContent = text;
-            group.append(attachment);
-          } else {
-            group.append(text);
-          }
+          group.append(text);
           continue;
         }
         const button = document.createElement("button");
@@ -147,20 +136,10 @@ function prepareChapter(content) {
         button.textContent = text;
         button.classList.toggle("marked", Boolean(state.marked[word]));
         button.dataset.lookup = word;
+        button.dataset.kind = data.words[word].kind;
+        button.addEventListener("click", () => tap(word, button));
         group.append(button);
         words.push(word);
-        targets.set(word, button);
-        precedingWord = word;
-      }
-      if (firstWord) {
-        group.addEventListener("click", (event) => {
-          const hit = event.target.closest("[data-lookup]");
-          const word = hit?.dataset.lookup;
-          if (targets.has(word)) {
-            const area = hit.classList.contains("reading-attachment") ? "attachment" : "word";
-            tap(word, targets.get(word), area);
-          }
-        });
       }
       groups.push({ group, words });
       block.append(group);
@@ -247,6 +226,8 @@ function showPage(index, preserveAnchor = false) {
     baseline_model: data.baseline_model,
     baseline: Object.fromEntries(page.words.map((word) => [word, data.words[word].baseline])),
     lemmas: Object.fromEntries(page.words.map((word) => [word, data.words[word].lemma])),
+    kinds: Object.fromEntries(page.words.map((word) => [word, data.words[word].kind])),
+    tappable_kinds: [...new Set(page.words.map((word) => data.words[word].kind))],
     analysis_version: data.analysis_version,
     ...pageContext(page),
   });
@@ -333,17 +314,18 @@ function turn(direction) {
   }
 }
 
-function tap(word, button, area) {
+function tap(word, button) {
   state.marked[word] = true;
   save(storageKey, state);
   button.classList.add("marked");
-  record("tap", { word, tap_area: area });
+  record("tap", { word });
   opened = button;
   opened.dataset.word = word;
-  const { lemma, meanings } = data.words[word];
+  const { lemma, label, meanings, meaning_found } = data.words[word];
   element("reading-lemma").textContent = lemma;
+  element("reading-kind").textContent = label;
   const definitions = element("reading-meanings");
-  definitions.textContent = meanings.join(" · ") || "Meaning unavailable";
+  definitions.textContent = meanings.join(" · ");
   gloss.hidden = false;
   definitions.scrollTop = 0;
   const bounds = surface.getBoundingClientRect();
@@ -352,7 +334,7 @@ function tap(word, button, area) {
   const above = line.top - bounds.top - gloss.offsetHeight - 8;
   const top = below + gloss.offsetHeight <= bounds.height ? below : above;
   gloss.style.top = `${Math.max(0, top)}px`;
-  record("gloss", { word, meaning_shown: Boolean(meanings.length) });
+  record("gloss", { word, meaning_shown: meaning_found });
 }
 
 element("undo-lookup").addEventListener("click", () => {

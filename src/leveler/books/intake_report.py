@@ -83,6 +83,8 @@ def build_report(name: str, markdown: str, resolver: Resolver) -> IntakeReport:
     markup_like: list[str] = []
     for title, body in chapters:
         for block in split_blocks(body, title):
+            if block.image:
+                continue  # images are never scored or counted
             if not block.scored:
                 unscored += 1
                 continue

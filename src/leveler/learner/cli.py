@@ -61,6 +61,14 @@ def _chronological_check(args: argparse.Namespace) -> None:
     print(f"report written to {args.report}")
 
 
+def _reading_summary(args: argparse.Namespace) -> None:
+    from leveler.learner.reading_events import read_reading_events
+    from leveler.learner.reading_tap_summary import format_tap_summary, reading_tap_summary
+
+    events = read_reading_events(args.private_repo / "reader" / "events.jsonl")
+    print(format_tap_summary(reading_tap_summary(e for e in events if args.book in (None, e.book))))
+
+
 def model_arguments(p: argparse.ArgumentParser) -> None:
     """The inputs of the current learner model, for every command that needs it."""
     p.add_argument("--observations", type=Path, default=observation_log_path())
@@ -107,3 +115,10 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     chronological.add_argument("--cutoff", type=datetime.fromisoformat, required=True)
     chronological.add_argument("--report", type=Path, required=True)
     chronological.set_defaults(handler=_chronological_check)
+
+    summary = learner_sub.add_parser(
+        "reading-summary", help="Taps, tap rate and undo rate of the reading log by kind"
+    )
+    summary.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
+    summary.add_argument("--book", help="Restrict to this book")
+    summary.set_defaults(handler=_reading_summary)

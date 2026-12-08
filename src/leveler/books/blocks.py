@@ -2,10 +2,14 @@
 
 A `book.md` holds `# title` chapter headings and blank-line-separated paragraphs. Some books
 also carry leftovers of their source format: inline HTML (`<image src=".." />`, `<pagebreak />`,
-`<img>`), Markdown images, a repeated chapter heading, bold section headings and a table of
-contents. Markup is removed with a real HTML parser (`strip_markup`). Headings and tables of
-contents stay visible but are marked `scored=False`: they are excluded from difficulty and
-from reading evidence, because they are not prose the learner reads or guesses at.
+`<img>`), a repeated chapter heading, bold section headings and a table of contents. Markup is
+removed with a real HTML parser (`strip_markup`); `clean_markdown` is the one cleaning that epub
+import and Markdown import both apply, and it turns every image into an image block, a
+paragraph of its own: `![image](file name)`. Image files are not extracted.
+
+Headings and tables of contents stay visible but are marked `scored=False`: they are excluded
+from difficulty and from reading evidence, because they are not prose the learner reads or
+guesses at. Image blocks are never scored, never rendered and never counted (`image=True`).
 """
 
 from __future__ import annotations
@@ -16,7 +20,9 @@ from html.parser import HTMLParser
 
 from leveler.text.names import normalise
 
-_MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\(([^)]*)\)")
+_HTML_IMAGE = re.compile(r"<(?:image|img)\b[^>]*?\bsrc\s*=\s*[\"']([^\"']*)[\"'][^>]*>", re.I)
+_IMAGE_BLOCK = re.compile(r"^!\[image\]\([^)]*\)$")
 _HEADING_LINE = re.compile(r"^#{1,6}\s")
 _BOLD_LINE = re.compile(r"^\*\*.+\*\*$")
 _CONTENTS_MARKER = re.compile(r"^[\W_]*(?:목차|차례|contents?)[\W_]*$", re.IGNORECASE)
@@ -62,10 +68,34 @@ def _parse(text: str) -> _TagStripper:
 
 
 def strip_markup(text: str) -> str:
-    """Remove HTML tags (and decode entities) with an HTML parser, and Markdown images.
+    """Remove HTML tags (and decode entities) with an HTML parser.
 
     Text that merely contains `<` (`<달러구트>`, `3 < 5`) is not a tag and is kept."""
-    return _MARKDOWN_IMAGE.sub("", "".join(_parse(text).text))
+    return "".join(_parse(text).text)
+
+
+def image_block(file_name: str) -> str:
+    """The Markdown paragraph that stands for an image in `book.md`."""
+    return f"![image]({file_name})"
+
+
+def is_image_block(paragraph: str) -> bool:
+    """Whether a paragraph is an image block."""
+    return bool(_IMAGE_BLOCK.match(paragraph))
+
+
+def clean_markdown(text: str) -> str:
+    """The cleaning every imported text gets: images become image blocks (paragraphs of their
+    own), other markup is stripped, entities are decoded, and the text is normalised (NFC,
+    zero-width characters removed) with runs of blank lines collapsed."""
+
+    def as_block(match: re.Match) -> str:
+        return f"\n\n{image_block(match.group(1).strip())}\n\n"
+
+    text = _MARKDOWN_IMAGE.sub(as_block, _HTML_IMAGE.sub(as_block, text))
+    text = normalise(strip_markup(text))
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def markup_tag_names(text: str) -> list[str]:
@@ -76,7 +106,8 @@ def markup_tag_names(text: str) -> list[str]:
 @dataclass(frozen=True)
 class Block:
     text: str
-    scored: bool  # False: heading or table of contents
+    scored: bool  # False: heading, table of contents or image
+    image: bool = False  # an image block: never rendered, scored or counted
 
 
 def split_chapters(source: str, fallback_title: str) -> list[tuple[str, str]]:
@@ -101,17 +132,22 @@ def split_blocks(body: str, title: str) -> list[Block]:
     Text is normalised here (NFC, zero-width removed), once, so that the rendered paragraph,
     the analysed offsets and the stored page contexts all index the same string.
 
+    Image blocks (`![image](...)`) are returned with `image=True`; consumers that show or count
+    text skip them. Inline Markdown images inside prose are dropped.
+
     Not scored: `#` headings, bold-only lines, the chapter title repeated at the top of the
     body, and everything from a contents marker (`**[목차]**`, `목차`) to the chapter's end."""
-    paragraphs = [
-        p.strip()
-        for p in re.split(r"\n[ \t]*\n", normalise(strip_markup(body)))
-        if _collapse(p) != ""
-    ]
+    paragraphs = [p.strip() for p in re.split(r"\n[ \t]*\n", normalise(strip_markup(body)))]
     blocks: list[Block] = []
     in_contents = False
     at_top = True
     for paragraph in paragraphs:
+        if is_image_block(paragraph):
+            blocks.append(Block(paragraph, scored=False, image=True))
+            continue
+        paragraph = _MARKDOWN_IMAGE.sub("", paragraph).strip()
+        if _collapse(paragraph) == "":
+            continue
         paragraph = "\n".join(line.rstrip() for line in paragraph.splitlines())
         if _CONTENTS_MARKER.match(_plain(paragraph)):
             in_contents = True

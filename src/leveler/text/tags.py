@@ -43,6 +43,16 @@ PROPER = "proper"
 OTHER = "other"
 CATEGORIES = (CONTENT, GRAMMAR, PROPER, OTHER)
 
+# Tappable kinds: what the reader lets the learner tap, logs and reports. Every unit except
+# category `other` (punctuation, numbers, symbols) has one. `title` is a grammar unit that
+# follows a name; `name` is the category `proper`. The one vocabulary shared by the analysis,
+# the page snapshots, the reading evidence and the reader's data.
+KIND_CONTENT = "content"
+KIND_GRAMMAR = "grammar"
+KIND_TITLE = "title"
+KIND_NAME = "name"
+TAPPABLE_KINDS = (KIND_CONTENT, KIND_GRAMMAR, KIND_TITLE, KIND_NAME)
+
 # Coarse POS values. "" means "unknown" (a source that gives no POS).
 NOUN, PRED, ADV, DET, INTJ, PROPN = "NOUN", "PRED", "ADV", "DET", "INTJ", "PROPER"
 
@@ -81,6 +91,13 @@ GRAMMATICAL_BOUND_NOUNS = frozenset(
     "점 군데".split()
 )
 
+# Titles and address nouns that are read as part of a person's name when they come right after
+# a name or placeholder (A양, 철수 씨, 김 선생님): honorific bound nouns and suffixes (양 군 씨
+# 님), "teacher" (선생, 선생님), and the kin terms used to address someone (형 언니 오빠 누나)
+# plus 양반 ("good sir"). Chosen from KRDict's bound-noun and address senses; kept small and
+# closed on purpose. Anywhere else these are ordinary words (형 "older brother" is content).
+TITLES = frozenset("양 군 씨 님 선생 선생님 형 언니 오빠 누나 양반".split())
+
 _JAMO_ONLY = re.compile(r"^[ᄀ-ᇿ㄰-㆏ꥠ-꥿ힰ-퟿]+$")
 _PUNCTUATION = {"SF", "SP", "SS", "SSO", "SSC", "SE", "SO"}
 _FOREIGN = {"SL": "foreign", "SH": "hanja", "UN": "foreign"}
@@ -111,6 +128,18 @@ def category(tag: str, form: str = "") -> str:
     if t in _GRAMMAR_POS or t[0] in "JE" or t.startswith(("XS", "XP")):
         return GRAMMAR
     return OTHER  # S* (symbols, SN numbers), W_*, Z_*, USER*
+
+
+def tappable_kind(unit_category: str, is_title: bool = False) -> str | None:
+    """The tappable kind of a unit, or None for units the reader does not offer (category
+    `other`)."""
+    if unit_category == OTHER:
+        return None
+    if unit_category == PROPER:
+        return KIND_NAME
+    if unit_category == GRAMMAR:
+        return KIND_TITLE if is_title else KIND_GRAMMAR
+    return KIND_CONTENT
 
 
 def kind(tag: str, form: str = "") -> str | None:

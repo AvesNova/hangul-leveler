@@ -58,16 +58,17 @@ def _convert_reading_log(args: argparse.Namespace) -> None:
     from leveler.learner.reading_events import read_reading_events
     from leveler.learner.reading_evidence import alignment_audit
 
-    reader = Reader(AppSettings(lexicon=args.lexicon, private_repo=args.private_repo))
     try:
-        report = convert_reading_log(args.source, args.destination, reader)
+        report = convert_reading_log(args.source, args.destination)
     except ConversionError as error:
         raise SystemExit(f"Not converted:\n{error}") from error
+    reader = Reader(AppSettings(lexicon=args.lexicon, private_repo=args.private_repo))
     audit = alignment_audit(read_reading_events(args.destination), reader.resolve_page_in_book)
     print(
-        f"{report.lines} lines; {report.converted_page_views} page views converted "
-        f"({report.occurrences} occurrences). Re-resolving every page: {audit.unaligned} "
-        f"unaligned, {audit.changed} with a changed lemma. Written to {args.destination}"
+        f"{report.lines} lines; {report.converted_page_views} page views given kinds, "
+        f"{report.attachment_taps} attachment taps marked, {report.word_taps_unmarked} word taps "
+        f"unmarked. Re-resolving every page: {audit.unaligned} unaligned, {audit.changed} with a "
+        f"changed lemma, excluded by kind {dict(audit.excluded)}. Written to {args.destination}"
     )
 
 
@@ -93,7 +94,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
 
     convert = sub.add_parser(
         "convert-reading-log",
-        help="Make an old reading log self-describing (writes a new file; run once)",
+        help="Give an old reading log kinds and attachment taps (writes a new file; run once)",
     )
     convert.add_argument("source", type=Path)
     convert.add_argument("destination", type=Path)

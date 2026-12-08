@@ -55,7 +55,9 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     school = [key for key, word in data["words"].items() if word["lemma"] == "학교"]
     assert len(school) == 2
     assert data["words"][school[0]]["meanings"] == ["school"]
-    assert "민지" not in {word["lemma"] for word in data["words"].values()}
+    kinds = {word["lemma"]: word["kind"] for word in data["words"].values()}
+    assert kinds["민지"] == "name" and kinds["학교"] == "content" and kinds["에"] == "grammar"
+    assert "민지" not in {w["lemma"] for w in data["words"].values() if w["kind"] == "content"}
     assert all(word["baseline"] is None for word in data["words"].values())
     assert client.get(other_chapter_url).json()["version"] == data["version"]
     assert client.get("/reader/books/story-collection/chapters/1").status_code == 200
@@ -167,7 +169,13 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
                 elapsed_ms=0,
                 **page,
                 baseline=dict.fromkeys(old["words"]),
-                **page_snapshot_fields({word: row["lemma"] for word, row in old["words"].items()}),
+                **{
+                    **page_snapshot_fields(
+                        {word: row["lemma"] for word, row in old["words"].items()}
+                    ),
+                    "kinds": {word: row["kind"] for word, row in old["words"].items()},
+                    "tappable_kinds": sorted({row["kind"] for row in old["words"].values()}),
+                },
             ),
             ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=1000, **page),
         ]
@@ -176,8 +184,9 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
     assert new["version"] == old["version"]
     assert new["baseline_model"] == "shared_continuous_strength"
     assert new["difficulty"]["expected_lookups"] == pytest.approx(
-        sum(1 - row["baseline"] for row in new["words"].values())
+        sum(1 - row["baseline"] for row in new["words"].values() if row["kind"] == "content")
     )
+    assert all(row["baseline"] is None for row in new["words"].values() if row["kind"] != "content")
     learner = reader.learner()
     features = [learner.source.features("학교")]
     assert reader.learner() is learner

@@ -238,6 +238,61 @@ def reader_meaning_lookup(data_dir: Path) -> Callable[[str, str], tuple[str, ...
     return lookup
 
 
+# --- grammar glosses -----------------------------------------------------------------
+
+GRAMMAR_POS = {"조사", "어미", "접사", "의존 명사"}  # KRDict POS of particles, endings, affixes
+MAX_DEFINITIONS = 2  # senses shown for a grammar point
+MAX_DEFINITION_LENGTH = 160  # characters; a longer definition is cut at a word boundary
+
+
+def _shortened(definition: str) -> str:
+    if len(definition) <= MAX_DEFINITION_LENGTH:
+        return definition
+    return definition[:MAX_DEFINITION_LENGTH].rsplit(" ", 1)[0] + "…"
+
+
+def grammar_definition_lookup(
+    data_dir: Path,
+) -> Callable[[tuple[str, ...], str, str | None], tuple[str, ...]]:
+    """KRDict definitions of grammar entries (particles, endings, affixes, bound nouns).
+
+    KRDict's English equivalent of a particle or ending is only its romanisation (`-neura`), so
+    the definition is what is shown. `lookup(headwords, pos, require=, prefer=)` tries the
+    headwords in order and returns the definitions of the first that is a KRDict entry of `pos`,
+    or (). Homographs: those whose first definition contains `require` (a headword without one is
+    skipped); among them, those containing `prefer` if any do; then the homograph with the most
+    senses (the common one), then the first.
+    """
+    path = data_dir / KRDICT_FILE
+    entries: dict[tuple[str, str], dict[str, list[dict]]] = {}
+    if path.exists():
+        with open(path, encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f):
+                if row["pos"] in GRAMMAR_POS:
+                    homographs = entries.setdefault((row["lemma"], row["pos"]), {})
+                    homographs.setdefault(row["homonym"], []).append(row)
+
+    def lookup(
+        headwords: tuple[str, ...],
+        pos: str,
+        require: str | None = None,
+        prefer: str | None = None,
+    ) -> tuple[str, ...]:
+        for headword in headwords:
+            candidates = list(entries.get((headword, pos), {}).values())
+            if require:
+                candidates = [rows for rows in candidates if require in rows[0]["definition"]]
+            if not candidates:
+                continue
+            preferred = [rows for rows in candidates if prefer and prefer in rows[0]["definition"]]
+            rows = max(preferred or candidates, key=len)  # max keeps the first of equal lengths
+            rows = sorted(rows, key=lambda row: int(row["sense"] or 1))
+            return tuple(_shortened(row["definition"]) for row in rows[:MAX_DEFINITIONS])
+        return ()
+
+    return lookup
+
+
 # --- comparing glosses ---------------------------------------------------------------
 
 _STOP = set(

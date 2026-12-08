@@ -260,3 +260,26 @@ def test_placeholder_letters_are_names_with_their_titles(analyser):
     assert [u.category for u in analyser.analyse("양은 많다") if u.morphs[0].form == "양"] == [
         "content"
     ]
+
+
+def test_tappable_kinds_of_a_sentence(analyser):
+    units = analyser.analyse("A양은 그 X한테 얻어맞고 살아있는 척했다.")
+    kinds = {u.morphs[0].form: u.tappable_kind for u in units}
+    assert kinds["A"] == kinds["X"] == "name"
+    assert kinds["양"] == "title"
+    assert kinds["은"] == kinds["한테"] == kinds["고"] == kinds["었"] == "grammar"
+    assert kinds["그"] == kinds["얻어맞"] == kinds["살"] == "content"
+    assert kinds["있"] == "grammar"  # an auxiliary verb
+    assert [u.tappable_kind for u in analyser.analyse("그랬다.") if u.category == "other"] == [None]
+
+
+def test_titles_are_titles_only_right_after_a_name(analyser):
+    def kind_of(text, form):
+        return next(u.tappable_kind for u in analyser.analyse(text) if u.morphs[0].form == form)
+
+    assert kind_of("철수 씨는 갔다.", "씨") == "title"
+    assert kind_of("김 선생님께 갔다.", "선생") == "title"
+    assert kind_of("민수님이 왔다.", "님") == "title"  # split off the name it follows
+    assert kind_of("형은 갔다.", "형") == "content"  # "older brother" is a word
+    assert kind_of("우리 선생님은 갔다.", "선생") == "content"
+    assert kind_of("그 사람 씨는 갔다.", "씨") == "grammar"  # a bound noun, not after a name

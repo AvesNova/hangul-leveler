@@ -1,9 +1,16 @@
-"""One-time conversion of a reading log whose page views stored only a chapter version.
+"""One-time conversion of a reading log to the schema where every unit is tappable.
 
-Each old "shown" event is rebuilt into a self-describing one (page context and window, spans,
-surfaces, lemmas and analysis version) from the chapter rendering that its version hash
-identifies. Every other line is copied byte for byte. Nothing is written if any page view
-cannot be reproduced exactly.
+Before this schema only content words were tappable and a page view did not record kinds, and
+trailing grammar in a whitespace group (the 한테 of X한테) was an "attachment" whose tap was
+logged on the preceding word with `tap_area: "attachment"`. The conversion:
+
+- gives every page view `kinds` (all "content": only content words were tappable) and
+  `tappable_kinds` (["content"]);
+- turns each attachment tap into an `attachment_tap`, which the evidence does not count as a tap
+  (nor as a sign the word was known) on the word it was logged on;
+- removes `tap_area` from every tap.
+
+Every other line is copied byte for byte. The source is never modified.
 """
 
 from __future__ import annotations
@@ -12,71 +19,49 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from leveler.app.reader import Reader
-from leveler.learner.reading_events import BOOK, ReadingEvent
-from leveler.learner.reading_pages import page_snapshot
+from leveler.learner.reading_events import ReadingEvent
+from leveler.text import tags
 
 
 class ConversionError(Exception):
-    """Some page views cannot be reproduced from the current books and analysis."""
+    """The log cannot be converted."""
 
 
 @dataclass(frozen=True)
 class ConversionReport:
     lines: int
     converted_page_views: int
-    occurrences: int
+    attachment_taps: int
+    word_taps_unmarked: int  # `tap_area: "word"` removed
 
 
-def convert_reading_log(source: Path, destination: Path, reader: Reader) -> ConversionReport:
-    """Write `destination` as `source` with every old page view made self-describing."""
+def convert_reading_log(source: Path, destination: Path) -> ConversionReport:
+    """Write `destination` as `source` in the all-units-tappable schema."""
     if source.resolve() == destination.resolve():
         raise ConversionError("The converted log must be a new file; the source is never modified")
     lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
     output = []
-    problems = []
-    converted = occurrences = 0
+    page_views = attachment_taps = word_taps = 0
     for number, line in enumerate(lines, start=1):
         fields = json.loads(line) if line.strip() else {}
-        if fields.get("kind") != "shown" or "context_text" in fields:
+        if fields.get("kind") == "shown" and "kinds" not in fields:
+            if "context_text" not in fields:
+                raise ConversionError(f"line {number}: the page view does not describe itself")
+            fields["kinds"] = dict.fromkeys(fields["spans"], tags.KIND_CONTENT)
+            fields["tappable_kinds"] = [tags.KIND_CONTENT]
+            page_views += 1
+        elif "tap_area" in fields:
+            if fields.pop("tap_area") == "attachment":
+                fields["attachment_tap"] = True
+                attachment_taps += 1
+            else:
+                word_taps += 1
+        else:
             output.append(line)
             continue
-        try:
-            output.append(_convert_page_view(fields, reader) + "\n")
-        except ValueError as error:
-            problems.append(f"line {number} ({fields.get('id')}): {error}")
-            continue
-        converted += 1
-        occurrences += len(fields["baseline"])
-    if problems:
-        raise ConversionError("\n".join(problems))
+        text = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+        ReadingEvent.model_validate_json(text)
+        output.append(text + "\n")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text("".join(output), encoding="utf-8")
-    return ConversionReport(len(lines), converted, occurrences)
-
-
-def _convert_page_view(fields: dict, reader: Reader) -> str:
-    book, chapter = fields.get("book", BOOK), fields["chapter"]
-    analysed = reader.rendered_chapter(book, chapter)
-    if analysed is None:
-        raise ValueError(f"chapter {chapter} of {book} is not available")
-    if analysed["version"] != fields["version"]:
-        raise ValueError(f"chapter version {fields['version']} cannot be reproduced")
-    layout = analysed["layout"]
-    if fields["end"] > len(layout.groups):
-        raise ValueError("the page extends past the chapter")
-    snapshot = page_snapshot(layout, fields["start"], fields["end"])
-    if snapshot.spans.keys() != fields["baseline"].keys():
-        raise ValueError("the page's words differ from the logged baseline")
-    converted = {
-        **fields,
-        "context_text": snapshot.context_text,
-        "page_window": snapshot.page_window,
-        "spans": snapshot.spans,
-        "surfaces": snapshot.surfaces,
-        "lemmas": {word: analysed["words"][word].lemma for word in snapshot.spans},
-        "analysis_version": reader.analysis_version,
-    }
-    line = json.dumps(converted, ensure_ascii=False, separators=(",", ":"))
-    ReadingEvent.model_validate_json(line)
-    return line
+    return ConversionReport(len(lines), page_views, attachment_taps, word_taps)
