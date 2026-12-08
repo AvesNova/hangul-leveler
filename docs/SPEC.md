@@ -267,6 +267,8 @@ later models can learn timing and forgetting.
 
 ### Intake, contextual glosses and difficulty
 
+- **Book glossary** (names, invented terms, real words our dictionaries miss): see
+  [`glossary.md`](glossary.md).
 - **Shipped intake** splits private Markdown into chapters or individual stories and reader pages.
   The server reads a per-book names list when present. Names and invented terms are matched whole and
   excluded from difficulty counts and future quiz pools. The reader uses Kiwi `cong-global`
