@@ -78,29 +78,30 @@ def kiwi_settings() -> dict:
     return {"kiwipiepy": kiwipiepy.__version__, "model_type": KIWI_MODEL_TYPE, "typos": None}
 
 
-def _prices(args: argparse.Namespace) -> Prices:
-    if args.price_input is not None or args.price_output is not None:
-        return Prices(args.price_input or 0.0, args.price_output or 0.0)
-    if args.provider == "openrouter" and args.model:
-        prices = openrouter_prices(args.model)
+def _prices(args: argparse.Namespace, model: str | None, given: tuple) -> Prices:
+    """Prices of a pass: as given, else the model's OpenRouter list prices."""
+    if any(price is not None for price in given):
+        return Prices(given[0] or 0.0, given[1] or 0.0)
+    if args.provider == "openrouter" and model:
+        prices = openrouter_prices(model)
         if prices is None and args.max_cost is None and not args.dry_run:
             raise SystemExit(
-                "could not read the model's price from OpenRouter: pass --price-input and "
-                "--price-output, or --max-cost"
+                f"could not read the price of {model} from OpenRouter: pass the --price "
+                "options, or --max-cost"
             )
         return prices or Prices()
     return Prices()
 
 
-def _provider(args: argparse.Namespace):
+def _provider(args: argparse.Namespace, request, pass_name: str):
     if args.provider == "fake" and not args.fake_script:
         return FakeProvider("fake-placeholder", fn=placeholder_reply)
     return make_provider(
         args.provider,
-        args.model,
+        request.pass_model(pass_name),
         max_tokens=args.max_output_tokens,
-        temperature=args.temperature,
-        effort=args.reasoning_effort,
+        temperature=request.effective_temperature(pass_name),
+        effort=request.pass_reasoning_effort(pass_name),
         seed=args.seed,
         provider_order=args.provider_order,
         json_output=not args.no_json_mode,
@@ -133,7 +134,17 @@ def _glossary(args: argparse.Namespace) -> None:
         step_characters=args.step_characters,
         rank_threshold=args.rank_threshold,
         initial_glossary=args.initial_glossary,
-        prices=_prices(args),
+        prices=_prices(args, args.model, (args.price_input, args.price_output)),
+        words_model=args.words_model,
+        words_reasoning_effort=args.words_reasoning_effort,
+        words_temperature=args.words_temperature,
+        words_prices=(
+            _prices(args, args.words_model, (args.words_price_input, args.words_price_output))
+            if args.words_model
+            or args.words_price_input is not None
+            or args.words_price_output is not None
+            else None
+        ),
         max_cost=args.max_cost,
         from_step=args.from_step,
         base_run=args.base,
@@ -141,17 +152,20 @@ def _glossary(args: argparse.Namespace) -> None:
         activate=args.activate,
     )
     resolver = _resolver(args)
-    provider = None if args.dry_run else _provider(args)
-    builder = GlossaryBuilder(request, resolver, provider, kiwi_settings())
+    providers = (
+        None
+        if args.dry_run
+        else {name: _provider(args, request, name) for name in ("names", "words")}
+    )
+    builder = GlossaryBuilder(request, resolver, providers, kiwi_settings())
     if args.dry_run:
-        estimate = estimate_run(builder.steps, builder.task)
-        prices = request.prices
-        shown = (
-            (prices.input_per_million, prices.output_per_million)
-            if any((prices.input_per_million, prices.output_per_million))
-            else None
-        )
-        print(format_estimate(estimate, shown))
+        estimate = estimate_run(builder.steps, builder.names_task, builder.words_task)
+        prices = {
+            name: (each.input_per_million, each.output_per_million)
+            for name in ("names", "words")
+            for each in [request.pass_prices(name)]
+        }
+        print(format_estimate(estimate, prices if any(sum(prices.values(), ())) else None))
         return
     try:
         builder.build()
@@ -219,6 +233,19 @@ def add_parser(books_sub) -> None:
     )
     p.add_argument("--price-input", type=float, help="$ per million input tokens")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
+    p.add_argument("--words-model", help="The words pass's model (default: --model)")
+    p.add_argument(
+        "--words-reasoning-effort",
+        choices=REASONING_EFFORTS,
+        help="The words pass's reasoning effort (default: --reasoning-effort)",
+    )
+    p.add_argument(
+        "--words-temperature",
+        type=float,
+        help="The words pass's temperature (default: --temperature, then the same rule)",
+    )
+    p.add_argument("--words-price-input", type=float, help="Words pass: $ per million input")
+    p.add_argument("--words-price-output", type=float, help="Words pass: $ per million output")
     p.add_argument(
         "--max-cost", type=float, help="Hard stop in US dollars (default: 10x the dry-run estimate)"
     )

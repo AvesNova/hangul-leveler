@@ -4,7 +4,8 @@ sections 8.2, 8.3 and 9.1).
 Each entry is a list of patches `{"step": N, field: value, ...}`: an absent field is unchanged, a
 value sets it, `None` deletes it. The step records are the source of truth; `Glossary.fold`
 rebuilds entries, occurrence annotations and word readings from them deterministically. Within a
-step the order is: known updates, then new candidates, then added items.
+step the order is: the names pass (known updates, new candidates, added names and invented
+terms), then the words pass (new words, then exceptions of known words).
 
 Visibility (`Glossary.as_of(N)`): every field, annotation and reading of step N is visible in
 step N, except `description`, which becomes visible one step later. The model sees a whole step,
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from leveler.books.annotation.store import record_passes
 from leveler.books.glossary.candidates import KnownForms
 
 TYPES = ("name", "invented_term", "real_word", "unsure")
@@ -80,6 +82,24 @@ def missing_fields(state: dict) -> list[str]:
     return [name for name in REQUIRED_FIELDS.get(state.get("type"), ()) if not state.get(name)]
 
 
+def glossary_passes(record: dict) -> list[tuple[str, dict]]:
+    """A step record's passes in fold order (names, then words). A glossary-3 record (one call,
+    added real words among its "added" items) is read as a names pass and a words pass holding
+    those words, which is how they would have come from two calls."""
+    passes = record_passes(record)
+    names = passes.get("names")
+    if names is not None and "words" not in passes:
+        accepted = names.get("accepted") or {}
+        added = accepted.get("added", [])
+        words = [item for item in added if "word" in item]
+        if words:
+            terms = [item for item in added if "word" not in item]
+            names = {**names, "accepted": {**accepted, "added": terms}}
+            words_pass = {"task": "words", "accepted": {"words": words, "known": []}}
+            return [("names", names), ("words", words_pass)]
+    return [(name, passes[name]) for name in ("names", "words") if name in passes]
+
+
 @dataclass
 class Glossary:
     entries: dict[str, Entry] = field(default_factory=dict)
@@ -124,11 +144,24 @@ class Glossary:
         return True
 
     def apply(self, record: dict) -> None:
-        """Fold one step record: known updates, then new candidates, then added items."""
-        step, accepted = record["step"], record.get("accepted") or {}
-        chapter = record["chapter"]
-        known_written = {k["key"]: k.get("written", []) for k in record.get("known", [])}
-        new_written = {c["key"]: c.get("written", []) for c in record.get("candidates", [])}
+        """Fold one step record: the names pass, then the words pass."""
+        step, chapter = record["step"], record["chapter"]
+        for name, part in glossary_passes(record):
+            accepted = part.get("accepted") or {}
+            if name == "names":
+                self._apply_names(part, accepted, step, chapter)
+                continue
+            for item in accepted.get("words", []):
+                self._apply_added(item, step, chapter)
+            for item in accepted.get("known", []):  # a known word's differing occurrences
+                self._annotate(item, chapter, step, "exception")
+                for reading in item.get("readings", []):
+                    self.readings.append({"chapter": chapter, "step": step, **reading})
+
+    def _apply_names(self, part: dict, accepted: dict, step: int, chapter: int) -> None:
+        """Known updates, then new candidates, then added names and invented terms."""
+        known_written = {k["key"]: k.get("written", []) for k in part.get("known", [])}
+        new_written = {c["key"]: c.get("written", []) for c in part.get("candidates", [])}
         for item in accepted.get("known", []):
             if item["term"] in self.entries:
                 self.entries[item["term"]].written.update(
@@ -146,32 +179,37 @@ class Glossary:
             self.patch(item["term"], step, fields, new_written.get(item["key"], []))
             self._annotate(item, chapter, step, "exception")
         for item in accepted.get("added", []):
-            fields = {name: item[name] for name in FIELDS if item.get(name) is not None}
-            written = sorted({o["written"] for o in item.get("occurrences", [])})
-            is_word = "word" in item
-            if not self.patch(item["term"], step, fields, written, keyed_by_lemma=is_word):
-                continue
-            excepted = {(e["block"], e["start"]) for e in item.get("exceptions", [])}
-            if not is_word:
-                for occurrence in item.get("occurrences", []):
-                    if (occurrence["block"], occurrence["start"]) in excepted:
-                        continue
-                    self.annotations.append(
-                        {
-                            "chapter": chapter,
-                            "block": occurrence["block"],
-                            "start": occurrence["start"],
-                            "end": occurrence["end"],
-                            "term": item["term"],
-                            "type": item["type"],
-                            "confidence": item.get("confidence"),
-                            "step": step,
-                            "source": "added",
-                        }
-                    )
-            self._annotate(item, chapter, step, "exception")
-            for reading in item.get("readings", []):
-                self.readings.append({"chapter": chapter, "step": step, **reading})
+            self._apply_added(item, step, chapter)
+
+    def _apply_added(self, item: dict, step: int, chapter: int) -> None:
+        """An added name or invented term (annotated at its occurrences), or a word of the
+        words pass (keyed by its lemma, with its word readings)."""
+        fields = {name: item[name] for name in FIELDS if item.get(name) is not None}
+        written = sorted({o["written"] for o in item.get("occurrences", [])})
+        is_word = "word" in item
+        if not self.patch(item["term"], step, fields, written, keyed_by_lemma=is_word):
+            return
+        excepted = {(e["block"], e["start"]) for e in item.get("exceptions", [])}
+        if not is_word:
+            for occurrence in item.get("occurrences", []):
+                if (occurrence["block"], occurrence["start"]) in excepted:
+                    continue
+                self.annotations.append(
+                    {
+                        "chapter": chapter,
+                        "block": occurrence["block"],
+                        "start": occurrence["start"],
+                        "end": occurrence["end"],
+                        "term": item["term"],
+                        "type": item["type"],
+                        "confidence": item.get("confidence"),
+                        "step": step,
+                        "source": "added",
+                    }
+                )
+        self._annotate(item, chapter, step, "exception")
+        for reading in item.get("readings", []):
+            self.readings.append({"chapter": chapter, "step": step, **reading})
 
     def _annotate(self, item: dict, chapter: int, step: int, source: str) -> None:
         for exception in item.get("exceptions", []):

@@ -17,7 +17,7 @@ from leveler.books.annotation.reply import (
     parse_json_object,
     repair_message,
 )
-from leveler.books.annotation.run import Budget, Prices, call_with_retries, run_steps
+from leveler.books.annotation.run import Budget, Pass, Prices, call_with_retries, run_steps
 from leveler.books.annotation.steps import TITLE_BLOCK, book_steps, cut_paragraph
 from leveler.books.annotation.store import RunStore
 from leveler.books.glossary.build import GlossaryBuilder, GlossaryRequest, ResumeRefused
@@ -26,11 +26,12 @@ from leveler.books.glossary.prompt import (
     EXAMPLES,
     PromptItem,
     PromptOccurrence,
+    names_system_prompt,
     quote_around,
-    system_prompt,
     user_message,
+    words_system_prompt,
 )
-from leveler.books.glossary.task import NamesSettings, NamesTask
+from leveler.books.glossary.task import NamesSettings, NamesTask, WordsTask
 from leveler.books.glossary.validate import spelling_is_matched
 from leveler.rewrite.providers import Completion, FakeProvider, ProviderError
 from leveler.text.resolver import Resolver
@@ -100,29 +101,53 @@ def step_of(message: str) -> int:
     return int(message.split("\nPassage:\n", 1)[1][0])  # the title line starts with the chapter
 
 
-def scripted(per_step):
-    """A fake model: `per_step[n](messages)` answers step n (the story has one per chapter)."""
+def listed(words=(), known=()) -> str:
+    """A words-pass reply."""
+    return json.dumps({"words": list(words), "known": list(known)}, ensure_ascii=False)
+
+
+def scripted(per_step, words=None):
+    """A fake model: `per_step[n](messages)` answers step n's names pass and `words[n]` its
+    words pass (the story has one step per chapter); by default names are "same"/"unsure" and
+    no word is listed."""
+    words = words or {}
 
     def reply(system, messages):
         step = step_of(messages[0]["content"])
+        if system == words_system_prompt():
+            handler = words.get(step)
+            return handler(messages) if handler else listed()
         handler = per_step.get(step)
         return handler(messages) if handler else answer(messages[0]["content"])
 
     return reply
 
 
-def run_story(tmp_path, resolver, steps, per_step, occurrences="markers", budget=None):
+def run_story(tmp_path, resolver, steps, per_step, occurrences="markers", budget=None, words=None):
     store = RunStore(tmp_path / "run")
     store.create({"run_id": "run"})
-    provider = FakeProvider("scripted", fn=scripted(per_step))
-    task = _task(resolver, occurrences)
-    run_steps(store, steps, task, provider, {}, {}, budget or Budget(None, Prices()))
+    provider = FakeProvider("scripted", fn=scripted(per_step, words))
+    passes = [
+        Pass(_task(resolver, occurrences), provider, {}, {}),
+        Pass(WordsTask(resolver, INITIAL), provider, {}, {}),
+    ]
+    run_steps(store, steps, passes, budget or Budget(None))
     records = store.records()
     return records, Glossary.fold(records, INITIAL), provider
 
 
+def names_part(record: dict) -> dict:
+    return record["passes"]["names"]
+
+
+def words_part(record: dict) -> dict:
+    return record["passes"]["words"]
+
+
 def accepted(record, section, term):
-    return next(i for i in record["accepted"][section] if i["term"] == term)
+    """An accepted item: `words` from the words pass, other sections from the names pass."""
+    part = words_part(record) if section == "words" else names_part(record)
+    return next(i for i in part["accepted"][section] if i["term"] == term)
 
 
 # --- 1. patch log, visibility, fold order ------------------------------------------------
@@ -270,7 +295,7 @@ def test_reply_keys_echoes_duplicates_and_partial_acceptance():
             {"key": "N9", "term": "?"},
         ],
     }
-    check = check_reply(json.dumps(reply), _sent(), _accept_all, _no_added)
+    check = check_reply(json.dumps(reply), _sent(), _accept_all, {"added": _no_added})
     assert check.accepted["K1"]["value"] == 1 and check.accepted["N1"]["value"] == 2
     assert check.retry_keys == ["N2"]
     assert any("unknown key 'N9'" in p for p in check.problems)
@@ -282,7 +307,7 @@ def test_a_swapped_echo_drops_both_items():
         "known": [{"key": "K1", "term": "솔미"}],
         "new": [{"key": "N1", "term": "애기"}, {"key": "N2", "term": "하늘"}],
     }
-    check = check_reply(json.dumps(reply), _sent(), _accept_all, _no_added)
+    check = check_reply(json.dumps(reply), _sent(), _accept_all, {"added": _no_added})
     assert set(check.accepted) == {"K1"} and check.retry_keys == ["N1", "N2"]
     assert {m["key"] for m in check.misaligned} == {"N1", "N2"}
     assert check.misaligned[0]["swapped_with"] == "N2"
@@ -298,7 +323,7 @@ def test_repair_never_overwrites_a_valid_answer():
         ),
         _sent(),
         _accept_all,
-        _no_added,
+        {"added": _no_added},
     )
     message = repair_message(first, {i.key: i.term for i in _sent()})
     assert "Answer again only for these keys: N1 (하늘), N2 (애기)" in message
@@ -311,7 +336,7 @@ def test_repair_never_overwrites_a_valid_answer():
         ),
         _sent(),
         _accept_all,
-        _no_added,
+        {"added": _no_added},
     )
     merged = merge_repair(first, repair)
     assert merged.accepted["K1"]["value"] == "first"
@@ -342,7 +367,7 @@ def test_network_failures_are_retried_with_backoff():
 
 
 def test_prompt_has_the_rules_the_examples_and_both_variants():
-    markers, quotes = system_prompt("markers"), system_prompt("quotes")
+    markers, quotes = names_system_prompt("markers"), names_system_prompt("quotes")
     assert markers.startswith("You are building a glossary") and "<EXAMPLES>" not in markers
     assert "marked like 하늘{N1.2}" in markers and "marked like" not in quotes
     assert "Under each term that occurs more than once" in quotes
@@ -401,10 +426,10 @@ def test_split_name_is_added_then_known_on_the_next_step(tmp_path, resolver, ste
     )
     added = accepted(records[0], "added", "은빛고래 상회")
     assert len(added["occurrences"]) == 2  # the title and the first paragraph
-    assert records[0]["terms_added"] == ["은빛고래 상회"]
-    assert "은빛고래 상회" in records[1]["term_set"]
-    assert "은빛고래 상회" in {k["term"] for k in records[1]["known"]}
-    assert not {"은빛", "고래"} & {c["term"] for c in records[1]["candidates"]}
+    assert names_part(records[0])["terms_added"] == ["은빛고래 상회"]
+    assert "은빛고래 상회" in names_part(records[1])["term_set"]
+    assert "은빛고래 상회" in {k["term"] for k in names_part(records[1])["known"]}
+    assert not {"은빛", "고래"} & {c["term"] for c in names_part(records[1])["candidates"]}
     assert glossary.as_of(1).entries["은빛고래 상회"]["type"] == "name"
     assert "description" not in glossary.as_of(1).entries["은빛고래 상회"]
     assert glossary.as_of(2).entries["은빛고래 상회"]["description"].startswith("A shop")
@@ -428,9 +453,9 @@ def test_aegi_with_two_corrections_in_one_step(tmp_path, resolver, steps):
         ],
     }
     records, glossary, _ = run_story(
-        tmp_path, resolver, steps, {1: lambda m: answer(m[0]["content"], added=[baby])}
+        tmp_path, resolver, steps, {}, words={1: lambda m: listed([baby])}
     )
-    item = accepted(records[0], "added", "아기")
+    item = accepted(records[0], "words", "아기")
     assert item["word"] == "애기를" and item["exceptions"][0]["lemma"] == "얘기"
     entry = glossary.entries["아기"]
     assert entry.keyed_by_lemma and set(entry.written) == {"애기"}  # the stem
@@ -492,7 +517,7 @@ def test_sea_and_girl_in_one_step_and_sky_blue_is_never_the_name(tmp_path, resol
     assert before == {"멀리 ", "다는 "} and all(
         blocks[a["block"]][a["start"] : a["end"]] == "바다" for a in sea
     )
-    third = records[2]
+    third = names_part(records[2])
     text = steps[2].text
     haneul_known = next(k for k in third["known"] if k["term"] == "하늘")
     starts = [o["start"] for o in haneul_known["occurrences"]]
@@ -521,9 +546,10 @@ def test_king_badne_is_merged_and_dwaetda_is_left_as_kiwi_read_it(tmp_path, reso
         tmp_path,
         resolver,
         steps,
-        {
-            1: lambda m: answer(m[0]["content"], added=[typo]),
-            3: lambda m: answer(m[0]["content"], added=[slang]),
+        {},
+        words={
+            1: lambda m: listed([typo]),
+            3: lambda m: listed([slang]),
         },
     )
     readings = {r["word"]: r for r in glossary.readings}
@@ -535,7 +561,7 @@ def test_king_badne_is_merged_and_dwaetda_is_left_as_kiwi_read_it(tmp_path, reso
     assert king["unit_end"] - king["unit_start"] == 2
     entry = glossary.entries["킹받다"]
     assert entry.fields()["gloss"] == "infuriating" and entry.keyed_by_lemma
-    assert accepted(records[2], "added", "킹받다")["lemma_not_in_dictionary"]
+    assert accepted(records[2], "words", "킹받다")["lemma_not_in_dictionary"]
 
 
 def test_a_known_lemma_entry_is_found_by_its_written_form(tmp_path, resolver):
@@ -552,14 +578,21 @@ def test_a_known_lemma_entry_is_found_by_its_written_form(tmp_path, resolver):
 
     def reply(system, messages):
         first = "1장" in messages[0]["content"].split("Passage:\n")[1].split("\n")[0]
-        return answer(messages[0]["content"], added=[slang] if first else [])
+        if system == words_system_prompt():
+            return listed([slang] if first else [])
+        return answer(messages[0]["content"])
 
     store = RunStore(tmp_path / "r")
     store.create({})
-    run_steps(store, steps, _task(resolver), FakeProvider(fn=reply), {}, {}, Budget(None, Prices()))
+    provider = FakeProvider(fn=reply)
+    passes = [Pass(_task(resolver), provider, {}, {}), Pass(WordsTask(resolver), provider, {}, {})]
+    run_steps(store, steps, passes, Budget(None))
     second = store.records()[1]
-    assert [k["term"] for k in second["known"]] == ["킹받다"]
-    assert second["known"][0]["written"] == ["킹받"]
+    assert [k["term"] for k in names_part(second)["known"]] == ["킹받다"]
+    assert names_part(second)["known"][0]["written"] == ["킹받"]
+    # the words pass of step 2 lists it as a known word with its reading
+    assert words_part(second)["known_words"][0]["word"] == "킹받"
+    assert "킹받 → lemma 킹받다 | register slang" in words_part(second)["user_message"]
 
 
 def test_a_quote_that_matches_twice_is_dropped(tmp_path, resolver, steps):
@@ -574,7 +607,9 @@ def test_a_quote_that_matches_twice_is_dropped(tmp_path, resolver, steps):
         tmp_path, resolver, steps, {2: lambda m: answer(m[0]["content"], added=[haneul])}
     )
     assert not [a for a in glossary.annotations if a["source"] == "exception"]
-    assert any(d.get("reason", "").startswith("quote occurs") for d in records[1]["dropped"])
+    assert any(
+        d.get("reason", "").startswith("quote occurs") for d in names_part(records[1])["dropped"]
+    )
 
 
 def test_validation_rules_on_new_known_and_added_items(tmp_path, resolver, steps):
@@ -613,40 +648,48 @@ def test_validation_rules_on_new_known_and_added_items(tmp_path, resolver, steps
         }
         added = [
             {"term": "구름나라", "type": "name", "confidence": 0.9, "description": "x"},
-            {"word": "할수", "type": "real_word", "confidence": 0.9, "spelling": "할 수"},
-            {"word": "할수없이", "type": "real_word", "confidence": 0.9, "spelling": "할 수 없이"},
             {"term": "솔미", "type": "name", "confidence": 0.9, "description": "dup"},
             {"term": "무언가", "type": "name"},
             {"word": "존맛이었다", "type": "real_word", "confidence": 0.9, "lemma": "존맛"},
         ]
         return answer(message, overrides, added)
 
-    records, glossary, provider = run_story(tmp_path, resolver, steps, {1: first})
+    words = [
+        {"word": "할수", "confidence": 0.9, "spelling": "할 수"},
+        {"word": "할수없이", "confidence": 0.9, "spelling": "할 수 없이"},
+        {"word": "존맛이었다", "confidence": 0.9, "lemma": "존맛"},
+    ]
+    records, glossary, provider = run_story(
+        tmp_path, resolver, steps, {1: first}, words={1: lambda m: listed(words)}
+    )
     record = records[0]
-    kinds = [a["kind"] for a in record["attempts"]]
+    kinds = [a["kind"] for a in names_part(record)["attempts"]]
     assert kinds == ["first", "repair"]
-    assert "Answer again only for these keys:" in record["attempts"][1]["request"]
-    assert "무언가" in record["attempts"][1]["request"]
-    known = {i["term"]: i for i in record["accepted"]["known"]}
+    assert "Answer again only for these keys:" in names_part(record)["attempts"][1]["request"]
+    assert "무언가" in names_part(record)["attempts"][1]["request"]
+    known = {i["term"]: i for i in names_part(record)["accepted"]["known"]}
     assert known["솔미"]["verdict"] == "same"  # an update that changes nothing
     assert known["밤지기"]["patch"] == {"gloss": None}
-    new = {i["term"]: i for i in record["accepted"]["new"]}
+    new = {i["term"]: i for i in names_part(record)["accepted"]["new"]}
     assert new["김밥천국"]["description"] == "A restaurant chain."  # from the repair
     pisik = new["피식"]
     assert pisik["confidence"] == 1.5 and pisik["confidence_invalid"]
     assert not {"lemma", "register", "spelling"} & set(pisik)
     assert new["상회"]["exceptions"] == []
     assert new["펜"].get("description") is None  # not a real word's field: dropped
-    dropped = {(d.get("key"), d.get("field"), d.get("reason")) for d in record["dropped"]}
+    dropped = {
+        (d.get("key"), d.get("field"), d.get("reason")) for d in names_part(record)["dropped"]
+    }
     assert ("N" in str(dropped)) and any(r == "not a headword" for _, _, r in dropped)
     assert any(r == "not a register" for _, _, r in dropped)
     assert any(r == "no unit or run of units in the step" for _, _, r in dropped)
-    assert any(r == "not a whole word of the step" for _, _, r in dropped)
     assert any(r == "already a known or new term of this step" for _, _, r in dropped)
+    assert any(r == "real words are listed by the words pass" for _, _, r in dropped)
     assert new["존"]["too_long"] == ["description"]  # kept, counted in the report
-    assert any(r == "lemma is no headword and there is no gloss" for _, _, r in dropped)
-    words = {i.get("word") for i in record["accepted"]["added"]}
-    assert words == {"할수없이"}
+    words_dropped = {d.get("reason") for d in words_part(record)["dropped"]}
+    assert "not a whole word of the step" in words_dropped
+    assert "lemma is no headword and there is no gloss" in words_dropped
+    assert {i["word"] for i in words_part(record)["accepted"]["words"]} == {"할수없이"}
     # the gloss removal on 밤지기 is legal: invented terms need a gloss, so the fold drops it
     assert glossary.entries["밤지기"].fields()["gloss"] == "night keeper"
     assert any("밤지기" in line for line in glossary.log)
@@ -665,7 +708,7 @@ def test_unparseable_and_cut_off_replies_get_one_full_retry(tmp_path, resolver, 
         return reply if reply is not None else answer(messages[0]["content"])
 
     records, _, _ = run_story(tmp_path, resolver, steps, {1: first})
-    attempts = records[0]["attempts"]
+    attempts = names_part(records[0])["attempts"]
     assert [a["kind"] for a in attempts] == ["first", "full_retry"]
     assert attempts[0]["cut_off"] and attempts[0]["finish_reason"] == "length"
     assert records[0]["status"] == "ok"
@@ -700,30 +743,21 @@ def test_step_record_has_everything(tmp_path, resolver, steps):
 
     records, _, _ = run_story(tmp_path, resolver, steps, {1: billed})
     record = records[0]
-    for key in (
-        "step",
-        "chapter",
-        "blocks",
-        "characters",
-        "time",
-        "task",
-        "prompt_version",
-        "input_hash",
-        "term_set",
-        "terms_added",
-        "candidates",
-        "known",
-        "system_prompt",
-        "user_message",
-        "attempts",
-        "accepted",
-        "unanswered",
-        "misaligned",
-        "dropped",
-        "status",
-    ):
+    for key in ("step", "chapter", "blocks", "characters", "time", "passes", "status",
+                "input_hash"):  # fmt: skip
         assert key in record, key
-    attempt = record["attempts"][0]
+    assert list(record["passes"]) == ["names", "words"]
+    for key in ("task", "prompt_version", "input_hash", "term_set", "terms_added", "candidates",
+                "known", "system_prompt", "user_message", "attempts", "accepted", "unanswered",
+                "misaligned", "dropped", "status"):  # fmt: skip
+        assert key in names_part(record), key
+    for key in ("task", "prompt_version", "input_hash", "term_set", "names_listed",
+                "known_words", "system_prompt", "user_message", "attempts", "accepted",
+                "dropped", "status"):  # fmt: skip
+        assert key in words_part(record), key
+    assert names_part(record)["prompt_version"] == "glossary-4-names"
+    assert words_part(record)["prompt_version"] == "glossary-4-words"
+    attempt = names_part(record)["attempts"][0]
     assert attempt["model"] == "vendor/model-1017" and attempt["provider"] == "SomeHost"
     assert attempt["cost_usd"] == 0.00042 and attempt["cost_source"] == "billed"
     assert attempt["cached_input_tokens"] == 600 and attempt["reasoning_tokens"] == 80
@@ -750,8 +784,13 @@ def _request(tmp_path, **changes):
 
 
 def _builder(request, resolver, fn):
+    provider = FakeProvider("scripted", fn=fn)
     return GlossaryBuilder(
-        request, resolver, FakeProvider("scripted", fn=fn), {"kiwi": "test"}, log=lambda _: None
+        request,
+        resolver,
+        {"names": provider, "words": provider},
+        {"kiwi": "test"},
+        log=lambda _: None,
     )
 
 
@@ -848,7 +887,7 @@ def test_report_and_compare_against_the_expected_file(tmp_path, resolver):
 
 
 def test_report_warns_about_many_added_items():
-    from leveler.books.glossary.build import names_report_lines
+    from leveler.books.glossary.build import glossary_report_lines
 
     added = [
         {
@@ -860,9 +899,10 @@ def test_report_warns_about_many_added_items():
         }
         for i in range(9)
     ]
-    record = {"step": 1, "chapter": 0, "accepted": {"known": [], "new": [], "added": added}}
-    lines = names_report_lines([record], Glossary.fold([record]))
-    assert "WARNING: step 1: 9 added items" in lines
+    names = {"accepted": {"known": [], "new": [], "added": added}}
+    record = {"step": 1, "chapter": 0, "passes": {"names": names}}
+    lines = glossary_report_lines([record], Glossary.fold([record]))
+    assert "WARNING: step 1: 9 added names and invented terms" in lines
 
 
 def test_dry_run_and_fake_run_through_the_cli(tmp_path, capsys, lexicon_path):
@@ -883,7 +923,8 @@ def test_dry_run_and_fake_run_through_the_cli(tmp_path, capsys, lexicon_path):
         ["books", "glossary", *common, "--dry-run", "--price-input", "0.1", "--price-output", "0.5"]
     )
     out = capsys.readouterr().out
-    assert "total: 3 calls" in out and "default --max-cost" in out
+    assert "names pass: 3 calls" in out and "words pass: 3 calls" in out
+    assert "default --max-cost" in out
     main(["books", "glossary", *common, "--provider", "fake", "--activate"])
     assert (tmp_path / "glossary" / "active").is_file()
     main(["books", "glossary-report", str(book)])
@@ -1031,12 +1072,12 @@ def test_a_lemma_with_a_space_is_dropped_and_the_item_kept(tmp_path, resolver, s
     dialect = {"word": "캅니다", "type": "real_word", "confidence": 0.8, "lemma": "라고 합니다",
                "register": "dialect", "gloss": "says (that)"}  # fmt: skip
     records, glossary, _ = run_story(
-        tmp_path, resolver, steps, {2: lambda m: answer(m[0]["content"], added=[dialect])}
+        tmp_path, resolver, steps, {}, words={2: lambda m: listed([dialect])}
     )
-    item = next(i for i in records[1]["accepted"]["added"] if i["word"] == "캅니다")
+    item = next(i for i in words_part(records[1])["accepted"]["words"] if i["word"] == "캅니다")
     assert "lemma" not in item and item["gloss"] == "says (that)"
     assert {"key": "캅니다", "field": "lemma", "value": "라고 합니다",
-            "reason": "not a single word"} in records[1]["dropped"]  # fmt: skip
+            "reason": "not a single word"} in words_part(records[1])["dropped"]  # fmt: skip
 
 
 def test_gloss_and_description_must_be_english(tmp_path, resolver, steps):
@@ -1054,10 +1095,10 @@ def test_gloss_and_description_must_be_english(tmp_path, resolver, steps):
         )
 
     records, _, _ = run_story(tmp_path, resolver, steps, {1: korean_then_english})
-    attempts = records[0]["attempts"]
+    attempts = names_part(records[0])["attempts"]
     assert [a["kind"] for a in attempts] == ["first", "repair"]
     assert "write description in English" in attempts[1]["request"]
-    new = {i["term"]: i for i in records[0]["accepted"]["new"]}
+    new = {i["term"]: i for i in names_part(records[0])["accepted"]["new"]}
     assert new["김밥천국"]["description"] == "A chain of 김밥 restaurants."
 
 
@@ -1069,13 +1110,13 @@ def test_exact_word_beats_a_shared_stem_and_compare_accepts_it(tmp_path, resolve
     talk = {"word": "애기", "type": "real_word", "confidence": 0.85, "spelling": "얘기"}
     outcomes = _builder(
         _request(tmp_path), resolver,
-        scripted({1: lambda m: answer(m[0]["content"], added=[baby, talk])}),
+        scripted({}, {1: lambda m: listed([baby, talk])}),
     ).build()  # fmt: skip
     run_dir = tmp_path / "glossary" / outcomes[-1].run_id
     record = RunStore(run_dir).records()[0]
     readings = {
         r["word"]: (item["word"], r["source"])
-        for item in record["accepted"]["added"]
+        for item in words_part(record)["accepted"]["words"]
         for r in item["readings"]
     }
     assert readings == {
@@ -1084,7 +1125,9 @@ def test_exact_word_beats_a_shared_stem_and_compare_accepts_it(tmp_path, resolve
         "애기가": ("애기를", "stem"),
         "애기": ("애기", "word"),  # the exact word wins over 애기를's stem
     }
-    assert any(d["reason"] == "another added word claims this word" for d in record["dropped"])
+    assert any(
+        d["reason"] == "another added word claims this word" for d in words_part(record)["dropped"]
+    )
     table = compare_runs(STRESS / "expected.json", [run_dir], None, resolver)
     aegi = table.split("- 애기  expected")[1].split("\n- ")[0]
     assert (
@@ -1122,11 +1165,19 @@ def test_temperature_is_zero_without_reasoning_and_unsent_with_it(tmp_path):
             **options,
         )
 
-    assert request().call_parameters()["temperature"] == 0.0
-    assert request(reasoning_effort="none").effective_temperature() == 0.0
-    assert "temperature" not in request(reasoning_effort="low").call_parameters()
+    assert request().call_parameters("names")["temperature"] == 0.0
+    assert request(reasoning_effort="none").effective_temperature("names") == 0.0
+    assert "temperature" not in request(reasoning_effort="low").call_parameters("names")
     assert request(reasoning_effort="low").settings()["temperature"] is None
-    assert request(reasoning_effort="high", temperature=0.6).call_parameters()["temperature"] == 0.6
+    high = request(reasoning_effort="high", temperature=0.6)
+    assert high.call_parameters("names")["temperature"] == 0.6
+    # the words pass defaults to the names pass's settings, each overridable
+    assert high.pass_settings("words") == {"model": "m", "reasoning_effort": "high",
+                                           "temperature": 0.6}  # fmt: skip
+    split = request(reasoning_effort="high", words_model="w", words_reasoning_effort="none")
+    assert split.pass_settings("words") == {"model": "w", "reasoning_effort": "none",
+                                            "temperature": 0.0}  # fmt: skip
+    assert split.settings()["passes"]["names"]["temperature"] is None
 
 
 # --- the reader view and scoring language traps by it --------------------------------------
@@ -1193,8 +1244,7 @@ def test_reader_view_applies_readings_stems_merges_and_exceptions(tmp_path, reso
             "register": "slang", "gloss": "infuriating"}  # fmt: skip
     _, glossary, _ = run_story(
         tmp_path, resolver, steps,
-        {1: lambda m: answer(m[0]["content"], added=[baby, typo, tasty]),
-         3: lambda m: answer(m[0]["content"], added=[king])},
+        {}, words={1: lambda m: listed([baby, typo, tasty]), 3: lambda m: listed([king])},
     )  # fmt: skip
     first = reader_step(steps[0], glossary, resolver)
     assert _shown(first, "애기를") == [["아기"]]  # relemma, the added word itself
@@ -1231,7 +1281,7 @@ def test_language_traps_are_scored_by_what_the_reader_shows(tmp_path, resolver):
              "register": "slang", "gloss": "super tasty"}  # fmt: skip
     added = _builder(
         _request(tmp_path / "added"), resolver,
-        scripted({1: lambda m: answer(m[0]["content"], added=[tasty])}),
+        scripted({}, {1: lambda m: listed([tasty])}),
     ).build()  # fmt: skip
     runs = [
         tmp_path / "plain" / "glossary" / plain[-1].run_id,
@@ -1244,3 +1294,192 @@ def test_language_traps_are_scored_by_what_the_reader_shows(tmp_path, resolver):
     checks = [line.strip() for line in tasty_lines.split("\n") if "checks:" in line]
     assert checks == ["checks: reader X", "checks: reader ok"]  # nothing said; added with gloss
     assert "존맛이었다 ['존', '맛'] X" in tasty_lines and "존맛이었다 ['존맛'] ok" in tasty_lines
+
+
+# --- two passes per step: names, then words ---------------------------------------------
+
+
+def test_both_passes_run_per_step_and_the_words_pass_sees_this_steps_new_names(
+    tmp_path, resolver, steps
+):
+    shop = {"term": "은빛고래 상회", "type": "name", "confidence": 0.9,
+            "description": "A shop selling dreams."}  # fmt: skip
+    tasty = {"word": "존맛이었다", "confidence": 0.9, "lemma": "존맛", "register": "slang",
+             "gloss": "super tasty"}  # fmt: skip
+    records, glossary, provider = run_story(
+        tmp_path, resolver, steps,
+        {1: lambda m: answer(m[0]["content"], added=[shop])},
+        words={1: lambda m: listed([tasty])},
+    )  # fmt: skip
+    systems = [system for system, _ in provider.calls]
+    assert systems == [names_system_prompt("markers"), words_system_prompt()] * 3
+    words = words_part(records[0])
+    assert "은빛고래 상회" in words["names_listed"]  # added by this step's names pass
+    assert "은빛고래 상회" in words["user_message"].split("\nKnown words")[0]
+    assert "{" not in words["user_message"].split("Passage:\n")[1]  # no occurrence markers
+    assert accepted(records[0], "words", "존맛")["readings"][0]["kind"] == "merge"
+    assert glossary.entries["존맛"].keyed_by_lemma
+
+
+def test_a_word_inside_a_name_is_dropped_and_logged(tmp_path, resolver, steps):
+    in_name = {"word": "솔미는", "confidence": 0.9, "register": "casual"}
+    records, _, _ = run_story(tmp_path, resolver, steps, {}, words={1: lambda m: listed([in_name])})
+    words = words_part(records[0])
+    assert words["accepted"]["words"] == []
+    assert any(d["reason"] == "inside a name or invented term" for d in words["dropped"])
+
+
+def test_on_the_same_span_a_name_beats_a_word_reading(tmp_path, resolver, steps):
+    from leveler.books.glossary.reader import reader_step
+
+    _, glossary, _ = run_story(tmp_path, resolver, steps, {})
+    first = reader_step(steps[0], glossary, resolver)
+    start, end = _span(first, "솔미는")
+    block, block_start, block_end = steps[0].locate(start, end)
+    glossary.readings.append(  # as an old run could hold: a word reading over a name
+        {"chapter": 0, "step": 1, "block": block, "start": block_start, "end": block_end,
+         "word": "솔미는", "lemma": "솔다", "source": "word"}
+    )  # fmt: skip
+    shown = reader_step(steps[0], glossary, resolver)
+    assert [u.lemma for u in shown.units_between(start, end)] == ["솔미"]
+
+
+def test_known_word_exceptions_from_the_words_pass(tmp_path, resolver):
+    story = "# 1장\n\n애기를 안았다.\n\n# 2장\n\n애기가 웃었다. 무슨 애기 했어?"
+    steps = book_steps(story)
+    baby = {"word": "애기를", "confidence": 0.9, "lemma": "아기", "register": "casual"}
+    talk = {"word": "애기", "exceptions": [{"quote": "무슨 애기 했어", "type": "real_word",
+            "confidence": 0.9, "lemma": "얘기", "spelling": "얘기"}]}  # fmt: skip
+
+    def reply(system, messages):
+        if system != words_system_prompt():
+            return answer(messages[0]["content"])
+        first = "1장" in messages[0]["content"].split("Passage:\n")[1]
+        return listed([baby]) if first else listed(known=[talk])
+
+    store = RunStore(tmp_path / "r")
+    store.create({})
+    provider = FakeProvider(fn=reply)
+    passes = [Pass(_task(resolver), provider, {}, {}), Pass(WordsTask(resolver), provider, {}, {})]
+    run_steps(store, steps, passes, Budget(None))
+    second = words_part(store.records()[1])
+    assert "애기 → lemma 아기 | register casual" in second["user_message"]
+    known = second["accepted"]["known"]
+    assert known[0]["term"] == "아기" and known[0]["exceptions"][0]["lemma"] == "얘기"
+    from leveler.books.glossary.reader import reader_step
+
+    glossary = Glossary.fold(store.records())
+    shown = reader_step(steps[1], glossary, resolver)
+    assert _shown(shown, "애기가") == [["아기"]]  # the entry's reading
+    assert _shown(shown, "애기") == [["얘기"]]  # the known word's exception
+
+
+def test_fold_order_names_then_words_and_old_records_are_split():
+    names = {
+        "accepted": {
+            "known": [],
+            "added": [],
+            "new": [
+                {
+                    "key": "N1",
+                    "term": "애기",
+                    "type": "real_word",
+                    "confidence": 0.7,
+                    "lemma": "아기",
+                }
+            ],
+        }
+    }
+    word = {
+        "term": "애기",
+        "word": "애기는",
+        "type": "real_word",
+        "confidence": 0.9,
+        "lemma": "아기",
+        "register": "casual",
+        "occurrences": [],
+        "readings": [],
+    }
+    record = {"step": 1, "chapter": 0, "passes": {
+        "words": {"accepted": {"words": [word], "known": []}}, "names": names}}  # fmt: skip
+    entry = Glossary.fold([record]).entries["애기"]
+    assert [p.get("confidence") for p in entry.patches] == [0.7, 0.9]  # names first
+    old = {"step": 1, "chapter": 0, "task": "names",
+           "accepted": {"known": [], "new": [], "added": [
+               {"term": "솔", "type": "name", "confidence": 0.9, "description": "x",
+                "occurrences": []}, word]}}  # fmt: skip
+    from leveler.books.glossary.entries import glossary_passes
+
+    parts = dict(glossary_passes(old))
+    assert [i["term"] for i in parts["names"]["accepted"]["added"]] == ["솔"]
+    assert parts["words"]["accepted"]["words"] == [word]
+
+
+def test_resume_continues_at_the_step_whose_passes_were_not_both_done(tmp_path, resolver, steps):
+    calls = []
+
+    def refusing(system, messages):
+        step = step_of(messages[0]["content"])
+        calls.append((step, system == words_system_prompt()))
+        if step == 2 and system == words_system_prompt():
+            raise ProviderError("model gone", retryable=False)
+        return scripted({})(system, messages)
+
+    store = RunStore(tmp_path / "r")
+    store.create({})
+
+    def run(fn):
+        provider = FakeProvider(fn=fn)
+        passes = [Pass(_task(resolver), provider, {}, {}),
+                  Pass(WordsTask(resolver, INITIAL), provider, {}, {})]  # fmt: skip
+        return run_steps(store, steps, passes, Budget(None))
+
+    stopped = run(refusing)
+    assert stopped.stopped.startswith("request refused at step 2")
+    assert [r["step"] for r in store.records()] == [1]  # step 2's names pass is not kept alone
+    calls.clear()
+
+    def counting(system, messages):
+        calls.append((step_of(messages[0]["content"]), system == words_system_prompt()))
+        return scripted({})(system, messages)
+
+    resumed = run(counting)
+    assert resumed.steps_done == 2 and [r["step"] for r in store.records()] == [1, 2, 3]
+    assert calls == [(2, False), (2, True), (3, False), (3, True)]
+
+
+def test_per_pass_settings_in_run_json(tmp_path, resolver):
+    request = _request(
+        tmp_path, reasoning_effort="high", words_model="small", words_reasoning_effort="none",
+        prices=Prices(1.0, 2.0), words_prices=Prices(0.1, 0.2),
+    )  # fmt: skip
+    outcome = _builder(request, resolver, scripted({})).build()[-1]
+    store = RunStore(tmp_path / "glossary" / outcome.run_id)
+    run = store.run()
+    assert run["settings"]["passes"] == {
+        "names": {"model": "scripted", "reasoning_effort": "high", "temperature": None},
+        "words": {"model": "small", "reasoning_effort": "none", "temperature": 0.0},
+    }
+    assert run["prompt"]["names"]["version"] == "glossary-4-names"
+    assert run["prompt"]["words"]["version"] == "glossary-4-words"
+    assert run["prices_per_million"]["words"] == {"input": 0.1, "output": 0.2}
+    report = store.report_path.read_text()
+    assert "pass names: calls 3" in report and "pass words: calls 3" in report
+    assert "pass words: model small, reasoning none, temperature 0.0" in report
+
+
+def test_both_prompts_are_byte_identical_with_the_spec():
+    from leveler.books.glossary import prompt
+
+    spec = (DATA.parent.parent / "docs" / "glossary.md").read_text(encoding="utf-8")
+
+    def block_after(heading: str) -> str:
+        section = spec.split(heading, 1)[1]
+        return section.split("```\n", 1)[1].split("\n```\n", 1)[0]
+
+    names = "### 6.1 System prompt of the names pass (`glossary-4-names`)"
+    words = "### 6.7 The words pass (`glossary-4-words`)"
+    assert block_after(names) == prompt._NAMES_SYSTEM_PROMPT
+    assert block_after(words) == prompt._WORDS_SYSTEM_PROMPT
+    assert "glossary-4-names" in names and prompt.NAMES_PROMPT_VERSION == "glossary-4-names"
+    assert "every real word" not in prompt._NAMES_SYSTEM_PROMPT  # the word bullet moved

@@ -1,7 +1,8 @@
 """Run storage (docs/glossary.md section 8):
 
     <glossary dir>/<run id>/run.json      every setting, code commit, hashes, prices, outcome
-    <glossary dir>/<run id>/steps.jsonl   one record per step, append-only
+    <glossary dir>/<run id>/steps.jsonl   one record per step, append-only; its passes
+                                          (names, words) under "passes"
     <glossary dir>/<run id>/report.txt    the run report
     <glossary dir>/active                 the run id the app uses (one line)
 
@@ -121,6 +122,12 @@ class RunStore:
     def append(self, record: dict) -> None:
         with self.steps_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def record_passes(record: dict) -> dict[str, dict]:
+    """A step record's passes by task name. A record from before passes (one task, its fields
+    at the top) is read as that single pass."""
+    return record.get("passes") or {record.get("task", "names"): record}
 
 
 def identity_differences(stored: dict, current: dict) -> list[str]:

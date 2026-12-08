@@ -1,12 +1,15 @@
-"""The names task plugged into the annotation framework: prepare a step's prompt from the
-records before it, and turn a checked reply into the record's accepted items."""
+"""The glossary's two passes plugged into the annotation framework (docs/glossary.md sections 3
+and 6): each prepares its step's prompt from the records so far and turns a checked reply into
+the record's accepted items. The names pass answers for known terms and new candidates and adds
+names and invented terms; the words pass, run after it on the same step, lists the step's
+non-standard words."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 from leveler.books.annotation.keys import known_key, new_key, occurrence_key
-from leveler.books.annotation.reply import ReplyCheck, SentItem
+from leveler.books.annotation.reply import ItemCheck, ReplyCheck, SentItem
 from leveler.books.annotation.run import PreparedStep
 from leveler.books.annotation.steps import Step
 from leveler.books.annotation.store import sha256_json
@@ -18,20 +21,34 @@ from leveler.books.glossary.candidates import (
     find_candidates,
     find_known,
     resolver_with_terms,
+    word_spans,
 )
-from leveler.books.glossary.entries import Glossary
+from leveler.books.glossary.entries import TERM_SET_TYPES, Glossary
 from leveler.books.glossary.prompt import (
-    PROMPT_VERSION,
+    NAMES_PROMPT_VERSION,
+    WORDS_PROMPT_VERSION,
+    KnownWord,
     PromptItem,
     PromptOccurrence,
     estimate_tokens,
     known_detail,
+    names_system_prompt,
     new_detail,
-    system_prompt,
+    reading_line,
     user_message,
+    words_system_prompt,
+    words_user_message,
 )
 from leveler.books.glossary.readings import READING_PRIORITY
-from leveler.books.glossary.validate import StepContext, check_added, check_item
+from leveler.books.glossary.validate import (
+    READING_FIELDS,
+    KnownWordInStep,
+    StepContext,
+    check_added,
+    check_item,
+    check_known_word,
+    check_word,
+)
 from leveler.text.resolver import Resolver
 
 
@@ -55,7 +72,7 @@ def glossary_state(glossary: Glossary) -> dict:
 
 class NamesTask:
     name = "names"
-    prompt_version = PROMPT_VERSION
+    prompt_version = NAMES_PROMPT_VERSION
 
     def __init__(
         self, resolver: Resolver, settings: NamesSettings, initial: list[dict] = ()
@@ -63,7 +80,7 @@ class NamesTask:
         self.resolver = resolver
         self.settings = settings
         self.initial = list(initial)
-        self.system_prompt = system_prompt(settings.occurrences)
+        self.system_prompt = names_system_prompt(settings.occurrences)
 
     def glossary(self, records: list[dict]) -> Glossary:
         return Glossary.fold(records, self.initial)
@@ -149,7 +166,7 @@ class NamesTask:
             record,
             sha256_json(glossary_state(glossary)),
             lambda sent_item, raw: check_item(sent_item, raw, context),
-            lambda raw: check_added(raw, context),
+            {"added": lambda raw: check_added(raw, context)},
             estimate_tokens(self.system_prompt) + estimate_tokens(message),
         )
 
@@ -159,7 +176,7 @@ class NamesTask:
         order = {item.key: index for index, item in enumerate(prepared.sent)}
         keyed = sorted(check.accepted.items(), key=lambda pair: order[pair[0]])
         sections = {item.key: item.section for item in prepared.sent}
-        added, dropped = resolve_added(check.added)
+        added, dropped = resolve_added(check.added.get("added", []))
         check.dropped += dropped
         accepted = {
             "known": [item for key, item in keyed if sections[key] == "known"],
@@ -171,8 +188,7 @@ class NamesTask:
         record = {
             "step": step,
             "chapter": prepared.step.chapter,
-            "accepted": accepted,
-            **prepared.record,
+            "passes": {"names": {"accepted": accepted, **prepared.record}},
         }
         after = self.glossary([*[r for r in records if r["step"] < step], record])
         terms_added = sorted(after.term_set(step + 1) - before.term_set(step))
@@ -181,6 +197,81 @@ class NamesTask:
             "terms_added": terms_added,
             "fold_log": after.log[len(before.log) :],
         }
+
+
+class WordsTask:
+    """The words pass: the step's non-standard words, after the names pass of the same step."""
+
+    name = "words"
+    prompt_version = WORDS_PROMPT_VERSION
+
+    def __init__(self, resolver: Resolver, initial: list[dict] = ()) -> None:
+        self.resolver = resolver
+        self.initial = list(initial)
+        self.system_prompt = words_system_prompt()
+
+    def prepare(self, step: Step, records: list[dict]) -> PreparedStep:
+        # this step's names pass is folded in: its new names are known and kept whole
+        glossary = Glossary.fold([r for r in records if r["step"] <= step.number], self.initial)
+        term_set = glossary.term_set(step.number + 1)
+        resolver = resolver_with_terms(self.resolver, term_set)
+        analysis = analyse_step(step, resolver)
+        known = find_known(analysis, glossary.known_forms())
+        names = [t for t in known if glossary.entries[t].fields().get("type") in TERM_SET_TYPES]
+        words = word_spans(step.text)
+        known_words: dict[str, KnownWordInStep] = {}
+        for term, found in known.items():
+            fields = glossary.entries[term].fields()
+            if fields.get("type") != "real_word" or not any(fields.get(n) for n in READING_FIELDS):
+                continue
+            for occurrence in found.occurrences:
+                word = next(
+                    (Occurrence(s, e, w) for s, e, w in words if s <= occurrence.start < e), None
+                )
+                if word is None:
+                    continue
+                listed = known_words.get(occurrence.written)
+                previous = listed.words if listed else ()
+                known_words[occurrence.written] = KnownWordInStep(term, fields, (*previous, word))
+        message = words_user_message(
+            step.text,
+            names,
+            [KnownWord(form, reading_line(w.fields)) for form, w in known_words.items()],
+        )
+        context = StepContext(analysis, resolver, self.resolver.lexicon, {}, {}, set(), known_words)
+        record = {
+            "term_set": sorted(term_set),
+            "names_listed": names,
+            "known_words": [
+                {
+                    "word": form,
+                    "term": known_word.term,
+                    "reading": reading_line(known_word.fields),
+                    "occurrences": [context.block_span(w.start, w.end) for w in known_word.words],
+                }
+                for form, known_word in known_words.items()
+            ],
+        }
+        return PreparedStep(
+            step,
+            message,
+            [],
+            record,
+            sha256_json(glossary_state(glossary)),
+            lambda sent_item, raw: ItemCheck(None),
+            {
+                "words": lambda raw: check_word(raw, context),
+                "known": lambda raw: check_known_word(raw, context),
+            },
+            estimate_tokens(self.system_prompt) + estimate_tokens(message),
+            keyed_sections=(),
+        )
+
+    def accept(self, prepared: PreparedStep, check: ReplyCheck, records: list[dict]) -> dict:
+        """The record's accepted words (one reading per word) and known-word exceptions."""
+        words, dropped = resolve_added(check.added.get("words", []))
+        check.dropped += dropped
+        return {"accepted": {"words": words, "known": check.added.get("known", [])}}
 
 
 def resolve_added(items: list[dict]) -> tuple[list[dict], list[dict]]:

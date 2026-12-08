@@ -1,4 +1,4 @@
-"""Field rules of the names task (docs/glossary.md section 7).
+"""Field rules of the names and words passes (docs/glossary.md section 7).
 
 Keys and echoes are checked by `annotation.reply`; these functions check one item's fields.
 An item without a valid type, confidence or required field is asked again; an invalid optional
@@ -14,7 +14,12 @@ from dataclasses import dataclass, field
 
 from leveler.books.annotation.keys import item_of_occurrence
 from leveler.books.annotation.reply import AddedCheck, ItemCheck, SentItem
-from leveler.books.glossary.candidates import Occurrence, StepAnalysis, word_spans
+from leveler.books.glossary.candidates import (
+    TERM_CATEGORIES,
+    Occurrence,
+    StepAnalysis,
+    word_spans,
+)
 from leveler.books.glossary.entries import FIELDS, REQUIRED_FIELDS, TYPES
 from leveler.books.glossary.readings import (
     bare_term,
@@ -34,6 +39,7 @@ ALLOWED_FIELDS = {
     "real_word": ("lemma", "spelling", "register", "gloss", "origin"),
 }
 EXCEPTION_FIELDS = ("lemma", "spelling", "register")
+READING_FIELDS = ("lemma", "spelling", "register", "gloss")
 MAXIMUM_GLOSS_WORDS = 6
 MAXIMUM_DESCRIPTION_WORDS = 40
 ENGLISH_FIELDS = ("gloss", "description")
@@ -43,6 +49,16 @@ MAXIMUM_HANGUL_SHARE = 0.5
 _HANGUL = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
 MATCHED = {"exact", "no-pos", "krdict-pos", "other-pos", "derived", "compound"}
 _ITEM_KEYS = {"key", "term", "word", "verdict", "exceptions", "quote"}
+
+
+@dataclass(frozen=True)
+class KnownWordInStep:
+    """A word entry of the glossary as it occurs in a step: its term (the lemma it is keyed
+    by), current fields, and the whole words it occurs in."""
+
+    term: str
+    fields: dict
+    words: tuple[Occurrence, ...]
 
 
 @dataclass
@@ -56,6 +72,16 @@ class StepContext:
     entries: dict[str, dict]  # known term -> its current fields
     occurrences: dict[str, Occurrence]  # occurrence key -> occurrence
     sent_terms: set[str]  # known and new terms of the step
+    known_words: dict[str, KnownWordInStep] = field(default_factory=dict)  # words pass: by form
+
+    def name_spans(self) -> list[tuple[int, int]]:
+        """Spans of the units that are names or invented terms (the analysis's term set)."""
+        terms = self.resolver.names
+        return [
+            (unit.start, unit.end)
+            for unit in self.analysis.units
+            if unit.category in TERM_CATEGORIES and unit.term in terms
+        ]
 
     def block_span(self, start: int, end: int) -> dict | None:
         located = self.analysis.step.locate(start, end)
@@ -361,14 +387,12 @@ def check_known(sent: SentItem, raw: dict, context: StepContext) -> ItemCheck:
 
 
 def check_added(raw: dict, context: StepContext) -> AddedCheck:
-    """An added name, invented term or real word: located in the step or dropped."""
-    if isinstance(raw.get("word"), str) and raw["word"].strip():
-        return _check_added_word(raw, context)
+    """An added name or invented term of the names pass: located in the step or dropped."""
     if isinstance(raw.get("term"), str) and raw["term"].strip():
         return _check_added_term(raw, context)
-    return AddedCheck(
-        None, "?", dropped=[{"field": "added", "value": raw, "reason": "neither term nor word"}]
-    )
+    if isinstance(raw.get("word"), str) and raw["word"].strip():
+        return _drop(raw["word"].strip(), raw, "real words are listed by the words pass")
+    return AddedCheck(None, "?", dropped=[{"field": "added", "value": raw, "reason": "no term"}])
 
 
 def _drop(label: str, raw: dict, reason: str) -> AddedCheck:
@@ -405,10 +429,16 @@ def _check_added_term(raw: dict, context: StepContext) -> AddedCheck:
     return AddedCheck(item, label, checked.problems, checked.dropped + exceptions.dropped)
 
 
-def _check_added_word(raw: dict, context: StepContext) -> AddedCheck:
+def check_word(raw: dict, context: StepContext) -> AddedCheck:
+    """A word of the words pass: a whole word of the step, read with its fields at every word
+    of the same stem (exceptions by quote override). Words inside a name or invented-term unit
+    are dropped and logged."""
+    if not isinstance(raw.get("word"), str) or not raw["word"].strip():
+        return AddedCheck(
+            None, "?", dropped=[{"field": "words", "value": raw, "reason": "no word"}]
+        )
     label = raw["word"].strip()
-    if raw.get("type") != "real_word":
-        return _drop(label, raw, "an added word must be a real_word")
+    raw = {**raw, "type": "real_word"}  # the words pass lists real words only
     checked = _check_type_and_fields(raw, label, context, null_deletes=False)
     if checked.fatal:
         return AddedCheck(None, label, checked.problems, checked.dropped, ask_again=True)
@@ -421,6 +451,13 @@ def _check_added_word(raw: dict, context: StepContext) -> AddedCheck:
         fields["lemma_not_in_dictionary"] = True
     if not locate_word(label, context.analysis):
         return _drop(label, raw, "not a whole word of the step")
+    names = context.name_spans()
+
+    def in_name(occurrence: Occurrence) -> bool:
+        return any(start < occurrence.end and occurrence.start < end for start, end in names)
+
+    if all(in_name(o) for o in locate_word(label, context.analysis)):
+        return _drop(label, raw, "inside a name or invented term")
     stem = bare_term(label, context.resolver)
     stems: dict[str, str] = {}
 
@@ -434,6 +471,7 @@ def _check_added_word(raw: dict, context: StepContext) -> AddedCheck:
     exceptions = check_quote_exceptions(
         label, raw.get("exceptions"), [label, stem], starting, context
     )
+    dropped = checked.dropped + exceptions.dropped
     excepted = {(e["block"], e["start"]): e for e in exceptions.fields["exceptions"]}
     readings = []
     for occurrence in occurrences + [o for o in starting if o not in occurrences]:
@@ -443,19 +481,14 @@ def _check_added_word(raw: dict, context: StepContext) -> AddedCheck:
             continue  # a word with another stem gets a reading only through an exception
         if exception is not None and exception.get("type") != "real_word":
             continue
-        reading_fields = {
-            k: fields[k] for k in ("lemma", "spelling", "register", "gloss") if k in fields
-        }
-        if exception is not None:
-            reading_fields |= {k: exception[k] for k in EXCEPTION_FIELDS if k in exception}
-        comparison = compare_reading(occurrence, reading_fields, context.analysis, context.resolver)
-        for name in ("unit_start", "unit_end"):
-            if name in comparison:
-                comparison[name] += span["start"] - occurrence.start
+        if in_name(occurrence):
+            dropped.append(
+                {"key": label, "field": "reading", "value": occurrence.written,
+                 "reason": "inside a name or invented term"}
+            )  # fmt: skip
+            continue
         source = "exception" if exception else "word" if occurrence.written == label else "stem"
-        readings.append(
-            {**span, "word": occurrence.written, **reading_fields, **comparison, "source": source}
-        )
+        readings.append(word_reading(occurrence, fields, exception, source, context))
     item = {
         "term": fields.get("lemma") or label,
         "word": label,
@@ -464,13 +497,60 @@ def _check_added_word(raw: dict, context: StepContext) -> AddedCheck:
         "occurrences": [  # the stem is the written form later steps find the entry by
             {**context.block_span(o.start, o.end), "written": stem, "word": o.written}
             for o in occurrences
+            if not in_name(o)
         ],
         **exceptions.fields,
         "readings": readings,
     }
     if notes := length_notes(item):
         item["too_long"] = notes
-    return AddedCheck(item, label, checked.problems, checked.dropped + exceptions.dropped)
+    return AddedCheck(item, label, checked.problems, dropped)
+
+
+def check_known_word(raw: dict, context: StepContext) -> AddedCheck:
+    """A known word's occurrences that differ from its reading (the words pass's "known"):
+    exceptions by quote, each with a word reading when it is a real word."""
+    label = raw.get("word").strip() if isinstance(raw.get("word"), str) else "?"
+    known = context.known_words.get(label)
+    if known is None:
+        return _drop(label, raw, "not a known word of this step")
+    exceptions = check_quote_exceptions(
+        label, raw.get("exceptions"), [label], list(known.words), context
+    )
+    excepted = exceptions.fields["exceptions"]
+    if not excepted:
+        return AddedCheck(None, label, exceptions.problems, exceptions.dropped)
+    readings = []
+    for exception in excepted:
+        if exception.get("type") != "real_word":
+            continue
+        word = next(
+            w for w in known.words
+            if context.block_span(w.start, w.end)["start"] == exception["start"]
+        )  # fmt: skip
+        readings.append(word_reading(word, known.fields, exception, "exception", context))
+    item = {"term": known.term, "word": label, **exceptions.fields, "readings": readings}
+    return AddedCheck(item, label, exceptions.problems, exceptions.dropped)
+
+
+def word_reading(
+    occurrence: Occurrence,
+    fields: dict,
+    exception: dict | None,
+    source: str,
+    context: StepContext,
+) -> dict:
+    """One word's reading: the item's reading fields (an exception's override them), compared
+    with Kiwi's units of the word (section 8.4)."""
+    span = context.block_span(occurrence.start, occurrence.end)
+    reading_fields = {k: fields[k] for k in READING_FIELDS if k in fields}
+    if exception is not None:
+        reading_fields |= {k: exception[k] for k in EXCEPTION_FIELDS if k in exception}
+    comparison = compare_reading(occurrence, reading_fields, context.analysis, context.resolver)
+    for name in ("unit_start", "unit_end"):
+        if name in comparison:
+            comparison[name] += span["start"] - occurrence.start
+    return {**span, "word": occurrence.written, **reading_fields, **comparison, "source": source}
 
 
 def _all_words(context: StepContext) -> list[Occurrence]:
