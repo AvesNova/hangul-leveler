@@ -4,7 +4,9 @@ The decisions are rebuilt from the sheet's three reference runs and the scored r
 (a term only a candidate added is a decision too: if no reference added it, the label is
 `not added`, 3-0). A decision's label is, in order:
 
-1. the native speaker's verdict, where she gave one (`verdict`);
+1. the native speaker's verdict, where she gave one (`verdict`); for an occurrence whose
+   disagreement follows its term's, the occurrence answer of the references her verdict on
+   the term sided with;
 2. the references' answer when all three agree (`3-0`);
 3. the 2-1 majority, **provisional** (reported apart, until she has seen it).
 
@@ -31,6 +33,7 @@ from leveler.books.annotation.report import usage_totals
 from leveler.books.glossary.adjudication import (
     agreement,
     check_same_base,
+    follows_term,
     load_isolated_runs,
     read_jsonl,
     steps_of_base,
@@ -90,11 +93,21 @@ def labels_of(
     decisions: list[Decision], reference_ids: list[str], verdicts: dict[str, dict]
 ) -> dict[str, Label]:
     labels = {}
+    by_id = {decision.id: decision for decision in decisions}
     for decision in decisions:
         verdict = verdicts.get(decision.id)
         if verdict is not None:
             labels[decision.id] = Label("verdict", verdict.get("answer"), verdict.get("other"))
             continue
+        term = follows_term(decision, by_id, reference_ids)
+        term_verdict = verdicts.get(term.id) if term is not None else None
+        if term_verdict is not None:
+            # the occurrence answer of the references she sided with on the term
+            sided = Label("verdict", term_verdict.get("answer"), term_verdict.get("other"))
+            agreeing = [r for r in reference_ids if sided.matches(term.answers.get(r))]
+            if agreeing:
+                labels[decision.id] = Label("verdict", decision.answers.get(agreeing[0]))
+                continue
         group, majority = agreement([decision.answers.get(r) for r in reference_ids])
         if group == "3-0":
             labels[decision.id] = Label("3-0", majority)

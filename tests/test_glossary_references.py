@@ -134,8 +134,11 @@ def test_the_sheet_has_every_disagreement_and_hidden_checks(world, sheet):
     directory, lines = sheet
     items = read_jsonl(directory / "items.jsonl")
     decisions = read_jsonl(directory / "decisions.jsonl")
-    disagreements = {d["id"] for d in decisions if d["class"] != "3-0"}
+    disagreements = {d["id"] for d in decisions if d["class"] != "3-0" and not d["follows_term"]}
     assert disagreements <= {item["decision"] for item in items}
+    following = {d["id"] for d in decisions if d["follows_term"]}
+    assert "occurrence|1|김밥천국|11:11-15" in following  # decided with new|1|김밥천국
+    assert not following & {item["decision"] for item in items}
     checks = [item for item in items if item["check"]]
     assert len(checks) == 5 and all(item["class"] == "3-0" for item in checks)
     assert all(len(item["options"]) >= 2 for item in items)
@@ -233,7 +236,8 @@ def test_import_and_scoring(world, resolver, tmp_path, sheet):
     assert flash[new] == f"{1 - wrong / len(new_decisions):.1%} ± 0.0%"
     added = header.index("added")
     assert luna[added] != "100.0% ± 0.0%"  # she said the shop is not added; luna added it
-    assert "labelled by verdict 3, 3-0 " in table
+    # 3 verdicts, and 4 occurrences decided with their term (김밥천국, 뽀득뽀득, the shop twice)
+    assert "labelled by verdict 7, 3-0 " in table
     assert "provisional 2-1" in table
     assert "McNemar" in table and "p = " in table  # two configurations: compared by default
     assert "sibling of" in table and "openai/luna" in table.split("Sibling rule")[1]

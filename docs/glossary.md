@@ -964,6 +964,11 @@ per kind and writes `glossary/adjudication/<sheet id>/`:
   long), a question, the distinct reference answers in plain English, shuffled and labelled A,
   B, ... with no model names (a check gets one plausible alternative), then "other: ___", and an
   `answer:` line.
+- An occurrence whose disagreement only repeats its term's (the references split the same way
+  on the occurrence as on the term's `new`, `added` or `known_type` decision) is not asked: her
+  verdict on the term decides it, the label being the occurrence answer of the references she
+  sided with. Without this, a term typed differently by one reference would put each of its
+  occurrences on the sheet too.
 - `items.jsonl` (each item's options, which are checks, the references' answers),
   `decisions.jsonl` (every decision with its class), `meta.json` (runs, seed, counts).
 - `quality.md` and `quality.jsonl`: 20 distinct glosses and 20 distinct descriptions drawn at
@@ -1120,7 +1125,8 @@ budget (cut-off replies) and costing far above their list price.
 [--compare CONFIGURATION CONFIGURATION]`, `books/glossary/scoring.py`). The decisions are rebuilt
 from the three references and the scored runs together, so a term only a candidate added is a
 decision too (label `not added`, 3–0, when no reference added it). A decision's label is her
-verdict where there is one, else the 3–0 answer, else the 2–1 majority, marked **provisional**
+verdict where there is one (for an occurrence that follows its term, as above), else the 3–0
+answer, else the 2–1 majority, marked **provisional**
 and reported apart; a split without a verdict has no label. An "other" verdict matches an answer
 equal to it or whose dictionary form is. The report gives, per configuration (repeat runs of the
 same models, reasoning, temperatures, variant and step size grouped):

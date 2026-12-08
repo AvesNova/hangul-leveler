@@ -5,7 +5,9 @@ Three reference runs (isolated, on one base run) answer every decision (`decisio
 decision is `3-0` when all three give the same answer, `2-1` when two do, `split` otherwise (a
 reference with no answer counts against agreement). The sheet asks the native speaker about
 every 2-1 and split decision, plus a random sample of 3-0 ones mixed in unmarked (agreement
-isn't correctness). Options are the references' answers in plain English, shuffled and
+isn't correctness). An occurrence whose disagreement only repeats its term's (the references
+split the same way) is not asked: her verdict on the term decides it. Options are the
+references' answers in plain English, shuffled and
 labelled A, B, C ... without model names, then "other".
 
     <glossary dir>/adjudication/<sheet id>/meta.json        runs, book, seed, counts
@@ -105,6 +107,31 @@ def agreement(answers: list[str | None]) -> tuple[str, str | None]:
     return "split", None
 
 
+TERM_KINDS = ("new", "added", "known_type")  # decisions an occurrence's type can follow
+
+
+def follows_term(
+    decision: Decision, by_id: dict[str, Decision], reference_ids: list[str]
+) -> Decision | None:
+    """The term decision of the same step that an occurrence's disagreement only repeats: the
+    references split the same way on both (whoever agrees on the term agrees here). Her
+    verdict on the term then decides the occurrence; it isn't asked again."""
+    if decision.kind != "occurrence":
+        return None
+    for kind in TERM_KINDS:
+        term = by_id.get(f"{kind}|{decision.step}|{decision.subject}")
+        if term is None or agreement([term.answers.get(r) for r in reference_ids])[0] == "3-0":
+            continue
+        pairs = [(a, b) for i, a in enumerate(reference_ids) for b in reference_ids[i + 1 :]]
+        if all(
+            (term.answers.get(a) == term.answers.get(b))
+            == (decision.answers.get(a) == decision.answers.get(b))
+            for a, b in pairs
+        ):
+            return term
+    return None
+
+
 def plain_answer(kind: str, answer: str) -> str:
     """An answer in plain English for the sheet."""
     if answer.startswith("real_word: "):
@@ -190,7 +217,17 @@ def make_sheet(
     rng = random.Random(seed)
     unanimous = [entry for entry in classified if entry[1] == "3-0"]
     sampled = {entry[0].id for entry in rng.sample(unanimous, min(checks, len(unanimous)))}
-    chosen = [entry for entry in classified if entry[1] != "3-0" or entry[0].id in sampled]
+    by_id = {decision.id: decision for decision in decisions}
+    following = {
+        decision.id
+        for decision, group, _ in classified
+        if group != "3-0" and follows_term(decision, by_id, reference_run_ids)
+    }
+    chosen = [
+        entry
+        for entry in classified
+        if (entry[1] != "3-0" and entry[0].id not in following) or entry[0].id in sampled
+    ]
     chosen.sort(key=lambda entry: (entry[0].step, entry[0].start, KINDS.index(entry[0].kind)))
     sheet_id = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     directory = glossary_dir / "adjudication" / sheet_id
@@ -203,7 +240,10 @@ def make_sheet(
     _write_jsonl(directory / "items.jsonl", items)
     _write_jsonl(
         directory / "decisions.jsonl",
-        [{**asdict(d), "class": group, "majority": majority} for d, group, majority in classified],
+        [
+            {**asdict(d), "class": group, "majority": majority, "follows_term": d.id in following}
+            for d, group, majority in classified
+        ],
     )
     (directory / "sheet.md").write_text(format_sheet(items), encoding="utf-8")
     quality = quality_items(references + candidates, steps, rng, quality_sample)
@@ -222,6 +262,7 @@ def make_sheet(
         "candidates": [run.store.run_id for run in candidates],
         "seed": seed,
         "checks": len(sampled),
+        "following_term": len(following),
         "items": len(items),
         "counts": {kind: dict(counter) for kind, counter in counts.items()},
     }
@@ -235,7 +276,8 @@ def make_sheet(
     lines.append(f"{'all':<11} " + " ".join(f"{total.get(c, 0):>5}" for c in CLASSES))
     lines.append(
         f"sheet: {len(items)} questions ({len(items) - len(sampled)} disagreements, "
-        f"{len(sampled)} checks of 3-0); quality sample: {len(quality)} -> {directory}"
+        f"{len(sampled)} checks of 3-0; {len(following)} occurrence disagreements follow their "
+        f"term's and are decided with it); quality sample: {len(quality)} -> {directory}"
     )
     return directory, lines
 
