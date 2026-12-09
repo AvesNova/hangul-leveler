@@ -1,0 +1,129 @@
+"""The running list of terms (docs/glossary.md section 3.1): what a step's answer adds to it.
+
+A term is a name, an invented word, or an alias of a listed name. It keeps the step (and
+chapter) it was first listed in, and every description update with the step that made it. The
+list is rebuilt by folding the accepted items of each step's record in order, so it never
+depends on a stored copy.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+
+KIND_NAME = "name"
+KIND_INVENTED = "invented"
+KIND_ALIAS = "alias"
+KIND_UPDATE = "update"  # a proposal's kind only: it changes a listed term
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """One item of a step's answer: a new term, or an update of a listed one."""
+
+    kind: str
+    term: str
+    description: str = ""  # an alias has none
+    gloss: str | None = None  # invented terms only
+    alias_of: str | None = None  # aliases only
+
+    def to_json(self) -> dict:
+        return {
+            "kind": self.kind,
+            "term": self.term,
+            "description": self.description,
+            "gloss": self.gloss,
+            "alias_of": self.alias_of,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict) -> Proposal:
+        return cls(data["kind"], data["term"], data["description"], data["gloss"], data["alias_of"])
+
+
+@dataclass
+class Term:
+    term: str
+    kind: str  # name, invented or alias
+    description: str  # the latest one
+    step: int  # first listed in this step
+    chapter: int  # ... of this chapter (0-based index, as in the reader's URL)
+    gloss: str | None = None
+    alias_of: str | None = None
+    updates: list[tuple[int, str]] = field(default_factory=list)  # (step, new description)
+
+    def to_json(self) -> dict:
+        return {
+            "term": self.term,
+            "kind": self.kind,
+            "gloss": self.gloss,
+            "description": self.description,
+            "alias_of": self.alias_of,
+            "step": self.step,
+            "chapter": self.chapter,
+            "updates": [{"step": step, "description": text} for step, text in self.updates],
+        }
+
+    @classmethod
+    def from_json(cls, data: dict) -> Term:
+        return cls(
+            data["term"],
+            data["kind"],
+            data["description"],
+            data["step"],
+            data["chapter"],
+            data.get("gloss"),
+            data.get("alias_of"),
+            [(update["step"], update["description"]) for update in data.get("updates", [])],
+        )
+
+
+class TermList:
+    """The terms listed so far, in the order they were listed."""
+
+    def __init__(self, terms: list[Term] | None = None):
+        self.by_term = {term.term: term for term in terms or []}
+
+    def __iter__(self) -> Iterator[Term]:
+        return iter(self.by_term.values())
+
+    def __len__(self) -> int:
+        return len(self.by_term)
+
+    def __contains__(self, term: object) -> bool:
+        return term in self.by_term
+
+    def __getitem__(self, term: str) -> Term:
+        return self.by_term[term]
+
+    def term_set(self, through_step: int | None = None) -> frozenset[str]:
+        """The terms the reader treats as names, those listed up to `through_step` (all when
+        None)."""
+        return frozenset(
+            entry.term for entry in self if through_step is None or entry.step <= through_step
+        )
+
+    def fold(self, proposals: list[Proposal], step: int, chapter: int) -> None:
+        """Add a step's accepted proposals: new terms, and updates of listed ones."""
+        for proposal in proposals:
+            if proposal.kind == KIND_UPDATE:
+                entry = self.by_term[proposal.term]
+                entry.description = proposal.description
+                entry.updates.append((step, proposal.description))
+            else:
+                self.by_term[proposal.term] = Term(
+                    proposal.term,
+                    proposal.kind,
+                    proposal.description,
+                    step,
+                    chapter,
+                    proposal.gloss,
+                    proposal.alias_of,
+                )
+
+    def to_json(self) -> dict:
+        return {"terms": [entry.to_json() for entry in self]}
+
+    @classmethod
+    def from_json(cls, data: dict) -> TermList:
+        return cls([Term.from_json(entry) for entry in data["terms"]])

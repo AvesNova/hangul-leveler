@@ -243,12 +243,29 @@ not part of this trial.
   Every miss was a term with one or two occurrences (book and dream titles, a product name, a
   one-off name). A step lost to rate limits cost one occurrence: later steps found the other
   names again.
+- **Precision, fp8 against fp4:** five more runs routed to fp8 hosts only, with fallbacks among
+  them (six different hosts answered):
+
+  | | fp4 (one host) | fp8 (any fp8 host) |
+  |---|---|---|
+  | Occurrences covered | 335 (331–338) | 335 (333–338) |
+  | Terms listed | 42 (38–45) | 43 (41–47) |
+  | Thinking tokens per 4 steps | 22,600 | 29,400 (one call cut off at 16,000, retried) |
+  | Answer tokens per 4 steps | 1,600 | 2,400 |
+  | Cost per 4 steps | 0.52¢ | 1.46¢ |
+  | Rate-limit waits | 14 in 5 runs | none |
+  | Median call | 52 s | 55 s |
+
+  Coverage is the same within run-to-run noise. fp8 costs about 2.8 times as much (higher prices
+  and more tokens), about 10¢ for a novel, still far inside the budget, and with several eligible
+  hosts it was never rate-limited. The default is fp8. Allowing fp4 as well would be cheaper, but
+  routing then prefers the cheapest host, which is the one that rate-limited.
 - **Then:** the stress test, rescored for the new outputs; references and native-speaker
   adjudication on real book text, with occurrence-weighted accuracy as the main number.
 
 ## 6. Open questions
 
-- Real-world place names (칠레, 아시아): kept as names, with the description giving the English.
+- Real-world place names (파리, 유럽): kept as names, with the description giving the English.
   Alternatively they could be real words with a gloss.
 - Whether a step that fails twice should be re-run once at the end of the book.
 - Whether the words pass needs any thinking at all.

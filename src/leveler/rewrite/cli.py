@@ -276,7 +276,7 @@ def add_parser(sub) -> None:
         p.add_argument(
             "--names",
             metavar="FILE",
-            help="Names list (one per line, e.g. from `leveler names`); kept exactly like --keep",
+            help="Names list (one per line); kept exactly like --keep",
         )
         p.add_argument("--target-coverage", type=float, default=0.95)
         p.add_argument("--min-length", type=float, default=0.7, help="Min length ratio (eojeol)")

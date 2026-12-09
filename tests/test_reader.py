@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
+from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.reader import BOOK
 from leveler.app.settings import AppSettings
@@ -31,7 +32,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     book = private / "books" / BOOK / "book.md"
     book.parent.mkdir(parents=True)
     book.write_text("# 첫 장\n\n민지가 학교에 갔다.\n\n민지가 학교에 갔다.", encoding="utf-8")
-    book.with_name("names.txt").write_text("민지\n", encoding="utf-8")
+    write_active_run(book, ["민지"])
     collection = private / "books" / "story-collection" / "book.md"
     collection.parent.mkdir(parents=True)
     collection.write_text(
@@ -39,7 +40,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
         "## 둘째 이야기\n\n아침이다.",
         encoding="utf-8",
     )
-    collection.with_name("names.txt").write_text("민지\n", encoding="utf-8")
+    write_active_run(collection, ["민지"])
     other_chapter_url = "/reader/books/story-collection/chapters/0"
     dictionary = private / "glosses" / "krdict_glosses.csv"
     dictionary.parent.mkdir()

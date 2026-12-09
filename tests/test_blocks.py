@@ -42,7 +42,7 @@ def test_image_blocks_are_never_scored_and_do_not_disturb_the_neighbouring_rules
 
 
 def test_angle_brackets_that_are_not_tags_are_kept():
-    text = "<달러구트의 꿈 백화점>을 읽었다. 3 < 5 이고 7 > 2 이다."
+    text = "<도윤의 밤 빵집>을 읽었다. 3 < 5 이고 7 > 2 이다."
     assert strip_markup(text) == text
     assert markup_tag_names(text) == []
 

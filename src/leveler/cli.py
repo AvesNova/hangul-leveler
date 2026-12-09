@@ -235,18 +235,6 @@ def _explain(args: argparse.Namespace) -> None:
     print(report.format_explain(args.text, rows))
 
 
-def _propose_names(args: argparse.Namespace) -> None:
-    from leveler.text.analyser import Analyser
-    from leveler.text.names import format_proposal, propose
-
-    lex = load_lexicon(args.lexicon)
-    rows = propose(_read_text(args.file), Analyser(), lex, args.min_count)
-    if args.json:
-        _print_json([{"term": t, "count": n, "reason": why} for t, n, why in rows])
-        return
-    print(format_proposal(rows))
-
-
 # --- parser --------------------------------------------------------------------
 
 
@@ -287,17 +275,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(handler=_lexicon_match)
 
-    def common(p: argparse.ArgumentParser, names: bool = True) -> None:
+    def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--lexicon", type=Path, default=DEFAULT_LEXICON)
         p.add_argument("--json", action="store_true", help="Machine-readable output")
-        if names:
-            p.add_argument(
-                "--names",
-                type=Path,
-                metavar="FILE",
-                help="Names and invented terms of this text, one per line; only these "
-                "proper nouns are excluded from coverage (see `leveler names`)",
-            )
+        p.add_argument(
+            "--names",
+            type=Path,
+            metavar="FILE",
+            help="Names and invented terms of this text, one per line; only these "
+            "proper nouns are excluded from coverage",
+        )
 
     def learner_model(p: argparse.ArgumentParser) -> None:
         from leveler.learner.cli import scoring_model_arguments
@@ -316,12 +303,6 @@ def build_parser() -> argparse.ArgumentParser:
     learner_model(p)
     common(p)
     p.set_defaults(handler=_explain)
-
-    p = sub.add_parser("names", help="Propose a names list for a text (edit it, then --names)")
-    p.add_argument("file", help="UTF-8 text file, or - for stdin")
-    p.add_argument("--min-count", type=int, default=2, help="Minimum occurrences")
-    common(p, names=False)
-    p.set_defaults(handler=_propose_names)
 
     from .rewrite.cli import add_parser as add_rewrite_parser
 
