@@ -39,7 +39,13 @@ from occasion_simulation import parametric_model
 
 BAND_RANKS = (500, 3000, 12000, 35000, 80000)
 BAND_SIZES = (6, 8, 10, 12, 14)
-FOCUS_BAND = QUIZ_TYPES["validation"].draw.focus_bands[0]
+FOCUS_BANDS = QUIZ_TYPES["validation"].draw.focus_bands
+
+
+def in_band(band, rank) -> bool:
+    return band.lowest <= rank <= band.highest
+
+
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
 
 
@@ -237,10 +243,12 @@ def test_recorded_probabilities_match_empirical_frequencies(purpose):
     assert len(made_up) / trials == pytest.approx(share, abs=0.015)
     if purpose == "validation":
         weights = design.smooth_rank_weights(np.array([i.rank for i in pool]))
-        in_band = np.array([FOCUS_BAND.lowest <= i.rank <= FOCUS_BAND.highest for i in pool])
-        for item, weight, inside in zip(pool, weights, in_band, strict=True):
-            expected = (1 - FOCUS_BAND.share) * weight / weights.sum()
-            expected += FOCUS_BAND.share / in_band.sum() * inside
+        members = [np.array([in_band(band, i.rank) for i in pool]) for band in FOCUS_BANDS]
+        populated = [(band, m) for band, m in zip(FOCUS_BANDS, members, strict=True) if m.any()]
+        focus_share = sum(band.share for band, _ in populated)
+        for index, (item, weight) in enumerate(zip(pool, weights, strict=True)):
+            expected = (1 - focus_share) * weight / weights.sum()
+            expected += sum(band.share / m.sum() * m[index] for band, m in populated)
             assert probability[item.word] == pytest.approx((1 - share) * expected)
 
 
@@ -664,7 +672,7 @@ def test_validation_mixes_balanced_reading_probes_with_the_broad_draw():
         )
         assert item.selection.probability == pytest.approx(expected)
         assert share + params["focus_share"] + params["broad_share"] == pytest.approx(1.0)
-        assert params["focus_bands"] == [[FOCUS_BAND.lowest, FOCUS_BAND.highest, FOCUS_BAND.share]]
+        assert params["focus_bands"] == [[b.lowest, b.highest, b.share] for b in FOCUS_BANDS]
 
 
 def test_validation_focus_band_is_oversampled_and_recorded():
@@ -674,13 +682,16 @@ def test_validation_focus_band_is_oversampled_and_recorded():
     )
     rank = {item.word: item.rank for item in bank.items}
     focus = [i for i in plan.items if i.selection.parameters["branch"] == "focus"]
-    assert focus and all(FOCUS_BAND.lowest <= rank[i.word] <= FOCUS_BAND.highest for i in focus)
+    assert focus and all(any(in_band(b, rank[i.word]) for b in FOCUS_BANDS) for i in focus)
+    populated = [b for b in FOCUS_BANDS if any(in_band(b, i.rank) for i in bank.items if i.gloss)]
     for item in plan.items:
         parameters = item.selection.parameters
-        assert parameters["focus_share"] == pytest.approx(FOCUS_BAND.share)
+        assert parameters["focus_share"] == pytest.approx(sum(b.share for b in populated))
         assert parameters["reading_share"] == 0.0
         assert item.selection.design == validation_draw.DESIGN
-        assert parameters["focus_probability"] > 0 or rank[item.word] not in range(10_000, 30_001)
+        assert parameters["focus_probability"] > 0 or not any(
+            in_band(b, rank[item.word]) for b in FOCUS_BANDS
+        )
 
 
 def test_multiple_choice_corrections_preserve_original_tap_and_validate_the_chain(tmp_path):
