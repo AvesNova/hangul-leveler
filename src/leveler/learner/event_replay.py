@@ -33,7 +33,6 @@ GROUPS = {
     "after_know": ("miss", "match"),
     "after_familiar": ("unrecognized", "recognized"),
     "after_new": ("unrecognized", "recognized"),
-    "choice": ("incorrect", "correct"),
 }
 EMISSIONS = tuple((group, value) for group, values in GROUPS.items() for value in values)
 EMISSION_INDEX = {key: index for index, key in enumerate(EMISSIONS)}
@@ -76,8 +75,6 @@ def _quiz_occasion(observation: Observation) -> Occasion:
         emissions.append(("after_know", grade))
     elif grade in GROUPS["after_familiar"] and answer in {"familiar", "new"}:
         emissions.append((f"after_{answer}", grade))
-    if choice := observation.follow_up.multiple_choice:
-        emissions.append(("choice", "correct" if choice.correct else "incorrect"))
     if any(screen.screen == SCREEN_REVEAL for screen in screens) or (
         not screens and meaning_was_shown(observation)
     ):

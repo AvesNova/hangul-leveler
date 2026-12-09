@@ -37,8 +37,6 @@ class SessionSummary:
     answered: int
     answer_counts: dict[str, int]  # answer label -> real words answered so
     made_up_shown: int
-    choices_asked: int  # multiple-choice questions asked
-    choices_right: int
     review: list[ReviewWord]
     starred: list[ReviewWord]  # words starred to learn later (reason is empty)
 
@@ -47,10 +45,10 @@ def summarise_session(session: SessionLog, meanings: dict[str, str]) -> SessionS
     """Summary of one session. `meanings` maps a word to its gloss. Flagged words are listed for
     review (marked) whatever the answer was; starred words get a list of their own."""
     counts = {answer: 0 for answer in ANSWER_CLASSES}
-    review, starred, made_up_shown, choices = [], [], 0, []
+    review, starred, made_up_shown = [], [], 0
     for observation in session.observations:
         flagged = observation.id in session.flagged_ids
-        reason, meaning = None, _meaning(observation, meanings)
+        reason, meaning = None, meanings.get(observation.word)
         if not observation.is_real_word:
             made_up_shown += 1
             meaning = f"made up from {observation.base_word}" if observation.base_word else None
@@ -58,13 +56,8 @@ def summarise_session(session: SessionLog, meanings: dict[str, str]) -> SessionS
                 reason = "made-up word, answered know"
         else:
             counts[observation.answer] += 1
-            choice = observation.follow_up.multiple_choice
-            if choice:
-                choices.append(choice.correct)
             if observation.answer == "new":
                 reason = "new"
-            elif choice and not choice.correct:
-                reason = "multiple choice missed"
             elif observation.follow_up.self_grade == "miss":
                 reason = "meaning missed"
             elif observation.follow_up.self_grade == "unrecognized":
@@ -77,8 +70,6 @@ def summarise_session(session: SessionLog, meanings: dict[str, str]) -> SessionS
         len(session.observations) - made_up_shown,
         counts,
         made_up_shown,
-        len(choices),
-        sum(choices),
         review,
         starred,
     )
@@ -94,10 +85,3 @@ def session_log(log_path, session_id: str) -> SessionLog:
 
 def meanings_of(items: list[Item]) -> dict[str, str]:
     return {item.word: item.gloss for item in items if item.gloss}
-
-
-def _meaning(observation: Observation, meanings: dict[str, str]) -> str | None:
-    choice = observation.follow_up.multiple_choice
-    if choice:
-        return choice.correct_option
-    return meanings.get(observation.word)

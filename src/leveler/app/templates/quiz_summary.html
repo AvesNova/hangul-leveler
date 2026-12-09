@@ -8,8 +8,7 @@
   {% endfor %}
 </section>
 <p class="note">{{ summary.answered }} real words and {{ summary.made_up_shown }} made-up words
-  answered.{% if summary.choices_asked %} Multiple choice right: {{ summary.choices_right }} of
-  {{ summary.choices_asked }}.{% endif %}</p>
+  answered.</p>
 {% if summary.review %}
 <details class="review-box">
   <summary>Words to look at again ({{ summary.review|length }})</summary>

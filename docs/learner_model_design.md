@@ -13,7 +13,7 @@ The later reading target and comparison plan are in [SPEC §3](SPEC.md#reading-t
 |---|---|---|---|
 | Quiz first tap | know / familiar / new, response time | self-report, word alone, now | collected |
 | Self-test grade | knew / half / no idea, after the meaning is shown | recall, self-judged | collected |
-| Multiple choice | right or wrong (version 3 offers "I don't know", 4 is forced) | recognition, plus guessing | collected |
+| Multiple choice | right or wrong | recognition, plus guessing | early logs only; no longer asked or used |
 | Made-up words | answers to non-words | tendency to claim knowledge | collected |
 | Repeats | same word on another occasion | variation between occasions | collected |
 | Meaning shown | reveal, gloss | an exposure (learning), not a measurement | recorded |
@@ -59,8 +59,9 @@ All share a latent layer (word strength) and a measurement layer (one link per c
   e_o ~ N(0, σ_e²). All readings of that occasion are read off m_o; given m_o they are independent.
 - Channels (logistic links; the first tap's loading is fixed at 1 to set the scale):
   - first tap, ordered new < familiar < know: P(tap ≥ k) = σ(m_o − τ_k), τ_1 < τ_2;
-  - self-grade, ordered no_idea < half < knew: P(grade ≥ k) = σ(λ_grade·m_o − κ_k), κ_1 < κ_2;
-  - multiple choice, per version v: P(right) = g_v + (1 − g_v)·σ(λ_mc·m_o − ρ_v).
+  - self-grade, ordered no_idea < half < knew: P(grade ≥ k) = σ(λ_grade·m_o − κ_k), κ_1 < κ_2.
+  (An early design also had a multiple-choice channel; multiple choice is no longer asked, so no
+  model uses it.)
 - σ_e is identified because repeats on different occasions disagree more than readings on the same
   occasion; σ_u because words differ beyond their features.
 - θ_w, the probability of recognising w on a random occasion: θ_w = E_e[σ(λ_grade·(s_w + e) − κ_2)]
@@ -90,13 +91,12 @@ prediction is out of fold: 5-fold cross-validation over words (a word's answers 
 made-up words are split over folds too), the L2 strength re-chosen inside each training fold.
 
 1. **Held-out words:** log-likelihood per answer on the held-out words, per channel (first tap,
-   multiple choice, and self-grade for A and C), for all answers and for the validation answers
+   and self-grade for A and C), for all answers and for the validation answers
    among them; compared with paired fold differences.
 2. **Repeats:** fit on all answers except the repeat answers, predict each repeat answer from the
    word's earlier answers; the transition table and its chi-square. A second version keeps the
    repeats of other words in the fit, so an occasion-to-occasion parameter can be learned.
-3. **Calibration:** out-of-fold predicted against observed self-grade "knew", first tap and
-   multiple choice, in bins of predicted probability; for all answers and for the validation
+3. **Calibration:** out-of-fold predicted against observed self-grade "knew", first tap, in bins of predicted probability; for all answers and for the validation
    answers only (the validation answers remain a test set in the cross-validation sense).
 4. **Headline:** Σθ with a bootstrap range (resampling words) from a final fit on all answers,
    for each model.
@@ -114,7 +114,7 @@ Why, from the comparison on the owner's answers (numbers stay in the private rep
 
 - Held-out words: C was best or tied on every channel and every subset. On the self-grade it beat
   A by about 0.03 log-likelihood per answer (about 0.04 on the validation answers), and on
-  multiple choice by about 0.016; on the first tap the three models were within noise. Against the
+  multiple choice by about 0.016 (a channel since removed); on the first tap the three models were within noise. Against the
   yes/no model C was slightly ahead on the first tap and within noise behind on multiple choice;
   the yes/no model has no self-grade channel.
 - Repeats (fit without any repeat answer, predict each repeat's first tap): C's chi-square was
@@ -134,10 +134,10 @@ batch to confirm the calibration on fresh answers.
 ## 7. Fit rule until a time model exists (2026-12-03)
 
 The three-class model assumes a word's class never changes and that occasions are independent
-given the class. A reveal (self-test or multiple choice) can teach the word, so answers after it
+given the class. A reveal (the self-test; in old logs also multiple choice) can teach the word, so answers after it
 come from a possibly different class. Until a time model exists, every fit, check and bootstrap
 uses each real word's occasions up to and including its first occasion that showed the meaning
-(its first tap and multiple choice came before the reveal, its self-grade right after); later
+(its first tap came before the reveal, its self-grade right after); later
 occasions stay in the log untouched as the corpus for that time model (`occasions.fittable_observations`,
 SPEC §3). The "repeats" check above is now the later-answer check on unrevealed later answers.
 The rule goes away with knowledge tracing on the three classes with an FSRS-style forgetting curve.

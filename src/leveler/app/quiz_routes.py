@@ -17,10 +17,6 @@ router = APIRouter()
 QUIZ_PATHS = {PURPOSE_GENERAL: "/quiz", PURPOSE_VALIDATION: "/quiz/validation"}
 
 
-class ChoiceResponseBody(BaseModel):
-    chosen: str | None = None
-
-
 class ScreenTimeBody(BaseModel):
     screen: str
     shown_at: str
@@ -39,7 +35,6 @@ class AnswerBody(BaseModel):
     word: str
     answer: str
     response_ms: int | None = None
-    multiple_choice: ChoiceResponseBody | None = None
     self_grade: str | None = None
     screen_times: ScreenTimesBody
 

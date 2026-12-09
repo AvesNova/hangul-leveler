@@ -111,8 +111,6 @@ function submitItem() {
   submitted = true;
   const { shownAt, ...answer } = responses;
   const screenTimes = timeline.toRecord();
-  const originalChoice = screenTimes.screens.find((screen) => screen.screen === "multiple_choice");
-  if (originalChoice) answer.multiple_choice = { chosen: originalChoice.choice };
   submit(state.plan.session_id, "answer", { word: item.word, ...answer, screen_times: screenTimes });
   for (const [kind, record] of deferred) submit(state.plan.session_id, kind, record);
   deferred = [];

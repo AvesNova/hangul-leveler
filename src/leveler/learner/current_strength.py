@@ -23,7 +23,7 @@ from leveler.learner.reading_evidence import ReadingEvidence
 from leveler.learner.strength_models import CONTINUOUS_POINTS, StrengthModel
 from leveler.text.lexicon.table import Lexicon
 
-MODEL_VERSION = 1
+MODEL_VERSION = 2
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 

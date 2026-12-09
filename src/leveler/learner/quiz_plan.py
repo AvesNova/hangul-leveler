@@ -12,14 +12,6 @@ from leveler.learner.observations import PURPOSES, Selection
 
 
 @dataclass(frozen=True)
-class PlannedMultipleChoice:
-    version: int
-    options: tuple[str, ...]
-    correct_option: str
-    offers_dont_know: bool
-
-
-@dataclass(frozen=True)
 class PlannedFollowUp:
     """The follow-up drawn for a word: `path` with the probability it had, and the screens the
     phone shows. `meaning` is what the reveal screen shows (None if there is no reveal)."""
@@ -27,7 +19,6 @@ class PlannedFollowUp:
     path: str
     path_probability: float
     screens: tuple[str, ...]
-    multiple_choice: PlannedMultipleChoice | None
     meaning: str | None
 
 
@@ -75,15 +66,10 @@ class SessionPlan:
 
 def _item_from_dict(raw: dict) -> PlannedItem:
     follow_up = raw["follow_up"]
-    choice = follow_up["multiple_choice"]
-    if choice is not None:
-        choice = PlannedMultipleChoice(**{**choice, "options": tuple(choice["options"])})
     return PlannedItem(
         **{
             **raw,
             "selection": Selection(**raw["selection"]),
-            "follow_up": PlannedFollowUp(
-                **{**follow_up, "screens": tuple(follow_up["screens"]), "multiple_choice": choice}
-            ),
+            "follow_up": PlannedFollowUp(**{**follow_up, "screens": tuple(follow_up["screens"])}),
         }
     )

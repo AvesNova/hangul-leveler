@@ -1,11 +1,10 @@
-"""Made-up words and the item bank (candidate words, glosses, meaning-check options)."""
+"""Made-up words and the item bank (candidate words, glosses)."""
 
 import random
 
 from conftest import ROOT
 from leveler.learner import item_bank as bank
 from leveler.learner import made_up_words as pseudo
-from leveler.learner.item_bank import Item, MeaningOptions
 from leveler.text.lexicon import glosses
 
 
@@ -69,66 +68,3 @@ def test_build_bank_from_committed_data(analyser, lexicon_path):
     assert len(b.pseudos) >= 40
     listed = bank.list_words(paths)
     assert not {p["word"] for p in b.pseudos} & (listed | words)
-
-
-def _letters(n):
-    """1 -> "b", 27 -> "bb": a distinct English-looking token per number."""
-    out = ""
-    while True:
-        n, r = divmod(n, 26)
-        out = chr(97 + r) + out
-        if not n:
-            return out
-
-
-def test_meaning_options_avoid_overlap_and_mixed_sources():
-    items = [Item("눈", "NOUN", 100, "snow", "krdict", ("eye", "eyesight", "snow"), "명사")]
-    items += [
-        Item("눈삽", "NOUN", 101, "snow shovel", "krdict", (), "명사"),  # overlaps snow
-        Item("안경", "NOUN", 102, "eye glasses", "krdict", (), "명사"),  # overlaps eye
-        Item("시력", "NOUN", 103, "vision", "krdict", ("vision", "snow"), "명사"),  # its sense
-        Item("학교", "NOUN", 104, "school", "master", ("school",), ""),  # other source
-    ]
-    items += [
-        Item(f"w{i}", "NOUN", 105 + i, f"the {_letters(i + 1000)}", "krdict", (), "명사")
-        for i in range(10)
-    ]
-    picker = MeaningOptions(items, random.Random(0))
-    for seed in range(20):
-        picker.rng.seed(seed)
-        options = picker.options(items[0])
-        assert "snow" in options and len(set(options)) == 5
-        assert not {"snow shovel", "eye glasses", "vision", "school"} & set(options)
-
-
-def test_meaning_options_use_one_topic_tier_and_skip_related_words():
-    target = Item("눈", "NOUN", 100, "snow", "krdict", ("snow",), "명사")
-    same_detail = [
-        Item(f"d{i}", "NOUN", 200 + i, f"the {_letters(i + 1000)}", "krdict", (), "명사")
-        for i in range(5)
-    ]
-    synonym = Item("눈송이", "NOUN", 300, "flake", "krdict", (), "명사")
-    broad_only = [
-        Item(f"b{i}", "NOUN", 400 + i, f"a {_letters(i + 2000)}", "krdict", (), "명사")
-        for i in range(10)
-    ]
-    topics = {"눈": "자연 > 날씨", "눈송이": "자연 > 날씨"}
-    topics |= {item.word: "자연 > 날씨" for item in same_detail}
-    topics |= {item.word: "자연 > 지형" for item in broad_only}
-    picker = MeaningOptions(
-        [target, synonym, *same_detail, *broad_only],
-        random.Random(1),
-        topics,
-        {"눈": ["눈송이"]},
-    )
-    detail_glosses = {item.gloss for item in same_detail}
-    for _ in range(20):
-        options = picker.options(target)
-        assert "flake" not in options
-        assert set(options) - {"snow"} <= detail_glosses  # 4 of the 5 same-detail words
-    # without enough same-detail words the broad topic is used
-    lonely = Item("눈", "NOUN", 100, "snow", "krdict", ("snow",), "명사")
-    picker = MeaningOptions([lonely, *same_detail[:2], *broad_only], random.Random(2), topics, {})
-    options = picker.build(lonely)
-    assert options is not None and len(options) == 5
-    assert {o for o in options if o != "snow"} <= {i.gloss for i in same_detail[:2] + broad_only}

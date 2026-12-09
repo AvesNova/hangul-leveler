@@ -69,16 +69,9 @@ reported as exploratory.
    (observed against expected counts). Also by rank band, because the draw depends on rank.
    Calibrated if the bins' intervals cover the mean P and the chi-square is not significant at 5%.
 2. **What "familiar" means.** First answer "familiar": self-test grades (knew / half / no idea)
-   and multiple-choice accuracy. The model treats "familiar" as mostly known (posterior about 0.9);
+   (multiple choice, asked in early logs, is no longer asked or used). The model treats "familiar" as mostly known (posterior about 0.9);
    check that P(knew or half | familiar) is at least 0.5 with its interval.
-3. **Guess rate of forced multiple choice (no "I don't know").** Fit P(correct) =
-   θ·(1 − slip) + (1 − θ)·guess by maximum likelihood on the batch's multiple-choice
-   answers; report guess and slip with intervals. Compare with the general quiz's fitted guess rate.
-4. **Self-test against multiple choice as the everyday check.** For each path: median time per
-   word (from the screen timeline), and how well the model's θ predicts the outcome
-   (area under the ROC curve). Decision rule: if the self-test's area is at least that of multiple
-   choice (intervals overlapping or better) and it is faster, switch the general quiz to self-test.
-5. **False "know".** Rate of "know" on made-up words (all answers ever) and on real words past rank
+3. **False "know".** Rate of "know" on made-up words (all answers ever) and on real words past rank
    20k in validation; for the latter, how many were confirmed by the follow-up.
 
 ## Exploratory (no tests)
@@ -94,7 +87,7 @@ Written 2026-12-03 (181 repeat answers counted, outcomes not yet looked at).
 
 General-quiz answers with selection design `repeat_unrevealed_by_last_answer`: words answered
 once before with no follow-up, asked again 14 to 61 hours later. Each pair is (first answer, repeat
-answer); the repeat may have a self-test or multiple-choice follow-up.
+answer); the repeat may have a self-test follow-up.
 
 ## Questions
 

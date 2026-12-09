@@ -1,12 +1,11 @@
 """Quiz types as settings: how words are drawn and what is asked after the first answer.
 
 A quiz type is plain data. To change what a quiz does (say, let the general quiz use the
-self-test instead of the multiple choice) edit its entry in `QUIZ_TYPES`; the session builder,
+self-test instead of no follow-up) edit its entry in `QUIZ_TYPES`; the session builder,
 the observation records and the phone's screens all follow from it.
 
 Follow-up paths (what comes after the know / familiar / new answer):
   none             nothing more
-  multiple_choice  pick the meaning among options, then see the answer
   self_test        see the meaning, then rate how well you knew it
 A path is drawn per word before the answer, with a probability that may depend on the model's
 theta of the word; the recorded probability is that of the path taken (SPEC §4).
@@ -16,9 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from leveler.learner.item_bank import CHECK_VERSION, FORCED_CHOICE_CHECK_VERSION
 from leveler.learner.observations import (
-    PATH_MULTIPLE_CHOICE,
     PATH_NONE,
     PATH_SELF_TEST,
     PURPOSE_GENERAL,
@@ -35,7 +32,6 @@ from leveler.learner.validation_draw import FocusBand
 
 # Screens a phone shows for one word, in order (one component each).
 SCREEN_ANSWER = "answer"
-SCREEN_MULTIPLE_CHOICE = "multiple_choice"
 SCREEN_REVEAL = "reveal"
 SCREEN_SELF_GRADE = "self_grade"
 SCREEN_MADE_UP = "made_up"
@@ -77,8 +73,6 @@ class QuizType:
     title: str
     draw: Draw
     follow_ups: tuple[PathChance, ...]
-    offers_dont_know: bool  # multiple choice has an "I don't know" button (False: forced choice)
-    self_grade_after_multiple_choice: bool
     show_made_up_card: bool = False  # tell the learner "that was a made-up word" after the answer
     offers_flag: bool = False  # a flag button on every screen: "this item seems odd"
     offers_learn_later: bool = False  # a star button on every screen: "learn this word later"
@@ -92,13 +86,9 @@ class QuizType:
         """Whether the draw or a follow-up chance depends on the learner model's theta."""
         return self.draw.design == UNCERTAINTY_FLOOR_DESIGN or any(c.slope for c in self.follow_ups)
 
-    @property
-    def multiple_choice_version(self) -> int:
-        return CHECK_VERSION if self.offers_dont_know else FORCED_CHOICE_CHECK_VERSION
-
     def path_chances(self, recall: float, available_paths: frozenset[str]) -> dict:
-        """Path -> probability, summing to 1. A path the word cannot take (no multiple choice
-        can be built for it, or it has no meaning to show) gets 0; its share goes to PATH_NONE."""
+        """Path -> probability, summing to 1. A path the word cannot take (it has no meaning to
+        show) gets 0; its share goes to PATH_NONE."""
         chances = {
             chance.path: chance.probability(recall)
             for chance in self.follow_ups
@@ -113,9 +103,6 @@ class QuizType:
             return (SCREEN_ANSWER, SCREEN_MADE_UP) if self.show_made_up_card else (SCREEN_ANSWER,)
         if path == PATH_SELF_TEST:
             return (SCREEN_ANSWER, SCREEN_REVEAL, SCREEN_SELF_GRADE)
-        if path == PATH_MULTIPLE_CHOICE:
-            after = (SCREEN_SELF_GRADE,) if self.self_grade_after_multiple_choice else ()
-            return (SCREEN_ANSWER, SCREEN_MULTIPLE_CHOICE, SCREEN_REVEAL, *after)
         return (SCREEN_ANSWER,)
 
 
@@ -129,9 +116,7 @@ QUIZ_TYPES = {
             uncertainty_share=0.75,
             pool_includes_answered=True,
         ),
-        follow_ups=(PathChance(PATH_SELF_TEST, base=0.50), PathChance(PATH_MULTIPLE_CHOICE, 0.10)),
-        offers_dont_know=True,
-        self_grade_after_multiple_choice=False,
+        follow_ups=(PathChance(PATH_SELF_TEST, base=0.50),),
         offers_learn_later=True,
     ),
     PURPOSE_VALIDATION: QuizType(
@@ -144,8 +129,6 @@ QUIZ_TYPES = {
             focus_bands=(FocusBand(10_000, 30_000, 0.25), FocusBand(30_001, 100_000, 0.10)),
         ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
-        offers_dont_know=False,
-        self_grade_after_multiple_choice=False,
         made_up_share=0.0,
         offers_flag=True,
         offers_learn_later=True,

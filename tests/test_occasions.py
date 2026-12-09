@@ -8,19 +8,18 @@ import pytest
 from leveler.learner.model_checks import TransitionTable, calibrate, wilson_interval
 from leveler.learner.occasions import (
     MATCH_GRADE,
-    NO_CHECK,
     NO_GRADE,
     build_occasion_data,
     fittable_observations,
 )
-from occasion_simulation import choice, make_source, observation
+from occasion_simulation import make_source, observation, old_choice
 
 
 def small_data():
     observations = [
         observation(0, "w0", "familiar", True),
         observation(1, "w0", "know", True, grade="match"),
-        observation(2, "w1", "new", True, check=choice(3, True)),
+        observation(2, "w1", "new", True, check=old_choice(3, True)),
         observation(3, "fake0", "new", False),
         observation(4, "fake1", "know", False),
     ]
@@ -33,8 +32,6 @@ def test_one_occasion_per_answer_line_with_its_readings():
     assert list(data.word_index) == [0, 0, 1, -1, -1]
     assert list(data.first_tap) == [1, 2, 0, 0, 2]  # the new answer is first tap 0
     assert list(data.self_grade) == [NO_GRADE, MATCH_GRADE, NO_GRADE, NO_GRADE, NO_GRADE]
-    assert list(data.check_version) == [NO_CHECK, NO_CHECK, 3, NO_CHECK, NO_CHECK]
-    assert data.check_option_counts == {3: 5}
 
 
 def test_units_keep_a_real_word_together_and_split_made_up_words():
@@ -82,8 +79,12 @@ def test_the_fit_keeps_a_word_up_to_and_including_its_first_reveal():
         observation(0, "w0", "familiar", True),
         observation(1, "w0", "know", True, grade="match"),  # the first reveal: kept whole
         observation(2, "w0", "know", True),  # after the reveal: excluded
-        observation(3, "w0", "know", True, check=choice(3, True)),  # excluded, though it reveals
-        observation(4, "w1", "know", True, check=choice(3, True)),  # first reveal by a check
+        observation(
+            3, "w0", "know", True, check=old_choice(3, True)
+        ),  # old multiple choice record: excluded, though it reveals
+        observation(
+            4, "w1", "know", True, check=old_choice(3, True)
+        ),  # first reveal by an old multiple choice record
         observation(5, "w1", "know", True, grade="match"),
         observation(6, "w2", "new", True),  # never revealed: all kept
         observation(7, "w2", "know", True),

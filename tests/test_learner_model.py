@@ -39,6 +39,7 @@ def make_observation(identifier="a-1", **changes) -> Observation:
     return Observation(**{**fields, **changes})
 
 
+# An old multiple-choice record (early logs; nothing asks one any more) to test log parsing.
 CHECK = MultipleChoice(
     version=3, options=("x", "y", "z"), correct_option="y", chosen="y", correct=True
 )
@@ -152,3 +153,18 @@ def test_base_noun_fallback():
     assert word_features(50, "공부하다", own).facts[1] == "동사"  # an entry of its own wins
     verb_stem = {"가": {"origin_kind": "native/none", "pos": "동사", "level": "초급", "sem": "z"}}
     assert word_features(50, "가하다", verb_stem).facts == (NO_ENTRY,) * 4  # stem not a noun
+
+
+def test_old_multiple_choice_corrections_still_apply_to_old_records(tmp_path):
+    from leveler.learner.log_annotations import CorrectionRecord
+    from leveler.learner.observations import read_log
+
+    path = tmp_path / "log.jsonl"
+    old = make_observation(follow_up=FollowUp("multiple_choice", 0.25, True, CHECK, None))
+    correction = CorrectionRecord(
+        "a-1-correction-1", "2026-01-02T03:05:00+09:00", "test", "a-1", "multiple_choice", "y", "x"
+    )
+    append_records(path, [old, correction])
+    assert read_log(path, apply_corrections=False).observations[0].follow_up.multiple_choice.correct
+    effective = read_observations(path)[0].follow_up.multiple_choice
+    assert effective.chosen == "x" and not effective.correct
