@@ -285,8 +285,10 @@ decisions apply first. A homograph decision names its written word, like a word 
 sentence can use a term both ways (바다는 바다를 좋아한다: the girl, then the sea).
 
 **Words pass after it.** The words pass builds its reader lines from the terms plus the
-ambiguity decisions, so it sees the corrected lemmas; its identity includes how many ambiguity
-decisions there were, so it is not continued on other lines. A written word the ambiguity
+ambiguity decisions, so it sees the corrected lemmas. Run each step's ambiguity pass before its
+words pass (production runs both a few chapters ahead of the reader): new ambiguity answers for
+later steps do not stop the words pass, and the report lists any piece read before its own
+step's ambiguity answers, to be re-run. A written word the ambiguity
 pass decided is left alone: the words pass's item for it is dropped ("decided by the ambiguity
 pass"), so it cannot turn a decided "the sea" back into the name.
 

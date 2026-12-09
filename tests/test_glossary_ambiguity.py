@@ -407,6 +407,7 @@ def stored(record, *items):
         **empty,
         "status": "ok",
         "step": 1,
+        "time": "2026-01-01T00:00:00Z",
         "chapter": 0,
         "accepted": [i.to_json() for i in items],
         **record,
@@ -442,11 +443,22 @@ def test_the_words_pass_sees_the_ambiguity_decisions_in_its_reader_lines(book, b
     run_words_pass(request, base, provider, lambda s: None, lambda m: None)
     message = provider.calls[0][1][0]["content"]
     assert "친구 · 살다 · 곳" in message and "사다" not in message
-    # the identity records how many ambiguity decisions the lines were built with
-    assert store.run()["words"]["settings"]["ambiguity_decisions"] == 1
-    store.append_ambiguity_record(ambiguity_record(fix))
-    with pytest.raises(ResumeRefused, match="settings"):
-        run_words_pass(request, base, provider, lambda s: None, lambda m: None)
+
+
+def test_the_words_pass_continues_as_ambiguity_answers_arrive_and_the_report_names_stale_pieces(
+    book, base
+):
+    # production runs the passes a few chapters ahead: new ambiguity answers for later steps
+    # must not stop the words pass, but a piece read before its own step's answers is reported
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    provider = FakeProvider("fake/model", script=['{"words": []}'] * 4)
+    request = WordsRequest(book_path=book, model="fake/model", steps=(2, 2))
+    run_words_pass(request, base, provider, lambda s: None, lambda m: None)
+    fix = WordFix(sentence_key("친구가 사는 곳."), "사는", "wrong_reading", "살다")
+    store.append_ambiguity_record({**ambiguity_record(fix), "step": 2, "time": "9999"})
+    later = WordsRequest(book_path=book, model="fake/model")
+    run_words_pass(later, base, provider, lambda s: None, lambda m: None)  # no refusal
+    assert "pieces read before their step's ambiguity answers: 1 [(2, 1)]" in format_report(store)
 
 
 # --- the CLI -------------------------------------------------------------------------------

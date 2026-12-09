@@ -184,9 +184,7 @@ def run_piece(
     return {**record, "attempts": attempts}
 
 
-def _identity(
-    request: WordsRequest, markdown: str, step_characters: int, ambiguity_decisions: int
-) -> dict:
+def _identity(request: WordsRequest, markdown: str, step_characters: int) -> dict:
     return {
         "book_sha256": sha256_text(markdown),
         "model": request.model,
@@ -194,8 +192,6 @@ def _identity(
             **request.settings,
             "step_characters": step_characters,
             "piece_characters": request.piece_characters,
-            # the reader lines are built with these decisions: the same pass needs the same ones
-            "ambiguity_decisions": ambiguity_decisions,
         },
         "prompt_version": WORDS_PROMPT_VERSION,
         "system_prompt_sha256": sha256_text(WORDS_SYSTEM_PROMPT),
@@ -220,9 +216,7 @@ def run_words_pass(
     )
     markdown = normalise(request.book_path.read_text(encoding="utf-8"))
     ambiguity = Decisions.from_records(store.ambiguity_records())
-    claim_pass_identity(
-        store, "words", _identity(request, markdown, step_characters, ambiguity.count)
-    )
+    claim_pass_identity(store, "words", _identity(request, markdown, step_characters))
     first, last = request.steps or (1, 10**9)
     steps = [s for s in book_steps(markdown, step_characters) if first <= s.number <= last]
     done = {(record["step"], record["piece"]) for record in store.word_records()}
