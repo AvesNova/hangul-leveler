@@ -140,7 +140,8 @@ QUIZ_TYPES = {
         draw=Draw(
             SMOOTH_DESIGN,
             reading_probes=True,
-            focus_bands=(FocusBand(10_000, 30_000, 0.2),),  # few tail confirmations so far
+            # Few answers so far beyond rank 10k; raised for now while the tail is measured.
+            focus_bands=(FocusBand(10_000, 30_000, 0.25), FocusBand(30_001, 100_000, 0.10)),
         ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
         offers_dont_know=False,

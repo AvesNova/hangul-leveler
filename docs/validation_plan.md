@@ -1,10 +1,12 @@
 # Reading-to-quiz validation
 
 The developer validation quiz self-tests every card and records the reveal grade. While eligible
-reading probes remain, each draw is a three-way mixture. First, a fixed focus share (20%) goes to
-rank bands where the model needs information, currently ranks 10,000 to 30,000 (about six
-confirmations so far): words uniform within the band, from the same unanswered, glossed pool. The
-remaining 80% is split as before, 75% targeted and 25% broad (so 60% reading, 20% broad overall).
+reading probes remain, each draw is a three-way mixture. First, a fixed focus share (35%, raised for
+now) goes to rank bands where the model needs information: 25% to ranks 10,000 to 30,000 (few
+confirmations so far) and 10% to ranks 30,001 to 100,000 (the far tail, where the curve is
+extrapolated): words uniform within each band, from the same unanswered, glossed pool. The
+remaining 65% is split as before, 75% targeted and 25% broad (about 49% reading, 16% broad
+overall).
 The targeted branch
 balances populated groups defined by tapped versus untapped and delay under a day, one to seven
 days, or seven days and longer. The broad branch samples unanswered words with the smooth rank
