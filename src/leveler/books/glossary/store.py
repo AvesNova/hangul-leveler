@@ -3,6 +3,7 @@
     <glossary dir>/<run id>/run.json     settings, code commit, prices, outcome
     <glossary dir>/<run id>/steps.jsonl  one record per step, append-only: every request and
                                          reply whole, what was accepted and dropped
+    <glossary dir>/<run id>/ambiguity.jsonl  one record per batch of the ambiguity pass, append-only
     <glossary dir>/<run id>/words.jsonl  one record per piece of the words pass, append-only
     <glossary dir>/<run id>/terms.json   the running list after the last recorded step
     <glossary dir>/<run id>/report.txt   the run report
@@ -89,6 +90,10 @@ class RunStore:
         return self.directory / "steps.jsonl"
 
     @property
+    def ambiguity_path(self) -> Path:
+        return self.directory / "ambiguity.jsonl"
+
+    @property
     def words_path(self) -> Path:
         return self.directory / "words.jsonl"
 
@@ -128,16 +133,31 @@ class RunStore:
         with self.steps_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    def word_records(self) -> list[dict]:
-        """The words pass's records (one per piece), in the order they were written."""
-        if not self.words_path.exists():
+    @staticmethod
+    def _read_jsonl(path: Path) -> list[dict]:
+        if not path.exists():
             return []
-        lines = self.words_path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines if line.strip()]
 
-    def append_word_record(self, record: dict) -> None:
-        with self.words_path.open("a", encoding="utf-8") as handle:
+    @staticmethod
+    def _append_jsonl(path: Path, record: dict) -> None:
+        with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def word_records(self) -> list[dict]:
+        """The words pass's records (one per piece), in the order they were written."""
+        return self._read_jsonl(self.words_path)
+
+    def append_word_record(self, record: dict) -> None:
+        self._append_jsonl(self.words_path, record)
+
+    def ambiguity_records(self) -> list[dict]:
+        """The ambiguity pass's records (one per batch), in the order they were written."""
+        return self._read_jsonl(self.ambiguity_path)
+
+    def append_ambiguity_record(self, record: dict) -> None:
+        self._append_jsonl(self.ambiguity_path, record)
 
     def replay(self) -> TermList:
         """The running list rebuilt from the accepted items of every record, in step order."""
@@ -189,13 +209,14 @@ def active_terms(book_path: Path) -> TermList | None:
 
 def run_stamp(book_path: Path) -> tuple[int | None, ...]:
     """Modification times of everything the book's glossary view is made of (the book, the
-    active pointer, the active run's terms and words): changes when the view may change."""
+    active pointer, the active run's terms, ambiguity and words records): changes when the view
+    may change."""
     directory = glossary_dir(book_path)
     run_id = active_run(directory)
     paths = [book_path, directory / "active"]
     if run_id:
         store = RunStore(directory / run_id)
-        paths += [store.terms_path, store.words_path]
+        paths += [store.terms_path, store.ambiguity_path, store.words_path]
     stamps = []
     for path in paths:
         try:

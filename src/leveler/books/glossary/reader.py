@@ -4,12 +4,13 @@ re-resolution of stored pages.
 
 `shown_units` resolves a block of text with the terms listed up to its step as the names (so a
 name is one unit from its first step on; the Resolver also applies the join rule), then applies
-the words pass's decisions for the sentences of the text, each to its written word in that
-sentence only:
+the ambiguity and words passes' decisions for the sentences of the text (the ambiguity pass's
+first within a sentence), each to its written word in that sentence only:
 
-- a term that is also a word, decided `word`: the term's written word is analysed as ordinary
-  text (a term decided `term`, or not answered, stays a name);
-- wrong_reading, slang, dialect: the shown lemma becomes the model's lemma (with its gloss);
+- a term that is also a word, decided `word` (ambiguity pass): the term's written word is
+  analysed as ordinary text (a term decided `term`, or not answered, stays a name);
+- wrong_reading (either pass), slang, dialect: the shown lemma becomes the model's lemma (with
+  its gloss);
 - typo: the lemmas of the correct spelling, resolved on its own, are shown;
 - missed_name: the name is shown as a name (with its gloss: an invented term).
 
@@ -20,7 +21,6 @@ name, or an invented term with its gloss; a name that is also a word is flagged 
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -32,7 +32,13 @@ from leveler.books.annotation.steps import (
     text_sentence_spans,
     written_words,
 )
-from leveler.books.glossary.decisions import Decisions, WordFix, sentence_key
+from leveler.books.glossary.decisions import (
+    USE_WORD,
+    Decisions,
+    TermDecision,
+    WordFix,
+    sentence_key,
+)
 from leveler.books.glossary.occurrences import resolver_with_terms
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir
 from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, TermList
@@ -43,7 +49,6 @@ from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
 
 KIND_CONTENT = "content"
-_TERM_USE_WORD = "word"
 _CORRECTING = ("wrong_reading", "slang", "dialect")
 
 
@@ -66,7 +71,8 @@ class ShownUnit:
 
 @dataclass(eq=False)  # compared by identity: a reloaded run is a new glossary (cache keys)
 class GlossaryRun:
-    """A book's active glossary run: the term list, the words pass's decisions and where each
+    """A book's active glossary run: the term list, the ambiguity and words passes' decisions
+    (the ambiguity pass's first within a sentence) and where each
     reader block lies in the run's steps."""
 
     terms: TermList
@@ -88,7 +94,7 @@ class GlossaryRun:
         )
         loaded = cls(
             store.terms(),
-            Decisions.from_json(item for r in store.word_records() for item in r["accepted"]),
+            Decisions.from_records(store.ambiguity_records(), store.word_records()),
         )
         for step in steps:
             for piece in step.pieces:
@@ -126,8 +132,8 @@ def shown_units(
     for start, end in text_sentence_spans(text):
         key = sentence_key(text[start:end])
         for decision in glossary.decisions.terms.get(key, ()):
-            if decision.use == _TERM_USE_WORD:
-                units = _as_ordinary_text(units, text, resolver, decision.term, start, end)
+            if decision.use == USE_WORD:
+                units = _as_ordinary_text(units, text, resolver, decision, start, end)
         for fix in glossary.decisions.words.get(key, ()):
             units = _apply_fix(units, text, resolver, fix, start, end)
     return units
@@ -163,18 +169,32 @@ def _replace(units: list[ShownUnit], start: int, end: int, new: list[ShownUnit])
 
 
 def _as_ordinary_text(
-    units: list[ShownUnit], text: str, resolver: Resolver, term: str, start: int, end: int
+    units: list[ShownUnit],
+    text: str,
+    resolver: Resolver,
+    decision: TermDecision,
+    start: int,
+    end: int,
 ) -> list[ShownUnit]:
-    """Every flagged unit of `term` in the sentence [start, end) analysed as ordinary text: its
-    written word, from the term to the end of the word, resolved with the term no longer a name."""
-    ordinary = resolver_with_terms(resolver, resolver.names - {term})
-    for unit in [u for u in units if u.homograph and u.term == term and start <= u.start < end]:
-        word_end = re.compile(r"\s|$").search(text, unit.end).start()
-        found = [
-            _shown(_moved(r, unit.start), ordinary, None)
-            for r in ordinary.resolve(text[unit.start : word_end], prefer_longest=True)
+    """The flagged unit of `decision.term` in each written word `decision.word` of the sentence
+    [start, end) analysed as ordinary text: from the term to the end of the word, resolved with
+    the term no longer a name. The term's other words in the sentence stay names."""
+    ordinary = resolver_with_terms(resolver, resolver.names - {decision.term})
+    for word_start, word_end, word in written_words(text[start:end]):
+        if word != decision.word:
+            continue
+        word_start, word_end = word_start + start, word_end + start
+        flagged = [
+            u
+            for u in units
+            if u.homograph and u.term == decision.term and word_start <= u.start < word_end
         ]
-        units = _replace(units, unit.start, word_end, found)
+        for unit in flagged:
+            found = [
+                _shown(_moved(r, unit.start), ordinary, None)
+                for r in ordinary.resolve(text[unit.start : word_end], prefer_longest=True)
+            ]
+            units = _replace(units, unit.start, word_end, found)
     return units
 
 
@@ -254,7 +274,7 @@ def _name_unit(
 
 def reader_step(step: Step, glossary: GlossaryRun, base: Resolver) -> list[ReaderUnit]:
     """The step's content units and terms as the reader shows them at this step (terms listed
-    up to and including it, the words pass's decisions applied)."""
+    up to and including it, the ambiguity and words passes' decisions applied)."""
     shown = []
     for piece, offset in zip(step.pieces, step.piece_offsets(), strict=True):
         for unit in shown_units(piece.text, base, glossary, step.number):

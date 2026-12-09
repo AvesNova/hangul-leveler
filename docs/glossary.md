@@ -46,7 +46,10 @@ So:
 |---|---|---|
 | 1. Terms pass (model) | per step: new names and invented terms, with a gloss or a short description, as constrained JSON | in order, with the running list as input |
 | 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs; join rule | – |
-| 3. Words pass (model) | reader corrections (wrong readings, typos, slang, dialect, missed names) and, at flagged terms, the name or the ordinary word here | any order, parallel pieces |
+| 3. Ambiguity pass (model, low reasoning) | for flagged sentences only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | any order, parallel batches |
+| 4. Words pass (model, no reasoning) | reader corrections (wrong readings, typos, slang, dialect, missed names), with the ambiguity decisions already applied | any order, parallel pieces |
+
+The passes run in this order: terms, ambiguity, words.
 
 Steps are the existing 8,000-character steps (`book_steps`).
 
@@ -207,21 +210,99 @@ chapter. The rest of the book follows in the background. In development a whole 
   찬란하다 -> 오색찬란하다, 사나워 + 지다 -> 사나워지다); the longest run wins; names never join; a
   lemma only in the rare tail does not join. The joined unit is resolved in the lexicon like any
   unit (entry and rank for scoring; KRDict-only words have no rank).
-- **Homograph flag:** a term that is also a word (`is_word`: 하늘, 별) is flagged; the words pass
-  asks about each flagged occurrence. Unflagged terms are names at every occurrence.
+- **Homograph flag:** a term that is also a word (`is_word`: 하늘, 별) is flagged; the ambiguity
+  pass asks about each flagged occurrence. Unflagged terms are names at every occurrence.
 
-### 3.3 Homograph check
+### 3.3 Ambiguity pass
 
-Folded into the words pass (3.4): the reader line marks a flagged term as 「term?」 and the
-model answers, per sentence, `use: term` (the story's name or invented word) or `use: word`
-(the ordinary word). `word` makes that term, in that sentence only, analysed as ordinary text
-(its written word re-resolved without the term as a name). `term`, and a flagged occurrence
-the model did not answer, stay names; unanswered ones are counted in the report.
+`leveler books glossary ambiguity BOOK [--run R] [--steps 1-4] [--concurrency 8] ...`, code in
+`ambiguity.py` (flags and items), `ambiguity_prompt.py` (system prompt, version
+`glossary-v0-ambiguity`, strict schema, user message), `ambiguity_reply.py` (parse and answer
+handling), `ambiguity_run.py` (the loop).
+
+**Why a pass of its own.** Reasoning off misses ㄹ-irregular misreadings: the analyser shows 사는
+as 사다 when it is 살다, or 파는 as 파다 when it is 팔다. Low reasoning finds them, but over whole
+pieces it walks through every sentence: about 20 times the cost of the words pass, and a piece
+hit the 16,000-token cap in every run (section 5). Routing whole pieces to reasoning would not
+help either: ㄹ flags fall in 83% of pieces. So the ambiguity pass asks the question only where
+the code finds it: terms, then ambiguity (low reasoning, flagged sentences only), then words
+(reasoning off).
+
+**Flags.** Each flag becomes one item with two choices; A is what the reader shows now.
+- **ㄹ pair.** It applies to a content unit shown as a verb or adjective `X다`. All of:
+  - *The written form is one where ㄹ drops.* Compare the shown lemma's stem with the written
+    word. Either the stem's last syllable has no final (사) and is written as it is, followed by
+    a syllable starting with ㄴ, the honorific 시/세/셔 (ㅅ with ㅣ, ㅔ or ㅕ), or 오 (사는,
+    사세요, 사오는), but not other ㅅ or ㅂ syllables (사서 and 사버리다 come only from 사다; 살다
+    gives 살아서); or it is
+    written fused with a final ㄴ or ㅂ (산, 삽니다). For a lemma whose stem ends in ㄹ (살다,
+    팔다) the same test applies to the stem without its ㄹ (사, 파). The following syllable is
+    the next one of the written word, or the character after the unit's span.
+  - *The other reading is a KRDict word:* `Lexicon.word_evidence(other) == dictionary` (frequency
+    lists are not enough: they hold the analyser's own non-words). For `X다` (no final) the other
+    reading is `Xㄹ다` (사다 -> 살다, 가다 -> 갈다); for `Xㄹ다` it is `X다`.
+  - Choices: [shown lemma, other reading].
+- **Homograph.** A reader unit with `homograph=True` (a term that is also a word). Choices: "the
+  story's {name | invented word} {term}: {description}" and "the ordinary Korean word {term}".
+
+**Items and window.** Items are built per step from `reader_step` with the terms alone (no
+earlier decisions) and the step's `sentence_spans`. An item holds its step, sentence index, the
+written word, its offset in the sentence, kind (`rieul` or `homograph`), choices and the
+sentence's key. The same flag in the same written word of a sentence is one item. The context
+is 2 sentences before and 1 after, within the step (`CONTEXT_BEFORE`, `CONTEXT_AFTER`); the
+target sentence's written word is marked 「word」. The window was the cheapest of those that tied
+on accuracy (section 5).
+
+**Request.** `BATCH_SIZE = 7` items per call, the items of one step in reading order (a batch is
+identified by its step and its number in the step, so the batches are the same on every
+resume). Each item is `Item I1. Choices: A = ...; B = ...`, the `(context)` lines, the `TARGET:`
+line with the marked word, and the `(context)` line after. The system prompt tells the model to
+judge only the marked word and to answer `A`, `B` or `neither` (then with a dictionary form in
+`lemma`). The reply is constrained JSON, `{"answers": [{"item", "choice", "lemma"}]}`. Defaults:
+low reasoning, fp8 routing, 16,000 output tokens (`--reasoning-effort low`). A thread pool
+(`--concurrency`, default 8), any order, resumable (a batch with a record is skipped), every
+request and reply stored whole in the run's `ambiguity.jsonl` with the fields of the other
+passes' records. One retry for a cut-off, unparseable or failed reply; then the batch is marked
+failed. The pass has its own identity in `run.json` (`ambiguity`) and refuses to continue with
+other settings, prompt or book.
+
+**Answers.** Each answer is checked and turned into a decision, or dropped and logged with its
+reason; the rest of the batch is kept.
+- The item id must be one of the batch's; the first answer to an item counts.
+- A: the shown reading. No decision for a ㄹ item; for a homograph `TermDecision(use=term)`.
+- B: the other reading. For a ㄹ item `WordFix(problem=wrong_reading, lemma=other)`; for a
+  homograph `TermDecision(use=word)`.
+- neither: for a ㄹ item `WordFix(problem=wrong_reading, lemma=given)`, accepted only when the
+  lemma is not empty, differs from the shown lemma and is a word (`Lexicon.is_word`); otherwise
+  dropped (no lemma, lemma as shown, not a dictionary word). For a homograph it is dropped.
+- An item with no valid answer has no decision (a homograph stays a name); it is counted.
+
+Records keep the accepted decisions in the same JSON shape as the words records. `reader.py`
+reads `ambiguity.jsonl` first and `words.jsonl` second, so within a sentence the ambiguity
+decisions apply first. A homograph decision names its written word, like a word correction:
+`use: word` makes the term in that written word of that sentence analysed as ordinary text
+(re-resolved without the term as a name); `use: term` and an unanswered flag stay names. So a
+sentence can use a term both ways (바다는 바다를 좋아한다: the girl, then the sea).
+
+**Words pass after it.** The words pass builds its reader lines from the terms plus the
+ambiguity decisions, so it sees the corrected lemmas; its identity includes how many ambiguity
+decisions there were, so it is not continued on other lines. A written word the ambiguity
+pass decided is left alone: the words pass's item for it is dropped ("decided by the ambiguity
+pass"), so it cannot turn a decided "the sea" back into the name.
+
+**Report:** items by kind, answers (A, B, neither, unanswered), decisions, dropped answers by
+reason, cost, tokens, cut-offs and hosts.
+
+**Evidence** (section 5): in the pilot novel, ㄹ-pair flags occur in 4.7% of sentences and
+homograph flags in about 0.3%. On 42 flagged items, low reasoning with 7 items per call answered
+every pair right in every window tried, at about 100 to 200 reasoning tokens and 0.006¢ per item,
+with no cut-offs. Estimated cost: about 2¢ per novel. Weaknesses: the items were easy, only one
+was a homograph, and the labels are one annotator's.
 
 ### 3.4 Words pass
 
 `leveler books glossary words BOOK [--run R] [--steps 1-4] [--concurrency 8] ...`, code in
-`words_prompt.py` (system prompt, version `glossary-v0-words`, strict schema, user message),
+`words_prompt.py` (system prompt, version `glossary-v0-words-3`, strict schema, user message),
 `words_reply.py` (parse and content checks), `words_run.py` (the loop), `decisions.py`,
 `reader.py` (application).
 
@@ -230,31 +311,30 @@ the model did not answer, stay names; unanswered ones are counted in the report.
   Pieces are independent: a thread pool (`--concurrency`, default 8), any order, resumable (a
   piece with a record is skipped), every request and reply stored whole in the run's
   `words.jsonl` with the terms pass's record fields (`system`, `request`, `reply`, usage, cost,
-  host, finish reason). A piece is read with the run's terms as of its step. Reasoning is off by
-  default (`--reasoning-effort none`, sent explicitly, temperature 0, output capped at 4,000
-  tokens), except for pieces with a flagged homograph term, which use low reasoning
-  (`--homograph-reasoning-effort low`). Constrained JSON, fp8 routing as the terms pass. One
-  retry for a cut-off, unparseable or failed reply; then the piece is marked failed.
+  host, finish reason). A piece is read with the run's terms as of its step and the ambiguity
+  pass's decisions. Reasoning is off (`--reasoning-effort none`, sent explicitly, temperature 0,
+  output capped at 4,000 tokens). Constrained JSON, fp8 routing as the terms pass. One retry for
+  a cut-off, unparseable or failed reply; then the piece is marked failed.
 - **Request:** each sentence numbered (S1 ...), followed by its reader line: the shown forms of
-  its content words joined by " · ", names and invented terms as 「term」, a flagged homograph
-  as 「term?」. The system prompt is `WORDS_SYSTEM_PROMPT` verbatim (the reader's fixed rules, what
-  to list: wrong_reading, typo, slang, dialect, missed_name, and the `terms` answers).
+  its content words joined by " · ", names and invented terms as 「term」. The system prompt is
+  `WORDS_SYSTEM_PROMPT` verbatim (the reader's fixed rules, what to list: wrong_reading, typo,
+  slang, dialect, missed_name). It knows nothing of homographs: the ambiguity pass settled them.
 - **Checks (drop and log, keep the rest):** the sentence number exists; the word is a whole
   written word of that sentence (surrounding punctuation ignored); a correction has a lemma (a
   spelling for a typo; a missed name lies inside its word); a wrong_reading's lemma differs from
-  the shown one; a word that is already a name is not corrected; a `terms` answer matches a
-  flagged occurrence of its sentence; duplicates keep the first; a correction whose lemma is not
+  the shown one; a word that is already a name is not corrected; duplicates keep the first; a
+  correction whose lemma is not
   a dictionary word (`Lexicon.is_word`) must come with a gloss (otherwise it is usually a
-  compound the reader's split already covers, such as 먹어치우다 for 먹다). A decision is one per
-  sentence and term: a sentence using a term both ways (바다는 바다를 좋아한다) gets one answer
-  for both.
-- **Trial** (pilot steps 1–4, 19 pieces, 0.7¢; about 5¢ for a novel): of 25 corrections kept, most
-  fix common words the analyser reads wrongly (ㄹ-irregular verbs: forms of 살다, 팔다 and 날다
-  shown as 사다, 파 and 나다), sound words split into syllables, and missed invented words; the
-  gloss rule dropped 13, mostly non-dictionary compounds. Run to run, single corrections come and
-  go. Stress story: all planted typos, slang and dialect found; homograph decisions without
-  reasoning wrong in 6 of 8 sentences for a man called 하늘, with low reasoning in none (0.08¢
-  against 1.8¢ for the 4,000-character story, hence reasoning only for homograph pieces).
+  compound the reader's split already covers, such as 먹어치우다 for 먹다).
+- **Trial** (pilot steps 1–4, 19 pieces, 0.7¢; about 5¢ for a novel; run before the ambiguity
+  pass existed, with homograph pieces at low reasoning): of 25 corrections kept, most fix common
+  words the analyser reads wrongly (ㄹ-irregular verbs: forms of 살다, 팔다 and 날다 shown as
+  사다, 파 and 나다), sound words split into syllables, and missed invented words; the gloss rule
+  dropped 13, mostly non-dictionary compounds. Run to run, single corrections come and go. The
+  ㄹ-irregular ones are now the ambiguity pass's (section 5 compares reasoning off and low).
+  Stress story: all planted typos, slang and dialect found; homograph decisions without
+  reasoning wrong in 6 of 8 sentences for a man called 하늘, with low reasoning in none, which is
+  why the ambiguity pass uses low reasoning.
 - **Application (`reader.shown_units`, the one reader view):** decisions are stored by the
   sentence's text and applied to that written word in that sentence only, never spread. A
   correction (wrong_reading, slang, dialect) shows the model's lemma (with its gloss), a typo the
@@ -262,12 +342,15 @@ the model did not answer, stay names; unanswered ones are counted in the report.
   units are resolved in the lexicon again, so they keep an entry and rank for scoring.
 - **Consumers:** the glossary's reader line (`reader_step`), the app's chapter view and the
   re-resolution of stored page contexts all call `shown_units`. With an active run the app
-  shows names, invented terms with their gloss, homograph decisions, corrections and joins, each
+  shows names, invented terms with their gloss, homograph decisions (ambiguity pass), corrections and joins, each
   block with the terms of its step; without one, the plain Resolver output (joins included). The
   chapter version hash is made from the content words shown, so it changes when a name, a
   join or a correction changes them.
-- **Report:** pieces and failed pieces, cost, tokens, hosts, words listed by problem, homograph
-  decisions (term, word, unanswered), drops by reason (`report.txt`, `glossary report`).
+- **Report:** pieces and failed pieces, cost, tokens, hosts, words listed by problem, drops by
+  reason (`report.txt`, `glossary report`, which also shows the ambiguity pass's section).
+- **Old records:** `words.jsonl` records written before the ambiguity pass hold `kind: term`
+  decisions; `Decisions.from_json` still reads them, because the ambiguity pass produces the
+  same decisions.
 
 ## 4. What is removed
 
@@ -319,6 +402,41 @@ the model did not answer, stay names; unanswered ones are counted in the report.
   and more tokens), about 10¢ for a novel, still far inside the budget, and with several eligible
   hosts it was never rate-limited. The default is fp8. Allowing fp4 as well would be cheaper, but
   routing then prefers the cheapest host, which is the one that rate-limited.
+- **Reasoning off against low reasoning on whole pieces.** The first 4 steps of the pilot novel,
+  the 17 pieces without a homograph, 3 runs each (DeepSeek V4.1 Flash, fp8):
+
+  | | Reasoning off | Low reasoning |
+  |---|---|---|
+  | Corrections kept per run | 22–29 | 17–22 |
+  | Dropped per run | 56–59 | 10–12 |
+  | Pieces failed at the 16k cap | 0 per run | 1 per run |
+  | Cost | 0.5–0.7¢ | 10–13¢ |
+  | Median call | 2 s | ~70 s |
+
+  Low reasoning alone found ㄹ-irregular misreadings: a verb shown as a non-verb syllable, 살다
+  shown as 사다, 팔다 shown as 파다, plus a few others. Reasoning off alone found words split
+  into syllables and other splits. Hence two passes: low reasoning only for the ㄹ question,
+  reasoning off for the rest.
+- **How often the flags occur** (the whole pilot novel: 5,557 sentences, 132 pieces, 28 steps):
+  ㄹ-pair flags in 259 sentences (4.7%), but in 110 of 132 pieces (83%): routing whole pieces to
+  reasoning would cost almost as much as reasoning everywhere. Homograph flags in about 0.3% of
+  sentences.
+- **Context window of an ambiguity item.** 42 flagged items (41 ㄹ, 1 homograph), low reasoning,
+  7 items per call, 2 runs each, so 84 answers per window. The analyser was wrong on 7 of the 41.
+
+  | Window | Right | "neither" answers | Reasoning tokens per item | Cost | Cut off |
+  |---|---|---|---|---|---|
+  | Sentence alone | 82 | 2 | 151 | 0.63¢ | 0 |
+  | 1 before + 1 after | 84 | 0 | 128 | 0.71¢ | 0 |
+  | 2 before | 81 | 3 | 200 | 1.01¢ | 0 |
+  | 2 before + 1 after | 84 | 0 | 97 | 0.53¢ | 0 |
+  | Page (15 + 15) | 83 | 1 | 84 | 1.56¢ | 0 |
+
+  Every "neither" answer named a compound verb (a verb plus 가다, 보다 or 버리다), which is
+  arguably right; no window picked the wrong member of a pair. Two sentences before and one
+  after was the cheapest of the windows that tied, and is the one used. Estimated cost: about 2¢
+  per novel. Weaknesses: the items were easy, only one was a homograph, and the labels are one
+  annotator's.
 - **Then:** the stress test, rescored for the new outputs; references and native-speaker
   adjudication on real book text, with occurrence-weighted accuracy as the main number.
 
@@ -327,4 +445,7 @@ the model did not answer, stay names; unanswered ones are counted in the report.
 - Real-world place names (파리, 유럽): kept as names, with the description giving the English.
   Alternatively they could be real words with a gloss.
 - Whether a step that fails twice should be re-run once at the end of the book.
-- Whether the words pass needs any thinking at all.
+- Whether the words pass needs any thinking at all (the ambiguity pass took the one place it
+  did).
+- Whether the ambiguity pass holds up on hard items: more homographs, and ㄹ forms the analyser
+  shows as a non-verb syllable, which the flag does not see.

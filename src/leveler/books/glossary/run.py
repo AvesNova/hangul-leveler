@@ -71,6 +71,33 @@ class RunOutcome:
     stopped: str | None = None  # why the run stopped early (cost ceiling)
 
 
+def existing_run_store(book_path: Path, run: str | None, directory: Path | None) -> RunStore:
+    """The store of run `run` (default: the active run), which must have a terms list; shared by
+    the passes that follow the terms pass."""
+    directory = directory or glossary_dir(book_path)
+    run_id = run or active_run(directory)
+    if run_id is None:
+        raise ResumeRefused(f"no --run given and no active run in {directory}")
+    store = RunStore(directory / run_id)
+    if not store.exists() or not store.terms_path.is_file():
+        raise ResumeRefused(f"no run with a terms list at {store.directory}")
+    return store
+
+
+def claim_pass_identity(store: RunStore, section: str, identity: dict) -> None:
+    """Record a later pass's identity in run.json under `section` the first time; afterwards
+    refuse to continue with another one."""
+    stored = store.run().get(section)
+    if stored is None:
+        store.update_run(**{section: {"started": now(), **identity}})
+        return
+    differences = identity_differences(stored, identity)
+    if differences:
+        raise ResumeRefused(
+            f"{store.run_id} {section} were made with other {', '.join(differences)}"
+        )
+
+
 def run_step(
     step: Step,
     terms: TermList,

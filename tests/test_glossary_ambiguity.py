@@ -1,0 +1,470 @@
+"""The ambiguity pass without a model: the ㄹ flag, items and their windows, answer handling, the
+run loop (fake providers, batches, resume), how its decisions merge with the words pass's and
+reach the words pass's reader lines, the report and the CLI. Invented Korean text and names only."""
+
+import json
+import re
+
+import pytest
+from kiwipiepy import Kiwi
+
+from leveler.books.annotation.steps import book_steps
+from leveler.books.glossary import ambiguity_run
+from leveler.books.glossary.ambiguity import (
+    CONTEXT_AFTER,
+    CONTEXT_BEFORE,
+    KIND_HOMOGRAPH,
+    KIND_RIEUL,
+    rieul_flag,
+    rieul_other_reading,
+    step_items,
+)
+from leveler.books.glossary.ambiguity_prompt import (
+    AMBIGUITY_PROMPT_VERSION,
+    AMBIGUITY_RESPONSE_FORMAT,
+    AMBIGUITY_SCHEMA,
+    SYSTEM_PROMPT,
+    user_message,
+)
+from leveler.books.glossary.ambiguity_reply import check_ambiguity_reply, parse_ambiguity_reply
+from leveler.books.glossary.ambiguity_run import (
+    AmbiguityRequest,
+    run_ambiguity_pass,
+)
+from leveler.books.glossary.decisions import TermDecision, WordFix, sentence_key
+from leveler.books.glossary.reader import GlossaryRun, ReaderUnit, shown_units
+from leveler.books.glossary.report import format_report
+from leveler.books.glossary.run import ResumeRefused
+from leveler.books.glossary.store import RunStore, glossary_dir, set_active
+from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
+from leveler.books.glossary.words_run import WordsRequest, run_words_pass
+from leveler.cli import main
+from leveler.rewrite.providers import Completion, FakeProvider
+from leveler.text.analyser import Analyser
+from leveler.text.lexicon.krdict import KrdictIndex
+from leveler.text.lexicon.table import Entry, Lexicon
+from leveler.text.resolver import Resolver
+
+
+def entry(lemma, pos, rank):
+    return Entry(lemma, pos, rank, "test", {"test": rank}, {})
+
+
+def small_lexicon(with_gal: bool = True) -> Lexicon:
+    """사다, 살다 and 가다 are words; 갈다 (to grind) only when `with_gal`."""
+    krdict = {"사다": {"PRED": "초급"}, "살다": {"PRED": "초급"}, "가다": {"PRED": "초급"}}
+    krdict.update({"하늘": {"NOUN": "초급"}, "먹다": {"PRED": "초급"}, "파다": {"PRED": "초급"}})
+    krdict.update({"팔다": {"PRED": "초급"}})
+    if with_gal:
+        krdict["갈다"] = {"PRED": "중급"}
+    rows = [entry("사다", "PRED", 100), entry("가다", "PRED", 10), entry("하늘", "NOUN", 100)]
+    rows += [entry("살다", "PRED", 90), entry("친구", "NOUN", 200), entry("먹다", "PRED", 20)]
+    return Lexicon(rows, krdict=KrdictIndex(krdict))
+
+
+@pytest.fixture(scope="module")
+def base():
+    return Resolver(Analyser(Kiwi(model_type="cong-global")), small_lexicon())
+
+
+def unit(sentence, written, lemma):
+    """A content unit over the written stem `written` (first occurrence) shown as `lemma`."""
+    start = sentence.index(written)
+    return ReaderUnit(start, start + len(written), lemma, "content")
+
+
+# --- the ㄹ flag --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sentence", "written", "shown", "other"),
+    [
+        ("친구는 사는 곳이 좋다.", "사", "사다", "살다"),  # ㄴ follows: 사는 can be 살는 -> 사는
+        ("친구가 집에 산다.", "산", "살다", "사다"),  # shown 살다, written 산: fused ㄴ
+        ("친구가 집에 삽니다.", "삽", "사다", "살다"),  # fused ㅂ
+        ("친구가 사세요.", "사", "사다", "살다"),  # ㅅ follows
+        ("친구가 사오는 길.", "사", "사다", "살다"),  # 오 follows
+        ("그는 가는 길.", "가", "가다", "갈다"),  # 가다 is not a ㄹ verb but 갈다 is a word
+        ("친구가 파는 책.", "파", "파다", "팔다"),
+        ("친구가 사는 책.", "사", "살다", "사다"),  # shown 살다 with the stem's ㄹ dropped
+    ],
+)
+def test_rieul_flag_positive_cases(sentence, written, shown, other):
+    lexicon = small_lexicon()
+    assert rieul_flag(sentence, unit(sentence, written, shown), lexicon) == other
+
+
+@pytest.mark.parametrize(
+    ("sentence", "written", "shown"),
+    [
+        ("친구가 책을 사고 왔다.", "사", "사다"),  # ㄹ does not drop before 고
+        ("친구가 책을 샀다.", "샀", "사다"),  # 샀 is not 산 or 삽
+        ("친구가 밥을 먹는다.", "먹", "먹다"),  # a stem ending in another final
+        ("친구가 좋은 곳.", "좋", "좋다"),
+        ("친구가 사는 곳.", "사", "사"),  # not a verb lemma
+        ("친구가 살았다.", "살", "살다"),  # ㄹ kept: no drop
+    ],
+)
+def test_rieul_flag_negative_cases(sentence, written, shown):
+    assert rieul_flag(sentence, unit(sentence, written, shown), small_lexicon()) is None
+
+
+def test_rieul_flag_needs_the_other_reading_in_the_dictionary():
+    sentence = "그는 가는 길."
+    assert rieul_other_reading(sentence, unit(sentence, "가", "가다")) == "갈다"  # by form alone
+    assert rieul_flag(sentence, unit(sentence, "가", "가다"), small_lexicon()) == "갈다"
+    assert rieul_flag(sentence, unit(sentence, "가", "가다"), small_lexicon(with_gal=False)) is None
+
+
+def test_rieul_flag_only_for_content_units():
+    sentence = "사는 곳"
+    name = ReaderUnit(0, 1, "사다", "name")
+    assert rieul_flag(sentence, name, small_lexicon()) is None
+
+
+def test_rieul_drops_before_honorific_sieut_only():
+    # 사서 is 사 + 아서: 살다 would be 살아서, so it is not flagged; 사세요 can be either
+    lexicon = small_lexicon()
+    plain = "친구가 사서 왔다."
+    assert rieul_flag(plain, unit(plain, "사", "사다"), lexicon) is None
+    honorific = "어디 사세요?"
+    assert rieul_flag(honorific, unit(honorific, "사", "사다"), lexicon) == "살다"
+
+
+def test_rieul_does_not_drop_before_a_bieup_syllable():
+    sentence = "다 사버렸다."
+    assert rieul_flag(sentence, unit(sentence, "사", "사다"), small_lexicon()) is None
+
+
+# --- items -------------------------------------------------------------------------------
+
+SENTENCES = [
+    "친구가 책을 샀다.",
+    "그는 집에 갔다.",
+    "친구는 사는 곳이 좋다.",
+    "그가 하늘을 보았다.",
+    "아무 일도 없었다.",
+    "끝났다.",
+]
+TEXT = " ".join(SENTENCES)
+
+
+def term_list(*terms):
+    listed = TermList()
+    listed.fold([Proposal(KIND_NAME, term, description) for term, description in terms], 1, 0)
+    return listed
+
+
+def the_step(text=TEXT):
+    return book_steps(f"# 장\n\n{text}\n")[0]
+
+
+def test_items_carry_the_window_the_mark_and_the_choices(base):
+    terms = term_list(("하늘", "a man who runs a bakery"))
+    items = step_items(the_step(), terms, base)
+    assert [(item.kind, item.word) for item in items] == [
+        (KIND_RIEUL, "사는"),
+        (KIND_HOMOGRAPH, "하늘을"),
+    ]
+    rieul, homograph = items
+    assert (CONTEXT_BEFORE, CONTEXT_AFTER) == (2, 1)
+    assert rieul.context_before == (SENTENCES[0], SENTENCES[1])  # two before
+    assert rieul.target == "친구는 「사는」 곳이 좋다."
+    assert rieul.context_after == (SENTENCES[3],)  # one after
+    assert rieul.choices == ("사다", "살다") and (rieul.shown, rieul.other) == ("사다", "살다")
+    assert rieul.key == sentence_key(SENTENCES[2]) and rieul.offset == 4
+    assert homograph.target == "그가 「하늘을」 보았다."
+    assert homograph.context_before == (SENTENCES[1], SENTENCES[2])
+    assert homograph.context_after == (SENTENCES[4],)
+    assert homograph.choices == (
+        "the story's name 하늘: a man who runs a bakery",
+        "the ordinary Korean word 하늘",
+    )
+    assert homograph.other == ""
+
+
+def test_the_window_stops_at_the_step_edges(base):
+    first = step_items(the_step("친구가 사는 곳. 그가 갔다. 끝."), term_list(), base)[0]
+    assert first.context_before == ("장",)  # the title line is the step's first sentence
+    last = step_items(the_step("그가 갔다. 끝. 친구가 사는 곳."), term_list(), base)[0]
+    assert last.context_after == () and len(last.context_before) == 2
+
+
+def test_items_are_built_from_the_terms_alone_and_the_same_flag_counts_once(base):
+    text = "친구는 사는 곳이 좋다. 친구는 사는 곳이 좋다 사는 곳."
+    items = step_items(the_step(text), term_list(), base)
+    assert [(item.sentence_index, item.word) for item in items] == [(1, "사는"), (2, "사는")]
+    # a term decided `word` elsewhere changes nothing here: no decisions go in
+    assert all(item.kind == KIND_RIEUL for item in items)
+
+
+def test_user_message_numbers_the_items_with_their_context(base):
+    items = step_items(the_step(), term_list(("하늘", "a man")), base)
+    message = user_message(items)
+    first = message.split("\n\n")[0]
+    assert first == (
+        "Item I1. Choices: A = 사다; B = 살다\n"
+        f"(context) {SENTENCES[0]}\n(context) {SENTENCES[1]}\n"
+        f"TARGET: 친구는 「사는」 곳이 좋다.\n(context) {SENTENCES[3]}"
+    )
+    assert message.count("Item I") == 2 and "Item I2. Choices: A = the story's name" in message
+
+
+def test_prompt_is_fixed_and_the_schema_is_strict():
+    assert AMBIGUITY_PROMPT_VERSION == "glossary-v0-ambiguity"
+    assert SYSTEM_PROMPT.startswith("You resolve ambiguous words in Korean text")
+    assert AMBIGUITY_RESPONSE_FORMAT["json_schema"]["strict"] is True
+    answer = AMBIGUITY_SCHEMA["properties"]["answers"]["items"]
+    assert answer["required"] == ["item", "choice", "lemma"]
+    assert answer["properties"]["choice"]["enum"] == ["A", "B", "neither"]
+    assert answer["additionalProperties"] is False
+
+
+# --- answers -----------------------------------------------------------------------------
+
+
+def answer(item, choice, lemma=""):
+    return {"item": item, "choice": choice, "lemma": lemma}
+
+
+def check(base, answers, is_word=lambda lemma: lemma != "없는말"):
+    items = step_items(the_step(), term_list(("하늘", "a man")), base)  # I1 ㄹ, I2 homograph
+    return check_ambiguity_reply(answers, items, is_word)
+
+
+def test_choice_a_keeps_the_shown_reading_and_for_a_term_means_the_term(base):
+    checked = check(base, [answer("I1", "A"), answer("I2", "A")])
+    assert checked.accepted == [
+        TermDecision(sentence_key(SENTENCES[3]), "하늘", "하늘을", "term").to_json()
+    ]
+    assert checked.problems == [] and checked.choices["A"] == 2 and checked.unanswered == 0
+
+
+def test_choice_b_is_the_other_reading(base):
+    checked = check(base, [answer("I1", "B"), answer("I2", "B")])
+    assert checked.accepted == [
+        WordFix(sentence_key(SENTENCES[2]), "사는", "wrong_reading", "살다").to_json(),
+        TermDecision(sentence_key(SENTENCES[3]), "하늘", "하늘을", "word").to_json(),
+    ]
+
+
+def test_neither_is_accepted_for_a_new_word_and_dropped_otherwise(base):
+    accepted = check(base, [answer("I1", "neither", "사오다")])
+    assert accepted.accepted == [
+        WordFix(sentence_key(SENTENCES[2]), "사는", "wrong_reading", "사오다").to_json()
+    ]
+    for lemma, reason in [
+        ("", "no lemma"),
+        ("사다", "lemma as shown"),
+        ("없는말", "not a dictionary word"),
+    ]:
+        dropped = check(base, [answer("I1", "neither", lemma)])
+        assert dropped.accepted == [] and dropped.problems == [f"rieul 사는: {reason}"]
+    term = check(base, [answer("I2", "neither", "하늘")])
+    assert term.accepted == [] and term.problems == ["homograph 하늘을: neither for a term"]
+
+
+def test_unknown_items_duplicates_and_unanswered_items(base):
+    checked = check(base, [answer("I9", "A"), answer("I1", "B"), answer("I1", "A")])
+    assert [item["lemma"] for item in checked.accepted] == ["살다"]  # the first answer counts
+    assert checked.problems == ["item I9: unknown item", "rieul 사는: duplicate answer"]
+    assert checked.unanswered == 1  # I2 has no answer: it stays a name
+
+
+def test_reply_must_be_the_answer_json():
+    good = '{"answers": [{"item": "I1", "choice": "A", "lemma": ""}]}'
+    assert parse_ambiguity_reply(good) == [answer("I1", "A")]
+    for bad in (
+        "nope",
+        "[]",
+        '{"answers": {}}',
+        '{"answers": [{"item": "I1"}]}',
+        '{"answers": [{"item": "I1", "choice": "C", "lemma": ""}]}',
+    ):
+        with pytest.raises(ValueError):
+            parse_ambiguity_reply(bad)
+
+
+# --- the run -----------------------------------------------------------------------------
+
+CHAPTER_ONE = "친구가 사는 곳. 친구가 파는 책. 그는 가는 길. 그가 하늘을 보았다."
+BOOK = f"# 첫 장\n\n{CHAPTER_ONE}\n\n# 둘째 장\n\n친구가 사는 곳.\n"
+
+
+def make_run_json(run_id, settings):
+    return {
+        "run_id": run_id, "book": "story", "started": "2026-01-01T00:00:00Z", "model": "m",
+        "settings": settings, "prompt_version": "p", "code": {"commit": None, "dirty": False},
+    }  # fmt: skip
+
+
+@pytest.fixture
+def book(tmp_path):
+    path = tmp_path / "books" / "story" / "book.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(BOOK, encoding="utf-8")
+    store = RunStore(glossary_dir(path) / "20260101-000000-test")
+    store.create(make_run_json(store.run_id, {"step_characters": 8000}))
+    store.write_terms(term_list(("하늘", "a man")))
+    set_active(glossary_dir(path), store.run_id)
+    return path
+
+
+def answering(choice_for):
+    """A fake model answering every item of a request with `choice_for(kind_is_term)`."""
+
+    def reply(system, messages):
+        user = messages[0]["content"]
+        labels = re.findall(r"Item (I\d+)\. Choices: A = (the story's)?", user)
+        answers = [answer(label, choice_for(bool(term))) for label, term in labels]
+        return json.dumps({"answers": answers}, ensure_ascii=False)
+
+    return FakeProvider("fake/model", fn=reply)
+
+
+def run(book, base, provider, **kwargs):
+    request = AmbiguityRequest(book_path=book, model="fake/model", **kwargs)
+    outcome = run_ambiguity_pass(request, base, provider, lambda s: None, lambda m: None)
+    return outcome, RunStore(glossary_dir(book) / outcome.run_id)
+
+
+def test_ambiguity_pass_stores_every_request_in_batches_and_resumes(book, base, monkeypatch):
+    monkeypatch.setattr(ambiguity_run, "BATCH_SIZE", 2)
+    provider = answering(lambda is_term: "B")
+    outcome, store = run(book, base, provider, concurrency=3, steps=(1, 1))
+    records = store.ambiguity_records()
+    # step 1 has 3 ㄹ items and a homograph (+ none from the title): 4 items, 2 batches of 2
+    by_batch = sorted(records, key=lambda r: r["batch"])
+    assert [(r["step"], r["batch"], len(r["items"])) for r in by_batch] == [(1, 1, 2), (1, 2, 2)]
+    assert outcome.failed_batches == [] and outcome.batches_done == 2
+    assert all(r["prompt_version"] == AMBIGUITY_PROMPT_VERSION for r in records)
+    attempt = records[0]["attempts"][0]
+    assert attempt["system"] == SYSTEM_PROMPT and attempt["request"].startswith("Item I1.")
+    for key in ("reply", "reasoning", "provider", "latency_ms", "cost_usd", "finish_reason"):
+        assert key in attempt
+    assert records[0]["items"][0]["id"] == "I1" and records[0]["items"][0]["kind"] in (
+        KIND_RIEUL,
+        KIND_HOMOGRAPH,
+    )
+    accepted = [item for r in by_batch for item in r["accepted"]]
+    assert [item["kind"] for item in accepted] == ["word", "word", "word", "term"]
+    assert accepted[-1]["use"] == "word"  # B for the homograph: the ordinary word
+
+    resumed = answering(lambda is_term: "B")
+    again, store = run(book, base, resumed, steps=(1, 2))
+    assert again.run_id == outcome.run_id and again.batches_done == 1  # only step 2 is new
+    assert len(resumed.calls) == 1 and "친구가 「사는」 곳" in resumed.calls[0][1][0]["content"]
+    assert {(r["step"], r["batch"]) for r in store.ambiguity_records()} == {(1, 1), (1, 2), (2, 1)}
+    with pytest.raises(ResumeRefused, match="settings"):
+        run(book, base, answering(lambda t: "A"), settings={"reasoning_effort": "high"})
+
+
+def test_a_cut_off_batch_is_retried_once_then_marked_failed(book, base):
+    cut = Completion("{}", "m", stop_reason="length")
+    retried = FakeProvider(
+        "fake/model", script=[cut, '{"answers": [{"item": "I1", "choice": "A", "lemma": ""}]}']
+    )
+    _, store = run(book, base, retried, steps=(2, 2))
+    record = store.ambiguity_records()[0]
+    assert record["status"] == "ok" and [a["status"] for a in record["attempts"]] == [
+        "cut_off", "ok",
+    ]  # fmt: skip
+    failing = FakeProvider("fake/model", script=[cut])
+    outcome, store = run(book, base, failing, steps=(1, 1))
+    assert outcome.failed_batches and all(
+        r["status"] == "failed" and r["accepted"] == [] and r["unanswered"] == len(r["items"])
+        for r in store.ambiguity_records()
+        if r["step"] == 1
+    )
+
+
+def test_cost_ceiling_stops_the_pass(book, base):
+    priced = Completion('{"answers": []}', "m", usage={"cost_usd": 1.0})
+    provider = FakeProvider("fake/model", script=[priced])
+    outcome, _ = run(book, base, provider, concurrency=1, max_cost=1.5)
+    assert outcome.stopped and outcome.batches_done == 1
+
+
+def test_report_has_an_ambiguity_section(book, base):
+    outcome, store = run(book, base, answering(lambda is_term: "B"))
+    report = format_report(store)
+    assert "Ambiguity pass of run" in report and "items: rieul x4, homograph x1" in report
+    assert "answers: A 0, B 5, neither 0; unanswered 0" in report
+    assert "decisions: wrong_reading x4, term word x1" in report
+    assert "dropped answers: none" in report and "cut off 0" in report
+    assert store.report_path.read_text(encoding="utf-8").strip() == report
+
+
+# --- merging with the words pass -----------------------------------------------------------
+
+S_VERB = "친구가 사는 곳."
+
+
+def stored(record, *items):
+    """A record with the fields the report and the reader read, holding the decisions."""
+    empty = {"attempts": [], "items": [], "problems": [], "choices": {}, "unanswered": 0}
+    return {
+        **empty,
+        "status": "ok",
+        "step": 1,
+        "chapter": 0,
+        "accepted": [i.to_json() for i in items],
+        **record,
+    }
+
+
+def ambiguity_record(*items):
+    return stored({"batch": 1}, *items)
+
+
+def words_record(*items):
+    return stored({"piece": 1, "warnings": {}}, *items)
+
+
+def test_glossary_run_applies_ambiguity_decisions_before_the_words_passes(book):
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    first = WordFix(sentence_key(S_VERB), "사는", "wrong_reading", "살다")
+    second = WordFix(sentence_key(S_VERB), "사는", "slang", "살아가다", gloss="live on")
+    store.append_word_record(words_record(second))  # written first, but the words pass's
+    store.append_ambiguity_record(ambiguity_record(first))
+    decisions = GlossaryRun.load(book).decisions
+    assert decisions.words[sentence_key(S_VERB)] == [first, second]
+
+
+def test_the_words_pass_sees_the_ambiguity_decisions_in_its_reader_lines(book, base):
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    fix = WordFix(sentence_key("친구가 사는 곳."), "사는", "wrong_reading", "살다")
+    store.append_ambiguity_record(ambiguity_record(fix))
+    unmarked = shown_units("친구가 사는 곳.", base, GlossaryRun(store.terms()), 1)
+    assert "사다" in [u.resolved.lemma for u in unmarked]
+    provider = FakeProvider("fake/model", script=['{"words": []}'])
+    request = WordsRequest(book_path=book, model="fake/model", steps=(2, 2))
+    run_words_pass(request, base, provider, lambda s: None, lambda m: None)
+    message = provider.calls[0][1][0]["content"]
+    assert "친구 · 살다 · 곳" in message and "사다" not in message
+    # the identity records how many ambiguity decisions the lines were built with
+    assert store.run()["words"]["settings"]["ambiguity_decisions"] == 1
+    store.append_ambiguity_record(ambiguity_record(fix))
+    with pytest.raises(ResumeRefused, match="settings"):
+        run_words_pass(request, base, provider, lambda s: None, lambda m: None)
+
+
+# --- the CLI -------------------------------------------------------------------------------
+
+
+def test_cli_ambiguity_then_report_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    store.write_terms(term_list(("친구", "a pal")))  # 친구 is also a word: a homograph item
+    script = tmp_path / "script.json"
+    reply = '{"answers": [{"item": "I1", "choice": "B", "lemma": ""}]}'
+    script.write_text(json.dumps([reply]), encoding="utf-8")
+    main(
+        ["books", "glossary", "ambiguity", str(book), "--provider", "fake", "--fake-script",
+         str(script), "--steps", "1-2", "--concurrency", "2", "--lexicon", str(lexicon_path),
+         "--data-dir", str(tmp_path)]
+    )  # fmt: skip
+    assert "batches recorded, 0 failed" in capsys.readouterr().out
+    main(["books", "glossary", "report", str(book)])
+    out = capsys.readouterr().out
+    assert "Ambiguity pass of run" in out and "term word x" in out
+    assert store.run()["ambiguity"]["settings"]["reasoning_effort"] == "low"

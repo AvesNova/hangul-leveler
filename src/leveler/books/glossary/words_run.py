@@ -1,18 +1,13 @@
 """The words pass over a run's book (docs/glossary.md section 3.4).
 
 Each step of the terms pass is cut into pieces of about 1,500 characters at block boundaries.
-A piece is checked on its own, with the terms listed up to its step: its sentences are sent
-numbered, each followed by its reader line, and the reply lists the written words the reader
-shows wrongly and answers the homograph question for every term that is also a word. Pieces
-are independent: they run in a thread pool in any order and the pass resumes at the pieces
-without a record. A reply that is cut off, does not parse or fails gets one more try; then the
-piece is marked failed and the run goes on. The records are in the run's `words.jsonl`, every
-request and reply whole, and the decisions are what `reader.py` applies.
-
-A piece that contains a flagged homograph term goes to `homograph_provider` when one is given
-(the same model with some reasoning): without reasoning the model judged a man called 하늘 as the
-sky in six of eight sentences of the stress story, with low reasoning in none. Other pieces need
-no reasoning, and most pieces have no flagged term, so the extra cost stays small.
+A piece is checked on its own, with the terms listed up to its step and the decisions of the
+ambiguity pass: its sentences are sent numbered, each followed by its reader line, and the reply
+lists the written words the reader shows wrongly. Pieces are independent: they run in a thread
+pool in any order and the pass resumes at the pieces without a record. A reply that is cut off,
+does not parse or fails gets one more try; then the piece is marked failed and the run goes on.
+The records are in the run's `words.jsonl`, every request and reply whole, and the decisions are
+what `reader.py` applies.
 """
 
 from __future__ import annotations
@@ -32,15 +27,12 @@ from leveler.books.annotation.steps import (
 )
 from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
+from leveler.books.glossary.decisions import Decisions
 from leveler.books.glossary.reader import GlossaryRun, reader_step
 from leveler.books.glossary.report import format_report
-from leveler.books.glossary.run import ResumeRefused
+from leveler.books.glossary.run import claim_pass_identity, existing_run_store
 from leveler.books.glossary.store import (
-    RunStore,
-    active_run,
     code_version,
-    glossary_dir,
-    identity_differences,
     now,
     sha256_text,
 )
@@ -61,7 +53,7 @@ from leveler.text.resolver import Resolver
 PIECE_CHARACTERS = 1_500
 ATTEMPTS_PER_PIECE = 2  # the first call and one retry
 DEFAULT_CONCURRENCY = 8
-HOMOGRAPH, NAME, CONTENT = "homograph", "name", ""
+NAME, CONTENT = "name", ""
 
 
 @dataclass
@@ -93,11 +85,6 @@ class Piece:
     sentences: tuple[SentenceView, ...]
 
     @property
-    def has_homograph(self) -> bool:
-        """A flagged homograph term occurs in the piece."""
-        return any(unit.homograph for view in self.sentences for unit in view.units)
-
-    @property
     def message(self) -> str:
         return words_user_message(
             [
@@ -108,8 +95,6 @@ class Piece:
 
 
 def _mark(unit) -> str:
-    if unit.homograph:
-        return HOMOGRAPH
     return CONTENT if unit.kind == "content" else NAME
 
 
@@ -150,9 +135,11 @@ def run_piece(
     prices: Prices,
     sleep: Callable[[float], None],
     is_word: Callable[[str], bool],
+    decided: frozenset[tuple[str, str]],
 ) -> dict:
     """The record of one piece: its attempts and, when one succeeded, what was accepted and
-    dropped. Raises CostCeilingReached before the first call when the ceiling could be passed."""
+    dropped (`decided`: the written words the ambiguity pass decided, left alone). Raises
+    CostCeilingReached before the first call when the ceiling could be passed."""
     budget.check()
     user = piece.message
     attempts: list[dict] = []
@@ -176,34 +163,30 @@ def run_piece(
         "chapter": piece.step.chapter,
         "characters": piece.step.characters,
         "sentences": len(piece.sentences),
-        "has_homograph": piece.has_homograph,
         "prompt_version": WORDS_PROMPT_VERSION,
         "time": now(),
         "status": "failed",
         "accepted": [],
         "problems": [],
         "warnings": {},
-        "flagged": 0,
-        "unanswered": 0,
     }
     last = attempts[-1]
     if last["status"] == "ok":
-        words, terms = last.pop("parsed")
-        checked = check_words_reply(words, terms, list(piece.sentences), is_word)
+        checked = check_words_reply(last.pop("parsed"), list(piece.sentences), is_word, decided)
         record.update(
             status="ok",
             accepted=checked.accepted,
             problems=checked.problems,
             warnings=checked.warnings,
-            flagged=checked.flagged,
-            unanswered=checked.unanswered,
         )
     for attempt in attempts:
         attempt.pop("parsed", None)
     return {**record, "attempts": attempts}
 
 
-def _identity(request: WordsRequest, markdown: str, step_characters: int) -> dict:
+def _identity(
+    request: WordsRequest, markdown: str, step_characters: int, ambiguity_decisions: int
+) -> dict:
     return {
         "book_sha256": sha256_text(markdown),
         "model": request.model,
@@ -211,6 +194,8 @@ def _identity(request: WordsRequest, markdown: str, step_characters: int) -> dic
             **request.settings,
             "step_characters": step_characters,
             "piece_characters": request.piece_characters,
+            # the reader lines are built with these decisions: the same pass needs the same ones
+            "ambiguity_decisions": ambiguity_decisions,
         },
         "prompt_version": WORDS_PROMPT_VERSION,
         "system_prompt_sha256": sha256_text(WORDS_SYSTEM_PROMPT),
@@ -220,44 +205,28 @@ def _identity(request: WordsRequest, markdown: str, step_characters: int) -> dic
     }
 
 
-def _store(request: WordsRequest) -> RunStore:
-    directory = request.directory or glossary_dir(request.book_path)
-    run_id = request.run or active_run(directory)
-    if run_id is None:
-        raise ResumeRefused(f"no --run given and no active run in {directory}")
-    store = RunStore(directory / run_id)
-    if not store.exists() or not store.terms_path.is_file():
-        raise ResumeRefused(f"no run with a terms list at {store.directory}")
-    return store
-
-
 def run_words_pass(
     request: WordsRequest,
     base: Resolver,
     provider: Provider,
     sleep: Callable[[float], None] = time.sleep,
     progress: Callable[[str], None] = print,
-    homograph_provider: Provider | None = None,
 ) -> WordsOutcome:
     """Run (or continue) the words pass over the selected steps of a run; see the module
     docstring. The pieces are cut with the step size the run's terms pass used."""
-    store = _store(request)
-    run = store.run()
-    step_characters = run.get("settings", {}).get("step_characters") or DEFAULT_STEP_CHARACTERS
+    store = existing_run_store(request.book_path, request.run, request.directory)
+    step_characters = (
+        store.run().get("settings", {}).get("step_characters") or DEFAULT_STEP_CHARACTERS
+    )
     markdown = normalise(request.book_path.read_text(encoding="utf-8"))
-    identity = _identity(request, markdown, step_characters)
-    if "words" in run:
-        differences = identity_differences(run["words"], identity)
-        if differences:
-            raise ResumeRefused(
-                f"{store.run_id} words were made with other {', '.join(differences)}"
-            )
-    else:
-        store.update_run(words={"started": now(), **identity})
+    ambiguity = Decisions.from_records(store.ambiguity_records())
+    claim_pass_identity(
+        store, "words", _identity(request, markdown, step_characters, ambiguity.count)
+    )
     first, last = request.steps or (1, 10**9)
     steps = [s for s in book_steps(markdown, step_characters) if first <= s.number <= last]
     done = {(record["step"], record["piece"]) for record in store.word_records()}
-    glossary = GlossaryRun(store.terms())
+    glossary = GlossaryRun(store.terms(), ambiguity)
     pieces = pieces_of(steps, request.piece_characters, glossary, base, done)
     budget = Budget(request.max_cost)
     outcome = WordsOutcome(store.run_id)
@@ -266,11 +235,12 @@ def run_words_pass(
             pool.submit(
                 run_piece,
                 piece,
-                homograph_provider if homograph_provider and piece.has_homograph else provider,
+                provider,
                 budget,
                 request.prices,
                 sleep,
                 base.lexicon.is_word,
+                ambiguity.decided_words,
             ): piece
             for piece in pieces
         }
