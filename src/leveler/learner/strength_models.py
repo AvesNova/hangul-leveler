@@ -22,7 +22,6 @@ SLOPE_BOUNDS = {
     ("after_know", "match"): (0, None),
     ("after_familiar", "recognized"): (None, None),
     ("after_new", "recognized"): (None, None),
-    ("choice", "correct"): (None, None),
 }
 SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
 EMISSION_CHANNEL = np.array([int(group != "reading") for group, _ in EMISSIONS])

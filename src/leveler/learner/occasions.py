@@ -1,7 +1,7 @@
 """Observations as measurement occasions: the input of the three-class model.
 
 One occasion is one vocabulary answer line: a real or made-up word was shown, the first tap is
-the effective answer, and the same occasion may carry a self-grade or a multiple-choice check.
+the effective answer, and the same occasion may carry a self-grade.
 The readings of an occasion share its momentary state; occasions of one word are separate draws.
 Word features come from the one shared encoder (features.py); this module only arranges answers.
 
@@ -26,6 +26,7 @@ from leveler.learner.observations import (
     SELF_GRADES,
     Observation,
     meaning_was_shown,
+    unaided_self_grade,
 )
 
 # First taps ordered from least to most claimed knowledge.
@@ -37,7 +38,6 @@ ANSWER_CLASSES = FIRST_TAPS[::-1]
 # Each pair is a different reveal question, negative outcome then positive.
 MISS_GRADE, MATCH_GRADE, UNRECOGNIZED_GRADE, RECOGNIZED_GRADE = range(len(SELF_GRADES))
 NO_GRADE = -1
-NO_CHECK = -1
 NOT_A_WORD = -1  # word index of made-up words
 
 
@@ -50,8 +50,6 @@ class OccasionData:
                     word (so made-up words are split across folds like real ones)
     first_tap       index into FIRST_TAPS
     self_grade      index into SELF_GRADES, NO_GRADE without an unaided self-test response
-    check_version   multiple-choice check version, NO_CHECK if none was asked
-    check_right     True if the right option was chosen ("I don't know" counts as not right)
     is_later_answer the occasion is not the word's first (made-up words: each is its own unit)
     is_validation   the answer has purpose "validation" (fitted like the rest; reported apart)
     observations    the source observation of each occasion
@@ -60,13 +58,10 @@ class OccasionData:
 
     lemmas: tuple[str, ...]
     word_features: tuple[WordFeatures, ...]
-    check_option_counts: dict[int, int]
     word_index: np.ndarray
     unit_index: np.ndarray
     first_tap: np.ndarray
     self_grade: np.ndarray
-    check_version: np.ndarray
-    check_right: np.ndarray
     is_later_answer: np.ndarray
     is_validation: np.ndarray
     observations: tuple[Observation, ...]
@@ -100,13 +95,10 @@ class OccasionData:
         return OccasionData(
             lemmas=tuple(self.lemmas[i] for i in used),
             word_features=tuple(self.word_features[i] for i in used),
-            check_option_counts=self.check_option_counts,
             word_index=np.where(word_index == NOT_A_WORD, NOT_A_WORD, renumber[word_index]),
             unit_index=np.unique(self.unit_index[rows], return_inverse=True)[1],
             first_tap=self.first_tap[rows],
             self_grade=self.self_grade[rows],
-            check_version=self.check_version[rows],
-            check_right=self.check_right[rows],
             is_later_answer=self.is_later_answer[rows],
             is_validation=self.is_validation[rows],
             observations=tuple(self.observations[i] for i in rows),
@@ -132,32 +124,15 @@ class OccasionData:
         return OccasionData(
             tuple(self.lemmas[w] for w in words),
             features,
-            sample.check_option_counts,
             word_index.astype(int),
             sample.unit_index,
             sample.first_tap,
             sample.self_grade,
-            sample.check_version,
-            sample.check_right,
             sample.is_later_answer,
             sample.is_validation,
             sample.observations,
             self.excluded_count,
         )
-
-
-def check_slots(versions: tuple[int, ...], check_version: np.ndarray) -> np.ndarray:
-    """Slot of each occasion's check version among the fitted `versions`; NO_CHECK stays -1.
-
-    A version the model was not fitted to (e.g. the forced-choice version 4 when only 1 to 3 were
-    asked) uses the largest fitted version below it.
-    """
-    slots = np.full(len(check_version), NO_CHECK)
-    for row, version in enumerate(check_version):
-        if version != NO_CHECK:
-            below = [k for k, v in enumerate(versions) if v <= version]
-            slots[row] = below[-1] if below else 0
-    return slots
 
 
 def fittable_observations(
@@ -166,8 +141,8 @@ def fittable_observations(
     """The answers the static model can use, and how many were left out.
 
     Per real word, in time order (ties: log order): its answers up to and including the first one
-    that showed the meaning. That answer's first tap and multiple choice came before the reveal and
-    its self-grade right after, so it stays whole; every later answer to the word is excluded, as
+    that showed the meaning. That answer's first tap came before the reveal and its self-grade right
+    after, so it stays whole; every later answer to the word is excluded, as
     the learner may have learned the word from the reveal. Made-up words and answers that never
     showed a meaning are all kept. Goes away with a time model (knowledge tracing).
     """
@@ -197,9 +172,8 @@ def build_occasion_data(
     unit_of: dict[tuple[bool, str], int] = {}
     features: list[WordFeatures] = []
     kept: list[Observation] = []
-    option_counts: dict[int, int] = {}
     columns: dict[str, list] = {
-        k: [] for k in ("word", "unit", "tap", "grade", "version", "right", "later", "validation")
+        k: [] for k in ("word", "unit", "tap", "grade", "later", "validation")
     }
     for observation in observations:
         if observation.kind != KIND_VOCABULARY_ANSWER:
@@ -216,17 +190,10 @@ def build_occasion_data(
             columns["word"].append(lemma_index[observation.word])
         else:
             columns["word"].append(NOT_A_WORD)
-        check = observation.follow_up.multiple_choice
-        # A historical rating after multiple choice is aided by the options and pick.
-        # Keep that grade in the log, and use the multiple-choice result for fitting.
-        grade = observation.follow_up.self_grade if check is None else None
-        if check is not None:
-            option_counts[check.version] = len(check.options)
+        grade = unaided_self_grade(observation)
         columns["unit"].append(unit)
         columns["tap"].append(FIRST_TAP_OF[observation.answer])
         columns["grade"].append(NO_GRADE if grade is None else SELF_GRADES.index(grade))
-        columns["version"].append(NO_CHECK if check is None else check.version)
-        columns["right"].append(False if check is None else check.correct)
         columns["later"].append(key in seen_words)
         seen_words.add(key)
         columns["validation"].append(observation.purpose == PURPOSE_VALIDATION)
@@ -234,13 +201,10 @@ def build_occasion_data(
     return OccasionData(
         lemmas=tuple(lemma_index),
         word_features=tuple(features),
-        check_option_counts=option_counts,
         word_index=np.array(columns["word"], dtype=int),
         unit_index=np.array(columns["unit"], dtype=int),
         first_tap=np.array(columns["tap"], dtype=int),
         self_grade=np.array(columns["grade"], dtype=int),
-        check_version=np.array(columns["version"], dtype=int),
-        check_right=np.array(columns["right"], dtype=bool),
         is_later_answer=np.array(columns["later"], dtype=bool),
         is_validation=np.array(columns["validation"], dtype=bool),
         observations=tuple(kept),

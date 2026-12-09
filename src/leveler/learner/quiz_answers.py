@@ -11,7 +11,6 @@ from pathlib import Path
 from leveler.learner.log_annotations import (
     CORRECTABLE_FIELDS,
     FIELD_ANSWER,
-    FIELD_MULTIPLE_CHOICE,
     FIELD_SELF_GRADE,
     CorrectionRecord,
     FlagRecord,
@@ -22,7 +21,6 @@ from leveler.learner.observations import (
     KIND_VOCABULARY_ANSWER,
     SELF_GRADES,
     FollowUp,
-    MultipleChoice,
     Observation,
     Record,
     append_records,
@@ -32,13 +30,8 @@ from leveler.learner.observations import (
 )
 from leveler.learner.quiz_plan import PlannedItem, SessionPlan
 from leveler.learner.quiz_session import QUIZ_SOURCE
-from leveler.learner.quiz_types import SCREEN_MULTIPLE_CHOICE, SCREEN_SELF_GRADE
+from leveler.learner.quiz_types import SCREEN_SELF_GRADE
 from leveler.learner.screen_times import ScreenTimes
-
-
-@dataclass(frozen=True)
-class ChoiceResponse:
-    chosen: str | None  # the option picked; None for "I don't know"
 
 
 @dataclass(frozen=True)
@@ -78,25 +71,22 @@ class PhoneLearnLater:
 
 @dataclass(frozen=True)
 class PhoneAnswer:
-    """What the phone sends for one word. The multiple-choice response and the self-grade are
-    required exactly when the item's screens include them; the screen times always, and they
-    list exactly the item's planned screens."""
+    """What the phone sends for one word. The self-grade is required exactly when the
+    item's screens include it; the screen times always, and they list exactly the item's planned
+    screens."""
 
     word: str
     answer: str  # one of observations.ANSWERS
     response_ms: int | None
-    multiple_choice: ChoiceResponse | None = None
     self_grade: str | None = None
     screen_times: ScreenTimes | None = None
 
     @classmethod
     def from_dict(cls, data: dict) -> PhoneAnswer:
-        response = data.get("multiple_choice")
         return cls(
             data["word"],
             data["answer"],
             data.get("response_ms"),
-            None if response is None else ChoiceResponse(response.get("chosen")),
             data.get("self_grade"),
             ScreenTimes.from_dict(data["screen_times"]),
         )
@@ -108,8 +98,8 @@ def observations_from_answers(
     """The log records for the phone's answers to a session.
 
     Raises ValueError for an answer to a word not in the plan, a second answer to a word, an
-    unknown answer button or self-grade, a multiple-choice response or self-grade where none was
-    planned (or none where one was), or a pick the question did not offer. Unanswered items
+    unknown answer button or self-grade, or a self-grade where none was planned (or none where one
+    was). Unanswered items
     produce no record.
     """
     recorded_at = recorded_at or datetime.now(UTC)
@@ -149,33 +139,15 @@ def observations_from_answers(
 
 def _follow_up(item: PlannedItem, answer: PhoneAnswer) -> FollowUp:
     planned = item.follow_up
-    asks_choice = SCREEN_MULTIPLE_CHOICE in planned.screens
     asks_grade = SCREEN_SELF_GRADE in planned.screens
-    if asks_choice != (answer.multiple_choice is not None):
-        raise ValueError(f"{item.word!r}: multiple-choice response does not match the plan")
     if asks_grade != (answer.self_grade is not None):
         raise ValueError(f"{item.word!r}: self-grade does not match the plan")
     if asks_grade and answer.self_grade not in self_grades_for(answer.answer):
         raise ValueError(
             f"self-grade {answer.self_grade!r} was not offered after {answer.answer!r}"
         )
-    choice = None
-    if asks_choice:
-        planned_choice = planned.multiple_choice
-        chosen = answer.multiple_choice.chosen
-        if chosen is None and not planned_choice.offers_dont_know:
-            raise ValueError(f'{item.word!r}: this multiple choice has no "I don\'t know"')
-        choice = MultipleChoice(
-            planned_choice.version,
-            planned_choice.options,
-            planned_choice.correct_option,
-            chosen,
-            chosen == planned_choice.correct_option,
-        )
     protocol = "conditioned" if asks_grade else None
-    return FollowUp(
-        planned.path, planned.path_probability, True, choice, answer.self_grade, protocol
-    )
+    return FollowUp(planned.path, planned.path_probability, True, None, answer.self_grade, protocol)
 
 
 def _screen_times(item: PlannedItem, answer: PhoneAnswer) -> ScreenTimes:
@@ -212,13 +184,7 @@ def corrections_from_phone(
         has_self_grade = SCREEN_SELF_GRADE in item.follow_up.screens
         if correction.field == FIELD_SELF_GRADE and not has_self_grade:
             raise ValueError(f"{item.word!r} has no self-grade to correct")
-        if correction.field == FIELD_MULTIPLE_CHOICE:
-            choice = item.follow_up.multiple_choice
-            if choice is None or SCREEN_MULTIPLE_CHOICE not in item.follow_up.screens:
-                raise ValueError(f"{item.word!r} has no multiple choice to correct")
-            allowed = (*choice.options, None) if choice.offers_dont_know else choice.options
-        else:
-            allowed = ANSWERS if correction.field == FIELD_ANSWER else SELF_GRADES
+        allowed = ANSWERS if correction.field == FIELD_ANSWER else SELF_GRADES
         if correction.old not in allowed or correction.new not in allowed:
             raise ValueError(f"unknown {correction.field} value in {correction!r}")
         target = _observation_id(plan, index)

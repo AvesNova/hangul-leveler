@@ -29,6 +29,7 @@ def make_source(size: int) -> WordFeatureSource:
 
 
 def observation(index: int, word: str, tap: str, real: bool, grade=None, check=None):
+    """`check`: an old multiple-choice record, for tests of reading old logs."""
     path = "self_test" if grade else "multiple_choice" if check else "none"
     return Observation(
         id=f"o{index}",
@@ -47,7 +48,8 @@ def observation(index: int, word: str, tap: str, real: bool, grade=None, check=N
     )
 
 
-def choice(version: int, right: bool) -> MultipleChoice:
+def old_choice(version: int, right: bool) -> MultipleChoice:
+    """A multiple-choice record as early logs hold it (nothing asks one any more)."""
     options = tuple("abcde"[: 4 if version == 1 else 5])
     return MultipleChoice(version, options, "a", "a" if right else "b", right)
 
@@ -71,14 +73,12 @@ def parametric_model(source, intercept: float, slope: float) -> LearnerModel:
         strength=1.0,
         encoder=encoder,
         scaler=scaler,
-        versions=(),
         coefficients=np.array([slope]),
         thresholds=np.array([-intercept - 30.0, -intercept]),
         tap_given_class=np.array([[0.9, 0.05, 0.05], [0.3, 0.4, 0.3], [0.0, 0.0, 1.0]]),
         grade_given_class=np.array(
             [[1.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.5, 0.5], [0.0, 1.0, 0.0, 1.0]]
         ),
-        check_right_given_class=np.zeros((3, 0)),
         posterior_by_lemma={},
         log_likelihood=float("nan"),
         iterations=0,

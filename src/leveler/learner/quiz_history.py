@@ -23,7 +23,9 @@ class WordHistory:
     answer_count: int
     last_answer: str
     last_time: datetime
-    meaning_shown: bool  # any earlier answer showed the meaning (self-test or multiple choice)
+    meaning_shown: (
+        bool  # any earlier answer showed the meaning (a self-test; old records: multiple choice)
+    )
 
     def hours_since_last_answer(self, now: datetime) -> float:
         return (now - self.last_time).total_seconds() / SECONDS_PER_HOUR

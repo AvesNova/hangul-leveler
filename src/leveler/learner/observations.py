@@ -20,10 +20,10 @@ from pathlib import Path
 
 from leveler.learner.log_annotations import (
     FIELD_ANSWER,
-    FIELD_MULTIPLE_CHOICE,
     KIND_CORRECTION,
     KIND_FLAG,
     KIND_LEARN_LATER,
+    OLD_FIELD_MULTIPLE_CHOICE,
     CorrectionRecord,
     FlagRecord,
     LearnLaterRecord,
@@ -42,6 +42,8 @@ PURPOSES = (PURPOSE_GENERAL, PURPOSE_VALIDATION)
 ANSWERS = ("know", "familiar", "new")
 
 PATH_NONE = "none"
+# Old records only: early quizzes asked a multiple-choice question after the first answer. Nothing
+# asks it any more and no model uses it; the path stays here so old logs still parse.
 PATH_MULTIPLE_CHOICE = "multiple_choice"
 PATH_SELF_TEST = "self_test"
 PATHS = (PATH_NONE, PATH_MULTIPLE_CHOICE, PATH_SELF_TEST)
@@ -66,7 +68,8 @@ def observation_log_path(data_dir: Path = DATA_DIR) -> Path:
 
 @dataclass(frozen=True)
 class MultipleChoice:
-    """A "pick the meaning" question that was actually asked.
+    """Old records only (early logs; nothing asks it any more): a "pick the meaning" question
+    that was actually asked.
 
     `chosen` is None when the learner pressed "I don't know" (which counts as wrong; only
     offered when the check version allows it). `version` identifies how the options were built
@@ -96,7 +99,7 @@ class FollowUp:
                           word keeps the path it drew, though it gets no follow-up screens)
     path_probability      chance of the path actually taken (None: unknown, old data)
     decided_before_answer True if the path was drawn before the first answer (None: unknown)
-    multiple_choice       the question and the pick, if one was asked
+    multiple_choice       old records only: the multiple-choice question and the pick
     self_grade            which reveal question and response were recorded, if asked
     reveal_protocol       conditioned question or recoded historical measurement
     """
@@ -137,9 +140,17 @@ class FollowUp:
         return cls(**{**data, "multiple_choice": choice})
 
 
+def unaided_self_grade(observation: Observation) -> str | None:
+    """The self-grade as a measurement of recall, or None. In old records a rating given after a
+    multiple choice was aided by the options and the pick, so it is not used as one."""
+    follow_up = observation.follow_up
+    return None if follow_up.multiple_choice is not None else follow_up.self_grade
+
+
 def meaning_was_shown(observation: Observation) -> bool:
-    """Whether the learner saw the word's meaning on this occasion (the self-test or multiple-choice
-    path, which end in the reveal). A made-up word has no meaning to show."""
+    """Whether the learner saw the word's meaning on this occasion (the self-test path ends in the
+    reveal, and so did the multiple-choice path of old records). A made-up word has no meaning to
+    show."""
     return observation.is_real_word and observation.follow_up.path != PATH_NONE
 
 
@@ -361,7 +372,7 @@ def apply_correction(observation: Observation, correction: CorrectionRecord) -> 
         if correction.new not in ANSWERS:
             raise ValueError(f"{correction.id!r}: unknown answer {correction.new!r}")
         return replace(observation, answer=correction.new)
-    if correction.field == FIELD_MULTIPLE_CHOICE:
+    if correction.field == OLD_FIELD_MULTIPLE_CHOICE:  # old records only
         choice = observation.follow_up.multiple_choice
         if choice is None or choice.chosen != correction.old:
             raise ValueError(f"{correction.id!r}: previous multiple choice does not match")

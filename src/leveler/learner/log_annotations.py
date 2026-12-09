@@ -24,8 +24,10 @@ KIND_LEARN_LATER = "learn_later"
 
 FIELD_ANSWER = "answer"
 FIELD_SELF_GRADE = "self_grade"
-FIELD_MULTIPLE_CHOICE = "multiple_choice"
-CORRECTABLE_FIELDS = (FIELD_ANSWER, FIELD_SELF_GRADE, FIELD_MULTIPLE_CHOICE)
+CORRECTABLE_FIELDS = (FIELD_ANSWER, FIELD_SELF_GRADE)
+# Old logs hold corrections of the multiple-choice pick (no longer asked or corrected); they must
+# still parse and apply (observations.apply_correction).
+OLD_FIELD_MULTIPLE_CHOICE = "multiple_choice"
 
 
 @dataclass(frozen=True)
@@ -116,7 +118,7 @@ class CorrectionRecord:
             raise ValueError("a correction needs an id and a target")
         if self.kind != KIND_CORRECTION:
             raise ValueError(f"not a correction: kind {self.kind!r}")
-        if self.field not in CORRECTABLE_FIELDS:
+        if self.field not in (*CORRECTABLE_FIELDS, OLD_FIELD_MULTIPLE_CHOICE):
             raise ValueError(f"cannot correct field {self.field!r}")
         check_local_time(self.time)
 

@@ -14,13 +14,12 @@ from leveler.learner.model import (
 )
 from leveler.learner.model_checks import held_out_predictions
 from leveler.learner.occasions import KNOW_TAP, MATCH_GRADE, build_occasion_data
-from occasion_simulation import GRADES, TAPS, choice, make_source, observation
+from occasion_simulation import GRADES, TAPS, make_source, observation
 
 TAP_GIVEN_CLASS = np.array([[0.85, 0.10, 0.05], [0.25, 0.50, 0.25], [0.05, 0.10, 0.85]])
 GRADE_GIVEN_CLASS = np.array(
     [[0.80, 0.20, 0.88, 0.12], [0.55, 0.45, 0.32, 0.68], [0.05, 0.95, 0.10, 0.90]]
 )
-RIGHT_GIVEN_CLASS = np.array([0.30, 0.60, 0.92])  # version 1, four options
 SLOPE, THRESHOLDS = -1.0, (-0.8, 0.9)
 
 
@@ -37,15 +36,13 @@ def simulate(words=1500, made_up=300, seed=0):
             tap = TAPS[generator.choice(3, p=TAP_GIVEN_CLASS[word_class])]
             # only the last occasion shows the meaning: later answers are not fitted (SPEC §3)
             extra = generator.random() if occasion == occasions - 1 else 1.0
-            grade, check = None, None
-            if extra < 0.3:
+            grade = None
+            if extra < 0.9:
                 start = 0 if tap == "know" else 2
                 grade = GRADES[
                     start + generator.choice(2, p=GRADE_GIVEN_CLASS[word_class, start : start + 2])
                 ]
-            elif extra < 0.6:
-                check = choice(1, generator.random() < RIGHT_GIVEN_CLASS[word_class])
-            observations.append(observation(count, f"w{i}", tap, True, grade, check))
+            observations.append(observation(count, f"w{i}", tap, True, grade))
             count += 1
     for j in range(made_up):
         tap = TAPS[generator.choice(3, p=TAP_GIVEN_CLASS[0])]
@@ -66,7 +63,6 @@ def test_recovers_class_profiles(simulated):
     assert fit.converged
     assert fit.tap_given_class == pytest.approx(TAP_GIVEN_CLASS, abs=0.10)
     assert fit.grade_given_class == pytest.approx(GRADE_GIVEN_CLASS, abs=0.10)
-    assert fit.check_right_given_class[:, 0] == pytest.approx(RIGHT_GIVEN_CLASS, abs=0.10)
 
 
 def test_recovers_class_prior(simulated):

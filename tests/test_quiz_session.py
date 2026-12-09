@@ -1,7 +1,6 @@
 """Quiz types, selection, follow-up paths and session -> observation records (synthetic data)."""
 
 import json
-import random
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -14,11 +13,7 @@ from leveler.learner import quiz_design as design
 from leveler.learner import validation_draw
 from leveler.learner.current import NoObservations, cache_key, current_model
 from leveler.learner.features import NO_ENTRY, WordFeatures
-from leveler.learner.item_bank import (
-    CHECK_VERSION,
-    Item,
-    MeaningOptions,
-)
+from leveler.learner.item_bank import Item
 from leveler.learner.observations import (
     PURPOSE_VALIDATION,
     FollowUp,
@@ -26,7 +21,6 @@ from leveler.learner.observations import (
     read_observations,
 )
 from leveler.learner.quiz_answers import (
-    ChoiceResponse,
     PhoneAnswer,
     observations_from_answers,
     record_answers,
@@ -54,7 +48,7 @@ def _name(n: int) -> str:
 
 
 def make_items() -> list[Item]:
-    """Items spread over the five bands; every fourth word has no gloss, so no check."""
+    """Items spread over the five bands; every fourth word has no gloss, so no meaning to show."""
     items, number = [], 0
     for band, count in enumerate(BAND_SIZES):
         for k in range(count):
@@ -91,12 +85,11 @@ def make_model(items):
 
 def make_bank(made_up_count=10) -> QuizBank:
     items = make_items()
-    options = MeaningOptions(items, random.Random(0))
     made_up = [
         {"word": f"m{_name(i)}", "pos": "NOUN", "base": items[i].word, "base_rank": 500}
         for i in range(made_up_count)
     ]
-    return QuizBank(items, made_up, options, design.checkable_words(items, options))
+    return QuizBank(items, made_up)
 
 
 def pool_probabilities(items, model):
@@ -254,8 +247,8 @@ def test_recorded_probabilities_match_empirical_frequencies(purpose):
 
 def test_path_chances_sum_to_one_and_follow_the_settings():
     general, validation = QUIZ_TYPES["general"], QUIZ_TYPES["validation"]
-    both = frozenset({"multiple_choice", "self_test"})
-    fixed_mix = {"self_test": 0.50, "multiple_choice": 0.10, "none": 0.40}
+    both = frozenset({"self_test"})
+    fixed_mix = {"self_test": 0.50, "none": 0.50}
     for probability_known in (0.0, 0.5, 0.9):  # the general mix does not depend on P(known)
         assert general.path_chances(probability_known, both) == pytest.approx(fixed_mix)
     assert general.path_chances(0.5, frozenset()) == {"none": 1.0}  # no follow-up can be built
@@ -266,12 +259,10 @@ def test_path_chances_sum_to_one_and_follow_the_settings():
 
 
 def test_screens_per_path():
-    general, validation = QUIZ_TYPES["general"], QUIZ_TYPES["validation"]
+    general = QUIZ_TYPES["general"]
     assert general.screens("none", True) == ("answer",)
-    assert general.screens("multiple_choice", True) == ("answer", "multiple_choice", "reveal")
-    assert validation.screens("multiple_choice", True) == ("answer", "multiple_choice", "reveal")
     assert general.screens("self_test", True) == ("answer", "reveal", "self_grade")
-    for path in ("none", "multiple_choice", "self_test"):  # a made-up word: no follow-up
+    for path in ("none", "self_test"):  # a made-up word: no follow-up
         assert general.screens(path, False) == ("answer",)  # general: no card, next word
 
 
@@ -286,13 +277,6 @@ def test_a_quiz_type_is_changed_by_its_settings_alone():
     assert paths <= {"none", "self_test"} and "self_test" in paths
 
 
-def test_uncheckable_words_are_those_without_a_gloss():
-    bank = make_bank()
-    unglossed = {i.word for i in bank.items if not i.gloss}
-    assert unglossed and not unglossed & bank.checkable
-    assert bank.checkable == {i.word for i in bank.items if i.gloss}
-
-
 def test_validation_reveals_and_grades_every_word():
     bank = make_bank()
     plan = plan_of("validation", bank, None, 1, 36)
@@ -301,38 +285,35 @@ def test_validation_reveals_and_grades_every_word():
         assert item.follow_up.path == "self_test"
         assert item.follow_up.path_probability == 1
         assert item.follow_up.screens == ("answer", "reveal", "self_grade")
-        assert item.follow_up.multiple_choice is None and item.follow_up.meaning
+        assert item.follow_up.meaning
 
 
 def test_general_items_record_path_probability_honestly():
     bank = make_bank()
     plan = plan_of("general", bank, make_model(bank.items), 2, 50)
-    mix = {"self_test": 0.50, "multiple_choice": 0.10, "none": 0.40}
+    mix = {"self_test": 0.50, "none": 0.50}
+    by_word = {i.word: i for i in bank.items}
     seen = set()
     for item in plan.items:
         follow_up = item.follow_up
         seen.add(follow_up.path)
-        if item.is_real_word and item.word not in bank.checkable:  # no gloss: nothing to show
+        if item.is_real_word and not by_word[item.word].gloss:  # no gloss: nothing to show
             assert follow_up.path == "none" and follow_up.path_probability == 1.0
             continue
         assert follow_up.path_probability == pytest.approx(mix[follow_up.path])
-        if follow_up.multiple_choice:
-            choice = follow_up.multiple_choice
-            assert choice.version == CHECK_VERSION and choice.offers_dont_know
-            assert choice.correct_option in choice.options
-            assert follow_up.screens == ("answer", "multiple_choice", "reveal")
         if item.is_real_word and follow_up.path == "self_test":
             assert follow_up.screens == ("answer", "reveal", "self_grade")
             assert follow_up.meaning
-    assert seen == {"none", "self_test", "multiple_choice"}
+    assert seen == {"none", "self_test"}
 
 
 def test_path_frequency_follows_the_general_mix():
     bank = make_bank()
     drawn = first_items("general", 4000, bank, make_model(bank.items), seed=3)
-    real = [i for i in drawn if i.is_real_word and i.word in bank.checkable]
+    glossed = {i.word for i in bank.items if i.gloss}
+    real = [i for i in drawn if i.is_real_word and i.word in glossed]
     counts = Counter(i.follow_up.path for i in real)
-    for path, share in {"none": 0.40, "self_test": 0.50, "multiple_choice": 0.10}.items():
+    for path, share in {"none": 0.50, "self_test": 0.50}.items():
         assert counts[path] / len(real) == pytest.approx(share, abs=0.03)
 
 
@@ -464,18 +445,12 @@ def plan_and_answers(purpose="general", seed=5):
     answers = []
     for index, item in enumerate(plan.items):
         follow_up = item.follow_up
-        response = grade = None
+        grade = None
         answer = "know" if index % 3 else "new"
-        if "multiple_choice" in follow_up.screens:
-            response = ChoiceResponse(
-                follow_up.multiple_choice.correct_option if index % 2 else None
-            )
-            if not follow_up.multiple_choice.offers_dont_know and response.chosen is None:
-                response = ChoiceResponse(follow_up.multiple_choice.options[0])
         if "self_grade" in follow_up.screens:
             grade = "unrecognized" if answer == "new" else ("miss", "match")[index % 2]
         times = timeline_for(item)
-        answers.append(PhoneAnswer(item.word, answer, 1500 + index, response, grade, times))
+        answers.append(PhoneAnswer(item.word, answer, 1500 + index, grade, times))
     return plan, answers
 
 
@@ -501,15 +476,8 @@ def test_session_round_trip_through_json_and_the_log(tmp_path, purpose):
         assert observation.base_word == item.base_word
         assert observation.answer == answer.answer
         assert recorded.self_grade == answer.self_grade
-        if planned.multiple_choice and "multiple_choice" in planned.screens:
-            choice = recorded.multiple_choice
-            assert choice.options == planned.multiple_choice.options
-            assert choice.version == planned.multiple_choice.version
-            assert choice.chosen == answer.multiple_choice.chosen
-            assert choice.correct == (choice.chosen == planned.multiple_choice.correct_option)
-        else:
-            assert recorded.multiple_choice is None
-    assert {"none", "multiple_choice"} <= paths if purpose == "general" else paths == {"self_test"}
+        assert recorded.multiple_choice is None
+    assert {"none", "self_test"} <= paths if purpose == "general" else paths == {"self_test"}
     assert (
         record_answers(log, revived, answers, recorded_at=NOW) == 0
     )  # resending records nothing new
@@ -529,7 +497,7 @@ def test_a_made_up_word_keeps_its_drawn_path_but_has_no_follow_up_record():
         recorded = records[index].follow_up
         assert recorded.path == item.follow_up.path
         assert recorded.path_probability == item.follow_up.path_probability
-        assert recorded.multiple_choice is None and recorded.self_grade is None
+        assert recorded.self_grade is None
         assert not records[index].is_real_word
 
 
@@ -542,35 +510,23 @@ def test_answer_validation():
     with pytest.raises(ValueError, match="unknown answer"):
         observations_from_answers(plan, [PhoneAnswer(plan.items[0].word, "maybe", 1)])
 
-    def first_with(screen):
-        return next(
-            (a, i)
-            for a, i in zip(answers, plan.items, strict=True)
-            if screen in i.follow_up.screens
-        )
-
-    choice_answer, choice_item = first_with("multiple_choice")
-    bare = PhoneAnswer(choice_answer.word, "know", 1, None, None)
-    with pytest.raises(ValueError, match="multiple-choice response"):
-        observations_from_answers(plan, [bare])
-    unasked = next(
-        a for a, i in zip(answers, plan.items, strict=True) if i.follow_up.path == "self_test"
+    graded = next(
+        a
+        for a, i in zip(answers, plan.items, strict=True)
+        if i.is_real_word and i.follow_up.path == "self_test"
     )
-    extra = PhoneAnswer(unasked.word, "know", 1, ChoiceResponse("x"), unasked.self_grade)
-    with pytest.raises(ValueError, match="multiple-choice response"):
-        observations_from_answers(plan, [extra])
-    wrong = PhoneAnswer(choice_answer.word, "know", 1, ChoiceResponse("not an option"))
-    with pytest.raises(ValueError, match="not among the options"):
-        observations_from_answers(plan, [wrong])
-    ungraded = PhoneAnswer(unasked.word, "know", 1, None, None)
+    ungraded = PhoneAnswer(graded.word, "know", 1, None)
     with pytest.raises(ValueError, match="self-grade"):
         observations_from_answers(plan, [ungraded])
-    graded_choice = PhoneAnswer(
-        choice_answer.word, "know", 1, choice_answer.multiple_choice, "match"
+    ungradable = next(
+        a
+        for a, i in zip(answers, plan.items, strict=True)
+        if i.is_real_word and i.follow_up.path == "none"
     )
+    extra = PhoneAnswer(ungradable.word, "know", 1, "match")
     with pytest.raises(ValueError, match="self-grade"):
-        observations_from_answers(plan, [graded_choice])  # this choice has no self-grade
-    bad_grade = PhoneAnswer(unasked.word, "know", 1, None, "recognized")
+        observations_from_answers(plan, [extra])  # no self-grade was planned
+    bad_grade = PhoneAnswer(graded.word, "know", 1, "recognized")
     with pytest.raises(ValueError, match="was not offered"):
         observations_from_answers(plan, [bad_grade])
     assert len(observations_from_answers(plan, answers[:3], NOW)) == 3  # partial is fine
@@ -692,38 +648,3 @@ def test_validation_focus_band_is_oversampled_and_recorded():
         assert parameters["focus_probability"] > 0 or not any(
             in_band(b, rank[item.word]) for b in FOCUS_BANDS
         )
-
-
-def test_multiple_choice_corrections_preserve_original_tap_and_validate_the_chain(tmp_path):
-    from leveler.learner.observations import read_log
-    from leveler.learner.quiz_answers import PhoneCorrection
-
-    plan, answers = plan_and_answers("general", seed=5)
-    answer = next(answer for answer in answers if answer.multiple_choice)
-    item = next(item for item in plan.items if item.word == answer.word)
-    choice = item.follow_up.multiple_choice
-    wrong = next(option for option in choice.options if option != choice.correct_option)
-    answer = replace(answer, multiple_choice=ChoiceResponse(wrong))
-    log = tmp_path / "observations.jsonl"
-    correct = PhoneCorrection(
-        item.word, "multiple_choice", wrong, choice.correct_option, 1, NOW.isoformat()
-    )
-    unknown = replace(correct, old=correct.new, new=None, number=2)
-    assert record_answers(log, plan, [answer], [correct], recorded_at=NOW) == 2
-    assert read_observations(log)[0].follow_up.multiple_choice.correct
-    assert record_answers(log, plan, [], [correct, unknown], recorded_at=NOW) == 1
-    effective = read_observations(log)[0].follow_up.multiple_choice
-    assert effective.chosen is None and not effective.correct
-    original = read_log(log, apply_corrections=False).observations[0].follow_up.multiple_choice
-    assert original.chosen == wrong and not original.correct
-    with pytest.raises(ValueError, match="previous multiple choice"):
-        record_answers(log, plan, [], [replace(correct, number=3)], recorded_at=NOW)
-    with pytest.raises(ValueError, match="unknown multiple_choice"):
-        record_answers(
-            log,
-            plan,
-            [],
-            [replace(unknown, old=None, new="not an option", number=3)],
-            recorded_at=NOW,
-        )
-    assert len(read_log(log).corrections) == 2

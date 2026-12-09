@@ -26,8 +26,6 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 from scipy.ndimage import gaussian_filter1d
 
-from leveler.learner.item_bank import Item, MeaningOptions
-
 # (lowest rank, highest rank) of each band, both inclusive: 1-1k, 1k-5k, 5k-20k, 20k-50k, 50k-100k
 RANK_BANDS = ((1, 1_000), (1_001, 5_000), (5_001, 20_000), (20_001, 50_000), (50_001, 100_000))
 
@@ -42,11 +40,6 @@ def band_of(rank: int) -> int:
         if rank <= highest:
             return index
     return -1
-
-
-def checkable_words(items: list[Item], options: MeaningOptions) -> frozenset[str]:
-    """Words for which a meaning check can be built (a gloss and enough wrong options)."""
-    return frozenset(item.word for item in items if item.gloss and options.build(item))
 
 
 def uncertainty_floor_weights(

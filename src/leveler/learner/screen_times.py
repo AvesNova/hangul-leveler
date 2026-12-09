@@ -26,8 +26,8 @@ class ScreenTime:
     shown_at     when it appeared
     answered_at  when it was answered or left (the tap that ended it)
     duration_ms  time on the screen, from the monotonic clock
-    choice       what was pressed: the answer button, the option picked (None: "I don't know"),
-                 the self-grade button; None on a screen that asks nothing
+    choice       what was pressed: the answer button or the self-grade button;
+                 None on a screen that asks nothing
     """
 
     screen: str

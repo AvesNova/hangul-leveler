@@ -121,13 +121,15 @@ reader; a separate `books/` package is part of the target structure.
   (frequency rank, θ) are computed, not stored.
 - **The follow-up record.** Every vocabulary answer carries a required `follow_up`:
   `{path, path_probability, decided_before_answer, multiple_choice, self_grade, reveal_protocol}`. `path` is
-  `none`, `multiple_choice` or `self_test`, drawn before the answer, and `path_probability` is the
+  `none` or `self_test`, drawn before the answer, and `path_probability` is the
   probability of the path actually taken (`null` only in old converted data where it was
-  unknown). `multiple_choice` is `{version, options, correct_option, chosen, correct}` or null;
-  `self_grade` is `match` / `miss`, `recognized` / `unrecognized`, or null. The outcome names
+  unknown). Early logs also hold a `multiple_choice` path and record,
+  `{version, options, correct_option, chosen, correct}`: multiple choice is no longer asked, no
+  model uses it, and the log reader keeps parsing those old records (the field is null in new
+  ones). `self_grade` is `match` / `miss`, `recognized` / `unrecognized`, or null. The outcome names
   encode which question was asked. `reveal_protocol` distinguishes `conditioned` from
   `recoded` outcomes. A made-up word keeps the path it drew but has
-  neither a multiple choice nor a self-grade (the validation quiz shows it a "made-up word" card;
+  no self-grade (the validation quiz shows it a "made-up word" card;
   the general quiz just moves on).
 - **The screen timeline.** Every answer carries a required `screen_times`:
   `{session_started_at, time_zone, screens: [{screen, shown_at, answered_at, duration_ms,
@@ -135,8 +137,7 @@ reader; a separate `books/` package is part of the target structure.
   Timestamps are ISO 8601 with milliseconds and the phone's local UTC offset
   (`2026-12-03T09:14:05.123+09:00`) so the local time of day can be analysed; `duration_ms` comes
   from the phone's monotonic clock (`performance.now()`), so a clock change cannot corrupt it.
-  `choice` is what was pressed (the answer button, the option picked or null for "I don't know",
-  the self-grade button; null on a screen that asks nothing); `time_zone` is the phone's zone name.
+  `choice` is what was pressed (the answer button or the self-grade button; null on a screen that asks nothing); `time_zone` is the phone's zone name.
   The phone sends the answer once the item's last screen is done, and the server checks that the
   timeline lists exactly the item's planned screens. `null` only on lines converted from before
   the timeline existed. Flag and correction lines take the phone's local time the same way.
@@ -187,16 +188,16 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   standardised; one-hot columns stay 0/1 so rare categories are shrunk as much as common ones.
 - **Every user action is evidence.** Each class has a distribution for the first tap
   (Know / Familiar / New), separate binary distributions for Match and Recognized,
-  and a distribution for each multiple-choice check version. The first tap determines the
-  reveal question. Historical self-grades following multiple choice remain in the log;
-  fitting uses the multiple-choice result for those occasions. Made-up words are in class
+  The first tap determines the
+  reveal question. Old self-grades that followed a multiple choice (no longer asked) remain in
+  the log but are not fitted, as the options had aided them. Made-up words are in class
   unknown by construction, which anchors what guessing looks like. All free probabilities are
   fitted by EM with weak pseudo-counts that fix the ordering of the classes.
 - **Fitted on the answers the static model can use** (`occasions.fittable_observations`). The
   model assumes a word's class does not change and that occasions are independent given the
   class. Once the meaning has been shown, the learner may have learned it, so for each real word
   the fit uses its occasions up to and including its first occasion that showed the meaning
-  (self-test or multiple choice): that occasion's first tap and multiple choice came before the
+  (the self-test, or in old records the multiple choice): that occasion's first tap came before the
   reveal and its self-grade right after, so it stays whole. Later occasions of the word are left
   out of the fit, the checks and the bootstrap, but stay untouched in the log: they are the
   corpus for the future time model. The rule goes away with it (knowledge tracing on the three
@@ -221,12 +222,11 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
 - **Checks** (`leveler learner check --report PATH`, report kept outside the repository):
   1. *Held-out words:* 5-fold cross-validation over words (a word's answers stay together; made-up
      words are split over folds too), the L2 strength re-chosen inside each training fold; the
-     log-likelihood per answer on held-out words, per channel (first tap, self-grade, multiple
-     choice), for all answers and for the validation answers among them.
+     log-likelihood per answer on held-out words, per channel (first tap, self-grade), for all answers and for the validation answers among them.
   2. *Later-answer test:* fit on each word's first answer only, then predict the first tap of
      its later (unrevealed) answers from the first one; transition table and chi-square.
   3. *Calibration:* compare out-of-fold predictions with first tap Know, the two reveal
-     outcomes separately, and forced-choice right, in bins of predicted probability.
+     outcomes separately, in bins of predicted probability.
   The results page shows the out-of-fold calibration for the first tap and the two reveal outcomes.
 - **Fitting and use:** the fitted model is cached and refitted automatically when the observation
   log, facts or lexicon change; every command asks the same `LearnerModel`.
@@ -338,20 +338,20 @@ later models can learn timing and forgetting.
   rule can be designed from data.
 - **Quiz types are settings** (`learner/quiz_types.py`, one `QuizType` per purpose): how words
   are drawn (a design from `quiz_design.py` with parameters), the follow-up paths with their
-  probabilities (which may depend on the word's θ), whether the multiple choice offers
-  "I don't know", whether a self-grade follows a multiple choice (neither quiz does now), whether a made-up word gets
+  probabilities (which may depend on the word's θ), whether a made-up word gets
   the "made-up word" card (`show_made_up_card`: validation only), whether the flag button is
   offered (`offers_flag`: validation only), whether the learn-later star is offered
   (`offers_learn_later`: both), whether answered words stay in the pool (`pool_includes_answered`: general), and the length presets (20 / 40 / 80, or any number;
-  Start with no number typed uses the default, 40). Changing a quiz (the general quiz using the self-test instead of
-  the multiple choice) is a change to its entry there. The session builder draws each word (its
+  Start with no number typed uses the default, 40). Changing a quiz (the general quiz asking the self-test more often) is a change to its entry there. The session builder draws each word (its
   selection probability is recorded), then its follow-up path (the path probability is recorded)
   and lists the item's screens in order; the phone only walks them.
 
-  | Type | Draw | Follow-up | Multiple choice |
-  |---|---|---|---|
-  | general | all bank words: 75% by uncertainty (sd of θ), 25% flat floor over the band coordinate (below) | self-test 0.50, multiple choice 0.10, none 0.40 (fixed) | with "I don't know" (check version 3) |
-  | validation | smooth target over log rank (below) over words a multiple choice can be built for | self-test 0.5, multiple choice 0.5 | forced choice, no "I don't know" (check version 4) |
+  | Type | Draw | Follow-up |
+  |---|---|---|
+  | general | all bank words: 75% by uncertainty (sd of θ), 25% flat floor over the band coordinate (below) | self-test 0.50, none 0.50 (fixed) |
+  | validation | smooth target over log rank (below) over words that have a gloss | self-test 1.0 |
+
+  Multiple choice was asked in early quizzes and is no longer asked or used.
 
 - **The general draw** (`quiz_design.uncertainty_floor_weights`). Pool: every real word of the
   quiz bank, answered before or not, with no minimum gap (a word may come back at once; its
@@ -363,8 +363,8 @@ later models can learn timing and forgetting.
   the variance: to estimate a total, sampling in proportion to the standard deviation
   (Neyman allocation) is optimal. Every word is treated alike, including words whose meaning was
   shown (`meaning_shown_before` is recorded, not used). F_w is the floor: the smooth rank target
-  below with a flat g ≡ 1, so every rank range keeps probability. Follow-ups: none 0.40, self-test
-  0.50, multiple choice 0.10.
+  below with a flat g ≡ 1, so every rank range keeps probability. Follow-ups: none 0.50, self-test
+  0.50.
 - **Learn-later star** (both quiz types, `offers_learn_later`): a star beside the flag on every
   screen of an item toggles a `learn_later` line and never blocks the flow; the end-of-session
   summary lists starred words in their own collapsible section.
@@ -377,18 +377,17 @@ later models can learn timing and forgetting.
   pool's own Gaussian kernel density along ln(rank) (bandwidth 0.25), so crowded rank ranges are
   not over-drawn. Words are drawn one at a time without replacement with probabilities
   proportional to these weights; every setting is recorded in `selection.parameters`. On the real
-  checkable pool, the expected words per 50 in bands 1–1k / 1k–5k / 5k–20k / 20k–50k / 50k–100k
+  glossed pool, the expected words per 50 in bands 1–1k / 1k–5k / 5k–20k / 20k–50k / 50k–100k
   are about 7.6 / 16.6 / 14.5 / 5.9 / 5.4.
 - **Screens and paths** (one component each): `answer` (Know / Familiar / New),
-  `multiple_choice`, `reveal` (the meaning; after a multiple choice it says right or wrong and
-  marks the options), `self_grade` (Match / Miss or Recognized / New), `made_up`.
-  none: answer. multiple choice: answer, multiple choice, reveal (no self-grade, in either quiz).
+  `reveal` (the meaning), `self_grade` (Match / Miss or Recognized / New), `made_up`.
+  none: answer.
   self-test: answer, reveal, self-grade. A made-up word: the answer, then the made-up card if the
   type shows it (validation), on any path.
 - **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item
   for fixing a misclick: its first answer and, if it had one, its self-grade can be changed (each
   change is a `correction` line, sent after the original answer even from the unsent queue); a
-  multiple choice is shown read-only, never re-asked. One level back. The flag button (validation)
+  One level back. The flag button (validation)
   sits on every screen of an item and toggles a `flag` line, with an optional one-line note; the
   end-of-session review list marks flagged words. Flags and corrections never block the flow.
 - **A reveal response keeps its question** when the first answer is corrected later. The back
@@ -397,11 +396,8 @@ later models can learn timing and forgetting.
 - **Quiz item format:** bare word by default; a KRDict phrase example only for homographs.
   The path is decided before the answer, whatever is answered (so no answer costs more effort),
   and saved with the answer.
-  Options: right meaning + 4 wrong ones from the same KRDict topic and part of speech (all from one
-  tier: detailed topic, else broad topic, else any), no wrong option overlapping another, no KRDict
-  synonym or short/full form; every option written as two senses (or two terms) of its word.
-  Implemented as check version 3 (`item_bank.MeaningOptions`; version 2 was five options from the
-  phone page, rules the same on paper); version 4 is the same options as a forced choice. Every
+  Multiple choice (right meaning + 4 wrong options) was asked in early quizzes and is no longer
+  asked or used. Every
   quiz item records how it was chosen (`selection`: design, parameters, per-draw probability) and
   its `purpose` (general or validation; both are fitted).
 - **Made-up words** (6% of quiz items; 17% until 2026-12-03): one jamo or syllable changed from a real word;
@@ -689,7 +685,7 @@ finished. The following features come after the developer-reading baseline.
   too early, and quoted dialogue inside JSON is error-prone.
 - Phrase-context quiz items did not raise estimated knowledge (no significant difference) and
   took ~65% longer → bare words, phrases only for homographs.
-- Follow-ups (multiple choice, self-test) decided before answering: answer-dependent checks made
+- Follow-ups (self-test; early on also multiple choice) decided before answering: answer-dependent checks made
   "familiar" costly and biased answers.
 - Dictionary-feature model over embeddings: large, consistent gain vs none detectable.
 - Kimchi Reader data stays private until its author agrees otherwise (permission requested).

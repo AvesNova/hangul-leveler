@@ -8,8 +8,6 @@ model-side logic lives in these modules, not in the app.
 
 from __future__ import annotations
 
-import json
-import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,10 +19,9 @@ from leveler.learner import quiz_design as design
 from leveler.learner import validation_draw
 from leveler.learner.class_model import Readout
 from leveler.learner.current_strength import StrengthLearner
-from leveler.learner.item_bank import Bank, Item, MeaningOptions
+from leveler.learner.item_bank import Bank, Item
 from leveler.learner.model import LearnerModel
 from leveler.learner.observations import (
-    PATH_MULTIPLE_CHOICE,
     PATH_NONE,
     PATH_SELF_TEST,
     Observation,
@@ -34,7 +31,6 @@ from leveler.learner.quiz_history import WordHistory, word_histories
 from leveler.learner.quiz_plan import (
     PlannedFollowUp,
     PlannedItem,
-    PlannedMultipleChoice,
     SessionPlan,
 )
 from leveler.learner.quiz_types import QuizType
@@ -50,13 +46,11 @@ class QuizBank:
 
     items: list[Item]  # real words of the quiz pool (rank <= 100,000)
     made_up: list[dict]  # word, pos, base, base_rank
-    options: MeaningOptions
-    checkable: frozenset[str]  # words a multiple choice can be built for
 
     @classmethod
-    def from_bank(cls, bank: Bank, options: MeaningOptions) -> QuizBank:
+    def from_bank(cls, bank: Bank) -> QuizBank:
         items = [i for i in bank.items if design.band_of(i.rank) >= 0]
-        return cls(items, bank.pseudos, options, design.checkable_words(items, options))
+        return cls(items, bank.pseudos)
 
 
 def build_session(
@@ -157,9 +151,7 @@ def build_session(
             parameters | extra_parameters | {"made_up_share": made_up_share},
             (1 - made_up_share) * weight,
         )
-        planned.append(
-            _real_item(quiz_type, items[index], selection, word_recall, quiz_bank, generator)
-        )
+        planned.append(_real_item(quiz_type, items[index], selection, word_recall, generator))
     suffix = f"{int(generator.integers(16**4)):04x}"
     return SessionPlan(
         session_id=f"s{now:%Y%m%dT%H%M%S}-{suffix}",
@@ -191,11 +183,11 @@ def _made_up_item(
         {"made_up_share": quiz_type.made_up_share, "remaining_made_up": remaining},
         quiz_type.made_up_share / remaining,
     )
-    every_path = frozenset({PATH_MULTIPLE_CHOICE, PATH_SELF_TEST})
+    every_path = frozenset({PATH_SELF_TEST})
     path, probability = _draw_path(
         quiz_type.path_chances(MADE_UP_PROBABILITY_KNOWN, every_path), generator
     )
-    follow_up = PlannedFollowUp(path, probability, quiz_type.screens(path, False), None, None)
+    follow_up = PlannedFollowUp(path, probability, quiz_type.screens(path, False), None)
     return PlannedItem(chosen["word"], False, None, chosen["base"], selection, follow_up)
 
 
@@ -239,40 +231,18 @@ def _real_item(
     item: Item,
     selection: Selection,
     recall: float | None,
-    quiz_bank: QuizBank,
     generator: np.random.Generator,
 ) -> PlannedItem:
-    available_paths = frozenset(
-        ([PATH_MULTIPLE_CHOICE] if item.word in quiz_bank.checkable else [])
-        + ([PATH_SELF_TEST] if item.gloss else [])
-    )
+    available_paths = frozenset([PATH_SELF_TEST] if item.gloss else [])
     chances = quiz_type.path_chances(recall or 0.0, available_paths)
     path, probability = _draw_path(chances, generator)
-    choice = None
-    if path == PATH_MULTIPLE_CHOICE:
-        options = quiz_bank.options.build(item)
-        if options is None:
-            raise RuntimeError(f"no multiple choice could be built for {item.word!r}")
-        choice = PlannedMultipleChoice(
-            quiz_type.multiple_choice_version,
-            tuple(options),
-            item.gloss,
-            quiz_type.offers_dont_know,
-        )
     meaning = item.gloss if path != PATH_NONE else None
-    follow_up = PlannedFollowUp(path, probability, quiz_type.screens(path, True), choice, meaning)
+    follow_up = PlannedFollowUp(path, probability, quiz_type.screens(path, True), meaning)
     return PlannedItem(item.word, True, item.pos, None, selection, follow_up)
 
 
-def load_quiz_bank(lexicon_path: Path, data_dir: Path, cache_path: Path, seed: int = 0) -> QuizBank:
-    """The item bank (built once, cached), with multiple-choice options from the KRDict facts and
-    relations in the private data directory. `seed` fixes which words count as checkable."""
-    from leveler.learner.current import DEFAULT_FACTS
-    from leveler.learner.item_bank import load_or_build, load_relations, topics_from_facts
+def load_quiz_bank(lexicon_path: Path, data_dir: Path, cache_path: Path) -> QuizBank:
+    """The item bank (built once, cached) from the lexicon and the private data directory."""
+    from leveler.learner.item_bank import load_or_build
 
-    bank = load_or_build(lexicon_path, data_dir, cache_path)
-    facts = json.loads(DEFAULT_FACTS.read_text(encoding="utf-8")) if DEFAULT_FACTS.exists() else {}
-    options = MeaningOptions(
-        bank.items, random.Random(seed), topics_from_facts(facts), load_relations(data_dir)
-    )
-    return QuizBank.from_bank(bank, options)
+    return QuizBank.from_bank(load_or_build(lexicon_path, data_dir, cache_path))

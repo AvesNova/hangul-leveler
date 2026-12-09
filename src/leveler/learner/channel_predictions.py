@@ -8,7 +8,6 @@ import numpy as np
 
 from leveler.learner.occasions import (
     MATCH_GRADE,
-    NO_CHECK,
     NO_GRADE,
     RECOGNIZED_GRADE,
     OccasionData,
@@ -19,11 +18,10 @@ PROBABILITY_FLOOR = 1e-9
 
 @dataclass(frozen=True)
 class ChannelProbabilities:
-    """Per occasion: P(each first tap), P(each self-grade) and P(multiple choice right)."""
+    """Per occasion: P(each first tap) and P(each self-grade)."""
 
     first_tap: np.ndarray  # (O, 3), ordered new, familiar, know
     self_grade: np.ndarray  # (O, 4), normalized within each binary question
-    check_right: np.ndarray  # (O,)
 
 
 def first_tap_log_likelihood(predicted: ChannelProbabilities, data: OccasionData) -> np.ndarray:
@@ -51,10 +49,3 @@ def self_grade_readings(
         asked = subset & ((data.self_grade == grade - 1) | (data.self_grade == grade))
         readings[label] = (predicted.self_grade[asked, grade], data.self_grade[asked] == grade)
     return readings
-
-
-def check_log_likelihood(predicted: ChannelProbabilities, data: OccasionData) -> np.ndarray:
-    """log P(observed check outcome) per occasion, NaN where no check was asked."""
-    p_right = np.clip(predicted.check_right, PROBABILITY_FLOOR, 1 - PROBABILITY_FLOOR)
-    outcome = np.where(data.check_right, np.log(p_right), np.log(1 - p_right))
-    return np.where(data.check_version != NO_CHECK, outcome, np.nan)

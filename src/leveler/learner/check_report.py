@@ -99,8 +99,7 @@ def _data_section(r: CheckResults) -> list[str]:
         f"{data.occasion_count} answers fitted ({int(data.is_validation.sum())} validation), "
         f"{len(data.lemmas)} real words, {len(data.made_up_rows)} made-up answers, "
         f"{int(data.is_later_answer.sum())} later answers, "
-        f"{int((data.self_grade >= 0).sum())} self-grades, "
-        f"{int((data.check_version >= 0).sum())} checks. "
+        f"{int((data.self_grade >= 0).sum())} self-grades. "
         f"{data.excluded_count} answers were excluded from the fit because the meaning of their "
         f"word had been shown earlier (SPEC §3).\n",
         f"L2 strength chosen by cross-validation: {r.model.fit.strength:g}. "
@@ -179,17 +178,8 @@ def _calibration_section(r: CheckResults) -> list[str]:
 
 def _parameter_section(fit: ClassFit) -> list[str]:
     header = ["class", "new", "familiar", "know", "miss", "match", "unrecognized", "recognized"]
-    header += [f"right v{v}" for v in fit.versions]
     rows = [
-        [name]
-        + [
-            f"{v:.3f}"
-            for v in (
-                *fit.tap_given_class[k],
-                *fit.grade_given_class[k],
-                *fit.check_right_given_class[k],
-            )
-        ]
+        [name] + [f"{v:.3f}" for v in (*fit.tap_given_class[k], *fit.grade_given_class[k])]
         for k, name in enumerate(CLASS_NAMES)
     ]
     return [

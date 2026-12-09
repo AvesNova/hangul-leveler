@@ -29,18 +29,14 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 
 /* Buttons: one component for answers, options, self-grades, presets. Rows sit side by side. */
 .button-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--gap); }
-.choices { display: grid; gap: 0.5rem; }
 .choice { min-height: var(--tap); padding: 0.5rem 0.6rem; border: 2px solid var(--line);
   border-radius: var(--radius); background: var(--surface); color: var(--ink); font: inherit;
   font-size: 1.05rem; text-align: center; }
-.choices .choice { text-align: left; padding: 0.5rem 0.9rem; }
 .choice.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .answer, .grade { font-weight: 600; border-color: transparent; color: var(--on-answer); }
 .answer.know, .grade.match, .grade.recognized { background: var(--know); }
 .answer.familiar { background: var(--familiar); color: var(--on-familiar); }
 .answer.new, .grade.miss, .grade.unrecognized { background: var(--new); }
-.choice.right { border-color: var(--know); background: var(--know); color: var(--on-answer); }
-.choice.wrong { border-color: var(--new); background: var(--new); color: var(--on-answer); }
 .link { background: none; border: 0; color: var(--muted); font: inherit; font-size: 0.9rem;
   text-decoration: underline; }
 .custom-length { display: flex; gap: var(--gap); align-items: center; margin-top: 1rem; }
@@ -90,4 +86,3 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .word-small { font-size: 1.4rem; } .reason { color: var(--muted); font-size: 0.85rem; }
 .button-row.two { margin: 1rem 0; }
 /* Short screens: slightly tighter options so a five-option question fits without scrolling. */
-@media (max-height: 600px) { .choices .choice { min-height: 2.6rem; } .choices { gap: 0.4rem; } }

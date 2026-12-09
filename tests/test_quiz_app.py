@@ -1,7 +1,6 @@
 """The quiz endpoints on synthetic data: plans, recording answers, summary. Logs are temporary."""
 
 import json
-import random
 import shutil
 from pathlib import Path
 from uuid import uuid4
@@ -13,7 +12,7 @@ from leveler.app.chart_theme import PALETTES, css_variables
 from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
 from leveler.learner import quiz_design as design
-from leveler.learner.item_bank import Item, MeaningOptions
+from leveler.learner.item_bank import Item
 from leveler.learner.observations import meaning_was_shown, read_log, read_observations
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.quiz_types import QUIZ_TYPES
@@ -31,16 +30,15 @@ def lexicon_bank(lexicon) -> QuizBank:
         for word, es in lexicon.by_lemma.items()
         if any(e.rank for e in es)
     )
-    items = [  # English glosses with distinct content words, as the option rules need
+    items = [
         Item(word, "NOUN", rank, f"the {_letters(number)} thing", "krdict", (), "명사")
         for number, (rank, word) in enumerate(ranked[::4])
     ]
-    options = MeaningOptions(items, random.Random(0))
     made_up = [
         {"word": f"가나{i}", "pos": "NOUN", "base": items[i].word, "base_rank": 500}
         for i in range(30)
     ]
-    return QuizBank(items, made_up, options, design.checkable_words(items, options))
+    return QuizBank(items, made_up)
 
 
 @pytest.fixture(scope="module")
@@ -103,10 +101,6 @@ def answers_for(plan, count=None) -> list[dict]:
         follow_up = item["follow_up"]
         answer = {"word": item["word"], "answer": "know" if index % 2 else "new",
                   "response_ms": 900 + index}  # fmt: skip
-        if "multiple_choice" in follow_up["screens"]:
-            choice = follow_up["multiple_choice"]
-            pick = choice["correct_option"] if index % 4 else choice["options"][0]
-            answer["multiple_choice"] = {"chosen": pick}
         if "self_grade" in follow_up["screens"]:
             answer["self_grade"] = "match" if answer["answer"] == "know" else "unrecognized"
         answer["screen_times"] = timeline_for(follow_up["screens"])
@@ -170,11 +164,8 @@ def test_general_plan_shape(client):
     assert {"word", "is_real_word", "selection", "follow_up"} <= item.keys()
     real_item = next(item for item in plan["items"] if item["is_real_word"])
     assert real_item["selection"]["parameters"]["prediction_model"] == "shared_continuous_strength"
-    assert {"path", "path_probability", "screens", "multiple_choice"} <= item["follow_up"].keys()
-    choices = [i["follow_up"]["multiple_choice"] for i in plan["items"]]
-    for choice in filter(None, choices):
-        assert len(choice["options"]) == 5 and choice["correct_option"] in choice["options"]
-        assert choice["offers_dont_know"] is True
+    assert {"path", "path_probability", "screens", "meaning"} <= item["follow_up"].keys()
+    assert "multiple_choice" not in item["follow_up"]
 
 
 @pytest.mark.parametrize("length", [20, 33])
@@ -313,7 +304,6 @@ def test_answers_are_recorded_with_the_plans_selection_and_purpose(client, setti
         assert recorded.path == planned["path"]
         assert recorded.path_probability == planned["path_probability"]
         assert recorded.self_grade == answer.get("self_grade")
-        assert (recorded.multiple_choice is not None) == ("multiple_choice" in answer)
 
 
 def test_resubmitting_an_answer_is_recorded_once(client, settings):
@@ -363,10 +353,6 @@ def test_summary_layout_counts_and_collapsed_review_list(client):
         follow_up = item["follow_up"]
         if not item["is_real_word"]:
             answer["answer"] = "know"  # fooled by made-up words
-        if "multiple_choice" in follow_up["screens"]:
-            answer["multiple_choice"] = {"chosen": follow_up["multiple_choice"]["options"][0]}
-            if follow_up["multiple_choice"]["options"][0] == follow_up["meaning"]:
-                answer["multiple_choice"]["chosen"] = follow_up["multiple_choice"]["options"][1]
         if "self_grade" in follow_up["screens"]:
             answer["self_grade"] = "unrecognized"
         answer["screen_times"] = timeline_for(follow_up["screens"])
@@ -471,13 +457,9 @@ def test_a_flag_or_correction_without_its_answer_is_refused(client, settings):
 def test_the_summary_review_list_marks_flagged_words(client):
     plan = start(client, "validation", 6)
     answers = [{**a, "answer": "know"} for a in answers_for(plan)]
-    for answer, item in zip(answers, plan["items"], strict=True):
+    for answer in answers:
         if "self_grade" in answer:
             answer["self_grade"] = "match"
-        if "multiple_choice" in answer:
-            answer["multiple_choice"] = {
-                "chosen": item["follow_up"]["multiple_choice"]["correct_option"]
-            }
     flagged = plan["items"][1]["word"]
     flag = {
         "word": flagged,
