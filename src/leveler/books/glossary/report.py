@@ -107,6 +107,16 @@ def format_words_report(store: RunStore) -> str:
     warnings = Counter()
     for record in records:
         warnings.update(record["warnings"])
+    # a piece read before its step's ambiguity answers saw uncorrected reader lines: re-run it
+    latest_ambiguity: dict[int, str] = {}  # step -> time of its latest ambiguity record (ISO)
+    for record in store.ambiguity_records():
+        step = record["step"]
+        latest_ambiguity[step] = max(latest_ambiguity.get(step, ""), record["time"])
+    stale = [
+        (record["step"], record["piece"])
+        for record in records
+        if record["time"] < latest_ambiguity.get(record["step"], "")
+    ]
     # reasoning off but the model thought anyway: the setting did not reach it, or was ignored
     thought = sum(
         attempt.get("reasoning_tokens", 0) > 0
@@ -144,6 +154,11 @@ def format_words_report(store: RunStore) -> str:
             ),
             "warnings: "
             + (", ".join(f"{name} x{count}" for name, count in warnings.items()) or "none"),
+            *(
+                [f"pieces read before their step's ambiguity answers: {len(stale)} {stale}"]
+                if stale
+                else []
+            ),
         ]
     )
 
