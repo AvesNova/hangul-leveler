@@ -126,7 +126,7 @@ QUIZ_TYPES = {
             SMOOTH_DESIGN,
             reading_probes=True,
             # Few answers so far beyond rank 10k; raised for now while the tail is measured.
-            focus_bands=(FocusBand(10_000, 30_000, 0.25), FocusBand(30_001, 100_000, 0.10)),
+            focus_bands=(FocusBand(10_000, 30_000, 0.30), FocusBand(30_001, 100_000, 0.20)),
         ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
         made_up_share=0.0,
