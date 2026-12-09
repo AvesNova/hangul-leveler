@@ -95,7 +95,7 @@ def lemmas(units):
 
 
 def test_words_prompt_is_fixed_and_the_schema_is_strict():
-    assert WORDS_PROMPT_VERSION == "glossary-v0-words-2"
+    assert WORDS_PROMPT_VERSION == "glossary-v0-words-3"
     assert WORDS_SYSTEM_PROMPT.startswith("You are checking the reader view of a Korean novel")
     assert WORDS_RESPONSE_FORMAT["json_schema"]["strict"] is True
     words = WORDS_SCHEMA["properties"]["words"]["items"]
@@ -103,16 +103,16 @@ def test_words_prompt_is_fixed_and_the_schema_is_strict():
     assert words["properties"]["problem"]["enum"] == [
         "wrong_reading", "typo", "slang", "dialect", "missed_name",
     ]  # fmt: skip
-    terms = WORDS_SCHEMA["properties"]["terms"]["items"]
-    assert terms["properties"]["use"]["enum"] == ["term", "word"]
-    assert words["additionalProperties"] is False and terms["additionalProperties"] is False
+    assert WORDS_SCHEMA["required"] == ["words"]  # no homograph answers: the ambiguity pass's
+    assert words["additionalProperties"] is False
+    assert "「?」" not in WORDS_SYSTEM_PROMPT and "terms" not in WORDS_SCHEMA["properties"]
 
 
 def test_user_message_numbers_sentences_and_marks_terms():
-    forms = [("도윤", "name"), ("하늘", "homograph"), ("보다", "")]
-    assert reader_line(forms) == "「도윤」 · 「하늘?」 · 보다"
+    forms = [("도윤", "name"), ("하늘", "name"), ("보다", "")]
+    assert reader_line(forms) == "「도윤」 · 「하늘」 · 보다"
     message = words_user_message([(S3 + " ", forms), ("네.", [])])
-    assert message == f"S1  {S3}\n    「도윤」 · 「하늘?」 · 보다\nS2  네."
+    assert message == f"S1  {S3}\n    「도윤」 · 「하늘」 · 보다\nS2  네."
 
 
 # --- reply -------------------------------------------------------------------------------
@@ -158,32 +158,40 @@ def test_reply_items_are_checked_against_the_sentences(base):
         {"sentence": s(2), "word": "새로", "problem": "missed_name", "lemma": "새", "spelling": "",
          "gloss": ""},  # duplicate
     ]  # fmt: skip
-    terms = [
-        {"sentence": s(4), "term": "하늘", "use": "word"},
-        {"sentence": s(4), "term": "하늘", "use": "term"},  # duplicate
-        {"sentence": s(2), "term": "하늘", "use": "word"},  # S2 has 하늘 too
-        {"sentence": s(3), "term": "도윤", "use": "word"},  # not flagged
-    ]
-    checked = check_words_reply(words, terms, sentences, lambda lemma: lemma != "먹어치우다")
-    assert [(i["kind"], i.get("word") or i["term"]) for i in checked.accepted] == [
-        ("word", "됬다"), ("word", "새로"), ("term", "하늘"), ("term", "하늘"),
+    checked = check_words_reply(words, sentences, lambda lemma: lemma != "먹어치우다", frozenset())
+    assert [(i["kind"], i["word"]) for i in checked.accepted] == [
+        ("word", "됬다"), ("word", "새로"),
     ]  # fmt: skip
     assert checked.accepted[1]["sentence"] == S1  # stored by the sentence's text, not its number
     dropped = sorted(p.rsplit(": ", 1)[1] for p in checked.problems)
     assert dropped == sorted([
         "lemma as shown", "non-dictionary lemma without a gloss", "no such sentence",
         "word not in sentence", "already a name",
-        "no spelling", "no lemma", "duplicate", "duplicate", "not a flagged term of the sentence",
+        "no spelling", "no lemma", "duplicate",
     ])  # fmt: skip
-    # flagged occurrences: 하늘 in S2 and S4; both answered
-    assert (checked.flagged, checked.unanswered) == (2, 0)
-    unanswered = check_words_reply([], [], sentences, lambda lemma: True)
-    assert (unanswered.flagged, unanswered.unanswered) == (2, 2)
+
+
+def test_words_the_ambiguity_pass_decided_are_left_alone(base):
+    sentences = views(base)
+    words = [
+        {"sentence": "S2", "word": "새로", "problem": "missed_name", "lemma": "새", "spelling": "",
+         "gloss": "a bird"},
+    ]  # fmt: skip
+    decided = frozenset({(sentence_key(S1), "새로")})
+    checked = check_words_reply(words, sentences, lambda lemma: True, decided)
+    assert checked.accepted == []
+    assert checked.problems == ["word missed_name 새로: decided by the ambiguity pass"]
 
 
 def test_reply_must_be_the_answer_json():
-    assert parse_words_reply('{"words": [], "terms": []}') == ([], [])
-    for bad in ("nope", "[]", '{"words": []}', '{"words": [{"sentence": "S1"}], "terms": []}'):
+    assert parse_words_reply('{"words": []}') == []
+    for bad in (
+        "nope",
+        "[]",
+        "{}",
+        '{"words": [], "terms": []}',
+        '{"words": [{"sentence": "S1"}]}',
+    ):
         with pytest.raises(ValueError):
             parse_words_reply(bad)
 
@@ -206,7 +214,7 @@ def test_without_decisions_names_and_homographs_are_as_the_terms_say(base):
 def test_a_term_decided_as_the_word_is_ordinary_text_in_that_sentence_only(base):
     glossary = GlossaryRun(
         term_list((KIND_NAME, "하늘", None)),
-        decisions(TermDecision(sentence_key(S3), "하늘", "word")),
+        decisions(TermDecision(sentence_key(S3), "하늘", "하늘을", "word")),
     )
     units = shown_units(TEXT, base, glossary, 1)
     kinds = [
@@ -217,6 +225,17 @@ def test_a_term_decided_as_the_word_is_ordinary_text_in_that_sentence_only(base)
         u for u in units if u.resolved.lemma == "하늘" and u.resolved.unit.category == "content"
     ][0]
     assert TEXT[word.start : word.end] == "하늘" and word.resolved.rank == 100
+
+
+def test_a_term_decision_applies_to_its_written_word_only(base):
+    sentence = "하늘은 하늘을 보았다."
+    glossary = GlossaryRun(
+        term_list((KIND_NAME, "하늘", None)),
+        decisions(TermDecision(sentence_key(sentence), "하늘", "하늘을", "word")),
+    )
+    units = shown_units(sentence, base, glossary, 1)
+    kinds = [u.resolved.unit.category for u in units if u.resolved.lemma == "하늘"]
+    assert kinds == ["proper", "content"]  # the man looks at the sky
     assert [u.resolved.lemma for u in units if u.start > TEXT.index(S3) and u.term] == []
 
 
@@ -294,19 +313,17 @@ def label_of(user, text):
 
 
 def scripted(**overrides):
-    """A fake model that, by piece, answers: a typo in S2, the word for 하늘 in S3."""
+    """A fake model that answers a typo in S2 for the piece that holds it."""
     threads = set()
 
     def answer(system, messages):
         threads.add(threading.get_ident())
         user = messages[0]["content"]
-        words, terms = [], []
+        words = []
         if "친구가" in user:
             words = [{"sentence": label_of(user, "친구가"), "word": "됬다.", "problem": "typo",
                       "lemma": "", "spelling": "됐다", "gloss": ""}]  # fmt: skip
-        if "도윤은" in user:
-            terms = [{"sentence": label_of(user, "도윤은"), "term": "하늘", "use": "word"}]
-        reply = json.dumps({"words": words, "terms": terms}, ensure_ascii=False)
+        reply = json.dumps({"words": words}, ensure_ascii=False)
         return overrides.get(user.splitlines()[0], reply)
 
     provider = FakeProvider("fake/model", fn=answer)
@@ -334,19 +351,17 @@ def test_words_pass_stores_every_request_and_applies_in_the_reader_view(book, ba
     for key in ("reply", "reasoning", "provider", "latency_ms", "cost_usd", "finish_reason"):
         assert key in attempt
     assert {system for system, _ in provider.calls} == {WORDS_SYSTEM_PROMPT}
-    # the reader line of S3 marks the homograph term as 「하늘?」 and the name as 「도윤」
-    assert any("「도윤」 · 「하늘?」 · 보다" in call[1][0]["content"] for call in provider.calls)
+    # the reader line of S3 shows both terms as names: 「도윤」 and 「하늘」, no homograph mark
+    assert any("「도윤」 · 「하늘」 · 보다" in call[1][0]["content"] for call in provider.calls)
 
     accepted = [item for r in store.word_records() for item in r["accepted"]]
-    assert sorted(item["kind"] for item in accepted) == ["term", "word"]
+    assert [item["kind"] for item in accepted] == ["word"]
     glossary = GlossaryRun.load(book)
     assert glossary.decisions.words[sentence_key(S2)][0].spelling == "됐다"
-    kinds = [(u.resolved.lemma, u.term is not None) for u in shown_units(S3, base, glossary, 2)]
-    assert ("하늘", False) in kinds  # the word, not the name
 
     report = format_report(store)
-    assert "words listed: typo x1" in report and "answered term 0, word 1" in report
-    assert "pieces recorded" in report and "unanswered (stay names) 1" in report
+    assert "words listed: typo x1" in report and "pieces recorded" in report
+    assert "homograph" not in report
     assert store.report_path.read_text(encoding="utf-8").strip() == report
 
 
@@ -364,7 +379,7 @@ def test_pieces_run_in_any_order_in_a_thread_pool_and_resume(book, base):
         run(book, base, scripted(), piece_characters=31)
 
 
-def test_failed_pieces_and_unanswered_homographs_are_counted(book, base):
+def test_failed_pieces_are_counted(book, base):
     cut = Completion("{}", "m", stop_reason="length")
     first_line = "S1  첫 장"
     outcome, store = run(
@@ -375,14 +390,10 @@ def test_failed_pieces_and_unanswered_homographs_are_counted(book, base):
     assert [a["status"] for a in failed["attempts"]] == ["cut_off", "cut_off"] and failed[
         "accepted"
     ] == []
-    silent = FakeProvider("fake/model", script=['{"words": [], "terms": []}'])
-    _, store = run(book, base, silent, piece_characters=30, steps=(2, 2))
-    assert sum(r["unanswered"] for r in store.word_records()) == 1  # 하늘 stays a name
-    assert "unanswered (stay names) 1" in format_report(store)
 
 
 def test_cost_ceiling_stops_the_pass(book, base):
-    priced = Completion('{"words": [], "terms": []}', "m", usage={"cost_usd": 1.0})
+    priced = Completion('{"words": []}', "m", usage={"cost_usd": 1.0})
     provider = FakeProvider("fake/model", script=[priced])
     outcome, store = run(book, base, provider, piece_characters=30, concurrency=1, max_cost=1.5)
     assert outcome.stopped and outcome.pieces_done == 1
@@ -390,7 +401,7 @@ def test_cost_ceiling_stops_the_pass(book, base):
 
 def test_cli_words_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
     script = tmp_path / "script.json"
-    script.write_text(json.dumps(['{"words": [], "terms": []}']), encoding="utf-8")
+    script.write_text(json.dumps(['{"words": []}']), encoding="utf-8")
     main(
         ["books", "glossary", "words", str(book), "--provider", "fake", "--fake-script",
          str(script), "--steps", "1-2", "--concurrency", "2", "--lexicon", str(lexicon_path),
@@ -437,17 +448,3 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     layout = reader.rendered_chapter("book", 0)["layout"]
     context = page_snapshot(layout, 0, len(layout.groups)).context_text
     assert {u.lemma for u in reader.resolve_page_in_book("book", context)} >= {"일거리", "친구"}
-
-
-def test_pieces_with_a_homograph_term_go_to_the_reasoning_provider(book, base):
-    plain, reasoning = scripted(), scripted()
-    request = WordsRequest(book_path=book, model="fake/model", piece_characters=30)
-    outcome = run_words_pass(
-        request, base, plain, lambda s: None, lambda m: None, homograph_provider=reasoning
-    )
-    records = RunStore(glossary_dir(book) / outcome.run_id).word_records()
-    flagged = [r for r in records if r["has_homograph"]]
-    assert flagged and len(flagged) < len(records)
-    assert len(reasoning.calls) == len(flagged)
-    assert len(plain.calls) == len(records) - len(flagged)
-    assert all("「하늘?」" in call[1][0]["content"] for call in reasoning.calls)

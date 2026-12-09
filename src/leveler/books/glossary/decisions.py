@@ -1,6 +1,6 @@
-"""What the words pass decided (docs/glossary.md section 3.4): word corrections and homograph
-decisions, each tied to one sentence by its text, so they apply to any text holding that
-sentence (a step, a block, a stored page context) and to nothing else."""
+"""What the ambiguity and words passes decided (docs/glossary.md sections 3.3 and 3.4): word
+corrections and homograph decisions, each tied to one sentence by its text, so they apply to any
+text holding that sentence (a step, a block, a stored page context) and to nothing else."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from leveler.text.names import normalise
 
 KIND_WORD, KIND_TERM = "word", "term"
+USE_TERM, USE_WORD = "term", "word"  # a TermDecision's `use`
 
 
 def sentence_key(sentence: str) -> str:
@@ -34,11 +35,13 @@ class WordFix:
 
 @dataclass(frozen=True)
 class TermDecision:
-    """For one sentence, whether a term that is also a word is the story's term or the word."""
+    """For one written word of a sentence, whether a term that is also a word is the story's
+    term or the word (a sentence can use it both ways: 바다는 바다를 좋아한다)."""
 
     sentence: str
     term: str
-    use: str  # term | word
+    word: str  # as written, without surrounding punctuation (as WordFix.word)
+    use: str  # USE_TERM | USE_WORD
 
     def to_json(self) -> dict:
         return {"kind": KIND_TERM, **self.__dict__}
@@ -52,8 +55,16 @@ class Decisions:
     terms: dict[str, list[TermDecision]] = field(default_factory=dict)
 
     @classmethod
+    def from_records(cls, *record_lists: Iterable[dict]) -> Decisions:
+        """From the `accepted` items of the records of each list, in the order given (within a
+        sentence, earlier lists apply first)."""
+        return cls.from_json(
+            item for records in record_lists for record in records for item in record["accepted"]
+        )
+
+    @classmethod
     def from_json(cls, items: Iterable[dict]) -> Decisions:
-        """From the `accepted` items of the words records."""
+        """From `accepted` items (`to_json` of the decisions)."""
         decisions = cls()
         for item in items:
             fields = {name: value for name, value in item.items() if name != "kind"}
@@ -62,6 +73,20 @@ class Decisions:
             else:
                 decisions.terms.setdefault(item["sentence"], []).append(TermDecision(**fields))
         return decisions
+
+    @property
+    def count(self) -> int:
+        return sum(len(items) for table in (self.words, self.terms) for items in table.values())
+
+    @property
+    def decided_words(self) -> frozenset[tuple[str, str]]:
+        """(sentence key, written word) of every decision."""
+        return frozenset(
+            (sentence, item.word)
+            for table in (self.words, self.terms)
+            for sentence, items in table.items()
+            for item in items
+        )
 
     def __bool__(self) -> bool:
         return bool(self.words or self.terms)
