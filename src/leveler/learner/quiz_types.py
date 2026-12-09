@@ -31,6 +31,7 @@ from leveler.learner.quiz_design import (
     UNCERTAINTY_FLOOR_DESIGN,
     SmoothRankTarget,
 )
+from leveler.learner.validation_draw import FocusBand
 
 # Screens a phone shows for one word, in order (one component each).
 SCREEN_ANSWER = "answer"
@@ -48,7 +49,8 @@ class Draw:
     rank_target: SmoothRankTarget = SMOOTH_TARGET  # the smooth design's target; the floor's
     uncertainty_share: float = 0.0  # uncertainty design only: share following the sd of theta
     pool_includes_answered: bool = False  # words answered before stay in the pool
-    reading_probes: bool = False
+    reading_probes: bool = False  # the validation mixture (validation_draw.py)
+    focus_bands: tuple[FocusBand, ...] = ()  # validation only: rank bands drawn with extra weight
 
 
 @dataclass(frozen=True)
@@ -135,7 +137,11 @@ QUIZ_TYPES = {
     PURPOSE_VALIDATION: QuizType(
         purpose=PURPOSE_VALIDATION,
         title="Validation quiz",
-        draw=Draw(SMOOTH_DESIGN, reading_probes=True),
+        draw=Draw(
+            SMOOTH_DESIGN,
+            reading_probes=True,
+            focus_bands=(FocusBand(10_000, 30_000, 0.2),),  # few tail confirmations so far
+        ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
         offers_dont_know=False,
         self_grade_after_multiple_choice=False,
