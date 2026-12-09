@@ -19,17 +19,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS, Step, book_steps
-from leveler.books.glossary.calls import (
-    CUT_OFF_REASONS,
-    Budget,
-    CallFailed,
-    CostCeilingReached,
-    Prices,
-    call_with_retries,
-)
+from leveler.books.glossary.attempts import ask
+from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
 from leveler.books.glossary.occurrences import terms_in_step
 from leveler.books.glossary.prompt import PROMPT_VERSION, SYSTEM_PROMPT, user_message
-from leveler.books.glossary.reply import ReplyError, check_proposals, new_terms, parse_reply
+from leveler.books.glossary.reply import check_proposals, new_terms, parse_reply
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.store import (
     RunStore,
@@ -43,7 +37,7 @@ from leveler.books.glossary.store import (
     sha256_text,
 )
 from leveler.books.glossary.terms import Proposal, TermList
-from leveler.rewrite.providers import Completion, Provider
+from leveler.rewrite.providers import Provider
 from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
 
@@ -77,73 +71,6 @@ class RunOutcome:
     stopped: str | None = None  # why the run stopped early (cost ceiling)
 
 
-def _attempt_record(
-    kind: str, user: str, completion: Completion | None, extra: dict, prices: Prices
-) -> dict:
-    """One call, whole: request, reply, reasoning, usage, cost, host, finish reason."""
-    record = {"kind": kind, "time": now(), "system": SYSTEM_PROMPT, "request": user, **extra}
-    if completion is None:
-        return record
-    usage = completion.usage
-    input_tokens, output_tokens = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
-    billed = usage.get("cost_usd")
-    return {
-        **record,
-        "reply": completion.text,
-        "reasoning": completion.reasoning,
-        "finish_reason": completion.stop_reason,
-        "cut_off": completion.stop_reason in CUT_OFF_REASONS,
-        "model": completion.model,
-        "provider": completion.provider,
-        "request_id": completion.request_id,
-        "input_tokens": input_tokens,
-        "cached_input_tokens": usage.get("cached_input_tokens", 0),
-        "output_tokens": output_tokens,
-        "reasoning_tokens": usage.get("reasoning_tokens", 0),
-        "cost_usd": billed if billed is not None else prices.cost(input_tokens, output_tokens),
-        "cost_source": "billed" if billed is not None else "price table",
-    }
-
-
-def _ask(
-    kind: str,
-    user: str,
-    provider: Provider,
-    budget: Budget,
-    prices: Prices,
-    sleep: Callable[[float], None],
-) -> dict:
-    """One attempt: call the model; `status` is ok, error, cut_off or parse_error (with the
-    parsed `proposals` when ok). A request the API refuses is raised."""
-    try:
-        result = call_with_retries(
-            provider, SYSTEM_PROMPT, [{"role": "user", "content": user}], {}, sleep
-        )
-    except CallFailed as failure:
-        if not failure.retryable:
-            raise
-        extra = {
-            "status": "error",
-            "error": str(failure),
-            "rate_limit_waits": failure.rate_limit_waits,
-        }
-        return _attempt_record(kind, user, None, extra, prices)
-    extra = {
-        "network_errors": result.network_errors,
-        "rate_limit_waits": result.rate_limit_waits,
-        "latency_ms": round(result.latency_ms),
-    }
-    attempt = _attempt_record(kind, user, result.completion, extra, prices)
-    budget.charge(attempt["cost_usd"])
-    if attempt["cut_off"]:
-        return {**attempt, "status": "cut_off", "problem": "cut off"}
-    try:
-        proposals = parse_reply(result.completion.text)
-    except ReplyError as error:
-        return {**attempt, "status": "parse_error", "problem": str(error)}
-    return {**attempt, "status": "ok", "proposals": proposals}
-
-
 def run_step(
     step: Step,
     terms: TermList,
@@ -160,7 +87,16 @@ def run_step(
     user = user_message(terms, step.text)
     attempts: list[dict] = []
     for number in range(ATTEMPTS_PER_STEP):
-        attempt = _ask("first" if number == 0 else "retry", user, provider, budget, prices, sleep)
+        attempt = ask(
+            "first" if number == 0 else "retry",
+            SYSTEM_PROMPT,
+            user,
+            provider,
+            budget,
+            prices,
+            sleep,
+            parse_reply,
+        )
         attempts.append(attempt)
         if attempt["status"] == "ok":
             break
@@ -178,14 +114,14 @@ def run_step(
     }
     last = attempts[-1]
     if last["status"] == "ok":
-        proposals = last.pop("proposals")
+        proposals = last.pop("parsed")
         candidates = new_terms(proposals)
         found = terms_in_step(step, base, candidates)
         checked = check_proposals(proposals, terms, found)
         record.update(status="ok", problems=checked.problems, warnings=checked.warnings)
         record["accepted"] = [proposal.to_json() for proposal in checked.accepted]
     for attempt in attempts:
-        attempt.pop("proposals", None)
+        attempt.pop("parsed", None)
     return {**record, "attempts": attempts}
 
 

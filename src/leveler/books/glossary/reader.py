@@ -1,56 +1,285 @@
-"""What the reader shows for a step once the glossary is applied (docs/glossary.md 3.2).
+"""What the reader shows once the glossary is applied (docs/glossary.md 3.2 to 3.4): the ONE
+implementation behind the glossary's reader line, the app's chapter view and the evidence
+re-resolution of stored pages.
 
-The content units of the step, resolved with the terms listed up to the step as the names, so
-a name is one unit from its first step on. A unit that is a term is a name, or an invented
-term with its gloss; a name that is also a dictionary word is flagged for the homograph check.
+`shown_units` resolves a block of text with the terms listed up to its step as the names (so a
+name is one unit from its first step on; the Resolver also applies the join rule), then applies
+the words pass's decisions for the sentences of the text, each to its written word in that
+sentence only:
+
+- a term that is also a word, decided `word`: the term's written word is analysed as ordinary
+  text (a term decided `term`, or not answered, stays a name);
+- wrong_reading, slang, dialect: the shown lemma becomes the model's lemma (with its gloss);
+- typo: the lemmas of the correct spelling, resolved on its own, are shown;
+- missed_name: the name is shown as a name (with its gloss: an invented term).
+
+A corrected unit is resolved in the lexicon again, so it carries an entry and a rank for scoring
+wherever its lemma is in the lexicon. Content units are tappable words; a unit that is a term is a
+name, or an invented term with its gloss; a name that is also a word is flagged `homograph`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
-from leveler.books.annotation.steps import Step
-from leveler.books.glossary.occurrences import resolver_with_terms, step_units, term_units
+from leveler.books.annotation.steps import (
+    DEFAULT_STEP_CHARACTERS,
+    TITLE_BLOCK,
+    Step,
+    book_steps,
+    text_sentence_spans,
+    written_words,
+)
+from leveler.books.glossary.decisions import Decisions, WordFix, sentence_key
+from leveler.books.glossary.occurrences import resolver_with_terms
+from leveler.books.glossary.store import RunStore, active_run, glossary_dir
 from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, TermList
 from leveler.text import tags
+from leveler.text.analyser import Candidate, Morph, Unit
+from leveler.text.lexicon.table import Resolved
+from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
 
 KIND_CONTENT = "content"
+_TERM_USE_WORD = "word"
+_CORRECTING = ("wrong_reading", "slang", "dialect")
+
+
+@dataclass(frozen=True)
+class ShownUnit:
+    """A resolved unit of a text with its span (character offsets into the text)."""
+
+    start: int
+    end: int
+    resolved: Resolved
+    gloss: str | None = None  # an invented term, or a corrected word the dictionary lacks
+    homograph: bool = False  # a term that is also a dictionary word
+
+    @property
+    def term(self) -> str | None:
+        """The name or invented term, as written without particles; None for other units."""
+        unit = self.resolved.unit
+        return normalise(unit.morphs[0].form) if unit.category == tags.PROPER else None
+
+
+@dataclass(eq=False)  # compared by identity: a reloaded run is a new glossary (cache keys)
+class GlossaryRun:
+    """A book's active glossary run: the term list, the words pass's decisions and where each
+    reader block lies in the run's steps."""
+
+    terms: TermList
+    decisions: Decisions = field(default_factory=Decisions)
+    step_of_block: dict[tuple[int, int], int] = field(default_factory=dict)  # (chapter, block)
+    step_of_text: dict[str, int] = field(default_factory=dict)  # block text, first step with it
+
+    @classmethod
+    def load(cls, book_path: Path) -> GlossaryRun | None:
+        """The book's active run, or None without one (or before its first terms step)."""
+        directory = glossary_dir(book_path)
+        run_id = active_run(directory)
+        store = RunStore(directory / run_id) if run_id else None
+        if store is None or not store.terms_path.is_file():
+            return None
+        characters = store.run().get("settings", {}).get("step_characters")
+        steps = book_steps(
+            normalise(book_path.read_text(encoding="utf-8")), characters or DEFAULT_STEP_CHARACTERS
+        )
+        loaded = cls(
+            store.terms(),
+            Decisions.from_json(item for r in store.word_records() for item in r["accepted"]),
+        )
+        for step in steps:
+            for piece in step.pieces:
+                if piece.block != TITLE_BLOCK:
+                    loaded.step_of_block.setdefault((step.chapter, piece.block), step.number)
+                    loaded.step_of_text.setdefault(piece.text, step.number)
+        return loaded
 
 
 @dataclass(frozen=True)
 class ReaderUnit:
-    start: int  # step-text offsets
+    start: int  # step-text offsets (a term: the term itself, without suffix)
     end: int
     lemma: str  # the dictionary form; the term itself for a name or invented term
     kind: str  # content, name or invented
-    gloss: str | None = None  # invented terms only
-    homograph: bool = False  # a term that is also a dictionary word
+    gloss: str | None = None
+    homograph: bool = False
+    resolved: Resolved | None = None
 
 
-def reader_step(step: Step, terms: TermList, base: Resolver) -> list[ReaderUnit]:
-    """The step's content units and terms as the reader shows them at this step (terms listed
-    up to and including this step)."""
-    resolver = resolver_with_terms(base, terms.term_set(step.number))
-    units = step_units(step, resolver)
-    # a term unit narrowed to the term (no suffix), keyed by the resolved unit it came from
-    narrowed = {id(hit.resolved): hit for hit in term_units(units, resolver.names)}
+def shown_units(
+    text: str, base: Resolver, glossary: GlossaryRun | None = None, step: int | None = None
+) -> list[ShownUnit]:
+    """Every unit of `text` as the reader shows it at step `step` (None: all terms listed).
+    Without a glossary: the plain Resolver output of `base`, joins included."""
+    text = normalise(text)
+    if glossary is None:
+        return [_shown(r, base, None) for r in base.resolve(text, prefer_longest=True)]
+    resolver = resolver_with_terms(base, glossary.terms.term_set(step))
+    units = [
+        _shown(r, resolver, glossary.terms) for r in resolver.resolve(text, prefer_longest=True)
+    ]
+    if not glossary.decisions:
+        return units
+    for start, end in text_sentence_spans(text):
+        key = sentence_key(text[start:end])
+        for decision in glossary.decisions.terms.get(key, ()):
+            if decision.use == _TERM_USE_WORD:
+                units = _as_ordinary_text(units, text, resolver, decision.term, start, end)
+        for fix in glossary.decisions.words.get(key, ()):
+            units = _apply_fix(units, text, resolver, fix, start, end)
+    return units
+
+
+def _span(resolved: Resolved) -> tuple[int, int]:
+    morphs = resolved.unit.morphs
+    return min(m.start for m in morphs), max(m.end for m in morphs)
+
+
+def _shown(resolved: Resolved, resolver: Resolver, terms: TermList | None) -> ShownUnit:
+    start, end = _span(resolved)
+    shown = ShownUnit(start, end, resolved)
+    form = shown.term
+    if form is None or terms is None or form not in terms:
+        return shown
+    entry = terms[form]
+    gloss = entry.gloss if entry.kind == KIND_INVENTED else None
+    return replace(shown, gloss=gloss, homograph=resolver.lexicon.is_word(form))
+
+
+def _moved(resolved: Resolved, offset: int) -> Resolved:
+    morphs = tuple(
+        Morph(m.form, m.tag, m.start + offset, m.end + offset) for m in resolved.unit.morphs
+    )
+    return replace(resolved, unit=replace(resolved.unit, morphs=morphs))
+
+
+def _replace(units: list[ShownUnit], start: int, end: int, new: list[ShownUnit]) -> list[ShownUnit]:
+    """`units` without those overlapping [start, end), and `new` in their place."""
+    kept = [unit for unit in units if not (unit.start < end and unit.end > start)]
+    return sorted([*kept, *new], key=lambda unit: unit.start)
+
+
+def _as_ordinary_text(
+    units: list[ShownUnit], text: str, resolver: Resolver, term: str, start: int, end: int
+) -> list[ShownUnit]:
+    """Every flagged unit of `term` in the sentence [start, end) analysed as ordinary text: its
+    written word, from the term to the end of the word, resolved with the term no longer a name."""
+    ordinary = resolver_with_terms(resolver, resolver.names - {term})
+    for unit in [u for u in units if u.homograph and u.term == term and start <= u.start < end]:
+        word_end = re.compile(r"\s|$").search(text, unit.end).start()
+        found = [
+            _shown(_moved(r, unit.start), ordinary, None)
+            for r in ordinary.resolve(text[unit.start : word_end], prefer_longest=True)
+        ]
+        units = _replace(units, unit.start, word_end, found)
+    return units
+
+
+def _apply_fix(
+    units: list[ShownUnit], text: str, resolver: Resolver, fix: WordFix, start: int, end: int
+) -> list[ShownUnit]:
+    """The fix for every written word of the sentence [start, end) that is `fix.word`."""
+    for word_start, word_end, word in written_words(text[start:end]):
+        word_start, word_end = word_start + start, word_end + start
+        if word != fix.word:
+            continue
+        touched = [u for u in units if u.start < word_end and u.end > word_start]
+        if any(u.resolved.unit.category == tags.PROPER for u in touched):
+            continue  # a name stays a name
+        content = [u for u in touched if u.resolved.unit.category == tags.CONTENT]
+        region = (content[0].start, content[-1].end) if content else (word_start, word_end)
+        morphs = tuple(m for u in content for m in u.resolved.unit.morphs) or (
+            Morph(word, "NNG", word_start, word_end),
+        )
+        if fix.problem == "missed_name":
+            new = _name_unit(fix, word, word_start, resolver, touched)
+        elif fix.problem == "typo":
+            new = _spelled_units(fix, region, resolver)
+        elif fix.problem in _CORRECTING and fix.lemma:
+            new = [_relemmed(fix, region, morphs, content, resolver)]
+        else:
+            continue
+        if new:
+            units = _replace(units, min(u.start for u in new), max(u.end for u in new), new)
+    return units
+
+
+def _relemmed(
+    fix: WordFix, region: tuple[int, int], morphs: tuple[Morph, ...], content, resolver: Resolver
+) -> ShownUnit:
+    """One unit over the word's content units, shown as the model's lemma."""
+    pos = content[0].resolved.unit.pos if content else tags.NOUN
+    if fix.lemma.endswith("다") and len(fix.lemma) > 1:
+        pos = tags.PRED
+    unit = Unit(morphs, tags.CONTENT, (Candidate(fix.lemma, pos),), 0)
+    return ShownUnit(
+        *region, resolver.lexicon.resolve(unit, prefer_longest=True), fix.gloss or None
+    )
+
+
+def _spelled_units(fix: WordFix, region: tuple[int, int], resolver: Resolver) -> list[ShownUnit]:
+    """The content units of the correct spelling, resolved on its own, spread over the region."""
+    spelled = [
+        r for r in resolver.resolve(fix.spelling, prefer_longest=True)
+        if r.unit.category == tags.CONTENT
+    ]  # fmt: skip
+    start, end = region
     shown = []
-    for unit in units:
-        if hit := narrowed.get(id(unit.resolved)):
-            form = hit.term_form
-            entry = terms[form]
-            invented = entry.kind == KIND_INVENTED
+    for index, resolved in enumerate(spelled):
+        first = start + (end - start) * index // len(spelled)
+        last = start + (end - start) * (index + 1) // len(spelled)
+        if last > first:
+            morph = resolved.unit.morphs[0]
+            unit = replace(resolved.unit, morphs=(Morph(morph.form, morph.tag, first, last),))
+            shown.append(ShownUnit(first, last, replace(resolved, unit=unit)))
+    return shown
+
+
+def _name_unit(
+    fix: WordFix, word: str, word_start: int, resolver: Resolver, touched: list[ShownUnit]
+) -> list[ShownUnit]:
+    """The missed name, found inside its written word, as a name unit."""
+    found = word.find(fix.lemma) if fix.lemma else -1
+    if found < 0:
+        return []
+    start = word_start + found
+    end = start + len(fix.lemma)
+    morph = Morph(fix.lemma, "NNP", start, end)
+    unit = Unit((morph,), tags.PROPER, (Candidate(fix.lemma, tags.PROPN),), 0)
+    return [ShownUnit(start, end, resolver.lexicon.resolve(unit), fix.gloss or None)]
+
+
+def reader_step(step: Step, glossary: GlossaryRun, base: Resolver) -> list[ReaderUnit]:
+    """The step's content units and terms as the reader shows them at this step (terms listed
+    up to and including it, the words pass's decisions applied)."""
+    shown = []
+    for piece, offset in zip(step.pieces, step.piece_offsets(), strict=True):
+        for unit in shown_units(piece.text, base, glossary, step.number):
+            form = unit.term
+            if form is not None:
+                morph = unit.resolved.unit.morphs[0]
+                kind = KIND_INVENTED if unit.gloss else KIND_NAME
+                start, end, lemma = morph.start, morph.end, form
+            elif unit.resolved.unit.category == tags.CONTENT:
+                kind, (start, end), lemma = (
+                    KIND_CONTENT,
+                    (unit.start, unit.end),
+                    unit.resolved.lemma,
+                )
+            else:
+                continue
             shown.append(
                 ReaderUnit(
-                    hit.start,
-                    hit.end,
-                    form,
-                    KIND_INVENTED if invented else KIND_NAME,
-                    entry.gloss if invented else None,
-                    base.lexicon.has_lemma(form),
-                )
+                    offset + start,
+                    offset + end,
+                    lemma,
+                    kind,
+                    unit.gloss,
+                    unit.homograph,
+                    unit.resolved,
+                )  # fmt: skip
             )
-        elif unit.resolved.unit.category == tags.CONTENT:
-            shown.append(ReaderUnit(unit.start, unit.end, unit.resolved.lemma, KIND_CONTENT))
     return shown

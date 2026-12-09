@@ -24,3 +24,19 @@ def test_steps_cut_at_paragraphs_and_long_paragraphs_at_sentence_ends():
     step = steps[0]
     start = step.text.index("솔미는 아침")
     assert step.locate(start, start + 2)[1:] == (0, 2)
+
+
+def test_step_pieces_cut_at_block_boundaries_and_sentences_at_sentence_ends():
+    from leveler.books.annotation.steps import sentence_spans, step_pieces
+
+    step = book_steps("# 장\n\n가나다 라마바. 사아자.\n\n차카타.\n\n파하.\n")[0]
+    pieces = step_pieces(step, 12)
+    assert [[p.text for p in piece.pieces] for piece in pieces] == [
+        ["장", "가나다 라마바. 사아자."],
+        ["차카타.", "파하."],
+    ]  # a block is never cut; the title stays with what follows it
+    assert {(piece.number, piece.chapter) for piece in pieces} == {(step.number, step.chapter)}
+    first = pieces[0]
+    assert [first.text[a:b].strip() for a, b in sentence_spans(first)] == [
+        "장", "가나다 라마바.", "사아자.",
+    ]  # fmt: skip

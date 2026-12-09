@@ -17,7 +17,8 @@ from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
-from leveler.books.glossary.store import book_term_set
+from leveler.books.glossary.reader import GlossaryRun, shown_units
+from leveler.books.glossary.store import run_stamp
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -61,6 +62,7 @@ class TappableUnit(NamedTuple):
     end: int
     resolved: Resolved
     kind: str  # one of `tags.TAPPABLE_KINDS`
+    gloss: str | None = None  # the glossary's meaning of an invented term or a corrected word
 
 
 class Reader:
@@ -79,6 +81,7 @@ class Reader:
         self.prepare = lru_cache(maxsize=8)(self._prepare)
         self.analyse_chapter = lru_cache(maxsize=8)(self._analyse_chapter)
         self.resolver = lru_cache(maxsize=4)(self._resolver)
+        self.load_glossary = lru_cache(maxsize=4)(self._load_glossary)
         self.resolve_page = lru_cache(maxsize=512)(self._resolve_page)
 
     @cached_property
@@ -133,8 +136,16 @@ class Reader:
 
         return load_lexicon(self.settings.lexicon, self.settings.data_dir)
 
-    def _resolver(self, lexicon_revision: int | None, excluded: frozenset[str]) -> Resolver:
-        return Resolver(self.analyser, self.lexicon(lexicon_revision), excluded)
+    def _resolver(self, lexicon_revision: int | None) -> Resolver:
+        return Resolver(self.analyser, self.lexicon(lexicon_revision))
+
+    def _load_glossary(self, path: Path, _stamp: tuple) -> GlossaryRun | None:
+        return GlossaryRun.load(path)
+
+    def glossary(self, path: Path) -> GlossaryRun | None:
+        """The book's active glossary run (reloaded when its files change), or None. The same
+        object is returned while nothing changed, so it can key the caches below."""
+        return self.load_glossary(path, run_stamp(path))
 
     def learner(self) -> StrengthLearner | None:
         """Return the cached joint model for the current evidence logs."""
@@ -161,19 +172,15 @@ class Reader:
 
     def chapter_data(self, path: Path, chapter: int, title: str, body: str):
         book = path.parent.name
-        excluded = self.excluded_names(path)
+        glossary = self.glossary(path)
         learner = self.learner()
         with self.preparation_lock:
-            data = self.prepare(title, body, excluded, revision(self.settings.lexicon), learner)
+            data = self.prepare(
+                chapter, title, body, glossary, revision(self.settings.lexicon), learner
+            )
         with self.lock:
             position, marks = self.history.chapter(book, chapter, data["version"])
         return {**data, "book": book, "chapter": chapter, "position": position, "marks": marks}
-
-    @staticmethod
-    def excluded_names(path: Path) -> frozenset[str]:
-        """The terms of the book's active glossary run: the whole run so far, not only the
-        terms listed before the chapter shown (so a name stays a name in an earlier chapter)."""
-        return book_term_set(path)
 
     def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
         """Materialize evidence from a consistent read of the append-only log."""
@@ -187,16 +194,18 @@ class Reader:
     def resolve_page_in_book(self, book: str, context_text: str) -> list[ResolvedSpan]:
         """Resolve a stored page context with the current analysis, excluding the book's names."""
         path = self.books().get(book)
-        excluded = self.excluded_names(path) if path else frozenset()
-        return self.resolve_page(context_text, excluded, revision(self.settings.lexicon))
+        glossary = self.glossary(path) if path else None
+        return self.resolve_page(context_text, glossary, revision(self.settings.lexicon))
 
-    def _resolve_page(self, context_text: str, excluded, lexicon_revision) -> list[ResolvedSpan]:
-        """Analyse a stored page context paragraph by paragraph, as the chapter analysis does."""
+    def _resolve_page(self, context_text: str, glossary, lexicon_revision) -> list[ResolvedSpan]:
+        """Analyse a stored page context paragraph by paragraph, as the chapter analysis does
+        (a paragraph is read with the terms of the step it lies in)."""
         paragraphs = context_text.split(PARAGRAPH_SEPARATOR)
         # Stored text is analysed as is (it may hold markup or headings from older splitting).
         blocks = [Block(paragraph, scored=True) for paragraph in paragraphs]
         with self.preparation_lock:
-            analysed = self.analyse_blocks(blocks, excluded, lexicon_revision)
+            steps = [glossary.step_of_text.get(p) if glossary else None for p in paragraphs]
+            analysed = self.analyse_blocks(blocks, glossary, steps, lexicon_revision)
         resolved = []
         offset = 0
         for paragraph, words in zip(paragraphs, analysed, strict=True):
@@ -216,18 +225,19 @@ class Reader:
         title, body = chapters[chapter]
         with self.preparation_lock:
             return self.analyse_chapter(
-                title, body, self.excluded_names(path), revision(self.settings.lexicon)
+                chapter, title, body, self.glossary(path), revision(self.settings.lexicon)
             )
 
     def _prepare(
         self,
+        chapter_index,
         title,
         body,
-        excluded,
+        glossary,
         lexicon_revision,
         learner: StrengthLearner | None,
     ):
-        chapter = self.analyse_chapter(title, body, excluded, lexicon_revision)
+        chapter = self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision)
         units = chapter["units"]
         content = {
             key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
@@ -240,7 +250,7 @@ class Reader:
             probabilities = dict(zip(lemmas, learner.reading(lemmas).tolist(), strict=True))
         words = {}
         for key, unit in units.items():
-            popup = self.popups.popup(unit.kind, unit.resolved)
+            popup = self.popups.popup(unit.kind, unit.resolved, unit.gloss)
             baseline = None
             if key in content and learner is not None:
                 baseline = unit_reading_probability(unit.resolved, probabilities.get)
@@ -296,23 +306,25 @@ class Reader:
             "baseline_model": "shared_continuous_strength" if learner else None,
         }
 
-    def analyse_blocks(self, blocks: list[Block], excluded, lexicon_revision):
-        """The tappable units of each block (`TappableUnit`), in order.
+    def analyse_blocks(
+        self, blocks: list[Block], glossary: GlossaryRun | None, steps, lexicon_revision
+    ):
+        """The tappable units of each block (`TappableUnit`), in order. `steps`: the step of
+        the glossary run each block lies in (None: all its terms), as long as `blocks`.
 
         The one place a paragraph becomes units: the chapter analysis, the page snapshots built
         from it and the re-resolution of stored page contexts all use it. Every unit except
         punctuation, numbers and symbols is tappable. Blocks that are not scored (headings,
         contents, images) are shown but have no units.
         """
-        resolver = self.resolver(lexicon_revision, excluded)
+        base = self.resolver(lexicon_revision)
         analysed = []
-        for block in blocks:
+        for block, step in zip(blocks, steps, strict=True):
             units = []
             cursor = 0
-            resolved_units = (
-                resolver.resolve(block.text, prefer_longest=True) if block.scored else []
-            )
-            for resolved in resolved_units:
+            shown = shown_units(block.text, base, glossary, step) if block.scored else []
+            for shown_unit in shown:
+                resolved = shown_unit.resolved
                 unit = resolved.unit
                 kind = unit.tappable_kind
                 if kind is None:
@@ -321,13 +333,17 @@ class Reader:
                 end = max(m.end for m in unit.morphs)
                 if start >= end:
                     continue
-                units.append(TappableUnit(start, end, resolved, kind))
+                units.append(TappableUnit(start, end, resolved, kind, shown_unit.gloss))
                 cursor = end
             analysed.append(units)
         return analysed
 
-    def _analyse_chapter(self, title, body, excluded, lexicon_revision):
+    def _analyse_chapter(self, chapter_index, title, body, glossary, lexicon_revision):
         blocks = [block for block in split_blocks(body, title) if not block.image]
+        steps = [
+            glossary.step_of_block.get((chapter_index, number)) if glossary else None
+            for number in range(len(blocks))
+        ]
         paragraphs = [block.text for block in blocks]
         units = {}
         places = {}
@@ -335,7 +351,7 @@ class Reader:
         content_rendered = []
         groups = []
         for number, block_units in enumerate(
-            self.analyse_blocks(blocks, excluded, lexicon_revision)
+            self.analyse_blocks(blocks, glossary, steps, lexicon_revision)
         ):
             paragraph = paragraphs[number]
             spans = {}

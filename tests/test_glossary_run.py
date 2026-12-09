@@ -330,9 +330,9 @@ def test_consumers_read_the_active_run_and_ignore_names_txt(book, tmp_path):
     write_active_run(book, ["도윤", "푸른달 서점"])
     assert book_term_set(book) == {"도윤", "푸른달 서점"}
 
-    from leveler.app.reader import Reader
+    from leveler.books.glossary.reader import GlossaryRun
 
-    assert Reader.excluded_names(book) == {"도윤", "푸른달 서점"}
+    assert GlossaryRun.load(book).terms.term_set() == {"도윤", "푸른달 서점"}
 
 
 def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
@@ -371,3 +371,8 @@ def test_intake_report_uses_the_active_run_terms(book, lexicon_path, tmp_path, c
     write_active_run(book, ["루미나크"])
     main(["books", "check", str(book), "--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)])
     assert "story" in capsys.readouterr().out
+
+
+def test_reasoning_off_is_sent_explicitly():
+    # without an explicit "none" the model thinks at its default effort
+    assert openrouter_extras("none")["reasoning"] == {"effort": "none"}

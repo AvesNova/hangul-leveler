@@ -38,6 +38,8 @@ from leveler.text.analyser import Unit
 from leveler.text.lexicon.krdict import KrdictIndex
 
 META_PREFIX = "# leveler-lexicon "
+FREQUENT_RANK = 30000
+DICTIONARY, FREQUENT, TAIL, NO_EVIDENCE = "dictionary", "frequent", "tail", "none"
 _NOUN_POS = {tags.NOUN, ""}
 
 
@@ -144,9 +146,22 @@ class Lexicon:
         compound are joined (구조 + 조정 -> 구조조정)."""
         return any(e.pos in _NOUN_POS for e in self.by_lemma.get(lemma, ()))
 
-    def has_lemma(self, lemma: str) -> bool:
-        """The lemma is a word the lexicon or KRDict knows, under any POS."""
-        return lemma in self.by_lemma or self.krdict.has_lemma(lemma)
+    def word_evidence(self, lemma: str) -> str:
+        """How well a lemma, under any POS, is attested as a word (the one rule for "is this a
+        word?"): dictionary (in KRDict), frequent (best frequency rank <= FREQUENT_RANK), tail
+        (only a row without rank or beyond FREQUENT_RANK: the frequency lists are scraped from
+        text and hold Kiwi's own non-words) or none (nowhere)."""
+        if self.krdict.has_lemma(lemma):
+            return DICTIONARY
+        rows = self.by_lemma.get(lemma)
+        if not rows:
+            return NO_EVIDENCE
+        best = min((e.rank for e in rows if e.rank is not None), default=None)
+        return FREQUENT if best is not None and best <= FREQUENT_RANK else TAIL
+
+    def is_word(self, lemma: str) -> bool:
+        """The lemma is in KRDict or frequent: a word the reader may show whole."""
+        return self.word_evidence(lemma) in (DICTIONARY, FREQUENT)
 
     def lookup(self, lemma: str, pos: str) -> tuple[Entry | None, str]:
         if (lemma, pos) in self.entries:

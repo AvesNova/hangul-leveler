@@ -24,6 +24,83 @@ def _sum(attempts: list[dict], name: str) -> float:
 
 
 def format_report(store: RunStore) -> str:
+    """The terms pass's report, then the words pass's when the run has one."""
+    report = _terms_report(store)
+    if store.word_records():
+        report += "\n\n" + format_words_report(store)
+    return report
+
+
+def format_words_report(store: RunStore) -> str:
+    """The words pass: pieces, cost, hosts, what was listed, the homograph decisions, drops."""
+    run, records = store.run(), store.word_records()
+    words = run.get("words", {})
+    attempts = [attempt for record in records for attempt in record["attempts"]]
+    failed = [
+        (record["step"], record["piece"]) for record in records if record["status"] == "failed"
+    ]
+    items = [item for record in records for item in record["accepted"]]
+    problems = Counter(item["problem"] for item in items if item["kind"] == "word")
+    uses = Counter(item["use"] for item in items if item["kind"] == "term")
+    flagged = sum(record["flagged"] for record in records)
+    unanswered = sum(record["unanswered"] for record in records)
+    billed = sum(attempt.get("cost_source") == "billed" for attempt in attempts)
+    statuses = Counter(attempt["status"] for attempt in attempts)
+    hosts = Counter(attempt.get("provider") or "?" for attempt in attempts if "reply" in attempt)
+    dropped = Counter(
+        problem.rsplit(": ", 1)[1] for record in records for problem in record["problems"]
+    )
+    warnings = Counter()
+    for record in records:
+        warnings.update(record["warnings"])
+    # reasoning off but the model thought anyway: the setting did not reach it, or was ignored
+    # (pieces with a homograph term may go to a reasoning provider: not counted)
+    homograph_reasoning = words.get("settings", {}).get("homograph_reasoning_effort", "none")
+    thought = sum(
+        attempt.get("reasoning_tokens", 0) > 0
+        for record in records
+        if not (record.get("has_homograph") and homograph_reasoning != "none")
+        for attempt in record["attempts"]
+        if words.get("settings", {}).get("reasoning_effort") == "none"
+    )
+    return "\n".join(
+        [
+            *(
+                [f"WARNING: reasoning is off but {thought} calls used thinking tokens"]
+                if thought
+                else []
+            ),
+            f"Words pass of run {run['run_id']}: started {kst(words.get('started'))}, "
+            f"updated {kst(words.get('updated'))}",
+            f"model {words.get('model')}; settings {words.get('settings')}; "
+            f"prompt {words.get('prompt_version')}",
+            f"pieces recorded: {len(records)}; failed: {len(failed)} {failed or ''}".rstrip(),
+            *([f"stopped early: {words['stopped']}"] if words.get("stopped") else []),
+            f"cost: ${_sum(attempts, 'cost_usd'):.4f} ({billed} of {len(attempts)} calls billed)",
+            f"tokens: input {_sum(attempts, 'input_tokens'):.0f} "
+            f"(cached {_sum(attempts, 'cached_input_tokens'):.0f}), "
+            f"output {_sum(attempts, 'output_tokens'):.0f} "
+            f"(thinking {_sum(attempts, 'reasoning_tokens'):.0f})",
+            f"calls: {len(attempts)}; cut off {statuses['cut_off']}, "
+            f"unparseable {statuses['parse_error']}, errors {statuses['error']}",
+            "hosts: "
+            + (", ".join(f"{host} x{count}" for host, count in hosts.most_common()) or "-"),
+            "words listed: "
+            + (", ".join(f"{name} x{count}" for name, count in problems.most_common()) or "none"),
+            f"homograph terms flagged: {flagged}; answered term {uses['term']}, "
+            f"word {uses['word']} (answers, one per sentence and term); "
+            f"unanswered (stay names) {unanswered}",
+            "dropped items: "
+            + (
+                ", ".join(f"{reason} x{count}" for reason, count in dropped.most_common()) or "none"
+            ),
+            "warnings: "
+            + (", ".join(f"{name} x{count}" for name, count in warnings.items()) or "none"),
+        ]
+    )
+
+
+def _terms_report(store: RunStore) -> str:
     run, records = store.run(), store.records()
     attempts = [attempt for record in records for attempt in record["attempts"]]
     failed = [record["step"] for record in records if record["status"] == "failed"]
