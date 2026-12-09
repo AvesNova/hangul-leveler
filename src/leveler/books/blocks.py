@@ -70,7 +70,7 @@ def _parse(text: str) -> _TagStripper:
 def strip_markup(text: str) -> str:
     """Remove HTML tags (and decode entities) with an HTML parser.
 
-    Text that merely contains `<` (`<달러구트>`, `3 < 5`) is not a tag and is kept."""
+    Text that merely contains `<` (`<도윤>`, `3 < 5`) is not a tag and is kept."""
     return "".join(_parse(text).text)
 
 

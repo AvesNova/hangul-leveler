@@ -1,0 +1,86 @@
+"""The run report (docs/glossary.md section 3.1, monitoring): what the run cost and how
+reliable the calls were, so a change of host, model or behaviour shows. Times are in KST."""
+
+from __future__ import annotations
+
+from collections import Counter
+from datetime import UTC, datetime, timedelta, timezone
+
+from leveler.books.glossary.store import RunStore
+
+KST = timezone(timedelta(hours=9))
+
+
+def kst(timestamp: str | None) -> str:
+    """A UTC timestamp of the logs as KST."""
+    if not timestamp:
+        return "-"
+    moment = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    return moment.astimezone(KST).strftime("%Y-%m-%d %H:%M KST")
+
+
+def _sum(attempts: list[dict], name: str) -> float:
+    return sum(attempt.get(name) or 0 for attempt in attempts)
+
+
+def format_report(store: RunStore) -> str:
+    run, records = store.run(), store.records()
+    attempts = [attempt for record in records for attempt in record["attempts"]]
+    failed = [record["step"] for record in records if record["status"] == "failed"]
+    characters = sum(record["characters"] for record in records if record["status"] == "ok")
+    accepted = [item for record in records for item in record["accepted"]]
+    added = Counter(item["kind"] for item in accepted)
+    new_count = sum(added[kind] for kind in ("name", "invented", "alias"))
+    billed = sum(attempt.get("cost_source") == "billed" for attempt in attempts)
+    statuses = Counter(attempt["status"] for attempt in attempts)
+    hosts = Counter(attempt.get("provider") or "?" for attempt in attempts if "reply" in attempt)
+    dropped = Counter(
+        problem.split(": ", 1)[1] for record in records for problem in record["problems"]
+    )
+    warnings = Counter()
+    for record in records:
+        warnings.update(record["warnings"])
+    lines = [
+        f"Glossary run {run['run_id']} ({run['book']})",
+        f"started {kst(run['started'])}, updated {kst(run.get('updated'))}",
+        f"model {run['model']}; settings {run['settings']}; prompt {run['prompt_version']}",
+        f"code {run['code']['commit']}{' (dirty)' if run['code']['dirty'] else ''}",
+        "",
+        f"steps recorded: {len(records)}; failed: {len(failed)} {failed or ''}".rstrip(),
+    ]
+    if run.get("stopped"):
+        lines.append(f"stopped early: {run['stopped']}")
+    lines += [
+        f"cost: ${_sum(attempts, 'cost_usd'):.4f} ({billed} of {len(attempts)} calls billed)",
+        f"tokens: input {_sum(attempts, 'input_tokens'):.0f} "
+        f"(cached {_sum(attempts, 'cached_input_tokens'):.0f}), "
+        f"output {_sum(attempts, 'output_tokens'):.0f} "
+        f"(thinking {_sum(attempts, 'reasoning_tokens'):.0f})",
+        f"calls: {len(attempts)}; retried steps: "
+        f"{sum(len(record['attempts']) > 1 for record in records)}; "
+        f"cut off {statuses['cut_off']}, unparseable {statuses['parse_error']}, "
+        f"errors {statuses['error']}; "
+        f"network retries {sum(len(a.get('network_errors', [])) for a in attempts)}; "
+        f"rate-limit waits {sum(sum(a.get('rate_limit_waits', [])) for a in attempts):.0f} s",
+        "hosts: " + (", ".join(f"{host} x{count}" for host, count in hosts.most_common()) or "-"),
+        f"terms listed: {new_count} ({added['name']} names, {added['invented']} invented, "
+        f"{added['alias']} aliases), {added['update']} updates; per 1,000 characters: "
+        + (f"{new_count * 1000 / characters:.2f}" if characters else "-"),
+        "dropped items: "
+        + (", ".join(f"{reason} x{count}" for reason, count in dropped.most_common()) or "none"),
+        "length and language warnings: "
+        + (", ".join(f"{name} x{count}" for name, count in warnings.items()) or "none"),
+        "",
+        "step chapter chars status  thinking  cost      seconds host / new items",
+    ]
+    for record in records:
+        last = record["attempts"][-1]
+        step_attempts = record["attempts"]
+        host = last.get("provider") or "?"
+        lines.append(
+            f"{record['step']:>4} {record['chapter']:>7} {record['characters']:>5} "
+            f"{record['status']:<7} {_sum(step_attempts, 'reasoning_tokens'):>8.0f}  "
+            f"${_sum(step_attempts, 'cost_usd'):<8.4f} "
+            f"{_sum(step_attempts, 'latency_ms') / 1000:>7.1f} {host} / {len(record['accepted'])}"
+        )
+    return "\n".join(lines)

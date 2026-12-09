@@ -1,4 +1,4 @@
-"""Reading-order steps of a book (docs/glossary.md section 4).
+"""Reading-order steps of a book (docs/glossary.md section 3).
 
 A step is a chapter, or a part of one when the chapter is longer than the step size. Long
 chapters are cut at the paragraph break nearest below the limit; a single paragraph longer than

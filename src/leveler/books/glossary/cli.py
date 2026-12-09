@@ -1,26 +1,34 @@
-"""`leveler books glossary`, `glossary-report` and `glossary-compare`. Registered from
-`leveler.books.cli`.
+"""`leveler books glossary run | report | activate`. Registered from `leveler.books.cli`.
 
 The book is a slug in the books directory or the path of any book markdown file; runs are
-stored in `glossary/` next to it unless `--glossary-dir` says otherwise.
+stored in `glossary/` next to it.
+
+    leveler books glossary run my-book --model deepseek/deepseek-v4.1-flash --reasoning-effort low
+    leveler books glossary run my-book --model ... --through-chapter 2   # chapters 0 to 2 only
+    leveler books glossary run my-book --model ... --resume RUN_ID       # continue it
+    leveler books glossary report my-book                                # the active run
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import urllib.request
 from pathlib import Path
 
-from leveler.books.annotation.run import DEFAULT_PARALLEL, Prices
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
-from leveler.books.annotation.store import RunStore, active_run, default_glossary_dir
-from leveler.books.glossary.candidates import DEFAULT_RANK_THRESHOLD
-from leveler.books.glossary.prompt import OCCURRENCE_VARIANTS, placeholder_reply
-from leveler.rewrite.providers import OPENROUTER_BASE_URL, PROVIDERS, FakeProvider, make_provider
+from leveler.books.glossary.calls import Prices
+from leveler.books.glossary.prompt import RESPONSE_FORMAT
+from leveler.books.glossary.report import format_report
+from leveler.books.glossary.run import ResumeRefused, RunRequest, run_terms_pass
+from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set_active
+from leveler.rewrite.providers import make_provider
 
-KIWI_MODEL_TYPE = "cong-global"  # the reader's analyser, so positions index the same units
+# Precisions (as hosts state them) the terms pass is routed to; measured in docs/glossary.md
+# section 5. Other OpenRouter callers route to any precision unless told otherwise.
+DEFAULT_QUANTIZATIONS = ["fp8"]
+
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+PROVIDER_CHOICES = ("openrouter", "fake")
+ANY_PRECISION = "any"
 
 
 def _book_path(args: argparse.Namespace) -> Path:
@@ -35,30 +43,6 @@ def _book_path(args: argparse.Namespace) -> Path:
     return path
 
 
-def _glossary_dir(args: argparse.Namespace, book_path: Path) -> Path:
-    return args.glossary_dir or default_glossary_dir(book_path)
-
-
-def openrouter_prices(model: str) -> Prices | None:
-    """List prices of a model from OpenRouter's public model list (no key, no cost); None
-    when it cannot be read. A pinned provider may charge differently: billed costs are
-    recorded per call."""
-    try:
-        with urllib.request.urlopen(f"{OPENROUTER_BASE_URL}/models", timeout=30) as response:
-            models = json.loads(response.read().decode("utf-8"))["data"]
-    except (OSError, ValueError, KeyError):
-        return None
-    for listed in models:
-        if listed.get("id") == model:
-            pricing = listed.get("pricing") or {}
-            # prices are US dollars per token, as strings
-            return Prices(
-                float(pricing.get("prompt", 0)) * 1_000_000,
-                float(pricing.get("completion", 0)) * 1_000_000,
-            )
-    return None
-
-
 def _resolver(args: argparse.Namespace):
     from kiwipiepy import Kiwi
 
@@ -69,45 +53,7 @@ def _resolver(args: argparse.Namespace):
 
     settings = AppSettings()
     lexicon = load_lexicon(args.lexicon or settings.lexicon, args.data_dir or settings.data_dir)
-    return Resolver(Analyser(Kiwi(model_type=KIWI_MODEL_TYPE)), lexicon)
-
-
-def kiwi_settings() -> dict:
-    import kiwipiepy
-
-    return {"kiwipiepy": kiwipiepy.__version__, "model_type": KIWI_MODEL_TYPE, "typos": None}
-
-
-def _prices(args: argparse.Namespace, model: str | None, given: tuple) -> Prices:
-    """Prices of a pass: as given, else the model's OpenRouter list prices."""
-    if any(price is not None for price in given):
-        return Prices(given[0] or 0.0, given[1] or 0.0)
-    if args.provider == "openrouter" and model:
-        prices = openrouter_prices(model)
-        if prices is None and args.max_cost is None and not args.dry_run:
-            raise SystemExit(
-                f"could not read the price of {model} from OpenRouter: pass the --price "
-                "options, or --max-cost"
-            )
-        return prices or Prices()
-    return Prices()
-
-
-def _provider(args: argparse.Namespace, request, pass_name: str):
-    if args.provider == "fake" and not args.fake_script:
-        return FakeProvider("fake-placeholder", fn=placeholder_reply)
-    return make_provider(
-        args.provider,
-        request.pass_model(pass_name),
-        max_tokens=args.max_output_tokens,
-        temperature=request.effective_temperature(pass_name),
-        effort=request.pass_reasoning_effort(pass_name),
-        seed=args.seed,
-        provider_order=args.provider_order,
-        json_output=not args.no_json_mode,
-        fake_script=args.fake_script,
-        base_url=args.base_url,
-    )
+    return Resolver(Analyser(Kiwi(model_type="cong-global")), lexicon)  # the reader's analyser
 
 
 def step_range(text: str) -> tuple[int, int]:
@@ -122,193 +68,139 @@ def step_range(text: str) -> tuple[int, int]:
     return bounds
 
 
-def _glossary(args: argparse.Namespace) -> None:
-    from leveler.books.glossary.build import GlossaryBuilder, GlossaryRequest, ResumeRefused
-    from leveler.books.glossary.dry_run import estimate_run, format_estimate
+def _list(text: str) -> list[str]:
+    return [item for item in text.split(",") if item]
 
-    book_path = _book_path(args)
-    if bool(args.from_step) != bool(args.base):
-        raise SystemExit("--from-step and --base go together")
-    if not args.dry_run and not args.model and args.provider != "fake":
+
+def _quantizations(text: str | None) -> list[str]:
+    """The precisions to route to: the default, or those given (`any`: no restriction)."""
+    if text is None:
+        return list(DEFAULT_QUANTIZATIONS)
+    return [] if text == ANY_PRECISION else _list(text)
+
+
+def _run(args: argparse.Namespace) -> None:
+    if args.provider != "fake" and not args.model:
         raise SystemExit("--model is required")
-    if args.isolated_from and (args.from_step or args.activate):
-        raise SystemExit("an isolated run takes no --from-step, --base or --activate")
-    if args.batch and args.provider != "openrouter":
-        raise SystemExit("--batch uses OpenRouter's batch API: --provider openrouter")
-    if args.batch and not (args.isolated_from or args.resume):
-        raise SystemExit("--batch is for isolated runs (--isolated-from)")
-    request = GlossaryRequest(
+    book_path = _book_path(args)
+    quantizations = _quantizations(args.quantizations)
+    # reasoning models ignore temperature; without reasoning it is fixed at 0
+    reasoning = args.reasoning_effort not in (None, "none")
+    temperature = None if reasoning else 0.0
+    provider = make_provider(
+        args.provider,
+        args.model,
+        max_tokens=args.max_output_tokens,
+        temperature=temperature,
+        effort=args.reasoning_effort if reasoning else None,
+        response_format=RESPONSE_FORMAT,
+        ignore=args.ignore,
+        quantizations=quantizations,
+        fake_script=args.fake_script,
+    )
+    request = RunRequest(
         book_path=book_path,
-        glossary_dir=_glossary_dir(args, book_path),
-        provider=args.provider,
-        model=args.model or "fake",
-        provider_order=args.provider_order or [],
-        reasoning_effort=args.reasoning_effort,
-        temperature=args.temperature,
-        seed=args.seed,
-        max_output_tokens=args.max_output_tokens,
-        json_output=not args.no_json_mode,
-        occurrences=args.occurrences,
+        model=provider.model,
+        settings={
+            "provider": args.provider,
+            "reasoning_effort": args.reasoning_effort,
+            "temperature": temperature,
+            "max_output_tokens": args.max_output_tokens,
+            "quantizations": quantizations,
+            "ignore": args.ignore or [],
+        },
         step_characters=args.step_characters,
-        rank_threshold=args.rank_threshold,
-        initial_glossary=args.initial_glossary,
-        prices=_prices(args, args.model, (args.price_input, args.price_output)),
-        words_model=args.words_model,
-        words_reasoning_effort=args.words_reasoning_effort,
-        words_temperature=args.words_temperature,
-        words_prices=(
-            _prices(args, args.words_model, (args.words_price_input, args.words_price_output))
-            if args.words_model
-            or args.words_price_input is not None
-            or args.words_price_output is not None
-            else None
-        ),
+        prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
         max_cost=args.max_cost,
-        from_step=args.from_step,
-        base_run=args.base,
-        resume_run=args.resume,
-        activate=args.activate,
         steps=args.steps,
-        isolated_from=args.isolated_from,
-        parallel=args.parallel,
-        batch=args.batch,
+        through_chapter=args.through_chapter,
+        resume=args.resume,
+        activate=args.activate,
     )
-    resolver = _resolver(args)
-    providers = (
-        None
-        if args.dry_run
-        else {name: _provider(args, request, name) for name in ("names", "words")}
-    )
-    builder = GlossaryBuilder(request, resolver, providers, kiwi_settings())
-    if args.dry_run:
-        estimate = estimate_run(builder.steps, builder.names_task, builder.words_task)
-        prices = {
-            name: (each.input_per_million, each.output_per_million)
-            for name in ("names", "words")
-            for each in [request.pass_prices(name)]
-        }
-        print(format_estimate(estimate, prices if any(sum(prices.values(), ())) else None))
-        return
     try:
-        builder.build()
+        outcome = run_terms_pass(request, _resolver(args), provider)
     except ResumeRefused as refused:
         raise SystemExit(str(refused)) from None
+    print(
+        f"run {outcome.run_id}: {outcome.steps_done} steps recorded, "
+        f"{len(outcome.failed_steps)} failed {outcome.failed_steps or ''}".rstrip()
+    )
+    if outcome.stopped:
+        raise SystemExit(f"stopped: {outcome.stopped}")
+
+
+def _store(args: argparse.Namespace) -> RunStore:
+    directory = glossary_dir(_book_path(args))
+    run_id = getattr(args, "run", None) or active_run(directory)
+    if run_id is None:
+        raise SystemExit(f"no --run given and no active run in {directory}")
+    store = RunStore(directory / run_id)
+    if not store.exists():
+        raise SystemExit(f"no run at {store.directory}")
+    return store
 
 
 def _report(args: argparse.Namespace) -> None:
-    from leveler.books.glossary.build import format_report
-
-    book_path = _book_path(args)
-    glossary_dir = _glossary_dir(args, book_path)
-    run_id = args.run or active_run(glossary_dir)
-    if run_id is None:
-        raise SystemExit(f"no --run given and no active run in {glossary_dir}")
-    store = RunStore(glossary_dir / run_id)
-    if not store.exists():
-        raise SystemExit(f"no run at {store.directory}")
-    print(format_report(store))
+    print(format_report(_store(args)))
 
 
-def _compare(args: argparse.Namespace) -> None:
-    from leveler.books.glossary.compare import compare_runs
+def _activate(args: argparse.Namespace) -> None:
+    store = _store(args)
+    set_active(store.directory.parent, store.run_id)
+    print(f"active run: {store.run_id}")
 
-    print(compare_runs(args.expected, args.runs, args.book, _resolver(args)))
+
+def _book_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("book", type=Path, help="A book slug, or the path of a book markdown file")
+    parser.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
 
 
 def add_parser(books_sub) -> None:
     from leveler.books.cli import _report_options
 
-    p = books_sub.add_parser(
-        "glossary", help="Build a book's glossary of names, invented terms and unusual words"
+    glossary = books_sub.add_parser(
+        "glossary", help="A book's glossary of names and invented terms (terms pass)"
     )
-    p.add_argument("book", type=Path, help="A book slug, or the path of a book markdown file")
-    p.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
-    p.add_argument("--glossary-dir", type=Path, help="Default: glossary/ next to the book")
-    p.add_argument("--provider", choices=PROVIDERS, default="openrouter")
+    sub = glossary.add_subparsers(dest="glossary_command", required=True, metavar="<action>")
+
+    p = sub.add_parser("run", help="Run the terms pass over a book, or continue a run")
+    _book_options(p)
+    p.add_argument("--provider", choices=PROVIDER_CHOICES, default="openrouter")
     p.add_argument("--model", help="A pinned model id (e.g. an OpenRouter id with a snapshot)")
-    p.add_argument(
-        "--provider-order",
-        type=lambda v: [s for s in v.split(",") if s],
-        help="OpenRouter hosts to use, comma-separated; no fallback to others",
-    )
-    p.add_argument("--base-url", help="openai-compatible endpoint")
     p.add_argument("--reasoning-effort", choices=REASONING_EFFORTS)
+    p.add_argument("--max-output-tokens", type=int, default=16_000, help="Reply plus reasoning")
     p.add_argument(
-        "--temperature",
-        type=float,
-        help="Default: 0 without reasoning; with reasoning, not sent (the vendor default)",
+        "--quantizations",
+        help=f"Hosts' stated precisions to use, comma-separated, or {ANY_PRECISION!r} "
+        f"(default: {','.join(DEFAULT_QUANTIZATIONS)})",
     )
-    p.add_argument("--seed", type=int)
-    p.add_argument(
-        "--max-output-tokens", type=int, default=16_000, help="Reply plus reasoning tokens per call"
-    )
-    p.add_argument(
-        "--no-json-mode", action="store_true", help="Do not send response_format json_object"
-    )
-    p.add_argument("--occurrences", choices=OCCURRENCE_VARIANTS, default="markers")
+    p.add_argument("--ignore", type=_list, help="OpenRouter hosts to avoid, comma-separated")
     p.add_argument("--step-characters", type=int, default=DEFAULT_STEP_CHARACTERS)
-    p.add_argument("--rank-threshold", type=int, default=DEFAULT_RANK_THRESHOLD)
-    p.add_argument(
-        "--initial-glossary",
-        type=Path,
-        help='Start from a glossary file: {"entries": [{"term", "type", ...}]}',
-    )
-    p.add_argument("--price-input", type=float, help="$ per million input tokens")
-    p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    p.add_argument("--words-model", help="The words pass's model (default: --model)")
-    p.add_argument(
-        "--words-reasoning-effort",
-        choices=REASONING_EFFORTS,
-        help="The words pass's reasoning effort (default: --reasoning-effort)",
-    )
-    p.add_argument(
-        "--words-temperature",
-        type=float,
-        help="The words pass's temperature (default: --temperature, then the same rule)",
-    )
-    p.add_argument("--words-price-input", type=float, help="Words pass: $ per million input")
-    p.add_argument("--words-price-output", type=float, help="Words pass: $ per million output")
-    p.add_argument(
-        "--max-cost", type=float, help="Hard stop in US dollars (default: 10x the dry-run estimate)"
-    )
-    p.add_argument("--dry-run", action="store_true", help="No calls: token and cost estimate")
-    p.add_argument("--from-step", type=int, help="Re-run from this step (with --base)")
-    p.add_argument("--base", help="Run id whose records before --from-step are reused")
-    p.add_argument("--resume", help="Run id to continue")
-    p.add_argument("--activate", action="store_true", help="Make the finished run active")
     p.add_argument("--steps", type=step_range, help="Only these steps, e.g. 1-4")
     p.add_argument(
-        "--isolated-from",
-        metavar="RUN",
-        help="An isolated run: every step from this sequential run's state before it",
-    )
-    p.add_argument(
-        "--parallel",
+        "--through-chapter",
         type=int,
-        default=DEFAULT_PARALLEL,
-        help=f"Isolated runs: concurrent calls (default {DEFAULT_PARALLEL})",
+        help="Stop after this chapter (0-based, as in the reader's URL)",
     )
+    p.add_argument("--resume", metavar="RUN", help="Run id to continue")
     p.add_argument(
-        "--batch",
+        "--activate",
         action="store_true",
-        help="Isolated runs: each pass's first calls as one OpenRouter batch job",
+        help="Make this run the book's active run (the first run of a book always is)",
     )
+    p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
+    p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
+    p.add_argument("--price-output", type=float, help="$ per million output tokens")
     p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
     _report_options(p)
-    p.set_defaults(handler=_glossary)
+    p.set_defaults(handler=_run)
 
-    p = books_sub.add_parser("glossary-report", help="The report of a glossary run")
-    p.add_argument("book", type=Path, help="A book slug, or the path of a book markdown file")
-    p.add_argument("--books-dir", type=Path)
-    p.add_argument("--glossary-dir", type=Path, help="Default: glossary/ next to the book")
-    p.add_argument("--run", help="Run id (default: the active run)")
+    p = sub.add_parser("report", help="The report of a run (default: the active run)")
+    _book_options(p)
+    p.add_argument("--run", help="Run id")
     p.set_defaults(handler=_report)
 
-    p = books_sub.add_parser(
-        "glossary-compare", help="Compare glossary runs with an expected file (stress test)"
-    )
-    p.add_argument("expected", type=Path, help="e.g. tests/data/glossary_stress/expected.json")
-    p.add_argument("runs", type=Path, nargs="+", help="Run directories")
-    p.add_argument("--book", type=Path, help="Default: the book recorded in the first run")
-    _report_options(p)
-    p.set_defaults(handler=_compare)
+    p = sub.add_parser("activate", help="Make a run the book's active run")
+    _book_options(p)
+    p.add_argument("--run", required=True, help="Run id")
+    p.set_defaults(handler=_activate)

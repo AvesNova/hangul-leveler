@@ -12,9 +12,9 @@ the stop reason, so every attempt can be logged and costed.
                      LM Studio, llama.cpp server, vLLM ... Optional key from
                      OPENAI_API_KEY
   openrouter         the openai-compatible provider pointed at OpenRouter, key from
-                     OPENROUTER_API_KEY, with OpenRouter's request extras (pinned
-                     provider order, no data collection, reasoning effort, usage with
-                     billed cost)
+                     OPENROUTER_API_KEY, with OpenRouter's request extras (routing by
+                     settings, no data collection, reasoning effort, usage with billed
+                     cost)
   fake               deterministic, for tests and dry runs
 
 Network, rate-limit and server failures of the HTTP providers raise `ProviderError` with
@@ -184,7 +184,7 @@ class OpenAICompatibleProvider:
         return parse_chat_completion(data, self.model)
 
     def http(self, method: str, path: str, body: dict | None = None) -> dict:
-        """One JSON request to `{base_url}{path}` (also the batch API's endpoints)."""
+        """One JSON request to `{base_url}{path}`."""
         headers = {"Content-Type": "application/json"}
         if key := os.environ.get(self.api_key_env):
             headers["Authorization"] = f"Bearer {key}"
@@ -206,22 +206,6 @@ class OpenAICompatibleProvider:
             raise ProviderError(f"network: {error}", retryable=True) from None
         except json.JSONDecodeError as error:
             raise ProviderError(f"unreadable response: {error}", retryable=True) from None
-
-    def batch_request(self, system: str, messages: list[dict], **params) -> tuple[dict, dict]:
-        """(the body of one request in an OpenRouter batch, the batch's top-level `provider`).
-        A batch names its model once and takes host routing at the top level, with only
-        `only` and `allow_fallbacks` (a pinned order becomes `only`; `data_collection` cannot
-        be sent: the account's privacy settings apply)."""
-        body = self.request_body(system, messages, **params)
-        for name in ("model", "stream"):
-            body.pop(name, None)
-        routing = body.pop("provider", None) or {}
-        provider = {}
-        if routing.get("order"):
-            provider["only"] = list(routing["order"])
-        if "allow_fallbacks" in routing:
-            provider["allow_fallbacks"] = routing["allow_fallbacks"]
-        return body, provider
 
 
 def parse_chat_completion(data: dict, requested_model: str) -> Completion:
@@ -263,25 +247,36 @@ def parse_chat_completion(data: dict, requested_model: str) -> Completion:
     )
 
 
+def json_schema_format(name: str, schema: dict) -> dict:
+    """A `response_format` that constrains decoding to `schema` (strict)."""
+    return {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": schema}}
+
+
 def openrouter_extras(
-    provider_order: list[str] | None = None,
     reasoning_effort: str | None = None,
     seed: int | None = None,
-    json_output: bool = False,
+    response_format: dict | None = None,
+    ignore: list[str] | None = None,
+    quantizations: list[str] | None = None,
 ) -> dict:
-    """OpenRouter's request extras: providers pinned in `provider_order` with no fallback to
-    other hosts (some serve cheaper, reduced-precision copies), never a host that may train on
-    the prompt, the reasoning effort, and usage accounting with the billed cost."""
-    routing: dict = {"allow_fallbacks": False, "data_collection": "deny"}
-    if provider_order:
-        routing["order"] = list(provider_order)
+    """OpenRouter's request extras. Hosts are chosen by settings, not by name: only hosts that
+    support every parameter sent (`require_parameters`, so a schema or reasoning setting is
+    enforced), never one that may train on the prompt, only the stated precisions in
+    `quantizations` (none given: any precision; many hosts state "unknown"), and
+    `allow_fallbacks` so a refused or overloaded host is skipped, not waited for. `ignore` lists
+    hosts to avoid. Also the reasoning effort, `response_format` and usage with the billed cost."""
+    routing: dict = {"allow_fallbacks": True, "require_parameters": True, "data_collection": "deny"}
+    if quantizations:
+        routing["quantizations"] = list(quantizations)
+    if ignore:
+        routing["ignore"] = list(ignore)
     extras: dict = {"provider": routing, "usage": {"include": True}}
     if reasoning_effort:
         extras["reasoning"] = {"effort": reasoning_effort}
     if seed is not None:
         extras["seed"] = seed
-    if json_output:
-        extras["response_format"] = {"type": "json_object"}
+    if response_format is not None:
+        extras["response_format"] = response_format
     return extras
 
 
@@ -364,10 +359,11 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
             temperature=opts.get("temperature"),
             api_key_env="OPENROUTER_API_KEY",
             extra_body=openrouter_extras(
-                opts.get("provider_order"),
                 opts.get("effort"),
                 opts.get("seed"),
-                bool(opts.get("json_output")),
+                opts.get("response_format"),
+                opts.get("ignore"),
+                opts.get("quantizations"),
             ),
             name="openrouter",
         )

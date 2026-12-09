@@ -1,0 +1,373 @@
+"""The terms pass's run loop, routing, backoff, CLI and consumers, with fake providers only."""
+
+import json
+
+import pytest
+
+from glossary_runs import write_active_run
+from leveler.books.glossary.calls import CallFailed, call_with_retries
+from leveler.books.glossary.cli import DEFAULT_QUANTIZATIONS
+from leveler.books.glossary.prompt import RESPONSE_FORMAT, SYSTEM_PROMPT
+from leveler.books.glossary.report import format_report
+from leveler.books.glossary.run import ResumeRefused, RunRequest, run_terms_pass
+from leveler.books.glossary.store import RunStore, active_run, book_term_set, glossary_dir
+from leveler.cli import main
+from leveler.rewrite.providers import (
+    Completion,
+    FakeProvider,
+    ProviderError,
+    make_provider,
+    openrouter_extras,
+)
+from leveler.text.resolver import Resolver
+
+BOOK = """# 첫 장
+
+도윤은 푸른달 서점에서 일했다. 도윤이 루미나크를 보았다.
+
+# 둘째 장
+
+도윤에게 벨리니가 왔다. 푸른달이 밝았다.
+
+# 셋째 장
+
+루미나크가 날았다. 도윤은 웃었다.
+"""
+HELLO = [{"role": "user", "content": "hi"}]
+EMPTY = {"names": [], "invented": [], "aliases": [], "updates": []}
+# what the scripted model answers, by the chapter title found in the passage
+REPLIES = {
+    "첫 장": {
+        "names": [
+            {"term": "도윤", "description": "young man who runs a bakery"},
+            {"term": "푸른달 서점", "description": "a bookshop"},
+            {"term": "나무", "description": "not in the passage"},
+        ],
+        "invented": [
+            {"term": "루미나크", "gloss": "glow moth", "description": "lights the market"}
+        ],
+    },
+    "둘째 장": {
+        "names": [{"term": "벨리니", "description": "a visitor"}],
+        "aliases": [{"term": "푸른달", "of": "푸른달 서점"}],
+    },
+    "셋째 장": {"updates": [{"term": "도윤", "description": "head baker of the town"}]},
+}
+
+
+def reply_for(passage: str) -> str:
+    title = next(title for title in REPLIES if title in passage.split("\n")[0])
+    return json.dumps({**EMPTY, **REPLIES[title]}, ensure_ascii=False)
+
+
+def passage_of(messages) -> str:
+    return messages[0]["content"].split("\n\nPassage:\n", 1)[1]
+
+
+def scripted(**overrides):
+    """A fake provider answering from REPLIES; `overrides` maps a chapter title to a Completion,
+    an exception or a list of them (used in turn)."""
+    seen: dict[str, int] = {}
+
+    def answer(system, messages):
+        passage = passage_of(messages)
+        title = next(title for title in REPLIES if title in passage.split("\n")[0])
+        if title in overrides:
+            options = overrides[title]
+            options = options if isinstance(options, list) else [options]
+            chosen = options[min(seen.get(title, 0), len(options) - 1)]
+            seen[title] = seen.get(title, 0) + 1
+            if isinstance(chosen, Exception):
+                raise chosen
+            return chosen
+        return reply_for(passage)
+
+    return FakeProvider("fake/model", fn=answer)
+
+
+@pytest.fixture(scope="module")
+def base(analyser, lexicon):
+    return Resolver(analyser, lexicon)
+
+
+@pytest.fixture
+def book(tmp_path):
+    path = tmp_path / "books" / "story" / "book.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(BOOK, encoding="utf-8")
+    return path
+
+
+def request(book, **kwargs) -> RunRequest:
+    return RunRequest(book_path=book, model="fake/model", **kwargs)
+
+
+def run(book, base, provider, sleep=None, **kwargs):
+    sleeps: list[float] = []
+    outcome = run_terms_pass(
+        request(book, **kwargs), base, provider, sleep or sleeps.append, lambda message: None
+    )
+    return outcome, RunStore(glossary_dir(book) / outcome.run_id), sleeps
+
+
+# --- the run -----------------------------------------------------------------------------
+
+
+def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
+    provider = scripted()
+    outcome, store, _ = run(book, base, provider)
+    assert (outcome.steps_done, outcome.failed_steps, outcome.stopped) == (3, [], None)
+
+    terms = store.terms()
+    assert [t.term for t in terms] == ["도윤", "푸른달 서점", "루미나크", "벨리니", "푸른달"]
+    assert terms["루미나크"].gloss == "glow moth"
+    assert terms["푸른달"].alias_of == "푸른달 서점" and terms["푸른달"].chapter == 1
+    assert terms["도윤"].description == "head baker of the town"
+    assert terms["도윤"].updates == [(3, "head baker of the town")]
+    assert store.replay().to_json() == terms.to_json()
+
+    first, second, third = store.records()
+    assert first["problems"] == ["name 나무: not in passage"]
+    assert [item["term"] for item in first["accepted"]] == ["도윤", "푸른달 서점", "루미나크"]
+    # the running list goes into the next call; the system prompt is the same in every call
+    assert "도윤 (name): young man who runs a bakery" in provider.calls[1][1][0]["content"]
+    assert "(empty)" in provider.calls[0][1][0]["content"]
+    assert {system for system, _ in provider.calls} == {SYSTEM_PROMPT}
+    attempt = second["attempts"][0]
+    assert (
+        attempt["system"] == SYSTEM_PROMPT
+        and attempt["request"] == provider.calls[1][1][0]["content"]
+    )
+    assert attempt["reply"] and attempt["finish_reason"] == "end_turn"
+    for key in (
+        "reasoning",
+        "provider",
+        "latency_ms",
+        "network_errors",
+        "rate_limit_waits",
+        "cost_usd",
+    ):
+        assert key in attempt
+    assert third["listed_before"] == 5
+
+    assert active_run(glossary_dir(book)) == outcome.run_id
+    assert book_term_set(book) == set(t.term for t in terms)
+    report = format_report(store)
+    assert (
+        "terms listed: 5" in report and "failed: 0" in report and "per 1,000 characters" in report
+    )
+    assert store.report_path.read_text(encoding="utf-8").strip() == report
+
+
+def test_cut_off_and_unparseable_replies_are_retried_once(book, base):
+    cut = Completion(reply_for("첫 장"), "m", stop_reason="length")
+    outcome, store, _ = run(book, base, scripted(**{"첫 장": [cut, "not json"]}))
+    assert outcome.failed_steps == [1] and outcome.steps_done == 3  # the run goes on
+    first = store.records()[0]
+    assert [a["status"] for a in first["attempts"]] == ["cut_off", "parse_error"]
+    assert [a["kind"] for a in first["attempts"]] == ["first", "retry"]
+    assert first["accepted"] == [] and first["status"] == "failed"
+    # the failed step costs only its own terms: later steps still run with the list as it was
+    assert [t.term for t in store.terms()] == ["벨리니"]
+
+    outcome, store, _ = run(book, base, scripted(**{"첫 장": [cut, reply_for("첫 장")]}))
+    assert outcome.failed_steps == [] and len(store.records()[0]["attempts"]) == 2
+
+
+def test_a_step_that_errors_is_marked_failed_and_the_run_continues(book, base):
+    failure = ProviderError("HTTP 503: down", retryable=True, status=503)
+    outcome, store, sleeps = run(book, base, scripted(**{"둘째 장": failure}))
+    assert outcome.failed_steps == [2]
+    assert [a["status"] for a in store.records()[1]["attempts"]] == ["error", "error"]
+    assert "503" in store.records()[1]["attempts"][0]["error"]
+    assert sleeps and set(sleeps) <= {2, 4, 8, 16, 32, 64}  # a 503 is not rate limiting
+
+
+def test_a_request_the_api_refuses_stops_the_run(book, base):
+    refusal = ProviderError("HTTP 401: bad key", retryable=False, status=401)
+    with pytest.raises(CallFailed):
+        run(book, base, scripted(**{"첫 장": refusal}))
+
+
+def test_resume_continues_at_the_first_step_without_a_record(book, base):
+    outcome, store, _ = run(book, base, scripted(), through_chapter=0)
+    assert outcome.steps_done == 1 and len(store.records()) == 1
+    provider = scripted()
+    resumed, store, _ = run(book, base, provider, resume=outcome.run_id)
+    assert resumed.run_id == outcome.run_id and resumed.steps_done == 2
+    assert len(provider.calls) == 2 and [r["step"] for r in store.records()] == [1, 2, 3]
+    assert "도윤 (name)" in provider.calls[0][1][0]["content"]  # the list carried over
+    again, _, _ = run(book, base, scripted(), resume=outcome.run_id)
+    assert again.steps_done == 0
+
+
+def test_a_failed_step_is_not_run_again_on_resume(book, base):
+    failing = scripted(**{"첫 장": "not json"})
+    outcome, _, _ = run(book, base, failing)
+    provider = scripted()
+    resumed, _, _ = run(book, base, provider, resume=outcome.run_id)
+    assert resumed.steps_done == 0 and not provider.calls
+
+
+def test_step_range_and_chapter_limits(book, base):
+    outcome, store, _ = run(book, base, scripted(), steps=(2, 3))
+    assert [r["step"] for r in store.records()] == [2, 3]
+    outcome, store, _ = run(book, base, scripted(), through_chapter=1)
+    assert [r["step"] for r in store.records()] == [1, 2]
+
+
+def test_resume_is_refused_for_other_settings_or_book_text(book, base):
+    outcome, _, _ = run(book, base, scripted(), through_chapter=0)
+    with pytest.raises(ResumeRefused, match="model"):
+        run_terms_pass(
+            RunRequest(book, "other/model", resume=outcome.run_id), base, scripted(), print
+        )
+    book.write_text(BOOK + "\n끝.\n", encoding="utf-8")
+    with pytest.raises(ResumeRefused, match="book_sha256"):
+        run(book, base, scripted(), resume=outcome.run_id)
+    with pytest.raises(ResumeRefused, match="no run"):
+        run(book, base, scripted(), resume="nonexistent")
+
+
+def test_cost_ceiling_stops_before_the_call_that_could_pass_it(book, base):
+    def costly(system, messages):
+        return Completion(reply_for(passage_of(messages)), "m", "stop", {"cost_usd": 0.01})
+
+    outcome, store, _ = run(book, base, FakeProvider(fn=costly), max_cost=0.015)
+    assert outcome.steps_done == 1 and "ceiling" in outcome.stopped
+    assert store.run()["stopped"] == outcome.stopped
+    resumed, _, _ = run(book, base, FakeProvider(fn=costly), resume=outcome.run_id)
+    assert resumed.steps_done == 2 and resumed.stopped is None
+    assert "cost: $0.0300 (3 of 3 calls billed)" in format_report(store)
+
+
+def test_a_book_without_an_active_run_gets_the_first_run_active_only(book, base):
+    first, _, _ = run(book, base, scripted(), through_chapter=0)
+    second, _, _ = run(book, base, scripted(), through_chapter=0)
+    assert active_run(glossary_dir(book)) == first.run_id
+    third, _, _ = run(book, base, scripted(), through_chapter=0, activate=True)
+    assert active_run(glossary_dir(book)) == third.run_id != second.run_id
+
+
+# --- routing and rate limits -------------------------------------------------------------
+
+
+def test_openrouter_routing_is_by_settings_not_host_names():
+    extras = openrouter_extras(
+        "low", response_format=RESPONSE_FORMAT, quantizations=DEFAULT_QUANTIZATIONS
+    )
+    assert extras["provider"] == {
+        "allow_fallbacks": True,
+        "require_parameters": True,
+        "data_collection": "deny",
+        "quantizations": DEFAULT_QUANTIZATIONS,
+    }
+    assert DEFAULT_QUANTIZATIONS == ["fp8"]
+    assert extras["response_format"]["json_schema"]["strict"] is True
+    assert extras["reasoning"] == {"effort": "low"} and extras["usage"] == {"include": True}
+    routed = openrouter_extras(ignore=["Slow Host"], quantizations=["fp8", "bf16"])["provider"]
+    assert routed["ignore"] == ["Slow Host"] and routed["quantizations"] == ["fp8", "bf16"]
+    assert "quantizations" not in openrouter_extras(quantizations=[])["provider"]  # any precision
+    assert "quantizations" not in openrouter_extras()["provider"]  # other callers: any
+
+
+def test_openrouter_provider_sends_the_routing_with_every_request():
+    provider = make_provider(
+        "openrouter", "vendor/model", effort="low", response_format=RESPONSE_FORMAT, ignore=["X"]
+    )
+    body = provider.request_body("system", [{"role": "user", "content": "u"}])
+    assert body["provider"]["require_parameters"] and body["provider"]["ignore"] == ["X"]
+    assert body["response_format"] == RESPONSE_FORMAT and body["reasoning"] == {"effort": "low"}
+    plain = make_provider("openrouter", "vendor/model").request_body("s", [])  # e.g. rewrite
+    assert plain["provider"]["data_collection"] == "deny" and "response_format" not in plain
+
+
+def limited(times: int, status: int = 429):
+    calls = []
+
+    def fn(system, messages):
+        calls.append(1)
+        if len(calls) <= times:
+            raise ProviderError(f"HTTP {status}: slow down", retryable=True, status=status)
+        return "ok"
+
+    return FakeProvider(fn=fn)
+
+
+def test_a_429_waits_30_60_120_240_seconds_after_the_network_retries():
+    sleeps: list[float] = []
+    result = call_with_retries(limited(7), "s", HELLO, {}, sleeps.append)
+    assert sleeps == [2, 4, 8, 16, 32, 64, 30] and result.rate_limit_waits == [30]
+    assert result.completion.text == "ok" and len(result.network_errors) == 7
+
+    sleeps.clear()
+    with pytest.raises(CallFailed) as failure:
+        call_with_retries(limited(10**6), "s", HELLO, {}, sleeps.append)
+    assert failure.value.rate_limit_waits == [30, 60, 120, 240]
+    network = [2, 4, 8, 16, 32, 64]
+    assert sleeps == [*network, 30, *network, 60, *network, 120, *network, 240, *network]
+    assert failure.value.status == 429 and failure.value.retryable
+
+    sleeps.clear()  # other server errors get the network retries only
+    with pytest.raises(CallFailed) as failure:
+        call_with_retries(limited(10**6, 503), "s", HELLO, {}, sleeps.append)
+    assert sleeps == [2, 4, 8, 16, 32, 64] and failure.value.rate_limit_waits == []
+
+
+def test_rate_limit_waits_are_recorded_in_the_step_record(book, base):
+    outcome, store, sleeps = run(book, base, FakeProvider(fn=limited(7).fn), steps=(1, 1))
+    attempt = store.records()[0]["attempts"][0]
+    assert attempt["rate_limit_waits"] == [30] and len(attempt["network_errors"]) == 7
+    assert "rate-limit waits 30 s" in format_report(store)
+
+
+# --- consumers and the CLI ---------------------------------------------------------------
+
+
+def test_consumers_read_the_active_run_and_ignore_names_txt(book, tmp_path):
+    book.with_name("names.txt").write_text("민지\n", encoding="utf-8")
+    assert book_term_set(book) == frozenset()
+    write_active_run(book, ["도윤", "푸른달 서점"])
+    assert book_term_set(book) == {"도윤", "푸른달 서점"}
+
+    from leveler.app.reader import Reader
+
+    assert Reader.excluded_names(book) == {"도윤", "푸른달 서점"}
+
+
+def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
+    script = tmp_path / "script.json"
+    replies = [reply_for(title) for title in REPLIES]
+    script.write_text(json.dumps(replies, ensure_ascii=False), encoding="utf-8")
+    common = ["--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
+    main(
+        [
+            "books",
+            "glossary",
+            "run",
+            str(book),
+            "--provider",
+            "fake",
+            "--fake-script",
+            str(script),
+            *common,
+        ]
+    )
+    assert "3 steps recorded, 0 failed" in capsys.readouterr().out
+    main(["books", "glossary", "report", str(book)])
+    assert "terms listed: 5" in capsys.readouterr().out
+    run_id = active_run(glossary_dir(book))
+    main(["books", "glossary", "activate", str(book), "--run", run_id])
+    assert run_id in capsys.readouterr().out
+    assert "루미나크" in book_term_set(book)
+    other = book.parent.parent / "other" / "book.md"
+    other.parent.mkdir()
+    other.write_text(BOOK, encoding="utf-8")
+    with pytest.raises(SystemExit, match="no --run"):
+        main(["books", "glossary", "report", str(other)])
+
+
+def test_intake_report_uses_the_active_run_terms(book, lexicon_path, tmp_path, capsys):
+    write_active_run(book, ["루미나크"])
+    main(["books", "check", str(book), "--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)])
+    assert "story" in capsys.readouterr().out

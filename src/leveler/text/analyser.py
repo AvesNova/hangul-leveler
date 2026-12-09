@@ -258,7 +258,7 @@ def units_from_morphs(
                 j < n
                 and tags.base_tag(morphs[j].tag) in _SUFFIX_POS
                 and _adjacent(morphs[j - 1], morphs[j])
-                and not (t == "NNP" and morphs[j].form in tags.TITLES)  # 달러구트 + 님
+                and not (t == "NNP" and morphs[j].form in tags.TITLES)  # 도윤 + 님
             ):
                 suffixes.append(morphs[j])
                 j += 1

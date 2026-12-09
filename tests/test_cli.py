@@ -70,24 +70,6 @@ def test_score_without_readable_content(
     assert "coverage" in capsys.readouterr().out
 
 
-def test_names_command_proposes_the_sample_names(capsys, lexicon_path):
-    main(["names", SAMPLE, "--lexicon", str(lexicon_path)])
-    out = capsys.readouterr().out
-    from leveler.text.names import parse
-
-    # 계획서 is outside the small committed lexicon, so it is proposed too
-    assert {"민지"} <= parse(out.splitlines()) <= {"민지", "계획서"}
-
-
-def test_propose_joins_what_kiwi_splits(analyser, lexicon):
-    """Item 4: the helper proposes invented words even when Kiwi splits them."""
-    from leveler.text.names import propose
-
-    text = "그는 숨돌을 들었다. 숨돌은 빛났다. 민지는 웃었다. 민지야! 학교에 갔다. 학교."
-    terms = {t for t, _, _ in propose(text, analyser, lexicon)}
-    assert terms == {"숨돌", "민지"}
-
-
 def test_default_lexicon_is_rebuilt_when_sources_change(tmp_path, capsys):
     """Item 8: the fingerprint of the source files is stored and checked."""
     from leveler.cli import load_lexicon

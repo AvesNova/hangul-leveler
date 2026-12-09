@@ -17,6 +17,7 @@ from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
+from leveler.books.glossary.store import book_term_set
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -35,7 +36,7 @@ from leveler.learner.reading_pages import (
     WordPlace,
 )
 from leveler.paths import git_commit
-from leveler.text import names, tags
+from leveler.text import tags
 from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
 from leveler.text.lexicon.table import Resolved
@@ -170,8 +171,9 @@ class Reader:
 
     @staticmethod
     def excluded_names(path: Path) -> frozenset[str]:
-        glossary = path.with_name("names.txt")
-        return names.load(glossary) if glossary.is_file() else frozenset()
+        """The terms of the book's active glossary run: the whole run so far, not only the
+        terms listed before the chapter shown (so a name stays a name in an earlier chapter)."""
+        return book_term_set(path)
 
     def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
         """Materialize evidence from a consistent read of the append-only log."""
