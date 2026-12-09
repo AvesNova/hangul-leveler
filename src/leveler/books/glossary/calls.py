@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from threading import Lock
 
 from leveler.rewrite.providers import Completion, Provider, ProviderError
 
@@ -45,17 +46,20 @@ class Budget:
     max_cost: float | None = None
     spent: float = 0.0
     largest_call: float = 0.0
+    _lock: Lock = field(default_factory=Lock, repr=False)  # passes run in several threads
 
     def check(self) -> None:
-        if self.max_cost is not None and self.spent + self.largest_call > self.max_cost:
-            raise CostCeilingReached(
-                f"spent ${self.spent:.4f}; the next call (up to ${self.largest_call:.4f}) "
-                f"could pass the ceiling of ${self.max_cost:.4f}"
-            )
+        with self._lock:
+            if self.max_cost is not None and self.spent + self.largest_call > self.max_cost:
+                raise CostCeilingReached(
+                    f"spent ${self.spent:.4f}; the next call (up to ${self.largest_call:.4f}) "
+                    f"could pass the ceiling of ${self.max_cost:.4f}"
+                )
 
     def charge(self, cost: float) -> None:
-        self.spent += cost
-        self.largest_call = max(self.largest_call, cost)
+        with self._lock:
+            self.spent += cost
+            self.largest_call = max(self.largest_call, cost)
 
 
 @dataclass

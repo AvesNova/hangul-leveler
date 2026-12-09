@@ -6,8 +6,8 @@ or digit), only when nothing but particles, the copula or endings follow it in t
 longest first, so 서점 does not match inside 푸른달 서점 nor 비 inside 신비. An occurrence is a
 unit of that Resolver that is one of the terms.
 
-Homograph flag: a term that is also a dictionary word (`Lexicon.has_lemma`, the lexicon or
-KRDict: 하늘, 별) may be the ordinary word at an occurrence. Its occurrences are flagged.
+Homograph flag: a term that is also a dictionary word (`Lexicon.is_word`: in KRDict or
+frequent: 하늘, 별) may be the ordinary word at an occurrence. Its occurrences are flagged.
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ def occurrences(step: Step, base: Resolver, terms: frozenset[str]) -> list[Occur
     units = step_units(step, resolver_with_terms(base, terms))
     lexicon = base.lexicon
     return [
-        Occurrence(unit.term_form, unit.start, unit.end, lexicon.has_lemma(unit.term_form))
+        Occurrence(unit.term_form, unit.start, unit.end, lexicon.is_word(unit.term_form))
         for unit in term_units(units, terms)
     ]
 
@@ -100,4 +100,4 @@ def terms_in_step(step: Step, base: Resolver, candidates: frozenset[str]) -> fro
 
 def homograph_terms(terms: Iterable[str], base: Resolver) -> frozenset[str]:
     """The terms that are also dictionary words."""
-    return frozenset(term for term in terms if base.lexicon.has_lemma(term))
+    return frozenset(term for term in terms if base.lexicon.is_word(term))

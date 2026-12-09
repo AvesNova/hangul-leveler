@@ -123,3 +123,57 @@ def book_steps(markdown: str, step_characters: int = DEFAULT_STEP_CHARACTERS) ->
         if any(piece.block != TITLE_BLOCK for piece in current):
             steps.append(Step(len(steps) + 1, chapter, title, tuple(current)))
     return steps
+
+
+def step_pieces(step: Step, characters: int) -> list[Step]:
+    """A step cut into smaller steps (same number and chapter) of about `characters`, at piece
+    (block) boundaries: pieces are added until the next would pass the size; a single piece
+    longer than that is its own. The title line stays with what follows it."""
+    groups: list[list[Piece]] = []
+    current: list[Piece] = []
+    length = 0
+    for piece in step.pieces:
+        added = len(piece.text) + (len(PIECE_SEPARATOR) if current else 0)
+        only_title = all(existing.block == TITLE_BLOCK for existing in current)
+        if current and not only_title and length + added > characters:
+            groups.append(current)
+            current, length, added = [], 0, len(piece.text)
+        current.append(piece)
+        length += added
+    if current:
+        groups.append(current)
+    return [Step(step.number, step.chapter, step.chapter_title, tuple(group)) for group in groups]
+
+
+def text_sentence_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) of each sentence of one block's text: cut after sentence ends."""
+    spans = []
+    start = 0
+    for match in _SENTENCE_END.finditer(text):
+        spans.append((start, match.end()))
+        start = match.end()
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return spans
+
+
+def sentence_spans(step: Step) -> list[tuple[int, int]]:
+    """(start, end) in the step text of each sentence: every piece cut after sentence ends."""
+    return [
+        (offset + start, offset + end)
+        for piece, offset in zip(step.pieces, step.piece_offsets(), strict=True)
+        for start, end in text_sentence_spans(piece.text)
+    ]
+
+
+def written_words(text: str) -> list[tuple[int, int, str]]:
+    """(start, end, word) of each space-separated word of `text` without the punctuation and
+    quotes around it (the word's own particles and endings stay)."""
+    found = []
+    for match in re.finditer(r"\S+", text):
+        inner = re.search(r"\w(?:.*\w)?", match.group(), re.DOTALL)
+        if inner:
+            found.append(
+                (match.start() + inner.start(), match.start() + inner.end(), inner.group())
+            )
+    return found

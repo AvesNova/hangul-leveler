@@ -3,6 +3,7 @@
     <glossary dir>/<run id>/run.json     settings, code commit, prices, outcome
     <glossary dir>/<run id>/steps.jsonl  one record per step, append-only: every request and
                                          reply whole, what was accepted and dropped
+    <glossary dir>/<run id>/words.jsonl  one record per piece of the words pass, append-only
     <glossary dir>/<run id>/terms.json   the running list after the last recorded step
     <glossary dir>/<run id>/report.txt   the run report
     <glossary dir>/active                the run id the reader and intake report use (one line)
@@ -88,6 +89,10 @@ class RunStore:
         return self.directory / "steps.jsonl"
 
     @property
+    def words_path(self) -> Path:
+        return self.directory / "words.jsonl"
+
+    @property
     def terms_path(self) -> Path:
         return self.directory / "terms.json"
 
@@ -121,6 +126,17 @@ class RunStore:
 
     def append(self, record: dict) -> None:
         with self.steps_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def word_records(self) -> list[dict]:
+        """The words pass's records (one per piece), in the order they were written."""
+        if not self.words_path.exists():
+            return []
+        lines = self.words_path.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines if line.strip()]
+
+    def append_word_record(self, record: dict) -> None:
+        with self.words_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     def replay(self) -> TermList:
@@ -169,6 +185,24 @@ def active_terms(book_path: Path) -> TermList | None:
     run_id = active_run(directory)
     store = RunStore(directory / run_id) if run_id else None
     return store.terms() if store and store.terms_path.is_file() else None
+
+
+def run_stamp(book_path: Path) -> tuple[int | None, ...]:
+    """Modification times of everything the book's glossary view is made of (the book, the
+    active pointer, the active run's terms and words): changes when the view may change."""
+    directory = glossary_dir(book_path)
+    run_id = active_run(directory)
+    paths = [book_path, directory / "active"]
+    if run_id:
+        store = RunStore(directory / run_id)
+        paths += [store.terms_path, store.words_path]
+    stamps = []
+    for path in paths:
+        try:
+            stamps.append(path.stat().st_mtime_ns)
+        except FileNotFoundError:
+            stamps.append(None)
+    return tuple(stamps)
 
 
 def book_term_set(book_path: Path) -> frozenset[str]:

@@ -45,9 +45,8 @@ So:
 | Stage | What | Order |
 |---|---|---|
 | 1. Terms pass (model) | per step: new names and invented terms, with a gloss or a short description, as constrained JSON | in order, with the running list as input |
-| 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs | – |
-| 3. Homograph check (model) | only at occurrences of flagged terms: the name or the ordinary word here? | any order |
-| 4. Words pass (model) | reader corrections: wrong readings, typos, slang, dialect | any order, parallel pieces |
+| 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs; join rule | – |
+| 3. Words pass (model) | reader corrections (wrong readings, typos, slang, dialect, missed names) and, at flagged terms, the name or the ordinary word here | any order, parallel pieces |
 
 Steps are the existing 8,000-character steps (`book_steps`).
 
@@ -194,21 +193,81 @@ chapter. The rest of the book follows in the background. In development a whole 
   Matching is longest first, so a multi-word name wins over its parts.
 - **Reader:** the terms go into the reader's term set before Kiwi, so a name is one unit from its
   first step on.
-- **Homograph flag:** a term that is also a dictionary word (`Lexicon.has_lemma` or KRDict) is
-  flagged (하늘, 별). Its occurrences go to
-  stage 3. Unflagged terms are names at every occurrence.
+- **Word evidence (one rule for "is this a word?"):** `Lexicon.word_evidence(lemma)` is
+  `dictionary` (in KRDict), `frequent` (best frequency rank <= `FREQUENT_RANK` = 30,000), `tail`
+  (only a frequency-list row without a rank or beyond 30,000: the lists are scraped from text and
+  hold Kiwi's own non-words, 떠다 at rank 62,911) or `none`. `Lexicon.is_word` is dictionary or
+  frequent. The Resolver's lemma repair treats tail and none as suspect (an alternative must be
+  strictly more frequent); the homograph flag and the join rule use `is_word`. `has_lemma` is gone.
+- **Join rule (in the Resolver, so the app reader, scorer, quizzes and glossary all get it):**
+  within one written word (no space), a run of units that starts at a content unit, continues
+  with content units, auxiliary verbs (VX) and connective endings (EC), and ends at a content
+  unit or auxiliary is shown as ONE unit when its joined lemma is a word. The joined lemma is the
+  text from the run's start to its last unit's start plus that unit's own lemma (오색 +
+  찬란하다 -> 오색찬란하다, 사나워 + 지다 -> 사나워지다); the longest run wins; names never join; a
+  lemma only in the rare tail does not join. The joined unit is resolved in the lexicon like any
+  unit (entry and rank for scoring; KRDict-only words have no rank).
+- **Homograph flag:** a term that is also a word (`is_word`: 하늘, 별) is flagged; the words pass
+  asks about each flagged occurrence. Unflagged terms are names at every occurrence.
 
 ### 3.3 Homograph check
 
-Only flagged occurrences, each shown with its sentence: "is 하늘 here the name or the ordinary
-word?". Small and parallel. It is not part of this trial.
+Folded into the words pass (3.4): the reader line marks a flagged term as 「term?」 and the
+model answers, per sentence, `use: term` (the story's name or invented word) or `use: word`
+(the ordinary word). `word` makes that term, in that sentence only, analysed as ordinary text
+(its written word re-resolved without the term as a name). `term`, and a flagged occurrence
+the model did not answer, stay names; unanswered ones are counted in the report.
 
 ### 3.4 Words pass
 
-The glossary-5 reader-view words pass (sentence plus reader line; list only wrong readings, typos,
-slang and dialect), in parallel ~1,500-character pieces. Reasoning is off unless measurement says
-otherwise: its errors are mostly one-offs. Compound joins are limited to KRDict headwords. It is
-not part of this trial.
+`leveler books glossary words BOOK [--run R] [--steps 1-4] [--concurrency 8] ...`, code in
+`words_prompt.py` (system prompt, version `glossary-v0-words`, strict schema, user message),
+`words_reply.py` (parse and content checks), `words_run.py` (the loop), `decisions.py`,
+`reader.py` (application).
+
+- **Pieces:** each step of the terms pass is cut into pieces of about 1,500 characters at block
+  boundaries (`step_pieces`, the step size is the terms run's), sentences by `sentence_spans`.
+  Pieces are independent: a thread pool (`--concurrency`, default 8), any order, resumable (a
+  piece with a record is skipped), every request and reply stored whole in the run's
+  `words.jsonl` with the terms pass's record fields (`system`, `request`, `reply`, usage, cost,
+  host, finish reason). A piece is read with the run's terms as of its step. Reasoning is off by
+  default (`--reasoning-effort none`, sent explicitly, temperature 0, output capped at 4,000
+  tokens), except for pieces with a flagged homograph term, which use low reasoning
+  (`--homograph-reasoning-effort low`). Constrained JSON, fp8 routing as the terms pass. One
+  retry for a cut-off, unparseable or failed reply; then the piece is marked failed.
+- **Request:** each sentence numbered (S1 ...), followed by its reader line: the shown forms of
+  its content words joined by " · ", names and invented terms as 「term」, a flagged homograph
+  as 「term?」. The system prompt is `WORDS_SYSTEM_PROMPT` verbatim (the reader's fixed rules, what
+  to list: wrong_reading, typo, slang, dialect, missed_name, and the `terms` answers).
+- **Checks (drop and log, keep the rest):** the sentence number exists; the word is a whole
+  written word of that sentence (surrounding punctuation ignored); a correction has a lemma (a
+  spelling for a typo; a missed name lies inside its word); a wrong_reading's lemma differs from
+  the shown one; a word that is already a name is not corrected; a `terms` answer matches a
+  flagged occurrence of its sentence; duplicates keep the first; a correction whose lemma is not
+  a dictionary word (`Lexicon.is_word`) must come with a gloss (otherwise it is usually a
+  compound the reader's split already covers, such as 먹어치우다 for 먹다). A decision is one per
+  sentence and term: a sentence using a term both ways (바다는 바다를 좋아한다) gets one answer
+  for both.
+- **Trial** (pilot steps 1–4, 19 pieces, 0.7¢; about 5¢ for a novel): of 25 corrections kept, most
+  fix common words the analyser reads wrongly (ㄹ-irregular verbs: forms of 살다, 팔다 and 날다
+  shown as 사다, 파 and 나다), sound words split into syllables, and missed invented words; the
+  gloss rule dropped 13, mostly non-dictionary compounds. Run to run, single corrections come and
+  go. Stress story: all planted typos, slang and dialect found; homograph decisions without
+  reasoning wrong in 6 of 8 sentences for a man called 하늘, with low reasoning in none (0.08¢
+  against 1.8¢ for the 4,000-character story, hence reasoning only for homograph pieces).
+- **Application (`reader.shown_units`, the one reader view):** decisions are stored by the
+  sentence's text and applied to that written word in that sentence only, never spread. A
+  correction (wrong_reading, slang, dialect) shows the model's lemma (with its gloss), a typo the
+  lemmas of its spelling resolved on its own, a missed name a name with its gloss. Corrected
+  units are resolved in the lexicon again, so they keep an entry and rank for scoring.
+- **Consumers:** the glossary's reader line (`reader_step`), the app's chapter view and the
+  re-resolution of stored page contexts all call `shown_units`. With an active run the app
+  shows names, invented terms with their gloss, homograph decisions, corrections and joins, each
+  block with the terms of its step; without one, the plain Resolver output (joins included). The
+  chapter version hash is made from the content words shown, so it changes when a name, a
+  join or a correction changes them.
+- **Report:** pieces and failed pieces, cost, tokens, hosts, words listed by problem, homograph
+  decisions (term, word, unanswered), drops by reason (`report.txt`, `glossary report`).
 
 ## 4. What is removed
 

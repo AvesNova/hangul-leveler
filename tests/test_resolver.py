@@ -130,3 +130,70 @@ def test_word_class_fallback_prefers_krdict_level_over_another_pos_rank():
     assert lexicon.lookup("수", "NOUN")[1] == "exact"
     plain = Lexicon([_entry("수", "NOUN", 9)])
     assert plain.lookup("수", "DET")[1] == "other-pos"  # nothing better: cross POS
+
+
+# --- word evidence and the join rule ------------------------------------------------------
+
+
+def test_word_evidence_levels_and_is_word():
+    lexicon = Lexicon(
+        [
+            _entry("자주", "ADV", 30000),
+            _entry("아주먼", "NOUN", 30001),
+            _entry("목록만", "NOUN", None),
+        ],
+        krdict=KrdictIndex({"사전어": {"NOUN": "초급"}, "자주": {"ADV": "초급"}}),
+    )
+    assert lexicon.word_evidence("사전어") == "dictionary"
+    assert lexicon.word_evidence("자주") == "dictionary"  # KRDict wins over frequency
+    assert Lexicon([_entry("자주", "ADV", 30000)]).word_evidence("자주") == "frequent"
+    assert lexicon.word_evidence("아주먼") == "tail"
+    assert lexicon.word_evidence("목록만") == "tail"  # a row without a rank is no evidence
+    assert lexicon.word_evidence("어디에도") == "none"
+    assert [lexicon.is_word(w) for w in ("사전어", "자주", "아주먼", "어디에도")] == [
+        True, True, False, False,
+    ]  # fmt: skip
+
+
+def _joined(text, entries, krdict):
+    lexicon = Lexicon(entries, krdict=KrdictIndex(krdict))
+    resolver = Resolver(Analyser(Kiwi(model_type="cong-global")), lexicon)
+    return [r for r in resolver.resolve(text) if r.unit.category == "content"]
+
+
+def test_a_run_that_is_a_dictionary_word_is_shown_as_one_unit():
+    krdict = {"오색찬란하다": {"PRED": "고급"}, "사나워지다": {"PRED": "중급"}}
+    entries = [_entry("찬란하다", "PRED", 9000), _entry("오색찬란하다", "PRED", 20000)]
+    (word,) = [r for r in _joined("오색찬란한 불빛", entries, krdict) if "오색" in r.lemma]
+    assert word.lemma == "오색찬란하다"
+    assert [m.form for m in word.unit.morphs][0] == "오색"
+    assert word.entry is not None and word.rank == 20000  # a real resolution, for scoring
+    kiwi_split = [r.lemma for r in _joined("오색찬란한 불빛", entries, {})]
+    assert "오색찬란하다" in kiwi_split  # frequent enough (rank <= 30000) without KRDict too
+
+
+def test_auxiliary_and_connective_endings_join_inside_one_word():
+    krdict = {"사나워지다": {"PRED": "중급"}}
+    lemmas = [r.lemma for r in _joined("바람이 사나워졌다.", [], krdict)]
+    assert "사나워지다" in lemmas and "사납다" not in lemmas
+    spaced = [r.lemma for r in _joined("바람이 사나워 졌다.", [], krdict)]
+    assert "사나워지다" not in spaced  # never across a space
+
+
+def test_a_lemma_only_in_the_rare_tail_does_not_join():
+    entries = [_entry("오색찬란하다", "PRED", 63000)]
+    lemmas = [r.lemma for r in _joined("오색찬란한 불빛", entries, {})]
+    assert "오색찬란하다" not in lemmas
+
+
+def test_names_never_join():
+    lexicon = Lexicon([], krdict=KrdictIndex({"도윤있다": {"PRED": "초급"}}))
+    resolver = Resolver(Analyser(Kiwi(model_type="cong-global")), lexicon, frozenset({"도윤"}))
+    assert all("도윤있다" != r.lemma for r in resolver.resolve("도윤있다"))
+
+
+def test_a_quotative_ending_never_joins_into_one_word():
+    from leveler.text.resolver import _JOINING_ENDINGS
+
+    assert "다고" not in _JOINING_ENDINGS and "ㄴ다고" not in _JOINING_ENDINGS
+    assert {"아", "어"} <= _JOINING_ENDINGS

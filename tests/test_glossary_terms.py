@@ -19,7 +19,7 @@ from leveler.books.glossary.prompt import (
     SYSTEM_PROMPT,
     user_message,
 )
-from leveler.books.glossary.reader import reader_step
+from leveler.books.glossary.reader import GlossaryRun, reader_step
 from leveler.books.glossary.reply import ReplyError, check_proposals, new_terms, parse_reply
 from leveler.books.glossary.terms import (
     KIND_ALIAS,
@@ -251,7 +251,7 @@ def test_reader_step_marks_names_and_invented_terms_with_their_gloss(base):
         0,
     )
     step = one_step("도윤이 루미나크를 하늘에서 보았다.")
-    units = {unit.lemma: unit for unit in reader_step(step, terms, base)}
+    units = {unit.lemma: unit for unit in reader_step(step, GlossaryRun(terms), base)}
     assert (units["도윤"].kind, units["도윤"].gloss) == ("name", None)
     assert (units["루미나크"].kind, units["루미나크"].gloss) == ("invented", "glow moth")
     assert units["하늘"].homograph and units["하늘"].kind == "name"
@@ -262,7 +262,7 @@ def test_reader_step_uses_only_terms_listed_up_to_the_step(base):
     terms = TermList()
     terms.fold([Proposal(KIND_NAME, "루미나크", "x", "glow moth")], 5, 0)
     step = one_step("루미나크를 보았다.")  # step 1
-    units = {unit.lemma: unit for unit in reader_step(step, terms, base)}
+    units = {unit.lemma: unit for unit in reader_step(step, GlossaryRun(terms), base)}
     assert units["루미나크"].kind == "content"  # not a term yet: Kiwi's own unit
 
 

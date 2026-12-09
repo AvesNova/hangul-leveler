@@ -1,4 +1,4 @@
-"""`leveler books glossary run | report | activate`. Registered from `leveler.books.cli`.
+"""`leveler books glossary run | words | report | activate`. Registered from `leveler.books.cli`.
 
 The book is a slug in the books directory or the path of any book markdown file; runs are
 stored in `glossary/` next to it.
@@ -6,6 +6,7 @@ stored in `glossary/` next to it.
     leveler books glossary run my-book --model deepseek/deepseek-v4.1-flash --reasoning-effort low
     leveler books glossary run my-book --model ... --through-chapter 2   # chapters 0 to 2 only
     leveler books glossary run my-book --model ... --resume RUN_ID       # continue it
+    leveler books glossary words my-book --model ... --steps 1-4          # the words pass
     leveler books glossary report my-book                                # the active run
 """
 
@@ -20,11 +21,17 @@ from leveler.books.glossary.prompt import RESPONSE_FORMAT
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused, RunRequest, run_terms_pass
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set_active
+from leveler.books.glossary.words_prompt import WORDS_RESPONSE_FORMAT
+from leveler.books.glossary.words_run import DEFAULT_CONCURRENCY, WordsRequest, run_words_pass
 from leveler.rewrite.providers import make_provider
 
 # Precisions (as hosts state them) the terms pass is routed to; measured in docs/glossary.md
 # section 5. Other OpenRouter callers route to any precision unless told otherwise.
 DEFAULT_QUANTIZATIONS = ["fp8"]
+# A words-pass reply lists a few items per piece: about 1,000 tokens when nothing goes wrong.
+WORDS_MAX_OUTPUT_TOKENS = 4_000
+# Pieces with a homograph term think a little (about 2,000–13,000 tokens in the stress story).
+HOMOGRAPH_MAX_OUTPUT_TOKENS = 16_000
 
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 PROVIDER_CHOICES = ("openrouter", "fake")
@@ -92,7 +99,8 @@ def _run(args: argparse.Namespace) -> None:
         args.model,
         max_tokens=args.max_output_tokens,
         temperature=temperature,
-        effort=args.reasoning_effort if reasoning else None,
+        # sent even when "none": without it the model thinks at its default effort
+        effort=args.reasoning_effort,
         response_format=RESPONSE_FORMAT,
         ignore=args.ignore,
         quantizations=quantizations,
@@ -124,6 +132,69 @@ def _run(args: argparse.Namespace) -> None:
     print(
         f"run {outcome.run_id}: {outcome.steps_done} steps recorded, "
         f"{len(outcome.failed_steps)} failed {outcome.failed_steps or ''}".rstrip()
+    )
+    if outcome.stopped:
+        raise SystemExit(f"stopped: {outcome.stopped}")
+
+
+def _words(args: argparse.Namespace) -> None:
+    if args.provider != "fake" and not args.model:
+        raise SystemExit("--model is required")
+    quantizations = _quantizations(args.quantizations)
+    reasoning = args.reasoning_effort != "none"
+    temperature = None if reasoning else 0.0
+    provider = make_provider(
+        args.provider,
+        args.model,
+        max_tokens=args.max_output_tokens,
+        temperature=temperature,
+        # sent even when "none": without it the model thinks at its default effort
+        effort=args.reasoning_effort,
+        response_format=WORDS_RESPONSE_FORMAT,
+        ignore=args.ignore,
+        quantizations=quantizations,
+        fake_script=args.fake_script,
+    )
+    homograph_provider = None
+    if args.homograph_reasoning_effort != "none":
+        homograph_provider = make_provider(
+            args.provider,
+            args.model,
+            max_tokens=HOMOGRAPH_MAX_OUTPUT_TOKENS,
+            temperature=None,
+            effort=args.homograph_reasoning_effort,
+            response_format=WORDS_RESPONSE_FORMAT,
+            ignore=args.ignore,
+            quantizations=quantizations,
+            fake_script=args.fake_script,
+        )
+    request = WordsRequest(
+        book_path=_book_path(args),
+        model=provider.model,
+        settings={
+            "provider": args.provider,
+            "reasoning_effort": args.reasoning_effort,
+            "homograph_reasoning_effort": args.homograph_reasoning_effort,
+            "temperature": temperature,
+            "max_output_tokens": args.max_output_tokens,
+            "quantizations": quantizations,
+            "ignore": args.ignore or [],
+        },
+        concurrency=args.concurrency,
+        prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
+        max_cost=args.max_cost,
+        steps=args.steps,
+        run=args.run,
+    )
+    try:
+        outcome = run_words_pass(
+            request, _resolver(args), provider, homograph_provider=homograph_provider
+        )
+    except ResumeRefused as refused:
+        raise SystemExit(str(refused)) from None
+    print(
+        f"run {outcome.run_id}: {outcome.pieces_done} pieces recorded, "
+        f"{len(outcome.failed_pieces)} failed {outcome.failed_pieces or ''}".rstrip()
     )
     if outcome.stopped:
         raise SystemExit(f"stopped: {outcome.stopped}")
@@ -194,6 +265,42 @@ def add_parser(books_sub) -> None:
     p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
     _report_options(p)
     p.set_defaults(handler=_run)
+
+    p = sub.add_parser(
+        "words", help="Run the words pass (reader-view corrections, homograph check) on a run"
+    )
+    _book_options(p)
+    p.add_argument("--run", help="Run id whose terms to use (default: the active run)")
+    p.add_argument("--provider", choices=PROVIDER_CHOICES, default="openrouter")
+    p.add_argument("--model", help="A pinned model id (e.g. an OpenRouter id with a snapshot)")
+    p.add_argument("--reasoning-effort", choices=REASONING_EFFORTS, default="none")
+    p.add_argument(
+        "--homograph-reasoning-effort",
+        choices=["none", "minimal", "low", "medium", "high"],
+        default="low",
+        help="Reasoning for pieces with a homograph term ('none': like the other pieces)",
+    )
+    p.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=WORDS_MAX_OUTPUT_TOKENS,
+        help="Reply plus reasoning (small: the pass runs without reasoning, so a runaway reply "
+        "fails cheaply)",
+    )
+    p.add_argument(
+        "--quantizations",
+        help=f"Hosts' stated precisions to use, comma-separated, or {ANY_PRECISION!r} "
+        f"(default: {','.join(DEFAULT_QUANTIZATIONS)})",
+    )
+    p.add_argument("--ignore", type=_list, help="OpenRouter hosts to avoid, comma-separated")
+    p.add_argument("--steps", type=step_range, help="Only the pieces of these steps, e.g. 1-4")
+    p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
+    p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
+    p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
+    p.add_argument("--price-output", type=float, help="$ per million output tokens")
+    p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
+    _report_options(p)
+    p.set_defaults(handler=_words)
 
     p = sub.add_parser("report", help="The report of a run (default: the active run)")
     _book_options(p)
