@@ -326,9 +326,9 @@ later models can learn timing and forgetting.
   general test); pre-book comes later.
 - **Developer validation set (M3):** the `validation` quiz type: words drawn at random within
   frequency bands (not by uncertainty, which would skew the set towards hard cases), every word
-  followed by a follow-up. Its answers are marked and kept out of all model choices until those
-  choices are tested on them: calibration of θ, the "familiar" assumption (§3), the check
-  formula, and what the self-grade says. The `general` quiz keeps choosing the most informative
+  followed by a follow-up. Its answers are marked and reported apart; they are fitted like the
+  rest (§3), and model choices are tested on them by word-level cross-validation: calibration of
+  θ, the "familiar" assumption (§3), and what the self-grade says. The `general` quiz keeps choosing the most informative
   words.
 - **Quiz timing:** when a pre-chapter quiz is scheduled, the corresponding page turn opens it
   automatically and completion returns to reading. Chapters range from two pages to dozens, so later

@@ -52,8 +52,9 @@ reported as exploratory.
 - **Batch:** validation answers drawn with the smooth rank target and a 6% made-up share
   (`selection.parameters.made_up_share == 0.06`, validation purpose). The batch counts only if it
   has at least 500 answers, all of them in the private repository (pushed).
-- **Model:** the learner model fitted to general answers only, as the app uses it. Validation
-  answers are never fitted, so the batch is held out.
+- **Model:** the learner model as the app fits it, on general and validation answers alike
+  (validation answers are most of the self-grades; SPEC §3). Checks on validation answers use
+  word-level cross-validation: the words tested are held out of that fit.
 - **Pooled:** where stated, earlier validation answers (equal-per-band draw) are added for more
   data. Their selection differs, but the comparisons below condition on the model's θ, not
   on the draw.
