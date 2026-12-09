@@ -1,10 +1,17 @@
 # Reading-to-quiz validation
 
 The developer validation quiz self-tests every card and records the reveal grade. While eligible
-reading probes remain, each draw defaults to 75% targeted and 25% broad. The targeted branch
+reading probes remain, each draw is a three-way mixture. First, a fixed focus share (20%) goes to
+rank bands where the model needs information, currently ranks 10,000 to 30,000 (about six
+confirmations so far): words uniform within the band, from the same unanswered, glossed pool. The
+remaining 80% is split as before, 75% targeted and 25% broad (so 60% reading, 20% broad overall).
+The targeted branch
 balances populated groups defined by tapped versus untapped and delay under a day, one to seven
 days, or seven days and longer. The broad branch samples unanswered words with the smooth rank
-target. The log records the branch, the item's per-slot selection probability, and any eligible
+target. A component with no available word hands its share to the others. Focus bands are the
+`focus_bands` of the validation quiz type; the shares apply per slot. The log records the branch (`reading`, `focus` or `broad`), the effective `reading_share`,
+`focus_share` and `broad_share`, each component's probability for the item, the `focus_bands`, the
+item's per-slot selection probability (the exact mixture sum, for reweighting), and any eligible
 reading outcome and its time. A word is eligible for a targeted probe after a completed page and
 until a later quiz presents it. All cards need a bank gloss. The app currently targets
 `the-hand-in-the-darkness`. Pre-reading probes belong to a separate collection.

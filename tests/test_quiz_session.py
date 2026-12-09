@@ -11,6 +11,7 @@ import pytest
 from scipy.interpolate import PchipInterpolator
 
 from leveler.learner import quiz_design as design
+from leveler.learner import validation_draw
 from leveler.learner.current import NoObservations, cache_key, current_model
 from leveler.learner.features import NO_ENTRY, WordFeatures
 from leveler.learner.item_bank import (
@@ -38,6 +39,7 @@ from occasion_simulation import parametric_model
 
 BAND_RANKS = (500, 3000, 12000, 35000, 80000)
 BAND_SIZES = (6, 8, 10, 12, 14)
+FOCUS_BAND = QUIZ_TYPES["validation"].draw.focus_bands[0]
 NOW = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
 
 
@@ -179,7 +181,7 @@ def test_smooth_draw_is_deterministic_given_a_seed_and_records_its_parameters():
     again = plan_of("validation", bank, None, 11, 20)
     assert [i.word for i in first.items] == [i.word for i in again.items]
     real = next(i for i in first.items if i.is_real_word)
-    assert real.selection.design == design.SMOOTH_DESIGN
+    assert real.selection.design == validation_draw.DESIGN
     recorded = real.selection.parameters
     assert (
         recorded["floor"] == 0.3
@@ -235,8 +237,11 @@ def test_recorded_probabilities_match_empirical_frequencies(purpose):
     assert len(made_up) / trials == pytest.approx(share, abs=0.015)
     if purpose == "validation":
         weights = design.smooth_rank_weights(np.array([i.rank for i in pool]))
-        for item, weight in zip(pool, weights, strict=True):  # proportional to the target weight
-            assert probability[item.word] == pytest.approx((1 - share) * weight / weights.sum())
+        in_band = np.array([FOCUS_BAND.lowest <= i.rank <= FOCUS_BAND.highest for i in pool])
+        for item, weight, inside in zip(pool, weights, in_band, strict=True):
+            expected = (1 - FOCUS_BAND.share) * weight / weights.sum()
+            expected += FOCUS_BAND.share / in_band.sum() * inside
+            assert probability[item.word] == pytest.approx((1 - share) * expected)
 
 
 def test_path_chances_sum_to_one_and_follow_the_settings():
@@ -652,8 +657,30 @@ def test_validation_mixes_balanced_reading_probes_with_the_broad_draw():
     for item in plan.items:
         params = item.selection.parameters
         share = params["reading_share"]
-        expected = share * params["reading_probability"] + (1 - share) * params["broad_probability"]
+        expected = (
+            share * params["reading_probability"]
+            + params["focus_share"] * params["focus_probability"]
+            + params["broad_share"] * params["broad_probability"]
+        )
         assert item.selection.probability == pytest.approx(expected)
+        assert share + params["focus_share"] + params["broad_share"] == pytest.approx(1.0)
+        assert params["focus_bands"] == [[FOCUS_BAND.lowest, FOCUS_BAND.highest, FOCUS_BAND.share]]
+
+
+def test_validation_focus_band_is_oversampled_and_recorded():
+    bank = make_bank()
+    plan = build_session(
+        QUIZ_TYPES["validation"], bank, [], None, np.random.default_rng(5), length=20, now=NOW
+    )
+    rank = {item.word: item.rank for item in bank.items}
+    focus = [i for i in plan.items if i.selection.parameters["branch"] == "focus"]
+    assert focus and all(FOCUS_BAND.lowest <= rank[i.word] <= FOCUS_BAND.highest for i in focus)
+    for item in plan.items:
+        parameters = item.selection.parameters
+        assert parameters["focus_share"] == pytest.approx(FOCUS_BAND.share)
+        assert parameters["reading_share"] == 0.0
+        assert item.selection.design == validation_draw.DESIGN
+        assert parameters["focus_probability"] > 0 or rank[item.word] not in range(10_000, 30_001)
 
 
 def test_multiple_choice_corrections_preserve_original_tap_and_validate_the_chain(tmp_path):

@@ -99,6 +99,8 @@ def build_session(
             np.array([item.word not in answered for item in items], dtype=bool),
             probes,
             now,
+            np.array([item.rank for item in items]),
+            draw_setting.focus_bands,
         )
     else:
         items = [
@@ -150,7 +152,7 @@ def build_session(
             parameters["prediction_model"] = "shared_continuous_strength"
         selection = Selection(
             validation_draw.DESIGN
-            if validation and extra_parameters["reading_share"]
+            if validation and (extra_parameters["reading_share"] or extra_parameters["focus_share"])
             else draw_setting.design,
             parameters | extra_parameters | {"made_up_share": made_up_share},
             (1 - made_up_share) * weight,
