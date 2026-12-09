@@ -61,6 +61,36 @@ def _chronological_check(args: argparse.Namespace) -> None:
     print(f"report written to {args.report}")
 
 
+def _page_forecast(args: argparse.Namespace) -> None:
+    from leveler.app.reader import Reader, revision
+    from leveler.app.settings import AppSettings
+    from leveler.learner.features import WordFeatureSource
+    from leveler.learner.observations import read_log
+    from leveler.learner.page_forecast import forecast_pages
+    from leveler.learner.page_forecast_report import format_page_report
+    from leveler.learner.reading_events import read_reading_events
+
+    reader = Reader(
+        AppSettings(
+            private_repo=args.private_repo,
+            observations=args.observations,
+            lexicon=args.lexicon,
+            facts=args.facts,
+        )
+    )
+    facts = json.loads(args.facts.read_text(encoding="utf-8")) if args.facts.exists() else {}
+    source = WordFeatureSource(reader.lexicon(revision(args.lexicon)), facts)
+    events = [event for event in read_reading_events(reader.log) if event.book == args.book]
+    if not events:
+        raise SystemExit(f"no reading events for {args.book}")
+    # Use the answers recorded at the time. Later corrections cannot enter earlier forecasts.
+    quizzes = read_log(args.observations, apply_corrections=False).observations
+    pages = forecast_pages(events, quizzes, reader.resolve_page_in_book, source)
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(format_page_report(pages, args.book), encoding="utf-8")
+    print(f"report written to {args.report}")
+
+
 def _reading_summary(args: argparse.Namespace) -> None:
     from leveler.learner.reading_events import read_reading_events
     from leveler.learner.reading_tap_summary import format_tap_summary, reading_tap_summary
@@ -115,6 +145,17 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     chronological.add_argument("--cutoff", type=datetime.fromisoformat, required=True)
     chronological.add_argument("--report", type=Path, required=True)
     chronological.set_defaults(handler=_chronological_check)
+
+    pages = learner_sub.add_parser(
+        "pages",
+        help="Forecast each completed page's taps from the evidence before it; writes a report",
+    )
+    model_arguments(pages)
+    pages.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
+    pages.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
+    pages.add_argument("--book", required=True, help="The book whose pages are forecast")
+    pages.add_argument("--report", type=Path, required=True)
+    pages.set_defaults(handler=_page_forecast)
 
     summary = learner_sub.add_parser(
         "reading-summary", help="Taps, tap rate and undo rate of the reading log by kind"

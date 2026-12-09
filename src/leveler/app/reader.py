@@ -210,7 +210,13 @@ class Reader:
         offset = 0
         for paragraph, words in zip(paragraphs, analysed, strict=True):
             resolved.extend(
-                ResolvedSpan(offset + unit.start, offset + unit.end, unit.resolved.lemma, unit.kind)
+                ResolvedSpan(
+                    offset + unit.start,
+                    offset + unit.end,
+                    unit.resolved.lemma,
+                    unit.kind,
+                    unit.resolved,
+                )
                 for unit in words
             )
             offset += len(paragraph) + len(PARAGRAPH_SEPARATOR)

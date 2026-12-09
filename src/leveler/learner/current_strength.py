@@ -16,7 +16,14 @@ import numpy as np
 
 from leveler.learner.class_model import Readout
 from leveler.learner.current import NoObservations
-from leveler.learner.event_replay import EMISSIONS, occasions, word_emission_counts
+from leveler.learner.event_replay import (
+    EMISSIONS,
+    QUIZ,
+    READING,
+    Occasion,
+    occasions,
+    word_emission_counts,
+)
 from leveler.learner.features import LexicalDesign, WordFeatures, WordFeatureSource
 from leveler.learner.observations import read_observations
 from leveler.learner.reading_evidence import ReadingEvidence
@@ -96,6 +103,27 @@ class StrengthLearner:
         return self.readout(words, features).recall
 
 
+def _design(
+    source: WordFeatureSource, events: Sequence[Occasion]
+) -> tuple[dict[str, np.ndarray], LexicalDesign, np.ndarray, np.ndarray]:
+    """Per-word emission counts of `events` and the design the model is fitted on, words sorted."""
+    counts = {word: values for word, values in word_emission_counts(events).items() if values.any()}
+    if not counts:
+        raise NoObservations("need at least one completed reading or real-word quiz observation")
+    words = sorted(counts)
+    lexical = LexicalDesign(source, words)
+    return counts, lexical, lexical.transform(words), np.array([counts[word] for word in words])
+
+
+def fit_strength_learner(source: WordFeatureSource, events: Sequence[Occasion]) -> StrengthLearner:
+    """Fit the shared continuous model on `events`, uncached (for replaying earlier states)."""
+    counts, lexical, features, matrix = _design(source, events)
+    fit = StrengthModel.fit(features, matrix, CONTINUOUS_POINTS)
+    reading_count = sum(event.channel == READING and event.result is not None for event in events)
+    quiz_count = sum(event.channel == QUIZ for event in events)
+    return StrengthLearner(lexical, fit, counts, reading_count, quiz_count, "")
+
+
 def current_strength(
     lexicon: Lexicon,
     quiz_log: Path,
@@ -105,16 +133,10 @@ def current_strength(
 ) -> StrengthLearner:
     """Fit or reuse the provisional static model on effective quiz and reading evidence."""
     quizzes = read_observations(quiz_log) if quiz_log.exists() else []
-    events = occasions(reading, quizzes)
-    counts = {word: values for word, values in word_emission_counts(events).items() if values.any()}
-    if not counts:
-        raise NoObservations("need at least one completed reading or real-word quiz observation")
     facts = facts_path.read_bytes() if facts_path.is_file() else b"{}"
     source = WordFeatureSource(lexicon, json.loads(facts))
+    counts, lexical, features, matrix = _design(source, occasions(reading, quizzes))
     words = sorted(counts)
-    lexical = LexicalDesign(source, words)
-    features = lexical.transform(words)
-    matrix = np.array([counts[word] for word in words])
     digest = hashlib.sha256(f"shared-strength/{MODEL_VERSION}/{CONTINUOUS_POINTS}".encode())
     digest.update(facts)
     identity = (lexicon.meta or {}).get("fingerprint")
