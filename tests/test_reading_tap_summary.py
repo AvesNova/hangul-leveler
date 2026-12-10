@@ -64,3 +64,9 @@ def test_no_attachment_row_without_attachment_taps():
     assert [row.kind for row in reading_tap_summary(events([]))] == [
         "content", "grammar", "title", "name"
     ]  # fmt: skip
+
+
+def test_taps_on_a_page_view_never_shown_are_skipped():
+    """A view whose shown event was refused: its tapped kinds are unknown."""
+    rows = events([("tap", "0:0", {})])[1:]
+    assert all(row.taps == 0 for row in reading_tap_summary(rows))
