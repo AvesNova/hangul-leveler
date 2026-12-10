@@ -166,6 +166,37 @@ def _run(args: argparse.Namespace) -> None:
     )
 
 
+def _meanings(args: argparse.Namespace) -> None:
+    from dataclasses import replace
+
+    from leveler.books.glossary.calls import Budget as SpendCeiling
+
+    from .library import Library
+    from .meanings import DEFAULT_GLOSSER, GLOSSER, save_meanings, write_meanings
+    from .roles import Calls
+
+    library = Library(library_settings(args))
+    path = library.book_path(args.book)
+    chapter = library.reader.rendered_chapter(args.book, args.chapter)
+    if chapter is None:
+        raise SystemExit(f"{args.book} has no chapter {args.chapter}")
+    settings = replace(DEFAULT_GLOSSER, model=args.model or DEFAULT_GLOSSER.model)
+    out = args.out or path.parent / "meanings"
+    calls = Calls({GLOSSER: settings}, out / "calls", SpendCeiling(args.max_cost))
+    (out / "calls").mkdir(parents=True, exist_ok=True)
+    for kind in args.kind:
+        meanings = write_meanings(
+            calls,
+            chapter["layout"].paragraphs,
+            chapter["units"],
+            kind,
+            f"{args.book}/{args.chapter}/{kind}",
+        )
+        saved = save_meanings(out, args.chapter, kind, chapter["version"], settings.model, meanings)
+        print(f"{kind}: {len(meanings)} meanings -> {saved}")
+    print(f"spent ${calls.budget.spent:.3f}")
+
+
 # --- parser ------------------------------------------------------------------
 
 
@@ -190,6 +221,22 @@ def add_parser(sub) -> None:
     book_arguments(p)
     p.add_argument("--top", type=int, default=12, help="Hardest words shown per section")
     p.set_defaults(handler=_sections)
+
+    p = rewrite_sub.add_parser(
+        "meanings", help="Write the popup meanings of a chapter's words and grammar (model calls)"
+    )
+    p.add_argument("book", help="Book slug under the private repo's books/")
+    p.add_argument("--chapter", type=int, required=True, help="Chapter index")
+    p.add_argument(
+        "--kind", choices=("words", "grammar"), action="append", required=True, help="Repeatable"
+    )
+    p.add_argument("--model", help="The glosser's model (default: Haiku)")
+    p.add_argument("--out", type=Path, help="Directory for the meanings (default: the book's)")
+    p.add_argument("--max-cost", type=float, required=True, help="US dollars")
+    p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
+    model_arguments(p)
+    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
+    p.set_defaults(handler=_meanings)
 
     p = rewrite_sub.add_parser("run", help="Rewrite chapters section by section (model calls)")
     book_arguments(p)
