@@ -49,7 +49,13 @@ def create_app(
     app.state.reader = Reader(settings)
     app.state.backup = BackgroundBackup(
         settings.private_repo,
-        (settings.observations, app.state.reader.log, app.state.reader.quizzes.log),
+        (
+            settings.observations,
+            app.state.reader.reading_log.path,
+            app.state.reader.reading_log.quizzes.log,
+            app.state.reader.dev_log.path,
+            app.state.reader.dev_log.quizzes.log,
+        ),
         settings.backup_interval_seconds,
     )
     app.state.quiz = QuizService(
@@ -80,4 +86,5 @@ def create_app(
     app.include_router(router)
     app.include_router(quiz_router)
     app.include_router(reader_router)
+    app.include_router(reader_router, prefix="/dev")  # the dev view: same reader, own log
     return app

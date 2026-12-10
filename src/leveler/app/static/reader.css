@@ -187,3 +187,12 @@ main:has(.reader) {
 .choices .choice { text-align: left; padding: 0.5rem 0.9rem; }
 .choice.right { border-color: var(--know); background: var(--know); color: var(--on-answer); }
 .choice.wrong { border-color: var(--new); background: var(--new); color: var(--on-answer); }
+
+/* The dev view (/dev/reader): impossible to mistake for real reading. A fixed badge and frame
+   leave the page layout, and so the pagination, unchanged. */
+.reader.dev { box-shadow: inset 0 0 0 4px #c62828; }
+.dev-badge {
+  position: fixed; top: .4rem; right: .4rem; z-index: 50; pointer-events: none;
+  background: #c62828; color: #fff; font: 700 .75rem/1.4 system-ui, sans-serif;
+  padding: .1rem .5rem; border-radius: .3rem;
+}

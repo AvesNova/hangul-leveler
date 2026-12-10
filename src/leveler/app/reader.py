@@ -75,10 +75,10 @@ class Reader:
     def __init__(self, settings: AppSettings):
         self.settings = settings
         self.books_dir = settings.private_repo / "books"
-        self.log = settings.private_repo / "reader" / "events.jsonl"
-        self.refused_log = self.log.with_name("refused_events.jsonl")
-        self.quizzes = SectionQuizzes(settings.private_repo / "reader" / "section_quizzes.jsonl")
-        self.lock = Lock()
+        # Real reading feeds the learner; the dev view (testing features) logs apart, never read
+        # by the learner, so tests cannot pollute the evidence.
+        self.reading_log = ReadingLog(settings.private_repo / "reader")
+        self.dev_log = ReadingLog(settings.private_repo / "reader" / "dev")
         self.preparation_lock = Lock()
         self.model_lock = Lock()
         self.load_chapters = lru_cache(maxsize=16)(self._load_chapters)
@@ -109,13 +109,6 @@ class Reader:
         """Identify the code and lexicon behind the lemmas recorded with each page view."""
         meta = self.lexicon(revision(self.settings.lexicon)).meta or {}
         return f"{git_commit() or 'unknown'};lexicon={meta.get('fingerprint', 'unknown')}"
-
-    @cached_property
-    def history(self):
-        history = ReadingHistory()
-        for event in read_reading_events(self.log):
-            history.apply(event)
-        return history
 
     def books(self) -> dict[str, Path]:
         root = self.books_dir.resolve()
@@ -165,7 +158,12 @@ class Reader:
         settings = self.settings
         model_key = tuple(
             revision(path)
-            for path in (settings.lexicon, settings.observations, settings.facts, self.log)
+            for path in (
+                settings.lexicon,
+                settings.observations,
+                settings.facts,
+                self.reading_log.path,
+            )
         )
         with self.model_lock:
             return self.load_model(model_key)
@@ -183,7 +181,12 @@ class Reader:
         except NoObservations:
             return None
 
-    def chapter_data(self, path: Path, chapter: int, title: str, body: str):
+    def chapter_data(
+        self, path: Path, chapter: int, title: str, body: str, log: ReadingLog | None = None
+    ):
+        """A chapter as the reader shows it, with the bookmark, marks and quiz answers of `log`
+        (real reading unless given)."""
+        log = log or self.reading_log
         book = path.parent.name
         glossary = self.glossary(path)
         learner = self.learner()
@@ -191,10 +194,10 @@ class Reader:
             data = self.prepare(
                 chapter, title, body, glossary, revision(self.settings.lexicon), learner
             )
-        with self.lock:
-            position, marks = self.history.chapter(book, chapter, data["version"])
+        with log.lock:
+            position, marks = log.history.chapter(book, chapter, data["version"])
         quiz = section_quiz(path, chapter)
-        shown = shown_quiz(quiz, self.quizzes.answers(book, quiz["section"])) if quiz else None
+        shown = shown_quiz(quiz, log.quizzes.answers(book, quiz["section"])) if quiz else None
         return {
             **data,
             "book": book,
@@ -206,8 +209,8 @@ class Reader:
 
     def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
         """Materialize evidence from a consistent read of the append-only log."""
-        with self.lock:
-            events = read_reading_events(self.log)
+        with self.reading_log.lock:
+            events = read_reading_events(self.reading_log.path)
         return reading_evidence(
             (event for event in events if book is None or event.book == book),
             self.resolve_page_in_book,
@@ -423,30 +426,6 @@ class Reader:
             "layout": ChapterLayout(paragraphs, groups, places),
         }
 
-    def refuse(self, refused: list[tuple[dict, str]]):
-        """Keep events the log cannot accept in `refused_events.jsonl`, with the reason, for a
-        one-time conversion; say so on the console."""
-        if not refused:
-            return
-        with self.lock:
-            self.refused_log.parent.mkdir(parents=True, exist_ok=True)
-            with self.refused_log.open("a", encoding="utf-8") as file:
-                for fields, reason in refused:
-                    entry = {"received": datetime.now(UTC).isoformat(), "reason": reason}
-                    file.write(json.dumps({**entry, "event": fields}, ensure_ascii=False) + "\n")
-        print(f"set aside {len(refused)} reading events in {self.refused_log}", file=sys.stderr)
-
-    def append(self, events: list[ReadingEvent]):
-        with self.lock:
-            self.log.parent.mkdir(parents=True, exist_ok=True)
-            history = self.history
-            with self.log.open("a", encoding="utf-8") as file:
-                for event in events:
-                    if event.id not in history.ids:
-                        file.write(event.model_dump_json(exclude_none=True) + "\n")
-                        file.flush()
-                        history.apply(event)
-
 
 def group_pieces(paragraph: str, start: int, end: int, spans: dict[int, tuple[int, str]]):
     """One whitespace group as [text, word id or None] pieces: each unit in `spans` (start ->
@@ -483,6 +462,48 @@ def flag_glosses(pieces: list[list], start: int, glosses: list[tuple[int, int]])
             flagged.append(piece)
         offset = end
     return flagged
+
+
+class ReadingLog:
+    """One append-only reading log (`events.jsonl`), the events it refused, and the section quiz
+    answers, in one directory, with the bookmarks and marks restored from it."""
+
+    def __init__(self, directory: Path):
+        self.path = directory / "events.jsonl"
+        self.refused_path = directory / "refused_events.jsonl"
+        self.quizzes = SectionQuizzes(directory / "section_quizzes.jsonl")
+        self.lock = Lock()
+
+    @cached_property
+    def history(self) -> ReadingHistory:
+        history = ReadingHistory()
+        for event in read_reading_events(self.path):
+            history.apply(event)
+        return history
+
+    def refuse(self, refused: list[tuple[dict, str]]):
+        """Keep events the log cannot accept in `refused_events.jsonl`, with the reason, for a
+        one-time conversion; say so on the console."""
+        if not refused:
+            return
+        with self.lock:
+            self.refused_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.refused_path.open("a", encoding="utf-8") as file:
+                for fields, reason in refused:
+                    entry = {"received": datetime.now(UTC).isoformat(), "reason": reason}
+                    file.write(json.dumps({**entry, "event": fields}, ensure_ascii=False) + "\n")
+        print(f"set aside {len(refused)} reading events in {self.refused_path}", file=sys.stderr)
+
+    def append(self, events: list[ReadingEvent]):
+        with self.lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            history = self.history
+            with self.path.open("a", encoding="utf-8") as file:
+                for event in events:
+                    if event.id not in history.ids:
+                        file.write(event.model_dump_json(exclude_none=True) + "\n")
+                        file.flush()
+                        history.apply(event)
 
 
 class ReadingHistory:
@@ -524,12 +545,19 @@ def book_title(book: str) -> str:
     return book.replace("-", " ").title()
 
 
+def reading_log_of(request: Request) -> ReadingLog:
+    """The dev view (/dev/reader) logs apart from real reading (/reader)."""
+    reader = request.app.state.reader
+    return reader.dev_log if request.url.path.startswith("/dev/") else reader.reading_log
+
+
 @router.get("")
 def library(request: Request):
     reader = request.app.state.reader
+    log = reading_log_of(request)
     books = {}
-    with reader.lock:
-        last_views = reader.history.last_views.copy()
+    with log.lock:
+        last_views = log.history.last_views.copy()
     for book, path in reader.books().items():
         titles = [title for title, _ in reader.chapters(path)]
         if not titles:
@@ -547,7 +575,10 @@ def library(request: Request):
     return templates.TemplateResponse(
         request,
         "reader.html",
-        {"data": {"books": books, "active": active, "legacy": BOOK}},
+        {
+            "data": {"books": books, "active": active, "legacy": BOOK},
+            "dev": log is reader.dev_log,
+        },
         headers=PRIVATE,
     )
 
@@ -560,7 +591,8 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
     if not 0 <= chapter < len(chapters):
         raise HTTPException(status_code=404, detail="Chapter unavailable")
     title, body = chapters[chapter]
-    return JSONResponse(reader.chapter_data(path, chapter, title, body), headers=PRIVATE)
+    data = reader.chapter_data(path, chapter, title, body, reading_log_of(request))
+    return JSONResponse(data, headers=PRIVATE)
 
 
 @router.post("/books/{book}/chapters/{chapter}/quiz")
@@ -573,7 +605,7 @@ def answer_quiz(request: Request, book: BookId, chapter: int, answer: QuizAnswer
         raise HTTPException(status_code=404, detail="Quiz unavailable")
     if answer.choice is not None and answer.choice not in LETTERS:
         raise HTTPException(status_code=422, detail="Choice must be A-E or null")
-    record = reader.quizzes.record(book, chapter, quiz, answer)
+    record = reading_log_of(request).quizzes.record(book, chapter, quiz, answer)
     return JSONResponse(
         {"key": record["key"], "correct": record["correct"], "id": record["id"]}, headers=PRIVATE
     )
@@ -594,6 +626,7 @@ def record(request: Request, batch: ReadingBatch):
             accepted.append(event)
         except ValueError as error:  # pydantic's ValidationError is a ValueError
             refused.append((fields, str(error)))
-    reader.append(accepted)
-    reader.refuse(refused)
+    log = reading_log_of(request)
+    log.append(accepted)
+    log.refuse(refused)
     return {"saved": len(accepted), "set_aside": len(refused)}

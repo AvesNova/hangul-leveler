@@ -182,7 +182,7 @@ def test_backup_endpoint_and_shutdown_hook(settings, private_repo):
         }
     )
     with TestClient(create_app(pointed)) as client:
-        reading = client.app.state.reader.log
+        reading = client.app.state.reader.reading_log.path
         reading.parent.mkdir()
         reading.write_text('{"id": "page-a"}\n', encoding="utf-8")
         other = repo / "unrelated.txt"

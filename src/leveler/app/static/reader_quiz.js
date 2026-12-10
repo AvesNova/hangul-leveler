@@ -4,6 +4,8 @@
 // changed (the new answer replaces the old one in the log). Nothing is graded here.
 "use strict";
 
+import { base } from "/static/reader_mode.js";
+
 const element = (id) => document.getElementById(id);
 const LETTERS = "ABCDE";
 
@@ -29,7 +31,7 @@ export function openQuiz(content, finished) {
   const choices = element("quiz-choices");
   const next = element("quiz-next");
   const misclick = element("quiz-misclick");
-  const url = `/reader/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/quiz`;
+  const url = `${base}/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/quiz`;
   const queue = pendingQuestions(quiz);
   let position = 0;
   open = true;

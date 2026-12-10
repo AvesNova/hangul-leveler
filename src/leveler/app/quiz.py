@@ -169,7 +169,7 @@ class QuizService:
             log_signature(path)
             for path in (
                 settings.observations,
-                self._reader.log,
+                self._reader.reading_log.path,
                 settings.lexicon,
                 settings.facts,
             )
