@@ -1,0 +1,40 @@
+"""The rewrite loop's view of the private library: books, their glossary and the learner model,
+through the reader, so sections are analysed and scored exactly as the reader shows them."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from leveler.app.reader import Reader, revision
+from leveler.app.settings import AppSettings
+from leveler.books.blocks import Block
+
+from .difficulty import SectionScorer
+
+
+class Library:
+    def __init__(self, settings: AppSettings):
+        self.settings = settings
+        self.reader = Reader(settings)
+
+    def book_path(self, slug: str) -> Path:
+        path = self.reader.books().get(slug)
+        if path is None:
+            raise SystemExit(f"no book {slug!r} under {self.reader.books_dir}")
+        return path
+
+    def scorer(self, glossary_book: Path) -> SectionScorer:
+        """Scores text with `glossary_book`'s names list (every term, whatever its step) and the
+        learner model fitted on all current evidence."""
+        reader = self.reader
+        glossary = reader.glossary(glossary_book)
+        lexicon_revision = revision(self.settings.lexicon)
+        learner = reader.learner()
+        if learner is None:
+            raise SystemExit("the learner model has no observations to fit")
+
+        def analyse(paragraphs: list[str]):
+            blocks = [Block(paragraph, scored=True) for paragraph in paragraphs]
+            return reader.analyse_blocks(blocks, glossary, [None] * len(blocks), lexicon_revision)
+
+        return SectionScorer(analyse, learner.window_reading)

@@ -35,6 +35,32 @@ from typing import Protocol
 ANTHROPIC_MODELS = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 
 
+# US dollars per million tokens: input, output, cache read, 5-minute cache write.
+# Haiku 5.5's rate is for prompts of at most 100K tokens (longer ones cost 5x).
+ANTHROPIC_PRICES = {
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.50),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
+}
+
+
+def cost_usd(model: str, usage: dict[str, float]) -> float | None:
+    """The cost of one call: the provider's billed cost when reported (OpenRouter), else
+    computed from Anthropic usage and `ANTHROPIC_PRICES`; None for an unknown model."""
+    if "cost_usd" in usage:
+        return float(usage["cost_usd"])
+    prices = ANTHROPIC_PRICES.get(model)
+    if prices is None:
+        return None
+    input_price, output_price, read_price, write_price = prices
+    return (
+        usage.get("input_tokens", 0) * input_price
+        + usage.get("output_tokens", 0) * output_price
+        + usage.get("cache_read_input_tokens", 0) * read_price
+        + usage.get("cache_creation_input_tokens", 0) * write_price
+    ) / 1e6
+
+
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 _RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529}
 
@@ -79,10 +105,10 @@ class AnthropicProvider:
     The system prompt is sent as one text block with a cache_control
     breakpoint, so the fixed instructions are cached across the chunks of a run
     (only if they are longer than the model's minimum cacheable prefix; check
-    `cache_read_input_tokens` in the log). Thinking is left at the model's
-    default (adaptive on current models; it is billed as output tokens).
-    `effort` maps to output_config.effort. No temperature: current models
-    reject sampling parameters.
+    `cache_read_input_tokens` in the log). `thinking=True` turns on adaptive
+    thinking (billed as output tokens); `effort` maps to output_config.effort and
+    `schema` (a JSON schema) to output_config.format, which guarantees the reply
+    is JSON matching it. No temperature: current models reject sampling parameters.
     """
 
     name = "anthropic"
@@ -108,9 +134,16 @@ class AnthropicProvider:
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "messages": messages,
         }
+        output_config = {}
         effort = params.get("effort", self.effort)
         if effort:
-            kwargs["output_config"] = {"effort": effort}
+            output_config["effort"] = effort
+        if schema := params.get("schema"):
+            output_config["format"] = {"type": "json_schema", "schema": schema}
+        if output_config:
+            kwargs["output_config"] = output_config
+        if params.get("thinking"):
+            kwargs["thinking"] = {"type": "adaptive"}
         # streaming avoids HTTP timeouts on long thinking + output
         with self.client.messages.stream(**kwargs) as stream:
             msg = stream.get_final_message()

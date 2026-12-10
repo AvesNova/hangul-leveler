@@ -6,6 +6,7 @@ import hashlib
 import json
 import pickle
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -29,7 +30,8 @@ from leveler.learner.features import LexicalDesign, WordFeatures, WordFeatureSou
 from leveler.learner.observations import read_observations
 from leveler.learner.reading_evidence import ReadingEvidence
 from leveler.learner.strength_models import CONTINUOUS_POINTS, StrengthModel
-from leveler.text.lexicon.table import Lexicon
+from leveler.text.lexicon.table import Lexicon, Resolved
+from leveler.text.scorer import unit_reading_probability
 
 MODEL_VERSION = 3
 BATCH_WORDS = 2048
@@ -86,6 +88,31 @@ class StrengthLearner:
                 self.fit.predict(lexical, counts, channel, groups[start : start + BATCH_WORDS])
             )
         return np.concatenate(batches)
+
+    def window_reading(self, units: Sequence[Resolved]) -> list[float]:
+        """The no-tap probability of each content unit of one scoring window, given in reading
+        order: each at its appearance (the earlier occurrences of its lemma in the window).
+        One batched model call for every (lemma, appearance) needed."""
+        earlier: Counter = Counter()
+        appearances = []
+        for resolved in units:
+            appearances.append(earlier[resolved.lemma])
+            earlier[resolved.lemma] += 1
+        needed = sorted(
+            {
+                (entry.lemma, appearance)
+                for resolved, appearance in zip(units, appearances, strict=True)
+                for entry in resolved.scored_entries
+            }
+        )
+        values = self.reading([lemma for lemma, _ in needed], [n for _, n in needed])
+        probabilities = dict(zip(needed, values.tolist(), strict=True))
+        return [
+            unit_reading_probability(
+                resolved, lambda lemma, appearance: probabilities.get((lemma, appearance)), n
+            )
+            for resolved, n in zip(units, appearances, strict=True)
+        ]
 
     def _word_reading(self, word: str, appearance: int = 0) -> float:
         return float(self.reading([word], [appearance])[0])

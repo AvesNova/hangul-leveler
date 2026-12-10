@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import Counter
 from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
@@ -43,7 +42,6 @@ from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
 from leveler.text.lexicon.table import Resolved
 from leveler.text.resolver import Resolver
-from leveler.text.scorer import unit_reading_probability
 
 router = APIRouter(prefix="/reader")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -250,32 +248,15 @@ class Reader:
             key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
         }
         # The chapter is the scoring window: a unit's appearance counts its earlier ones in it.
-        earlier: Counter = Counter()
-        appearances = {}
-        for key, resolved in content.items():
-            appearances[key] = earlier[resolved.lemma]
-            earlier[resolved.lemma] += 1
-        probabilities = {}
-        if learner is not None:
-            needed = sorted(
-                {
-                    (entry.lemma, appearances[key])
-                    for key, resolved in content.items()
-                    for entry in resolved.scored_entries
-                }
-            )
-            values = learner.reading([lemma for lemma, _ in needed], [n for _, n in needed])
-            probabilities = dict(zip(needed, values.tolist(), strict=True))
+        baselines = (
+            dict(zip(content, learner.window_reading(list(content.values())), strict=True))
+            if learner is not None
+            else {}
+        )
         words = {}
         for key, unit in units.items():
             popup = self.popups.popup(unit.kind, unit.resolved, unit.gloss)
-            baseline = None
-            if key in content and learner is not None:
-                baseline = unit_reading_probability(
-                    unit.resolved,
-                    lambda lemma, appearance: probabilities.get((lemma, appearance)),
-                    appearances[key],
-                )
+            baseline = baselines.get(key)
             words[key] = {
                 "lemma": unit.resolved.lemma,
                 "kind": unit.kind,

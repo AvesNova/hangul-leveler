@@ -15,6 +15,7 @@ from .check import Criteria
 from .chunking import DEFAULT_HARD_CAP, DEFAULT_TARGET, chunk_text, paragraph_separator
 from .prompts import BEST_OF_N, CONDITIONS, FEEDBACK, PLAN, PROMPT_VERSION
 from .providers import ANTHROPIC_MODELS, PROVIDERS
+from .sections import DEFAULT_SECTION_EOJEOL
 
 
 def _base():
@@ -235,11 +236,65 @@ def _report(args: argparse.Namespace) -> None:
         print(format_report(summaries))
 
 
+# --- sections ----------------------------------------------------------------
+
+
+def library_settings(args: argparse.Namespace):
+    from leveler.app.settings import AppSettings
+
+    return AppSettings(
+        lexicon=args.lexicon,
+        observations=args.observations,
+        facts=args.facts,
+        cache_dir=args.cache_dir,
+        private_repo=args.private_repo,
+    )
+
+
+def _sections(args: argparse.Namespace) -> None:
+    from .difficulty import Budget
+    from .library import Library
+    from .sections import book_chapters, chapter_sections
+
+    library = Library(library_settings(args))
+    path = library.book_path(args.book)
+    chapters = book_chapters(path)
+    chosen = args.chapter if args.chapter else range(len(chapters))
+    scorer = library.scorer(path)
+    budget = Budget()
+    print(
+        f"budget: {budget.low:g}-{budget.high:g} expected taps per 100 eojeol; "
+        + ", ".join(f"at most {c.taps:g} in any {c.eojeol} eojeol" for c in budget.caps)
+    )
+    for index in chosen:
+        title, paragraphs = chapters[index]
+        sections = chapter_sections(index, title, paragraphs, args.section_eojeol)
+        total = sum(s.eojeol for s in sections)
+        print(f"\n[{index}] {title}: {total} eojeol, {len(sections)} sections")
+        for section in sections:
+            difficulty = scorer.difficulty(section.paragraphs)
+            windows = ", ".join(
+                f"max {difficulty.window_max(c.eojeol):.2f}/{c.eojeol} "
+                f"({len(difficulty.dense_spots(c))} over)"
+                for c in budget.caps
+            )
+            print(
+                f"  {section.id}: {section.eojeol} eojeol, {len(section.paragraphs)} paragraphs, "
+                f"{difficulty.expected_taps:.1f} expected taps = {difficulty.rate:.2f}/100; "
+                + windows
+            )
+            hardest = ", ".join(
+                f"{lemma} {taps:.1f}" + (f"x{n}" if n > 1 else "")
+                for lemma, taps, n in difficulty.hardest(args.top)
+            )
+            print(f"    hardest: {hardest}")
+
+
 # --- parser ------------------------------------------------------------------
 
 
 def add_parser(sub) -> None:
-    from leveler.learner.cli import scoring_model_arguments
+    from leveler.learner.cli import model_arguments, scoring_model_arguments
 
     base = _base()
     rw = sub.add_parser("rewrite", help="Rewrite a text to a vocabulary level with an LLM")
@@ -313,6 +368,18 @@ def add_parser(sub) -> None:
     p.add_argument("--base-url", help="openai-compatible: e.g. http://localhost:11434/v1")
     p.add_argument("--fake-script", help="fake: JSON list of replies ({source} = the chunk)")
     p.set_defaults(handler=_run)
+
+    p = rsub.add_parser(
+        "sections", help="Split chapters into sections and score them against the budget"
+    )
+    p.add_argument("book", help="Book slug under the private repo's books/")
+    p.add_argument("--chapter", type=int, action="append", help="Chapter index (repeatable)")
+    p.add_argument("--section-eojeol", type=int, default=DEFAULT_SECTION_EOJEOL)
+    p.add_argument("--top", type=int, default=12, help="Hardest words shown per section")
+    p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
+    model_arguments(p)
+    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
+    p.set_defaults(handler=_sections)
 
     p = rsub.add_parser("report", help="Summarise and compare run directories")
     p.add_argument("run_dirs", nargs="+", type=Path, metavar="RUN_DIR")
