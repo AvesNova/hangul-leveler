@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from leveler.text.tags import KIND_CONTENT, TAPPABLE_KINDS
 
@@ -18,6 +18,9 @@ Kind = Literal[*TAPPABLE_KINDS]  # what an occurrence is: content, grammar, titl
 
 
 class ReadingEvent(BaseModel):
+    # An unknown field means an older or newer client: refuse rather than silently drop it.
+    model_config = ConfigDict(extra="forbid")
+
     id: UUID
     visit: UUID
     # Events recorded when there was a single book belong to this book.
@@ -111,7 +114,10 @@ class ReadingEvent(BaseModel):
 
 
 class ReadingBatch(BaseModel):
-    events: list[ReadingEvent] = Field(min_length=1, max_length=100)
+    """A client's upload. Events are validated one by one, so one bad event cannot block the
+    client's queue: the server sets it aside instead (see `Reader.refuse`)."""
+
+    events: list[dict] = Field(min_length=1, max_length=100)
 
 
 def read_reading_events(path: Path) -> list[ReadingEvent]:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from dataclasses import replace
+from datetime import UTC, datetime
 from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
@@ -74,6 +76,7 @@ class Reader:
         self.settings = settings
         self.books_dir = settings.private_repo / "books"
         self.log = settings.private_repo / "reader" / "events.jsonl"
+        self.refused_log = self.log.with_name("refused_events.jsonl")
         self.quizzes = SectionQuizzes(settings.private_repo / "reader" / "section_quizzes.jsonl")
         self.lock = Lock()
         self.preparation_lock = Lock()
@@ -420,6 +423,19 @@ class Reader:
             "layout": ChapterLayout(paragraphs, groups, places),
         }
 
+    def refuse(self, refused: list[tuple[dict, str]]):
+        """Keep events the log cannot accept in `refused_events.jsonl`, with the reason, for a
+        one-time conversion; say so on the console."""
+        if not refused:
+            return
+        with self.lock:
+            self.refused_log.parent.mkdir(parents=True, exist_ok=True)
+            with self.refused_log.open("a", encoding="utf-8") as file:
+                for fields, reason in refused:
+                    entry = {"received": datetime.now(UTC).isoformat(), "reason": reason}
+                    file.write(json.dumps({**entry, "event": fields}, ensure_ascii=False) + "\n")
+        print(f"set aside {len(refused)} reading events in {self.refused_log}", file=sys.stderr)
+
     def append(self, events: list[ReadingEvent]):
         with self.lock:
             self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -565,9 +581,19 @@ def answer_quiz(request: Request, book: BookId, chapter: int, answer: QuizAnswer
 
 @router.post("/events")
 def record(request: Request, batch: ReadingBatch):
+    """Log the valid events; set aside, byte for byte, any the server cannot accept, so the
+    client's queue never blocks and no reading data is lost."""
     reader = request.app.state.reader
     books = reader.books()
-    if any(event.book not in books for event in batch.events):
-        raise HTTPException(status_code=404, detail="Book unavailable")
-    reader.append(batch.events)
-    return {"saved": True}
+    accepted, refused = [], []
+    for fields in batch.events:
+        try:
+            event = ReadingEvent.model_validate(fields)
+            if event.book not in books:
+                raise ValueError(f"Book unavailable: {event.book}")
+            accepted.append(event)
+        except ValueError as error:  # pydantic's ValidationError is a ValueError
+            refused.append((fields, str(error)))
+    reader.append(accepted)
+    reader.refuse(refused)
+    return {"saved": len(accepted), "set_aside": len(refused)}
