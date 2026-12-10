@@ -38,3 +38,17 @@ class Library:
             return reader.analyse_blocks(blocks, glossary, [None] * len(blocks), lexicon_revision)
 
         return SectionScorer(analyse, learner.window_reading)
+
+    def names(self, glossary_book: Path):
+        """A function giving the names and invented terms of `glossary_book` found in a text."""
+        glossary = self.reader.glossary(glossary_book)
+        terms = sorted(glossary.terms.term_set()) if glossary else []
+
+        def found(text: str) -> tuple[str, ...]:
+            return tuple(term for term in terms if term in text)
+
+        return found
+
+    def learner_fingerprint(self) -> str:
+        learner = self.reader.learner()
+        return learner.fingerprint if learner else ""

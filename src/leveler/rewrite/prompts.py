@@ -1,187 +1,235 @@
-"""Every prompt the rewrite pipeline sends.
+"""Every prompt of the rewrite loop, and the JSON schemas of its structured replies.
 
-The system prompt (rules + the reader's level) is the same for every chunk of
-a run, so providers can cache it. The source chunk always goes in the user
-message, between <source> and </source>. Conditions:
+Roles (docs/SPEC.md, Rewriter): the fact writer and the quiz writer read the source section;
+the quiz filters answer the quiz without the text (closed book) and with the source (open
+book); the rewriter writes the section and repairs it; the checker answers the fact checks
+from the rewrite alone; the final answerer answers the quiz from the final rewrite.
 
-  level-only   system prompt + the passage
-  plan         + the words to avoid, the words that may stay (teach), and the
-                 names/terms to keep exactly
-  feedback     plan, then after each rejected attempt `feedback_message` with
-               the scorer's verdict, as a further user turn
-  best-of-n    N independent `plan` requests
+Prompt order serves caching: the system prompt is fixed per role, and in the rewriter's
+messages the material that stays the same across a section's attempts (context and source)
+comes before what changes (the current rewrite and its check results).
 
-PROMPT_VERSION is a hash of the templates below; it is logged with every run,
-so changing any wording here is visible when runs are compared.
+PROMPT_VERSION hashes every template here; it is logged with every run.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 
-from .check import Criteria, Verdict
-from .plan import AVOID, TEACH, ChunkPlan
+READER = """\
+The reader is an adult learner of Korean who reads novels for enjoyment. Their grammar is \
+strong: particles, connective endings, speech levels and common auxiliary constructions are no \
+problem. Vocabulary is the bottleneck: they know most of the few thousand most common Korean \
+words and some rarer ones. Every word they don't know costs a dictionary tap and breaks the \
+flow of the story; a lost plot fact costs more."""
 
-LEVEL_ONLY, PLAN, FEEDBACK, BEST_OF_N = "level-only", "plan", "feedback", "best-of-n"
-CONDITIONS = (LEVEL_ONLY, PLAN, FEEDBACK, BEST_OF_N)
+REWRITER_SYSTEM = """\
+You rewrite a Korean novel, one section at a time, so that one particular reader can read it \
+with pleasure.
 
-SYSTEM = """\
-You rewrite passages of Korean fiction for an adult learner of Korean, so that \
-they can read the story with the vocabulary they already have.
+<reader>
+{reader}
+</reader>
 
-The reader: {level}
+<how_the_rewrite_is_judged>
+- Difficulty. A model of this reader predicts, for every word, the chance that they tap it to \
+look it up; the section's expected taps are the sum. The target is {low:g} to {high:g} \
+expected taps per 100 eojeol over the whole section: one or two unknown words per page. A \
+rewrite easier than that also misses: the reader wants real Korean prose, and keeping some of \
+the author's harder words, where the context makes them guessable, is welcome.
+- No clusters. In any {wide_eojeol} consecutive eojeol at most {wide_taps:g} expected taps, \
+and in any {narrow_eojeol} consecutive eojeol at most {narrow_taps:g}. Many sentences should \
+have no unknown word at all.
+- Fidelity. Another reader will answer factual questions about the section from your rewrite \
+alone: who did and said what, why, in what order, what was revealed. Every event, speaker, \
+cause and reveal of the source must survive, in the source's order. Add nothing the source \
+does not say or clearly imply, and reveal nothing earlier than the source does.
+</how_the_rewrite_is_judged>
 
-Rules for the rewrite:
-- Replace words the reader is unlikely to know with common words or short \
-paraphrases that they will know. Simplify vocabulary first; simplify sentence \
-structure only where that helps understanding.
-- Keep every event, every speaker and every fact of the passage, in the same \
-order. Do not summarise, skip or merge anything.
-- Add nothing: no new details, no explanations, glosses, notes or commentary.
-- Keep proper nouns (names of people, places, organisations) and invented or \
-fantasy terms exactly as written, even when they are rare.
-- Keep the narrative voice, point of view and tense. In dialogue, keep who is \
-speaking, and keep each speaker's speech level (반말, 해요체, 합쇼체 and so on) \
-and tone.
-- Write natural, modern Korean, the way a contemporary novel is written, not \
-stiff textbook sentences.
-- Keep the paragraph breaks of the original, and keep dialogue inside its \
-quotation marks.
-- Keep roughly the original length. Paraphrases may make it a little longer, \
-but not much.
+<how_to_write_it>
+- Replace rare words with common words the reader knows, or rephrase so that the rare word is \
+not needed. Prefer a precise common word to a vague description: a paraphrase such as \
+"바람 빠지는 소리" for 한숨 is harder to follow than the plain word, and blurs the meaning.
+- Restructure freely within the section: split long sentences, merge short ones, reorder \
+clauses, say outright what the source implies when that is easier than a hard word. Purely \
+atmospheric description may be condensed into simpler terms when its detail is not plot.
+- Keep the voice: point of view, tense, the narrator's tone, the dialogue and each speaker's \
+speech level (반말, 해요체, 합쇼체 and so on). Write natural modern literary Korean, not textbook \
+sentences, and do not simplify the grammar: the reader handles it well.
+- Keep the names and invented terms of the story exactly as written; they are not counted as \
+unknown words.
+- Teach nothing: no glosses, no English, no explanations in brackets.
+- Keep roughly the source's length.
+</how_to_write_it>"""
 
-The passage is given between <source> and </source>. Reply with the rewritten \
-Korean text only: no title, no tags, no comments or explanations before or after it."""
+DRAFT_FORMAT = """\
+Rewrite the source section for the reader. Reply with the rewritten section only: plain \
+Korean prose, paragraphs separated by one blank line, dialogue in quotation marks as in the \
+source. No title, numbering, notes or comments."""
 
-LEVEL = (
-    "they know roughly the {n:,} most common Korean words. Grammar (particles, "
-    "endings, common auxiliary verbs) is not a problem for them; vocabulary is. "
-    "Words much rarer than the {n:,} most common are probably unknown to them."
-)
+REPAIR_TASK = """\
+An automatic check of your rewrite found the problems above. Fix them by changing only the \
+paragraphs that need it; leave the others as they are. Keep everything else the rewrite must \
+do: the story's facts, the voice and the difficulty target. Fixing a dense spot or a hard word \
+usually means rephrasing its sentence with common words, not deleting what it says; a missing \
+or wrong fact is fixed by telling it as the source does.
 
-TASK = "Rewrite the passage below for this reader."
+Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
+its complete new text (a text may contain a blank line to split the paragraph in two; an \
+empty text deletes the paragraph). `note` says in a sentence what you changed."""
 
-AVOID_BLOCK = """\
-Words to avoid. The reader probably does not know these (dictionary forms; \
-avoid every inflected form as well). Replace each one with a common word or a \
-short paraphrase:
-{words}"""
+REPAIR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "changes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"paragraph": {"type": "integer"}, "text": {"type": "string"}},
+                "required": ["paragraph", "text"],
+                "additionalProperties": False,
+            },
+        },
+        "note": {"type": "string"},
+    },
+    "required": ["changes", "note"],
+    "additionalProperties": False,
+}
 
-TEACH_BLOCK = """\
-Words you may keep. The reader is learning these, so use them where the \
-original does:
-{words}"""
+FACTS_SYSTEM = """\
+You write checkable questions about one section of a Korean novel. They test whether a \
+rewritten, simplified version of the section still tells the same story: another reader will \
+answer them from the rewrite alone, and every question they get wrong is sent back to the \
+rewriter as a fact that was lost.
 
-KEEP_BLOCK = """\
-Names and terms to keep exactly as written:
-{words}"""
+Write one question per fact the story needs: events, who did or said what, causes and motives \
+the text gives, the order of events, outcomes, and details that matter later. Cover the whole \
+section in order, about {count} questions. Each is one of:
+- yes_no: answered yes or no. Make about half of them "no" (a plausible change of the true \
+fact), so that answering "yes" by default does not pass.
+- choice: four options A to D, exactly one correct, the others plausible for someone who \
+misread the text.
 
-SOURCE = "<source>\n{text}\n</source>"
+Write the questions in simple English, with Korean names as written in the text. Each must be \
+answerable from the section alone, not from general knowledge, with one clear answer. \
+`paragraphs` lists the numbers of the source paragraphs that state the fact. `options` is \
+empty for yes_no."""
 
-FEEDBACK_HEAD = "An automatic check of your rewrite found problems:"
-FB_COVERAGE = (
-    "- Vocabulary: {cov:.1%} of the content words are known to the reader; "
-    "the target is at least {target:.0%}."
-)
-FB_UNKNOWN = (
-    "  These words in your rewrite are probably still unknown to the reader "
-    "(dictionary form, times used): {words}"
-)
-FB_COVERAGE_OK = (
-    "- Vocabulary is fine ({cov:.1%} known, target {target:.0%}); keep it at this level."
-)
-FB_LENGTH = (
-    "- Length: your rewrite has {n} words (eojeol), {ratio:.2f} times the original's "
-    "{m}; it should be between {lo:.2f} and {hi:.2f} times. {hint}"
-)
-FB_NAMES = "- Missing names or terms that must appear exactly as written: {words}"
-FB_KOREAN = "- The rewrite must be written in Korean."
-FEEDBACK_TAIL = (
-    "Revise your rewrite to fix these problems while following all the rules: keep "
-    "every event, speaker and fact. Reply with the complete revised Korean text only."
-)
+FACTS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "facts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["yes_no", "choice"]},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                    "answer": {"type": "string", "enum": ["yes", "no", "A", "B", "C", "D"]},
+                    "paragraphs": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["question", "kind", "options", "answer", "paragraphs"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["facts"],
+    "additionalProperties": False,
+}
 
-MAX_FEEDBACK_WORDS = 30
+QUIZ_SYSTEM = """\
+You write a multiple-choice comprehension quiz about one section of a Korean novel. An adult \
+learner answers it after reading a simplified rewrite of the section, to measure how well they \
+understood the story; it also checks that the rewrite kept the story.
+
+Write {count} questions in simple English, each with five options A to E and exactly one \
+correct. Ask about understanding, not single words: causes and motives, the order of events, \
+what a character intends or feels and why, consequences, what was revealed. Wrong options \
+should tempt a careless reader or one who missed a sentence, and be clearly wrong to one who \
+understood: no trick questions, no "all of the above". The answer must not be guessable from \
+general knowledge or from the options alone (for example, the correct option should not be \
+the longest or the most specific). Use Korean names as written in the text. Spread the correct \
+answers over A to E. `paragraphs` lists the numbers of the source paragraphs the answer rests \
+on."""
+
+QUIZ_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "questions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                    "answer": {"type": "string", "enum": ["A", "B", "C", "D", "E"]},
+                    "paragraphs": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["question", "options", "answer", "paragraphs"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["questions"],
+    "additionalProperties": False,
+}
+
+ANSWER_FROM_TEXT_SYSTEM = """\
+Answer questions about a passage of a Korean novel from the passage alone. Use only what the \
+passage says or clearly implies, not general knowledge or guesses about the rest of the story. \
+Answer each question with yes or no, or with an option letter; answer not_stated when the \
+passage does not let you answer it."""
+
+ANSWER_BLIND_SYSTEM = """\
+Answer multiple-choice questions about a Korean novel you have not read. Give your best guess \
+for each, from general knowledge and the wording of the question and options."""
+
+ANSWERS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "answers": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "number": {"type": "integer"},
+                    "answer": {
+                        "type": "string",
+                        "enum": ["yes", "no", "A", "B", "C", "D", "E", "not_stated"],
+                    },
+                },
+                "required": ["number", "answer"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["answers"],
+    "additionalProperties": False,
+}
 
 PROMPT_VERSION = hashlib.sha256(
     json.dumps(
-        [SYSTEM, LEVEL, TASK, AVOID_BLOCK, TEACH_BLOCK, KEEP_BLOCK, SOURCE]
-        + [FEEDBACK_HEAD, FB_COVERAGE, FB_UNKNOWN, FB_COVERAGE_OK, FB_LENGTH, FB_NAMES]
-        + [FB_KOREAN, FEEDBACK_TAIL],
+        [
+            READER,
+            REWRITER_SYSTEM,
+            DRAFT_FORMAT,
+            REPAIR_TASK,
+            REPAIR_SCHEMA,
+            FACTS_SYSTEM,
+            FACTS_SCHEMA,
+            QUIZ_SYSTEM,
+            QUIZ_SCHEMA,
+            ANSWER_FROM_TEXT_SYSTEM,
+            ANSWER_BLIND_SYSTEM,
+            ANSWERS_SCHEMA,
+        ],
         ensure_ascii=False,
     ).encode()
 ).hexdigest()[:12]
 
 
-def system_prompt(level_n: int) -> str:
-    return SYSTEM.format(level=LEVEL.format(n=level_n))
-
-
-def _bullets(words: list[str]) -> str:
-    return "\n".join(f"- {w}" for w in words)
-
-
-def user_message(condition: str, text: str, plan: ChunkPlan) -> str:
-    parts = [TASK]
-    if condition != LEVEL_ONLY:
-        if avoid := plan.lemmas(AVOID):
-            parts.append(AVOID_BLOCK.format(words=_bullets(avoid)))
-        if teach := plan.lemmas(TEACH):
-            parts.append(TEACH_BLOCK.format(words=_bullets(teach)))
-        if keep := plan.must_keep:
-            parts.append(KEEP_BLOCK.format(words=_bullets(keep)))
-    parts.append(SOURCE.format(text=text))
-    return "\n\n".join(parts)
-
-
-def feedback_message(v: Verdict, plan: ChunkPlan, criteria: Criteria) -> str:
-    lines = [FEEDBACK_HEAD]
-    if "coverage" in v.failed:
-        lines.append(FB_COVERAGE.format(cov=v.coverage, target=criteria.target_coverage))
-        if v.unknown:
-            shown = v.unknown[:MAX_FEEDBACK_WORDS]
-            words = ", ".join(f"{u['lemma']} ({u['count']})" for u in shown)
-            if len(v.unknown) > len(shown):
-                words += f", and {len(v.unknown) - len(shown)} more"
-            lines.append(FB_UNKNOWN.format(words=words))
-    else:
-        lines.append(FB_COVERAGE_OK.format(cov=v.coverage, target=criteria.target_coverage))
-    if "length" in v.failed:
-        hint = "Make it shorter." if v.length_ratio > 1 else "Do not leave anything out."
-        lines.append(
-            FB_LENGTH.format(
-                n=v.eojeol,
-                ratio=v.length_ratio,
-                m=plan.eojeol,
-                lo=criteria.min_length_ratio,
-                hi=criteria.max_length_ratio,
-                hint=hint,
-            )
-        )
-    if v.missing:
-        lines.append(FB_NAMES.format(words=", ".join(v.missing)))
-    if "korean" in v.failed:
-        lines.append(FB_KOREAN)
-    lines += ["", FEEDBACK_TAIL]
-    return "\n".join(lines)
-
-
-_FENCE = re.compile(r"^```[\w-]*\n(.*?)\n```$", re.S)
-_THINK = re.compile(r"<think>.*?</think>", re.S)
-_TAGS = re.compile(r"</?(source|rewrite|output)>")
-
-
-def clean_output(raw: str) -> str:
-    """Strip what models add around the text despite the instructions: a
-    reasoning block (<think>, local models), a code fence, echoed tags."""
-    text = _THINK.sub("", raw).strip()
-    if m := _FENCE.match(text):
-        text = m.group(1).strip()
-    return _TAGS.sub("", text).strip()
-
-
-def prompt_hash(system: str, messages: list[dict]) -> str:
-    blob = json.dumps({"system": system, "messages": messages}, ensure_ascii=False)
-    return hashlib.sha256(blob.encode()).hexdigest()[:12]
+def numbered(paragraphs: list[str] | tuple[str, ...]) -> str:
+    """Paragraphs as `[1] text`, one blank line apart: how sources and rewrites are shown."""
+    return "\n\n".join(f"[{number}] {text}" for number, text in enumerate(paragraphs, 1))

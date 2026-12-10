@@ -318,9 +318,16 @@ def openrouter_extras(
 _SOURCE = re.compile(r"<source>\n?(.*?)\n?</source>", re.S)
 
 
+def content_text(content: str | list[dict]) -> str:
+    """A message's text, whether plain or a list of content blocks."""
+    if isinstance(content, str):
+        return content
+    return "".join(block.get("text", "") for block in content)
+
+
 def source_of(messages: list[dict]) -> str:
     """The text between <source> tags in the first user message."""
-    m = _SOURCE.search(messages[0]["content"])
+    m = _SOURCE.search(content_text(messages[0]["content"]))
     return m.group(1) if m else ""
 
 
@@ -360,7 +367,7 @@ class FakeProvider:
         if isinstance(text, Completion):
             return text
         usage = {
-            "input_tokens": sum(len(m["content"]) for m in messages) + len(system),
+            "input_tokens": sum(len(content_text(m["content"])) for m in messages) + len(system),
             "output_tokens": len(text),
         }
         return Completion(text=text, model=self.model, stop_reason="end_turn", usage=usage)

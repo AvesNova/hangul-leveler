@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
@@ -19,6 +20,7 @@ from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.store import run_stamp
+from leveler.books.rewritten import rewrite_source
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -138,13 +140,20 @@ class Reader:
     def _resolver(self, lexicon_revision: int | None) -> Resolver:
         return Resolver(self.analyser, self.lexicon(lexicon_revision))
 
-    def _load_glossary(self, path: Path, _stamp: tuple) -> GlossaryRun | None:
-        return GlossaryRun.load(path)
+    def _load_glossary(self, path: Path, _stamp: tuple, steps: bool) -> GlossaryRun | None:
+        run = GlossaryRun.load(path)
+        if run is not None and not steps:
+            run = replace(run, step_of_block={}, step_of_text={})
+        return run
 
     def glossary(self, path: Path) -> GlossaryRun | None:
         """The book's active glossary run (reloaded when its files change), or None. The same
-        object is returned while nothing changed, so it can key the caches below."""
-        return self.load_glossary(path, run_stamp(path))
+        object is returned while nothing changed, so it can key the caches below. A rewritten
+        book uses its source book's run, every term at once (no steps)."""
+        source = rewrite_source(path)
+        if source is not None:
+            return self.load_glossary(source, run_stamp(source), False)
+        return self.load_glossary(path, run_stamp(path), True)
 
     def learner(self) -> StrengthLearner | None:
         """Return the cached joint model for the current evidence logs."""

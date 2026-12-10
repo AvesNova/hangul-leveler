@@ -1,0 +1,185 @@
+"""A rewrite run: chapters of one book, section by section, into a run directory and the
+rewritten book the reader shows.
+
+  <private repo>/rewrites/<book>/<run id>/
+      config.json      settings, roles, budget, prompt version, code version
+      calls.jsonl      every model call (roles.py), prompts/ the system prompts
+      sections.jsonl   one record per finished section: questions, attempts, the chosen one
+  <private repo>/books/<book>-rewrite/
+      book.md          the run's finished sections in book order, one chapter each
+      rewrite.json     source book, run, and each section's id, title and quiz
+
+A rerun with the same run directory skips the sections already in sections.jsonl, so an
+interrupted run resumes. Sections run in book order, because each one is given the previous
+section's final rewrite.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+
+from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
+from leveler.paths import git_commit
+
+from .difficulty import Budget, SectionScorer
+from .loop import Context, SectionResult, rewrite_section
+from .prompts import PROMPT_VERSION
+from .roles import Calls, RoleSettings
+from .sections import Section
+
+NEXT_SOURCE_PARAGRAPHS = 2
+
+
+def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
+    section = result.section
+    return {
+        "id": section.id,
+        "chapter": section.chapter,
+        "chapter_title": section.chapter_title,
+        "number": section.number,
+        "count": section.count,
+        "title": section.title,
+        "source": list(section.paragraphs),
+        "source_difficulty": {
+            "eojeol": result.source.eojeol,
+            "expected_taps": round(result.source.expected_taps, 2),
+            "rate": round(result.source.rate, 3),
+        },
+        "facts": [g.to_json() for g in result.facts_written],
+        "quiz_written": [f.to_json() for f in result.quiz_written],
+        "quiz": [g.question.to_json() for g in result.quiz_answers],
+        "quiz_model_answers": [g.answered for g in result.quiz_answers],
+        "attempts": [a.summary(budget) for a in result.attempts],
+        "chosen": result.chosen,
+        "accepted": result.final.accepted,
+        "paragraphs": result.final.paragraphs,
+        "cost_usd": round(cost, 4),
+        "finished": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def read_records(path: Path) -> dict[str, dict]:
+    if not path.is_file():
+        return {}
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return {record["id"]: record for record in records}
+
+
+def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[dict]) -> Path:
+    """The rewritten book of the finished sections, in book order."""
+    directory = books_dir / rewritten_slug(source_slug)
+    directory.mkdir(parents=True, exist_ok=True)
+    chapters = [
+        f"# {record['title']}\n\n" + "\n\n".join(record["paragraphs"]) for record in records
+    ]
+    (directory / "book.md").write_text("\n\n".join(chapters) + "\n", encoding="utf-8")
+    info = {
+        "source_book": source_slug,
+        "run": str(run_dir),
+        "sections": [
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "accepted": r["accepted"],
+                "quiz": r["quiz"],
+            }
+            for r in records
+        ],
+    }
+    (directory / REWRITE_FILE).write_text(
+        json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return directory / "book.md"
+
+
+def start_run(run_dir: Path, config: dict) -> None:
+    """Create the run directory, or check that an existing one ran with the same settings."""
+    path = run_dir / "config.json"
+    if path.is_file():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        keys = ("book", "section_eojeol", "budget", "roles", "rounds", "prompt_version")
+        changed = [key for key in keys if old.get(key) != config.get(key)]
+        if changed:
+            raise SystemExit(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
+        return
+    run_dir.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def run_config(
+    book: str,
+    chapters: list[int],
+    section_eojeol: int,
+    budget: Budget,
+    roles: dict[str, RoleSettings],
+    rounds: int,
+    learner_fingerprint: str,
+) -> dict:
+    return {
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        "git_commit": git_commit(),
+        "prompt_version": PROMPT_VERSION,
+        "book": book,
+        "chapters": chapters,
+        "section_eojeol": section_eojeol,
+        "budget": asdict(budget),
+        "roles": {role: asdict(settings) for role, settings in roles.items()},
+        "rounds": rounds,
+        "learner_fingerprint": learner_fingerprint,
+    }
+
+
+def rewrite_sections(
+    sections: list[Section],
+    scorer: SectionScorer,
+    calls: Calls,
+    budget: Budget,
+    book_title: str,
+    names: Callable[[str], tuple[str, ...]],
+    rounds: int,
+    limit: int | None,
+    on_finished: Callable[[list[dict]], None],
+    progress: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
+) -> list[dict]:
+    """Rewrite the sections not yet in the run, in order; returns every finished record."""
+    path = calls.directory / "sections.jsonl"
+    done = read_records(path)
+    previous: tuple[str, ...] = ()
+    started = 0
+    for index, section in enumerate(sections):
+        if section.id in done:
+            previous = tuple(done[section.id]["paragraphs"])
+            continue
+        if limit is not None and started >= limit:
+            break
+        started += 1
+        following = (
+            sections[index + 1].paragraphs[:NEXT_SOURCE_PARAGRAPHS]
+            if index + 1 < len(sections)
+            else ()
+        )
+        context = Context(book_title, names(section.text), previous, tuple(following))
+        spent_before = calls.budget.spent
+        progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
+        result = rewrite_section(calls, scorer, budget, section, context, rounds)
+        record = section_record(result, budget, calls.budget.spent - spent_before)
+        with open(path, "a", encoding="utf-8") as file:
+            file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        done[section.id] = record
+        previous = tuple(record["paragraphs"])
+        final = result.final
+        progress(
+            f"  {'accepted' if final.accepted else 'NOT accepted'}: "
+            f"{result.source.rate:.1f} -> {final.difficulty.rate:.2f} taps/100, "
+            f"{len(final.problems)} budget problems, {final.failed_facts} lost facts, "
+            f"attempt {result.chosen + 1} of {len(result.attempts)}, "
+            f"quiz {sum(g.correct for g in result.quiz_answers)}/{len(result.quiz_answers)}, "
+            f"${record['cost_usd']:.2f} (run ${calls.budget.spent:.2f})"
+        )
+        on_finished([done[s.id] for s in sections if s.id in done])
+    return [done[s.id] for s in sections if s.id in done]

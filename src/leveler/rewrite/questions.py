@@ -1,0 +1,177 @@
+"""Fact checks and the held-out quiz of a section: writing, filtering and answering them.
+
+Fact checks (yes/no or A-D) are written from the source and answered by the checker from the
+rewrite alone; a wrong or not_stated answer is a lost fact, sent back to the rewriter. A fact
+check the checker gets wrong on the *source* is dropped first: the question or the checker is
+at fault there, not the rewrite.
+
+The quiz (A-E) is held out: the rewriter never sees it. A question is kept only if a model
+without the text guesses it wrong (closed book; otherwise it is answerable from general
+knowledge or the options) and a model with the source answers it right (open book; otherwise
+it is ambiguous or wrongly keyed). The quiz is answered once by a model from the final rewrite
+and later by the owner after reading.
+
+Answers are one word each, so grading is a string comparison in code.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+
+from .prompts import (
+    ANSWER_BLIND_SYSTEM,
+    ANSWER_FROM_TEXT_SYSTEM,
+    ANSWERS_SCHEMA,
+    FACTS_SCHEMA,
+    FACTS_SYSTEM,
+    QUIZ_SCHEMA,
+    QUIZ_SYSTEM,
+    numbered,
+)
+from .roles import ANSWERER, CHECKER, FACT_WRITER, QUIZ_FILTER, QUIZ_WRITER, Calls
+from .sections import Section
+
+EOJEOL_PER_FACT = 70
+QUIZ_WRITTEN = 7
+QUIZ_KEPT = 4
+NOT_STATED = "not_stated"
+
+
+@dataclass(frozen=True)
+class Question:
+    question: str
+    options: tuple[str, ...]
+    answer: str  # yes | no | a letter
+    paragraphs: tuple[int, ...]  # source paragraphs (from 1) that state it
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: dict) -> Question:
+        return cls(
+            data["question"],
+            tuple(data["options"]),
+            data["answer"],
+            tuple(data["paragraphs"]),
+        )
+
+
+def question_list(questions: list[Question]) -> str:
+    lines = []
+    for number, question in enumerate(questions, 1):
+        lines.append(f"{number}. {question.question}")
+        for letter, option in zip("ABCDE", question.options, strict=False):
+            lines.append(f"   {letter}. {option}")
+    return "\n".join(lines)
+
+
+def _source_message(section: Section) -> str:
+    return f"<section>\n{numbered(section.paragraphs)}\n</section>"
+
+
+def write_facts(calls: Calls, section: Section) -> list[Question]:
+    count = max(4, round(section.eojeol / EOJEOL_PER_FACT))
+    reply = calls.json(
+        FACT_WRITER,
+        FACTS_SYSTEM.format(count=count),
+        [{"role": "user", "content": _source_message(section)}],
+        section.id,
+        FACTS_SCHEMA,
+    )
+    return [
+        Question.from_json({**fact, "options": fact["options"] if fact["kind"] == "choice" else []})
+        for fact in reply["facts"]
+    ]
+
+
+def write_quiz(calls: Calls, section: Section, count: int = QUIZ_WRITTEN) -> list[Question]:
+    reply = calls.json(
+        QUIZ_WRITER,
+        QUIZ_SYSTEM.format(count=count),
+        [{"role": "user", "content": _source_message(section)}],
+        section.id,
+        QUIZ_SCHEMA,
+    )
+    return [Question.from_json(question) for question in reply["questions"] if question["options"]]
+
+
+def answer(
+    calls: Calls,
+    role: str,
+    section_id: str,
+    questions: list[Question],
+    passage: list[str] | tuple[str, ...] | None,
+) -> list[str]:
+    """One answer per question; `passage` None answers blind (closed book)."""
+    if not questions:
+        return []
+    listing = f"<questions>\n{question_list(questions)}\n</questions>"
+    if passage is None:
+        system, content = ANSWER_BLIND_SYSTEM, listing
+    else:
+        system = ANSWER_FROM_TEXT_SYSTEM
+        content = f"<passage>\n{numbered(passage)}\n</passage>\n\n{listing}"
+    reply = calls.json(
+        role, system, [{"role": "user", "content": content}], section_id, ANSWERS_SCHEMA
+    )
+    by_number = {item["number"]: item["answer"] for item in reply["answers"]}
+    return [by_number.get(number, NOT_STATED) for number in range(1, len(questions) + 1)]
+
+
+@dataclass(frozen=True)
+class Graded:
+    question: Question
+    answered: str
+
+    @property
+    def correct(self) -> bool:
+        return self.answered == self.question.answer
+
+    def to_json(self) -> dict:
+        return {"question": self.question.to_json(), "answered": self.answered}
+
+
+def grade(questions: list[Question], answers: list[str]) -> list[Graded]:
+    return [Graded(q, a) for q, a in zip(questions, answers, strict=True)]
+
+
+def checkable_facts(calls: Calls, section: Section, facts: list[Question]) -> list[Graded]:
+    """The checker's answers to the fact checks from the source (a fact is kept if correct)."""
+    return grade(facts, answer(calls, CHECKER, section.id, facts, section.paragraphs))
+
+
+def check_facts(
+    calls: Calls, section_id: str, facts: list[Question], rewrite: list[str]
+) -> list[Graded]:
+    return grade(facts, answer(calls, CHECKER, section_id, facts, rewrite))
+
+
+@dataclass
+class QuizFilter:
+    question: Question
+    closed_book: str
+    open_book: str
+
+    @property
+    def kept(self) -> bool:
+        return self.closed_book != self.question.answer and self.open_book == self.question.answer
+
+    def to_json(self) -> dict:
+        return {
+            **self.question.to_json(),
+            "closed_book": self.closed_book,
+            "open_book": self.open_book,
+        }
+
+
+def filter_quiz(calls: Calls, section: Section, quiz: list[Question]) -> list[QuizFilter]:
+    closed = answer(calls, QUIZ_FILTER, section.id, quiz, None)
+    opened = answer(calls, QUIZ_FILTER, section.id, quiz, section.paragraphs)
+    return [QuizFilter(q, c, o) for q, c, o in zip(quiz, closed, opened, strict=True)]
+
+
+def final_answers(
+    calls: Calls, section_id: str, quiz: list[Question], rewrite: list[str]
+) -> list[Graded]:
+    return grade(quiz, answer(calls, ANSWERER, section_id, quiz, rewrite))
