@@ -448,7 +448,13 @@ surface.addEventListener("click", (event) => {
     event.stopImmediatePropagation();
     return;
   }
-  if (!event.target.closest("[data-lookup]") && !gloss.contains(event.target)) closeGloss();
+  // With a bubble open, a tap anywhere outside it only closes it: it never looks up the word
+  // under the finger (the capture phase stops the click before it reaches the word).
+  if (!gloss.hidden && !gloss.contains(event.target)) {
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    closeGloss();
+  }
 }, true);
 
 function setSize(size) {

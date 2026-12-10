@@ -210,8 +210,12 @@ class Reader:
         shown = shown_quiz(quiz, log.quizzes.answers(book, quiz["section"])) if quiz else None
         return {
             **data,
-            # word id -> its meaning in this passage, when a model wrote them for the chapter
-            "context": context_meanings(path, chapter, data["version"], "words"),
+            # word id -> its meaning (a word) or job (grammar) in this passage, when a model
+            # wrote them for the chapter
+            "context": {
+                **context_meanings(path, chapter, data["version"], "words"),
+                **context_meanings(path, chapter, data["version"], "grammar"),
+            },
             "book": book,
             "chapter": chapter,
             "position": position,
