@@ -15,7 +15,7 @@ from leveler.rewrite.prompts import (
 )
 from leveler.rewrite.providers import FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
-from leveler.rewrite.run import rewrite_sections, write_book
+from leveler.rewrite.run import continue_run, rewrite_sections, write_book
 from leveler.rewrite.sections import Section
 from leveler.text import tags
 
@@ -182,3 +182,17 @@ def test_run_resumes_and_writes_the_rewritten_book(tmp_path):
         "사과를 샀다\n\n민지는 집에 돌아왔다\n</previous_section_rewritten>"
         in second_draft["messages"][0]["content"][0]["text"]
     )
+
+
+def test_a_new_run_continues_an_earlier_one(tmp_path):
+    earlier, new = tmp_path / "earlier", tmp_path / "new"
+    earlier.mkdir()
+    new.mkdir()
+    (earlier / "sections.jsonl").write_text('{"id": "s1", "paragraphs": ["가"]}\n')
+    assert continue_run(new, earlier) == 1
+    assert json.loads((new / "sections.jsonl").read_text()) == {
+        "id": "s1",
+        "paragraphs": ["가"],
+        "continued_from": str(earlier),
+    }
+    assert continue_run(new, earlier) == 0  # never over a run that has sections
