@@ -1,3 +1,4 @@
+import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { openQuiz, pendingQuestions, quizOpen } from "/static/reader_quiz.js";
 
@@ -46,18 +47,14 @@ async function sendQueued() {
   clearTimeout(retry);
   sending = true;
   try {
+    // Events recorded while a batch is in flight are sent on the next turn of the loop. A batch
+    // cut short by a network error is resent whole: the server ignores ids it already has.
     while (queue.length) {
-      const events = queue.slice(0, 60);
-      const body = JSON.stringify({ events });
-      const response = await fetch(`${base}/events`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-        keepalive: new Blob([body]).size < 60_000,
-      });
-      if (!response.ok) throw new Error("Reading log unavailable");
-      queue.splice(0, events.length);
+      const batch = queue.slice();
+      const sent = await postEvents(base, batch);
+      queue.splice(0, sent);
       save(queueKey, queue);
+      if (sent < batch.length) throw new Error("Reading log unavailable");
     }
   } catch {
     retry = setTimeout(sendQueued, 5000);

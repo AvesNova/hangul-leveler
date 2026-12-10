@@ -8,10 +8,10 @@ Two separate calls per chapter, so word meanings and grammar explanations can ch
   over several units is explained once, on its first unit.
 
 The model gets the passage twice: as plain text (cached, the same for every batch), to read it
-the way it reads any prose, and as numbered units grouped by sentence (dictionary form and form as written), to know exactly which
-units to explain. Our analysis numbers the units, so every answer lines up with a word id of the
-reader by construction. Units are asked in batches that end on a sentence boundary; a unit a
-reply skips is asked again once.
+the way it reads any prose, and as numbered units grouped by sentence (dictionary form and form
+as written), to know exactly which units to explain. Our analysis numbers the units, so every
+answer lines up with a word id of the reader by construction. Units are asked in batches that
+end on a sentence boundary; a unit a reply skips is asked again once.
 
 The result is stored per chapter as `meanings/<chapter>.<kind>.json` next to the book, keyed by
 the reader's word ids and the chapter version they belong to.
