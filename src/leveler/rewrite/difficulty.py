@@ -66,6 +66,25 @@ class Budget:
     target: Band = Band(3.0, 6.0, (WindowCap(50, 5.0), WindowCap(8, 1.5)))
     accept: Band = Band(2.0, 7.0, (WindowCap(50, 6.0), WindowCap(8, 2.0)))
     english_glosses: int = 2  # most inline English glosses per section
+    # The editor's pass for naturalness tends to make a section harder (it brings back the
+    # source's wording), so the rewriter aims this fraction of every band and cap, and only the
+    # edit is judged against the full bands.
+    rewriter_aim: float = 0.85
+
+    def for_rewriter(self) -> Budget:
+        """The budget the rewriter writes and repairs against: every band and cap scaled by
+        `rewriter_aim`."""
+        return Budget(
+            _scaled(self.target, self.rewriter_aim),
+            _scaled(self.accept, self.rewriter_aim),
+            self.english_glosses,
+            1.0,
+        )
+
+
+def _scaled(band: Band, factor: float) -> Band:
+    caps = tuple(WindowCap(cap.eojeol, round(cap.taps * factor, 2)) for cap in band.caps)
+    return Band(round(band.low * factor, 2), round(band.high * factor, 2), caps)
 
 
 @dataclass(frozen=True)

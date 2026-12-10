@@ -13,6 +13,9 @@
      like any attempt and kept only if it is no worse and its rate moved by at most
      EDIT_RATE_DRIFT. The quiz is answered from the final text by a model.
 
+Steps 2-5 work against `budget.for_rewriter()`, a little below the budget, because the edit
+tends to make the text harder; the edit and the section's acceptance use the full budget.
+
 Each rewriter call is a fresh conversation that starts with the same context and source,
 so the provider caches that prefix across the section's draft and repairs.
 """
@@ -20,7 +23,7 @@ so the provider caches that prefix across the section's draft and repairs.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
 from .marks import CUE, GLOSS, published
@@ -54,7 +57,7 @@ PARAGRAPH_GROWTH_EOJEOL = 6  # a paragraph is listed as grown if at least this m
 PARAGRAPH_GROWTH_RATIO = 1.5  # and this many times longer
 SPOTS_SHOWN = 15
 WORDS_PER_SPOT = 6
-EDIT_RATE_DRIFT = 1.0  # expected taps per 100 eojeol the editor's pass may move the rate
+EDIT_RATE_DRIFT = 1.5  # expected taps per 100 eojeol the editor's pass may move the rate
 FAILED_FACT_WEIGHT = 5.0  # in the attempt ranking, one lost fact ~ 5 taps per 100 eojeol over
 
 
@@ -292,6 +295,7 @@ class SectionResult:
     attempts: list[Attempt] = field(default_factory=list)
     chosen: int = 0
     quiz_answers: list[Graded] = field(default_factory=list)
+    accepted: bool = False  # the final text, on the full budget, with no lost fact
 
     @property
     def final(self) -> Attempt:
@@ -313,10 +317,11 @@ def rewrite_section(
     source = scorer.difficulty(section.paragraphs)
     result = SectionResult(section, facts_written, quiz_written, source)
 
-    system = rewriter_system(budget)
+    aimed = budget.for_rewriter()
+    system = rewriter_system(aimed)
     stable = {
         "type": "text",
-        "text": context_message(section, context, source, budget),
+        "text": context_message(section, context, source, aimed),
         "cache_control": {"type": "ephemeral"},
     }
     draft = calls.text(
@@ -332,7 +337,7 @@ def rewrite_section(
             kind,
             paragraphs,
             difficulty,
-            difficulty.problems(budget),
+            difficulty.problems(aimed),
             check_facts(calls, section.id, facts, [published(p) for p in paragraphs]),
             note,
         )
@@ -355,13 +360,15 @@ def rewrite_section(
         paragraphs = apply_changes(paragraphs, reply["changes"])
         kind, note = "repair", reply["note"]
     result.chosen = min(
-        range(len(result.attempts)), key=lambda i: result.attempts[i].badness(budget)
+        range(len(result.attempts)), key=lambda i: result.attempts[i].badness(aimed)
     )
     edited = edit_pass(calls, scorer, budget, section, source, result.final, facts)
     if edited is not None:
         result.attempts.append(edited)
         if edit_kept(result.final, edited, budget):
             result.chosen = len(result.attempts) - 1
+    final = result.final
+    result.accepted = not final.failed_facts and not final.difficulty.problems(budget)
     result.quiz_answers = final_answers(
         calls, section.id, quiz, [published(p) for p in result.final.paragraphs]
     )
@@ -408,8 +415,9 @@ def edit_pass(
 
 
 def edit_kept(before: Attempt, edited: Attempt, budget: Budget) -> bool:
-    """The edit replaces the attempt it edited if it is no worse on any check and left the
-    difficulty about where it was."""
+    """The edit replaces the attempt it edited if, judged on the full budget, it is no worse on
+    any check and left the difficulty about where it was."""
+    before = replace(before, problems=before.difficulty.problems(budget))  # on the full budget
     return (
         edited.failed_facts <= before.failed_facts
         and len(edited.problems) <= len(before.problems)

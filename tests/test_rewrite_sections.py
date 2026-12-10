@@ -104,3 +104,10 @@ def test_cue_counts_half_and_gloss_not_at_all():
             Budget(target=Band(0, 6, ()), accept=Band(0, 7, ()), english_glosses=0)
         )
     ] == ["glosses"]
+
+
+def test_the_rewriter_aims_below_the_budget_to_leave_room_for_the_edit():
+    aimed = Budget().for_rewriter()
+    assert (aimed.target.low, aimed.target.high) == (2.55, 5.1)
+    assert [cap.taps for cap in aimed.accept.caps] == [5.1, 1.7]
+    assert aimed.rewriter_aim == 1.0 and aimed.english_glosses == 2
