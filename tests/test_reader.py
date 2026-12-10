@@ -92,6 +92,22 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     lines = (private / "reader" / "events.jsonl").read_text().splitlines()
     assert len(lines) == 2
     assert json.loads(lines[0])["word"] == school[0]
+
+    # An event the log cannot accept (an older client's page view without kinds, a tap with a
+    # field the log no longer has) is set aside as sent; the rest of its batch is still logged.
+    old_view = {key: value for key, value in viewed.items() if key != "kinds"}
+    old_view["id"] = str(uuid4())
+    old_tap = {**reading_event, "id": str(uuid4()), "tap_area": "attachment"}
+    fresh_view = {**viewed, "id": str(uuid4())}
+    response = client.post("/reader/events", json={"events": [old_view, old_tap, fresh_view]})
+    assert response.json() == {"saved": 1, "set_aside": 2}
+    refused = (private / "reader" / "refused_events.jsonl").read_text().splitlines()
+    assert [json.loads(line)["event"] for line in refused] == json.loads(
+        json.dumps([old_view, old_tap])
+    )
+    lines = (private / "reader" / "events.jsonl").read_text().splitlines()
+    assert len(lines) == 3 and json.loads(lines[2])["id"] == fresh_view["id"]
+    lines = lines[:2]
     del app.state.reader.history  # reconstruct from disk like a restarted server
     assert client.get(chapter_url).json()["marks"] == [school[0]]
     assert client.get(chapter_url).json()["position"] == 2
