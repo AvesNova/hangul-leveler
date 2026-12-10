@@ -40,6 +40,12 @@ def lexicon(lexicon_path) -> Lexicon:
     return Lexicon.load(lexicon_path)
 
 
+def first_appearance(probability):
+    """A word probability for the scorer from a model without repeat readouts: every
+    appearance reads like the first."""
+    return lambda lemma, appearance: probability(lemma)
+
+
 def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:
     """A learner model that knows (P about 1) words ranked up to `rank` and not the rest."""
     steepness = 100.0

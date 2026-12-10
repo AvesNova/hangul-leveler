@@ -11,12 +11,18 @@ from scipy.special import logsumexp
 
 from leveler.learner.class_model import Readout
 from leveler.learner.comparison_models import GROUP_SLICES, REGULARIZATION, _log_probabilities
-from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS
+from leveler.learner.event_replay import (
+    EMISSION_INDEX,
+    EMISSIONS,
+    READING_FIRST,
+    READING_GROUPS,
+)
 
 # Each conditional group has a reference slope of zero. For the first response, the
 # low-strength options may decrease and Know may increase, allowing Familiar a middle peak.
+# The readouts of later reading appearances are not free: see LOG_APPEARANCE.
 SLOPE_BOUNDS = {
-    ("reading", "no_tap"): (0, None),
+    (READING_FIRST, "no_tap"): (0, None),
     ("first", "know"): (0, None),
     ("first", "new"): (None, 0),
     ("after_know", "match"): (0, None),
@@ -24,9 +30,26 @@ SLOPE_BOUNDS = {
     ("after_new", "recognized"): (None, None),
 }
 SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
-EMISSION_CHANNEL = np.array([int(group != "reading") for group, _ in EMISSIONS])
+REPEAT_GROUPS = READING_GROUPS[1:]
+REPEAT_TAP = np.array([EMISSION_INDEX[group, "tap"] for group in REPEAT_GROUPS])
+REPEAT_NO_TAP = np.array([EMISSION_INDEX[group, "no_tap"] for group in REPEAT_GROUPS])
+FIRST_TAP = EMISSION_INDEX[READING_FIRST, "tap"]
+FIRST_NO_TAP = EMISSION_INDEX[READING_FIRST, "no_tap"]
+# Emissions with their own intercept parameter: all but the later reading appearances.
+BASE_EMISSIONS = np.array(
+    [index for index, (group, _) in enumerate(EMISSIONS) if group not in REPEAT_GROUPS]
+)
+
+
+# The no-tap readout of appearance k >= 2 is tied to the first appearance's by two fitted numbers:
+#   intercept_k = intercept_1 + shift * log k,   slope_k = slope_1 * k ** decay
+# so every later appearance changes the readout less than the one before, with no last appearance
+# set by hand, and the slope keeps its sign. The penalty pulls shift and decay to 0: with little
+# data a repeat reads like a first appearance.
+LOG_APPEARANCE = np.log(np.arange(2, len(READING_GROUPS) + 1))
+EMISSION_CHANNEL = np.array([int(group not in READING_GROUPS) for group, _ in EMISSIONS])
 CONTINUOUS_POINTS = 17
-READ_SUCCESS = EMISSION_INDEX["reading", "no_tap"]
+READ_SUCCESS = np.array([EMISSION_INDEX[group, "no_tap"] for group in READING_GROUPS])
 QUIZ_FIRST = EMISSION_INDEX["first", "know"]
 QUIZ_MATCH = EMISSION_INDEX["after_know", "match"]
 
@@ -65,21 +88,34 @@ class StrengthModel:
         log_weights = np.log(weights)
         columns = lexical.shape[1]
         mean_columns = columns * (2 if coupled else 1)
-        intercept_end = mean_columns + len(EMISSIONS)
+        intercept_end = mean_columns + len(BASE_EMISSIONS)
+        slope_end = intercept_end + len(SLOPE_INDEX)
         initial_slopes = [(-0.5 if bound == (None, 0) else 0.5) for bound in SLOPE_BOUNDS.values()]
-        initial = np.r_[np.zeros(intercept_end), initial_slopes, [0.5] if coupled else []]
+        initial = np.r_[
+            np.zeros(intercept_end),
+            initial_slopes,
+            [0.0, 0.0],  # shift and decay of the repeat readouts
+            [0.5] if coupled else [],
+        ]
         bounds = (
             [(None, None)] * intercept_end
             + list(SLOPE_BOUNDS.values())
+            + [(None, None)] * 2
             + ([(-2.65, 2.65)] if coupled else [])
         )
 
         def model_at(parameters: np.ndarray) -> StrengthModel:
+            shift, decay = parameters[slope_end : slope_end + 2]
+            intercepts = np.zeros(len(EMISSIONS))
+            intercepts[BASE_EMISSIONS] = parameters[mean_columns:intercept_end]
+            intercepts[REPEAT_TAP] = intercepts[FIRST_TAP]
+            intercepts[REPEAT_NO_TAP] = intercepts[FIRST_NO_TAP] + shift * LOG_APPEARANCE
             slopes = np.zeros(len(EMISSIONS))
-            slopes[SLOPE_INDEX] = parameters[intercept_end : intercept_end + len(SLOPE_INDEX)]
+            slopes[SLOPE_INDEX] = parameters[intercept_end:slope_end]
+            slopes[REPEAT_NO_TAP] = slopes[FIRST_NO_TAP] * np.exp(decay * LOG_APPEARANCE)
             return cls(
                 parameters[:mean_columns].reshape(columns, -1),
-                parameters[mean_columns:intercept_end],
+                intercepts,
                 slopes,
                 float(parameters[-1]) if coupled else None,
                 nodes,
@@ -111,8 +147,21 @@ class StrengthModel:
             slope_gradient = np.einsum(
                 "wne,wne->e", score_gradient, strengths[..., model._emission_dimensions()]
             )
+            # Chain rule through model_at: a first-appearance parameter also moves every repeat.
+            base_intercept_gradient = intercept_gradient.copy()
+            base_intercept_gradient[FIRST_TAP] += intercept_gradient[REPEAT_TAP].sum()
+            base_intercept_gradient[FIRST_NO_TAP] += intercept_gradient[REPEAT_NO_TAP].sum()
+            decay = parameters[slope_end + 1]
+            scale = np.exp(decay * LOG_APPEARANCE)  # slope_k / slope_1
+            repeat_slope_gradient = slope_gradient[REPEAT_NO_TAP]
+            base_slope_gradient = slope_gradient.copy()
+            base_slope_gradient[FIRST_NO_TAP] += repeat_slope_gradient @ scale
             gradient = np.r_[
-                lexical_gradient.ravel(), intercept_gradient, slope_gradient[SLOPE_INDEX]
+                lexical_gradient.ravel(),
+                base_intercept_gradient[BASE_EMISSIONS],
+                base_slope_gradient[SLOPE_INDEX],
+                intercept_gradient[REPEAT_NO_TAP] @ LOG_APPEARANCE,
+                repeat_slope_gradient @ (model.slopes[FIRST_NO_TAP] * scale * LOG_APPEARANCE),
             ]
             if coupled:
                 correlation = np.tanh(parameters[-1])
@@ -152,10 +201,13 @@ class StrengthModel:
         totals = logsumexp(log_scores, axis=1)
         return log_emissions, np.exp(log_scores - totals[:, None]), totals
 
-    def predict(self, lexical: np.ndarray, counts: np.ndarray, channel: np.ndarray) -> np.ndarray:
-        """Average the channel's probability over the word's strength posterior."""
+    def predict(
+        self, lexical: np.ndarray, counts: np.ndarray, channel: np.ndarray, group: np.ndarray
+    ) -> np.ndarray:
+        """Average the channel's probability over the word's strength posterior. For reading
+        rows, `group` is the index in READING_GROUPS of the readout to use."""
         emissions, posterior, _ = self._posterior(self._strengths(lexical), counts)
-        read = emissions[..., READ_SUCCESS]
+        read = np.take_along_axis(emissions, READ_SUCCESS[group][:, None, None], axis=2)[..., 0]
         quiz = emissions[..., QUIZ_FIRST] + emissions[..., QUIZ_MATCH]
         log_success = np.where(channel[:, None] == 0, read, quiz)
         return np.einsum("wn,wn->w", posterior, np.exp(log_success))

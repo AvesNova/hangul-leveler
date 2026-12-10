@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from conftest import DATA, cutoff_model
+from conftest import DATA, cutoff_model, first_appearance
 from leveler.cli import main
 from leveler.learner.model import level_size
 from leveler.rewrite.check import Criteria, check, hangul_share, ranking_score
@@ -90,7 +90,10 @@ def test_chunk_text_rejects_bad_sizes():
 def scorer(analyser, lexicon):
     # names now have to be listed (the scorer no longer trusts Kiwi's NNP guesses)
     return TextScorer(
-        analyser, lexicon, cutoff_model(lexicon, 3000).word_recall, frozenset({"민지"})
+        analyser,
+        lexicon,
+        first_appearance(cutoff_model(lexicon, 3000).word_recall),
+        frozenset({"민지"}),
     )
 
 

@@ -161,3 +161,28 @@ Judge candidates on held-out probability error, calibration, ranking, and expect
 page and hardest paragraph. Inspect obvious text-analysis failures separately. Time and story
 comprehension are separate checks on the reading experience. To measure learnability, test a
 sample later in a fresh sentence without its cue. Keep personal results in the private repo.
+
+## 9. Scoring window and repeat readouts (2026-12-10)
+
+The rewriter must score a whole chapter before any taps in it, so the chapter is the scoring
+window: it is scored when its first page is shown, from quiz answers and reading outcomes
+completed before then (`reading_evidence.ScoringWindow`; the reader's logged baseline and
+`leveler learner pages` use the same window). A word's later appearances in the chapter have
+unknown outcomes at that moment. Their reading readout is tied to the first appearance's by two
+fitted numbers (`strength_models.LOG_APPEARANCE`):
+
+    logit P(no tap | s, appearance k) = (a₁ + shift · log k) + b₁ · k^decay · s
+
+Training reading outcomes carry their appearance number in the chapter and are evidence only
+from the chapter's start, so the fitted readout of appearance k is already averaged over the
+unknown outcomes of the earlier ones (tapped: the gloss was seen; not tapped: probably known).
+The penalty pulls shift and decay to 0 (a repeat reads like a first appearance); `k^decay` keeps
+the slope's sign. The scorer sums P(no tap) along a word's appearances in the scored text, so
+repeating a new word costs less each time instead of full price.
+
+Assumption that could be wrong: in the strength posterior, the outcomes of one word within a
+chapter are treated as independent given its strength, though the later ones depend on the
+earlier. Compared on the owner's reading log, chapter by chapter, against no repeat readout and
+against three free groups (first, second, later): the curve and the groups were tied and both
+clearly better than none; the curve extrapolates without a cut-off (private notes,
+`level-scorer-validation-2026-12-10`).

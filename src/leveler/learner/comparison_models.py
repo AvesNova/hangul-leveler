@@ -8,7 +8,12 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit, logsumexp
 
-from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS, GROUPS
+from leveler.learner.event_replay import (
+    EMISSION_INDEX,
+    EMISSIONS,
+    GROUPS,
+    READING_GROUPS,
+)
 
 REGULARIZATION = 2.0
 GROUP_SLICES = tuple(
@@ -77,7 +82,11 @@ class ClassModel:
         prior_size = columns * (classes - 1)
         initial = np.zeros((classes, len(EMISSIONS)))
         # Break label symmetry using the expected ordering of the two binary targets.
-        for group, response in (("reading", "no_tap"), ("first", "know"), ("after_know", "match")):
+        for group, response in (
+            *((group, "no_tap") for group in READING_GROUPS),
+            ("first", "know"),
+            ("after_know", "match"),
+        ):
             initial[:, EMISSION_INDEX[group, response]] = np.linspace(-1, 1, classes)
         if classes == 3:
             initial[1, EMISSION_INDEX["first", "familiar"]] = 1
@@ -117,16 +126,19 @@ class ClassModel:
             _log_probabilities(fit.x[prior_size:].reshape(classes, -1)),
         )
 
-    def predict(self, lexical: np.ndarray, counts: np.ndarray, channel: np.ndarray) -> np.ndarray:
+    def predict(
+        self, lexical: np.ndarray, counts: np.ndarray, channel: np.ndarray, group: np.ndarray
+    ) -> np.ndarray:
         logits = self.coefficients[0] + lexical @ self.coefficients[1:]
         scores = _log_prior(logits) + counts @ self.log_probabilities.T
         posterior = np.exp(scores - logsumexp(scores, axis=1)[:, None])
-        read = self.log_probabilities[:, EMISSION_INDEX["reading", "no_tap"]]
+        reads = [self.log_probabilities[:, EMISSION_INDEX[g, "no_tap"]] for g in READING_GROUPS]
         quiz = (
             self.log_probabilities[:, EMISSION_INDEX["first", "know"]]
             + self.log_probabilities[:, EMISSION_INDEX["after_know", "match"]]
         )
-        return np.einsum("ij,ij->i", posterior, np.exp(np.array([read, quiz])[channel]))
+        options = np.exp(np.array([quiz, *reads]))  # rows: quiz, then each reading group
+        return np.einsum("ij,ij->i", posterior, options[np.where(channel == 1, 0, 1 + group)])
 
 
 def _log_prior(logits: np.ndarray) -> np.ndarray:

@@ -4,7 +4,15 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from leveler.learner.chronological_check import compare, format_report
-from leveler.learner.event_replay import QUIZ, READING, Occasion, occasions, replay
+from leveler.learner.event_replay import (
+    QUIZ,
+    READING,
+    READING_FIRST,
+    READING_GROUPS,
+    Occasion,
+    occasions,
+    replay,
+)
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import reading_evidence
@@ -99,7 +107,12 @@ def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexic
             at = NOW + timedelta(hours=phase, seconds=index)
             outcome = bool(index % 2)
             evidence = (
-                (("reading", "no_tap" if outcome else "tap"),)
+                (
+                    (
+                        READING_FIRST if phase == 0 else READING_GROUPS[1],
+                        "no_tap" if outcome else "tap",
+                    ),
+                )
                 if channel == READING
                 else (("first", "know"), ("after_know", "match" if outcome else "miss"))
             )
