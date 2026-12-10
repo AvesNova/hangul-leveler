@@ -2,7 +2,8 @@
 
 Counts what the learner tapped by the kind each occurrence had when the page was shown
 (content, grammar, title, name), the share of undone taps (undo / taps: a mis-tap proxy) and the
-tap rate (taps per occurrence shown). Taps converted from old attachment taps are their own row:
+tap rate (taps per occurrence shown). Taps on a page view with no shown event are skipped. Taps
+converted from old attachment taps are their own row:
 their tapped unit is unknown. Nothing here feeds the learner model.
 """
 
@@ -45,6 +46,8 @@ def reading_tap_summary(events: Iterable[ReadingEvent]) -> list[KindTaps]:
         if event.kind == "shown":
             shown.update(event.kinds.values())
         elif event.kind in {"tap", "undo"}:
+            if not event.attachment_tap and event.page_view not in kinds_by_view:
+                continue  # its page's shown event was refused, so the tapped kind is unknown
             kind = (
                 ATTACHMENT if event.attachment_tap else kinds_by_view[event.page_view][event.word]
             )
