@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from leveler.books.annotation.steps import text_sentence_spans
+from leveler.books.rewritten import meanings_file
 from leveler.text import tags
 
 from .roles import Calls, RoleSettings
@@ -199,14 +200,10 @@ def write_meanings(
     }
 
 
-def meanings_path(directory: Path, chapter: int, kind: str) -> Path:
-    return directory / f"{chapter:02d}.{kind}.json"
-
-
 def save_meanings(
     directory: Path, chapter: int, kind: str, version: str, model: str, meanings: dict
 ) -> Path:
-    path = meanings_path(directory, chapter, kind)
+    path = meanings_file(directory, chapter, kind)
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {
         "chapter_version": version,

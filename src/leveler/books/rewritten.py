@@ -46,3 +46,24 @@ def section_quiz(book_path: Path, chapter: int) -> dict | None:
     if not 0 <= chapter < len(sections) or not sections[chapter].get("quiz"):
         return None
     return {"section": sections[chapter]["id"], "questions": sections[chapter]["quiz"]}
+
+
+MEANINGS_DIR = "meanings"
+
+
+def meanings_file(directory: Path, chapter: int, kind: str) -> Path:
+    """Where a chapter's meanings in context of one kind (words, grammar) are stored."""
+    return directory / f"{chapter:02d}.{kind}.json"
+
+
+def context_meanings(book_path: Path, chapter: int, version: str, kind: str) -> dict[str, str]:
+    """word id -> the meaning in context written for this chapter version; empty when there
+    are none, or they were written for another version of the chapter (the ids would not
+    match)."""
+    path = meanings_file(book_path.parent / MEANINGS_DIR, chapter, kind)
+    if not path.is_file():
+        return {}
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if record["chapter_version"] != version:
+        return {}
+    return {word_id: entry["meaning"] for word_id, entry in record["meanings"].items()}

@@ -23,7 +23,12 @@ from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.store import run_stamp
-from leveler.books.rewritten import english_gloss_spans, rewrite_source, section_quiz
+from leveler.books.rewritten import (
+    context_meanings,
+    english_gloss_spans,
+    rewrite_source,
+    section_quiz,
+)
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -205,6 +210,8 @@ class Reader:
         shown = shown_quiz(quiz, log.quizzes.answers(book, quiz["section"])) if quiz else None
         return {
             **data,
+            # word id -> its meaning in this passage, when a model wrote them for the chapter
+            "context": context_meanings(path, chapter, data["version"], "words"),
             "book": book,
             "chapter": chapter,
             "position": position,

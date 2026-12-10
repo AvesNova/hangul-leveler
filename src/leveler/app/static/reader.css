@@ -209,3 +209,8 @@ main:has(.reader) {
   background: var(--reader-lookup);
   border-radius: 0.4rem;
 }
+
+/* The meaning in context: the popup's main line; the dictionary list opens under it on a tap. */
+#reading-context { font-weight: 600; }
+#reading-context:not([hidden]) + #reading-meanings { margin-top: 0.35rem; opacity: 0.8; }
+.reading-more { text-align: center; opacity: 0.5; line-height: 1; cursor: pointer; }

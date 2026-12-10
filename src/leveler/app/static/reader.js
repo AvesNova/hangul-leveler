@@ -356,8 +356,16 @@ function tap(word, button) {
   const { lemma, label, meanings, meaning_found } = data.words[word];
   element("reading-lemma").textContent = lemma;
   element("reading-kind").textContent = label;
+  // The meaning in this passage, when one was written, comes first; the dictionary's list is
+  // folded under it and opens when the popup is tapped.
+  const context = data.context?.[word];
+  const contextLine = element("reading-context");
+  contextLine.textContent = context ?? "";
+  contextLine.hidden = !context;
   const definitions = element("reading-meanings");
   definitions.textContent = meanings.join(" · ");
+  definitions.hidden = Boolean(context);
+  element("reading-more").hidden = !context || !meaning_found;
   gloss.hidden = false;
   definitions.scrollTop = 0;
   const bounds = surface.getBoundingClientRect();
@@ -366,8 +374,14 @@ function tap(word, button) {
   const above = line.top - bounds.top - gloss.offsetHeight - 8;
   const top = below + gloss.offsetHeight <= bounds.height ? below : above;
   gloss.style.top = `${Math.max(0, top)}px`;
-  record("gloss", { word, meaning_shown: meaning_found });
+  record("gloss", { word, meaning_shown: meaning_found || Boolean(context) });
 }
+
+gloss.addEventListener("click", (event) => {
+  if (event.target.closest("button") || element("reading-more").hidden) return;
+  element("reading-meanings").hidden = false;
+  element("reading-more").hidden = true;
+});
 
 element("undo-lookup").addEventListener("click", () => {
   if (!opened) return;
