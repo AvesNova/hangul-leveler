@@ -444,16 +444,34 @@ the story needs.
 Expected taps (1 − P(no tap) from the learner model, summed over content words, each at its
 appearance in the section) are measured at three levels (`rewrite/difficulty.py`):
 
-| Level | Rule (starting values) | Why |
+| Level | Rule (starting values, agreed 2026-12-10) | Why |
 |---|---|---|
-| Section | 1.5–3 expected taps per 100 eojeol (a band, not a cap) | ≈ 97–98.5% coverage. Fiction coverage studies: 95% minimum, 98% optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010); comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). Below the band the rewrite is easier than it needs to be. |
-| Paragraph | at most 2.5 in any 50 consecutive eojeol | 95% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
-| Clause | at most 1 in any 8 consecutive eojeol | no clusters of unknown words; many sentences should have none |
+| Section | 3–6 expected taps per 100 eojeol (a band, not a cap), centred on 5 | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 5 per 100 eojeol ≈ 97.5% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard. Below the band the rewrite is easier than it needs to be. |
+| Paragraph | at most 5 in any 50 consecutive eojeol | about 95% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
+| Clause | at most 1.5 in any 8 consecutive eojeol | no clusters of unknown words |
+| English glosses | at most 2 per section | not counted as taps; for words that must stay, are hard to explain and are not worth learning |
 
 Windows slide across paragraph breaks. The numbers are to be tuned against the owner's taps
 (do dense windows predict clustered taps and slower pages?). No teach words in V0. Unedited
-Dallergut sections score about 17–24 expected taps per 100 eojeol, so the rewrite must cut
-expected taps roughly sevenfold.
+Dallergut sections score about 17–24 expected taps per 100 eojeol. The number of plain hard
+words, Korean cues and English glosses is logged per section, so separate budgets per kind can
+be set later from data.
+
+**The rewriter's toolbox**, preferring earlier moves for each hard word:
+
+1. keep it, if the budget allows; a recurring word gets cheaper with each use (the rewriter is
+   shown the tap chance at every use), so key recurring words are usually kept;
+2. for a recurring word with a natural, clear Korean explanation: explain it at its first use,
+   marked `{잠옷}`, then use the plain word;
+3. a precise common synonym;
+4. restructure the sentence or paragraph;
+5. rarely, an inline English gloss, `가운(gown)`.
+
+Never a vague description in place of the word at every use (면접 → "직접 와서 질문에 대답하는
+시험"). Scoring: a cued occurrence counts at half its tap chance (a provisional guess, to be
+fitted from taps on cued words), a glossed one not at all. Length (rewrite against source, and
+paragraphs that grew by half) is logged and shown to the rewriter, not a rule. The reader shows
+English glosses inline or small and grey (a reader setting) and never makes them tappable.
 
 ### Unit and context
 

@@ -73,6 +73,7 @@ main:has(.reader) {
   font-family: "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", var(--font);
 }
 .reading-text[data-font="system"] { font-family: var(--font); }
+.reading-text[data-gloss="small"] .english-gloss { font-size: 0.75em; opacity: 0.6; }
 .reading-text p { margin: 0; orphans: 1; widows: 1; }
 .reading-text p + p { margin-block-start: 0.65em; }
 .reading-group { display: inline-block; max-width: 100%; }

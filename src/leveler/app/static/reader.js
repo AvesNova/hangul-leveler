@@ -125,7 +125,14 @@ function prepareChapter(content) {
       group.className = "reading-group";
       group.inert = true;
       const words = [];
-      for (const [text, word] of pieces) {
+      for (const [text, word, english] of pieces) {
+        if (english) {
+          const gloss = document.createElement("span");
+          gloss.className = "english-gloss";
+          gloss.textContent = text;
+          group.append(gloss);
+          continue;
+        }
         if (!word) {
           group.append(text);
           continue;
@@ -429,6 +436,7 @@ readingPreference("reader-spacing", "reader:spacing", "1.65", (value) => {
   flow.style.setProperty("--reading-spacing", value);
 });
 readingPreference("reader-font", "reader:font", "serif", (value) => { flow.dataset.font = value; });
+readingPreference("reader-gloss", "reader:gloss", "inline", (value) => { flow.dataset.gloss = value; });
 
 document.addEventListener("visibilitychange", () => record(document.hidden ? "hidden" : "visible"));
 window.addEventListener("online", sendQueued);

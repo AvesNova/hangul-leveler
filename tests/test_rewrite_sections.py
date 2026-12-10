@@ -69,7 +69,7 @@ def test_too_easy_and_too_hard():
     paragraphs = [" ".join(f"말{number}" for number in range(100))]
     easy = _scorer({}).difficulty(paragraphs)
     assert [p.kind for p in easy.problems(Budget(caps=()))] == ["too_easy"]
-    hard = _scorer({f"말{n}": 0.5 for n in range(10)}).difficulty(paragraphs)
+    hard = _scorer({f"말{n}": 0.9 for n in range(10)}).difficulty(paragraphs)
     assert [p.kind for p in hard.problems(Budget(caps=()))] == ["too_hard"]
 
 
@@ -81,3 +81,18 @@ def test_non_content_units_are_not_scored():
     difficulty = scorer.difficulty(["이름 말"])
     assert [w.lemma for w in difficulty.words] == ["말"]
     assert difficulty.taps.tolist() == [0.0, 1.0]
+
+
+def test_cue_counts_half_and_gloss_not_at_all():
+    paragraphs = ["{잠옷}, 그러니까 잘 때 입는 옷을 입고 가운(gown)을 걸쳤다"]
+    scorer = _scorer({"잠옷,": 0.8, "가운(gown)을": 0.8})
+    difficulty = scorer.difficulty(paragraphs)
+    assert difficulty.paragraphs == ["잠옷, 그러니까 잘 때 입는 옷을 입고 가운(gown)을 걸쳤다"]
+    [cue] = difficulty.supported("cue")
+    assert (cue.surface, cue.model_tap, cue.tap) == ("잠옷,", 0.8, 0.4)
+    [gloss] = difficulty.supported("gloss")
+    assert gloss.tap == 0.0 and gloss.model_tap == 0.8
+    assert difficulty.expected_taps == pytest.approx(0.4)
+    assert [p.kind for p in difficulty.problems(Budget(low=0, english_glosses=0, caps=()))] == [
+        "glosses"
+    ]

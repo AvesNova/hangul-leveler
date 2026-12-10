@@ -28,6 +28,7 @@ from leveler.paths import git_commit
 
 from .difficulty import Budget, SectionScorer
 from .loop import Context, SectionResult, rewrite_section
+from .marks import published
 from .prompts import PROMPT_VERSION
 from .roles import Calls, RoleSettings
 from .sections import Section
@@ -54,10 +55,11 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "quiz_written": [f.to_json() for f in result.quiz_written],
         "quiz": [g.question.to_json() for g in result.quiz_answers],
         "quiz_model_answers": [g.answered for g in result.quiz_answers],
-        "attempts": [a.summary(budget) for a in result.attempts],
+        "attempts": [a.summary(budget, result.source) for a in result.attempts],
         "chosen": result.chosen,
         "accepted": result.final.accepted,
-        "paragraphs": result.final.paragraphs,
+        "marked_paragraphs": result.final.paragraphs,
+        "paragraphs": [published(p) for p in result.final.paragraphs],
         "cost_usd": round(cost, 4),
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
     }

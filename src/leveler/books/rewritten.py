@@ -2,15 +2,25 @@
 `rewrite.json` naming the source book and the run that wrote it.
 
 The reader analyses a rewritten book with its source book's names list (all of its terms: the
-glossary's steps belong to the source text), so names stay names in the rewrite.
+glossary's steps belong to the source text), so names stay names in the rewrite. Inline English
+glosses (`가운(gown)`) are shown, never tappable, styled as the reader's settings say.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 REWRITE_FILE = "rewrite.json"
+# An inline English gloss: brackets of Latin letters right after a Hangul syllable, 가운(gown).
+_ENGLISH_GLOSS = re.compile(r"(?<=[\uac00-\ud7a3])\([A-Za-z][A-Za-z '\-]*\)")
+
+
+def english_gloss_spans(text: str) -> list[tuple[int, int]]:
+    """Character spans of the inline English glosses in `text`, brackets included. The reader
+    offers no tappable unit inside them and can style them."""
+    return [match.span() for match in _ENGLISH_GLOSS.finditer(text)]
 
 
 def rewritten_slug(source_slug: str) -> str:

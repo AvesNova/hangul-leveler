@@ -20,7 +20,7 @@ from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.store import run_stamp
-from leveler.books.rewritten import rewrite_source
+from leveler.books.rewritten import english_gloss_spans, rewrite_source
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -335,6 +335,7 @@ class Reader:
             units = []
             cursor = 0
             shown = shown_units(block.text, base, glossary, step) if block.scored else []
+            glosses = english_gloss_spans(block.text)
             for shown_unit in shown:
                 resolved = shown_unit.resolved
                 unit = resolved.unit
@@ -343,7 +344,7 @@ class Reader:
                     continue
                 start = max(cursor, min(m.start for m in unit.morphs))
                 end = max(m.end for m in unit.morphs)
-                if start >= end:
+                if start >= end or any(left <= start < right for left, right in glosses):
                     continue
                 units.append(TappableUnit(start, end, resolved, kind, shown_unit.gloss))
                 cursor = end
@@ -379,13 +380,16 @@ class Reader:
             }
             paragraph_groups = []
             content_groups = []
+            glosses = english_gloss_spans(paragraph)
             for match in re.finditer(r"\S+", paragraph):
                 start, end = match.span()
                 group_words = tuple(
                     spans[offset][1] for offset in range(start, end) if offset in spans
                 )
                 groups.append(PageGroup(number, start, end, group_words))
-                paragraph_groups.append(group_pieces(paragraph, start, end, spans))
+                paragraph_groups.append(
+                    flag_glosses(group_pieces(paragraph, start, end, spans), start, glosses)
+                )
                 content_groups.append(group_pieces(paragraph, start, end, content_spans))
             rendered.append(paragraph_groups)
             content_rendered.append(content_groups)
@@ -432,6 +436,26 @@ def group_pieces(paragraph: str, start: int, end: int, spans: dict[int, tuple[in
     if start < end:
         pieces.append([paragraph[start:end], None])
     return pieces
+
+
+def flag_glosses(pieces: list[list], start: int, glosses: list[tuple[int, int]]) -> list[list]:
+    """Split the pieces of a group starting at `start` at the edges of English glosses, and
+    add a third element, True, to each piece inside one (the reader styles them)."""
+    if not glosses:
+        return pieces
+    flagged = []
+    offset = start
+    for text, word in pieces:
+        end = offset + len(text)
+        edges = {offset, end} | {e for span in glosses for e in span if offset < e < end}
+        cuts = sorted(edges)
+        for left, right in zip(cuts, cuts[1:], strict=False):
+            piece = [text[left - offset : right - offset], word]
+            if any(g_start <= left < g_end for g_start, g_end in glosses):
+                piece.append(True)
+            flagged.append(piece)
+        offset = end
+    return flagged
 
 
 class ReadingHistory:

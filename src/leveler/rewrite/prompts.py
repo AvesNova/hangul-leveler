@@ -48,9 +48,25 @@ does not say or clearly imply, and reveal nothing earlier than the source does.
 </how_the_rewrite_is_judged>
 
 <how_to_write_it>
-- Replace rare words with common words the reader knows, or rephrase so that the rare word is \
-not needed. Prefer a precise common word to a vague description: a paraphrase such as \
-"바람 빠지는 소리" for 한숨 is harder to follow than the plain word, and blurs the meaning.
+For each hard word, use the first of these moves that works:
+1. Keep it, if the budget allows. A word gets cheaper each time it comes back in the section \
+(its tap chance roughly halves by the second use and is small by the fourth), so a word the \
+story keeps using, like a key object, place or event, is usually better kept than replaced \
+every time.
+2. For such a recurring word, if a short Korean explanation fits naturally, explain it at its \
+first use and use the plain word afterwards. Mark the explained word with braces at that one \
+use: "{{잠옷}}, 그러니까 잘 때 입는 옷을 입은 채로". The explanation must make the meaning \
+clear to this reader in common words; if no natural one exists, use another move.
+3. Replace it with a precise common word.
+4. Restructure the sentence, or the paragraph, so that the word is not needed.
+5. Rarely, for a word that must stay, is hard to explain and is not worth learning, write a \
+one- or two-word English gloss in brackets right after it: "가운(gown)". At most \
+{english_glosses} in the section.
+Never replace a word by a vague description of it, at every use: "직접 와서 질문에 대답하는 \
+시험" for 면접 loses the meaning, and "바람 빠지는 소리" for 한숨 is harder than the word. A \
+description longer than the word it replaces is a warning sign; restructuring is usually better.
+
+Also:
 - Restructure freely within the section: split long sentences, merge short ones, reorder \
 clauses, say outright what the source implies when that is easier than a hard word. Purely \
 atmospheric description may be condensed into simpler terms when its detail is not plot.
@@ -59,21 +75,21 @@ speech level (반말, 해요체, 합쇼체 and so on). Write natural modern lite
 sentences, and do not simplify the grammar: the reader handles it well.
 - Keep the names and invented terms of the story exactly as written; they are not counted as \
 unknown words.
-- Teach nothing: no glosses, no English, no explanations in brackets.
 - Keep roughly the source's length.
 </how_to_write_it>"""
 
 DRAFT_FORMAT = """\
 Rewrite the source section for the reader. Reply with the rewritten section only: plain \
-Korean prose, paragraphs separated by one blank line, dialogue in quotation marks as in the \
-source. No title, numbering, notes or comments."""
+Korean prose with the marks above where you use them, paragraphs separated by one blank line, \
+dialogue in quotation marks as in the source. No title, numbering, notes or comments."""
 
 REPAIR_TASK = """\
 An automatic check of your rewrite found the problems above. Fix them by changing only the \
 paragraphs that need it; leave the others as they are. Keep everything else the rewrite must \
 do: the story's facts, the voice and the difficulty target. Fixing a dense spot or a hard word \
 usually means rephrasing its sentence with common words, not deleting what it says; a missing \
-or wrong fact is fixed by telling it as the source does.
+or wrong fact is fixed by telling it as the source does. Use the same marks as in the \
+draft: braces around an explained word, brackets for an English gloss.
 
 Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
 its complete new text (a text may contain a blank line to split the paragraph in two; an \

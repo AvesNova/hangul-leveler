@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
+from .marks import CUE, GLOSS, published
 from .prompts import (
     DRAFT_FORMAT,
     READER,
@@ -45,6 +46,8 @@ from .sections import Section
 
 HARD_WORD_TAP = 0.2  # words of the source listed for the rewriter: tap chance at least this
 HARD_WORDS_SHOWN = 80
+PARAGRAPH_GROWTH_EOJEOL = 6  # a paragraph is listed as grown if at least this many eojeol
+PARAGRAPH_GROWTH_RATIO = 1.5  # and this many times longer
 SPOTS_SHOWN = 15
 WORDS_PER_SPOT = 6
 FAILED_FACT_WEIGHT = 5.0  # in the attempt ranking, one lost fact ~ 5 taps per 100 eojeol over
@@ -68,23 +71,49 @@ def rewriter_system(budget: Budget) -> str:
         wide_taps=wide.taps,
         narrow_eojeol=narrow.eojeol,
         narrow_taps=narrow.taps,
+        english_glosses=budget.english_glosses,
     )
 
 
 def hard_words(difficulty: Difficulty) -> str:
-    """The source's words most likely to be tapped: dictionary form, as written, chance, count."""
+    """The source's words most likely to be tapped: dictionary form, as written, the tap chance
+    at each use in the section (it falls with repeats) and their sum, hardest sum first."""
     by_lemma: dict[str, list] = {}
     for word in difficulty.words:
         by_lemma.setdefault(word.lemma, []).append(word)
     ranked = sorted(by_lemma.values(), key=lambda words: -sum(w.tap for w in words))
     lines = []
     for words in ranked:
-        chance = max(w.tap for w in words)
-        if chance < HARD_WORD_TAP or len(lines) == HARD_WORDS_SHOWN:
+        if max(w.tap for w in words) < HARD_WORD_TAP or len(lines) == HARD_WORDS_SHOWN:
             continue
-        times = f", {len(words)} times" if len(words) > 1 else ""
-        lines.append(f"- {words[0].lemma} ({words[0].surface}): {chance:.0%}{times}")
+        uses = " → ".join(f"{w.tap:.0%}" for w in words)
+        total = f" (sum {sum(w.tap for w in words):.2f})" if len(words) > 1 else ""
+        lines.append(f"- {words[0].lemma} ({words[0].surface}): {uses}{total}")
     return "\n".join(lines)
+
+
+def length_report(source: Difficulty, rewrite: Difficulty) -> str:
+    """Eojeol of the rewrite against the source, and the paragraphs that grew most when the
+    paragraphs still pair up one to one. Information, not a rule."""
+    line = (
+        f"Length: {rewrite.eojeol} eojeol, {rewrite.eojeol / max(source.eojeol, 1):.2f} times "
+        f"the source's {source.eojeol}."
+    )
+    if len(source.paragraphs) != len(rewrite.paragraphs):
+        return line
+    grown = []
+    for number, (before, after) in enumerate(
+        zip(source.paragraphs, rewrite.paragraphs, strict=True), 1
+    ):
+        old, new = len(before.split()), len(after.split())
+        if new >= old + PARAGRAPH_GROWTH_EOJEOL and new >= PARAGRAPH_GROWTH_RATIO * old:
+            grown.append(f"[{number}] {old} → {new}")
+    if grown:
+        line += (
+            " Paragraphs that grew most (often a sign of words replaced by descriptions): "
+            + ", ".join(grown)
+        )
+    return line
 
 
 def context_message(section: Section, context: Context, source: Difficulty, budget: Budget) -> str:
@@ -132,11 +161,15 @@ def _spot_line(problem: Problem) -> str:
     return f"- {where}: {problem.message}; hardest words there: {words}"
 
 
-def check_report(difficulty: Difficulty, problems: list[Problem], facts: list[Graded]) -> str:
+def check_report(
+    source: Difficulty, difficulty: Difficulty, problems: list[Problem], facts: list[Graded]
+) -> str:
     """The check results, as the rewriter sees them in a repair request."""
     lines = [
         f"Difficulty: {difficulty.expected_taps:.1f} expected taps in {difficulty.eojeol} "
-        f"eojeol, {difficulty.rate:.2f} per 100."
+        f"eojeol, {difficulty.rate:.2f} per 100 ({len(difficulty.supported(CUE))} explained "
+        f"words, {len(difficulty.supported(GLOSS))} English glosses).",
+        length_report(source, difficulty),
     ]
     for problem in problems:
         if problem.kind == "too_hard":
@@ -149,6 +182,8 @@ def check_report(difficulty: Difficulty, problems: list[Problem], facts: list[Gr
             )
             if listed:
                 lines.append(f"The hardest words left: {listed}")
+        elif problem.kind == "glosses":
+            lines.append(f"Too many English glosses: {problem.message}.")
         elif problem.kind == "too_easy":
             lines.append(
                 f"Easier than needed: {problem.message}. You may bring back some of the "
@@ -223,12 +258,15 @@ class Attempt:
         dense = sum(p.spot.peak - p.spot.cap.taps for p in self.problems if p.spot)
         return FAILED_FACT_WEIGHT * self.failed_facts + outside + dense
 
-    def summary(self, budget: Budget) -> dict:
+    def summary(self, budget: Budget, source: Difficulty) -> dict:
         d = self.difficulty
         return {
             "kind": self.kind,
             "accepted": self.accepted,
             "eojeol": d.eojeol,
+            "length_ratio": round(d.eojeol / max(source.eojeol, 1), 3),
+            "cues": [w.surface for w in d.supported(CUE)],
+            "glosses": [w.surface for w in d.supported(GLOSS)],
             "expected_taps": round(d.expected_taps, 2),
             "rate": round(d.rate, 3),
             "window_max": {c.eojeol: round(d.window_max(c.eojeol), 3) for c in budget.caps},
@@ -290,7 +328,7 @@ def rewrite_section(
             paragraphs,
             difficulty,
             difficulty.problems(budget),
-            check_facts(calls, section.id, facts, paragraphs),
+            check_facts(calls, section.id, facts, [published(p) for p in paragraphs]),
             note,
         )
         result.attempts.append(attempt)
@@ -298,7 +336,8 @@ def rewrite_section(
             break
         request = (
             f"<your_rewrite>\n{numbered(paragraphs)}\n</your_rewrite>\n\n"
-            f"<check_results>\n{check_report(difficulty, attempt.problems, attempt.facts)}\n"
+            f"<check_results>\n"
+            f"{check_report(source, difficulty, attempt.problems, attempt.facts)}\n"
             f"</check_results>\n\n{REPAIR_TASK}"
         )
         reply = calls.json(
@@ -313,5 +352,7 @@ def rewrite_section(
     result.chosen = min(
         range(len(result.attempts)), key=lambda i: result.attempts[i].badness(budget)
     )
-    result.quiz_answers = final_answers(calls, section.id, quiz, result.final.paragraphs)
+    result.quiz_answers = final_answers(
+        calls, section.id, quiz, [published(p) for p in result.final.paragraphs]
+    )
     return result
