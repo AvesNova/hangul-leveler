@@ -202,7 +202,7 @@ class Reader:
         learner = self.learner()
         with self.preparation_lock:
             data = self.prepare(
-                chapter, title, body, glossary, revision(self.settings.lexicon), learner
+                book, chapter, title, body, glossary, revision(self.settings.lexicon), learner
             )
         with log.lock:
             position, marks, checks = log.history.chapter(book, chapter, data["version"])
@@ -273,6 +273,7 @@ class Reader:
 
     def _prepare(
         self,
+        book: str,
         chapter_index,
         title,
         body,
@@ -287,7 +288,7 @@ class Reader:
         }
         # The chapter is the scoring window: a unit's appearance counts its earlier ones in it.
         baselines = (
-            dict(zip(content, learner.window_reading(list(content.values())), strict=True))
+            dict(zip(content, learner.window_reading(list(content.values()), book), strict=True))
             if learner is not None
             else {}
         )

@@ -13,6 +13,9 @@ unknown). The forecast P(tap) of an occurrence is 1 minus that no-tap probabilit
 Alongside the chronological forecast each occurrence carries the in-sample forecast (the model
 fitted on everything, including this page) and the forecast logged when the page was shown (an
 older model and analysis), so the report can show how much fitting on the page flatters it.
+
+The fits use every book's reading, as the reader and the rewriter do; only one book's pages are
+forecast, with that book's tap-rate offset.
 """
 
 from __future__ import annotations
@@ -68,7 +71,7 @@ class PageForecast:
     chapter: int
     start: int  # first and past-the-end page group in the chapter
     end: int
-    training_reading: int  # reading outcomes the chronological fit had
+    book_reading: int  # reading outcomes of this page's book the chronological fit had
     training_quiz: int  # quiz answers the chronological fit had
     occurrences: list[OccurrenceForecast]
 
@@ -78,8 +81,10 @@ def forecast_pages(
     quizzes: Sequence[Observation],
     resolve_page: PageResolver,
     source: WordFeatureSource,
+    book: str,
 ) -> list[PageForecast]:
-    """Forecast every completed page from the evidence available when it was shown."""
+    """Forecast every completed page of `book` from the evidence (of every book in `events`)
+    available when its chapter started."""
     all_occasions = occasions(reading_evidence(events, resolve_page), quizzes)
     in_sample = fit_strength_learner(source, all_occasions)
     # The training set only grows with the cutoff, so its size identifies it.
@@ -87,6 +92,8 @@ def forecast_pages(
     windows: dict[tuple[str, int], ScoringWindow] = {}
     pages = []
     for view in page_views(events):
+        if view.shown.book != book:
+            continue
         window = chapter_window(windows, view)
         if window is None:
             continue
@@ -113,8 +120,8 @@ def forecast_pages(
                     unit.lemma,
                     unit.resolved.match if unit.resolved else UNALIGNED,
                     unit.resolved.rank if unit.resolved else source.frequency_rank(unit.lemma),
-                    1 - _no_tap(unit, learner, appearance),
-                    1 - _no_tap(unit, in_sample, appearance),
+                    1 - _no_tap(unit, learner, appearance, book),
+                    1 - _no_tap(unit, in_sample, appearance, book),
                     # Several stored occurrences: P(any of them tapped), as if independent.
                     None if None in logged else 1 - math.prod(logged),
                     outcome.outcome,
@@ -126,7 +133,7 @@ def forecast_pages(
                 shown.chapter,
                 shown.start,
                 shown.end,
-                learner.reading_count,
+                sum(o.book == book and o.result is not None for o in training),
                 learner.quiz_count,
                 occurrences,
             )
@@ -134,9 +141,13 @@ def forecast_pages(
     return pages
 
 
-def _no_tap(unit: ResolvedSpan, learner: StrengthLearner, appearance: int) -> float:
+def _no_tap(unit: ResolvedSpan, learner: StrengthLearner, appearance: int, book: str) -> float:
     """The level scorer's no-tap probability of one occurrence with `appearance` earlier ones
-    of its unit in the chapter."""
+    of its unit in the chapter of `book`."""
+
+    def reading(lemma: str, earlier: int) -> float:
+        return learner.word_reading(lemma, earlier, book)
+
     if unit.resolved is None:
-        return learner.word_reading(unit.lemma, appearance)
-    return unit_reading_probability(unit.resolved, learner.word_reading, appearance)
+        return reading(unit.lemma, appearance)
+    return unit_reading_probability(unit.resolved, reading, appearance)

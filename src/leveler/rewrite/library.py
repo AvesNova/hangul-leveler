@@ -8,6 +8,7 @@ from pathlib import Path
 from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import Block
+from leveler.books.rewritten import rewritten_slug
 
 from .difficulty import SectionScorer
 
@@ -25,7 +26,8 @@ class Library:
 
     def scorer(self, glossary_book: Path) -> SectionScorer:
         """Scores text with `glossary_book`'s names list (every term, whatever its step) and the
-        learner model fitted on all current evidence."""
+        learner model fitted on all current evidence, forecasting reading in the book's
+        rewrite (its own tap-rate offset once it has been read)."""
         reader = self.reader
         glossary = reader.glossary(glossary_book)
         lexicon_revision = revision(self.settings.lexicon)
@@ -37,7 +39,8 @@ class Library:
             blocks = [Block(paragraph, scored=True) for paragraph in paragraphs]
             return reader.analyse_blocks(blocks, glossary, [None] * len(blocks), lexicon_revision)
 
-        return SectionScorer(analyse, learner.window_reading)
+        reading_book = rewritten_slug(glossary_book.parent.name)
+        return SectionScorer(analyse, lambda units: learner.window_reading(units, reading_book))
 
     def names(self, glossary_book: Path):
         """A function giving the names and invented terms of `glossary_book` found in a text."""

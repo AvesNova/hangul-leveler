@@ -5,13 +5,17 @@ from uuid import uuid4
 
 from leveler.learner.chronological_check import compare, format_report
 from leveler.learner.event_replay import (
+    EMISSION_INDEX,
+    EMISSIONS,
     QUIZ,
     READING,
     READING_FIRST,
     READING_GROUPS,
     Occasion,
+    evidence_books,
     occasions,
     replay,
+    word_emission_counts,
 )
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.reading_events import ReadingEvent
@@ -137,3 +141,22 @@ def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexic
         assert all(row.history == "both" for row in score.rows)
         assert all(0 < value < 1 for value in score.probabilities)
     assert "Calibration by forecast band" in format_report(scores, cutoff, [], [])
+
+
+def test_reading_evidence_is_counted_per_book_slot_most_recent_book_last():
+    def read(word, book, hours, outcome="tap"):
+        at = NOW + timedelta(hours=hours)
+        group = ((READING_FIRST, outcome),)
+        return Occasion(word, READING, at, at, outcome == "no_tap", group, book=book)
+
+    quiz = Occasion("가", QUIZ, NOW, NOW, True, (("first", "know"),))
+    events = [quiz, read("가", "old", 1), read("가", "new", 3, "no_tap"), read("가", "old", 2)]
+    books = evidence_books(events)
+    assert books == ("old", "new")
+    counts = word_emission_counts(events, books)["가"]
+    assert counts.shape == (3, len(EMISSIONS))
+    assert counts[0, EMISSION_INDEX["first", "know"]] == 1
+    assert counts[1, EMISSION_INDEX[READING_FIRST, "tap"]] == 2
+    assert counts[2, EMISSION_INDEX[READING_FIRST, "no_tap"]] == 1
+    # Without books, every reading outcome is pooled into slot 0.
+    assert word_emission_counts(events)["가"][0, EMISSION_INDEX[READING_FIRST, "tap"]] == 2

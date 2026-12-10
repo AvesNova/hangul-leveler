@@ -80,14 +80,12 @@ def _page_forecast(args: argparse.Namespace) -> None:
     )
     facts = json.loads(args.facts.read_text(encoding="utf-8")) if args.facts.exists() else {}
     source = WordFeatureSource(reader.lexicon(revision(args.lexicon)), facts)
-    events = [
-        event for event in read_reading_events(reader.reading_log.path) if event.book == args.book
-    ]
-    if not events:
+    events = read_reading_events(reader.reading_log.path)
+    if not any(event.book == args.book for event in events):
         raise SystemExit(f"no reading events for {args.book}")
     # Use the answers recorded at the time. Later corrections cannot enter earlier forecasts.
     quizzes = read_log(args.observations, apply_corrections=False).observations
-    pages = forecast_pages(events, quizzes, reader.resolve_page_in_book, source)
+    pages = forecast_pages(events, quizzes, reader.resolve_page_in_book, source, args.book)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(format_page_report(pages, args.book), encoding="utf-8")
     print(f"report written to {args.report}")

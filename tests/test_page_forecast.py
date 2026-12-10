@@ -6,7 +6,7 @@ from uuid import uuid4
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import FollowUp, Observation
 from leveler.learner.page_forecast import forecast_pages
-from leveler.learner.reading_events import ReadingEvent
+from leveler.learner.reading_events import BOOK, ReadingEvent
 from leveler.learner.reading_evidence import (
     ResolvedSpan,
     align_occurrences,
@@ -120,9 +120,11 @@ def test_a_chapter_is_forecast_from_evidence_completed_before_it_started(lexicon
         + page_events(second, START + timedelta(hours=1), start=2)
         + page_events(third, START + timedelta(hours=2), chapter=1)
     )
-    pages = forecast_pages(events, quizzes, word_per_token_resolver, WordFeatureSource(lexicon, {}))
+    pages = forecast_pages(
+        events, quizzes, word_per_token_resolver, WordFeatureSource(lexicon, {}), BOOK
+    )
     # Pages 1 and 2 share chapter 0: both are forecast before its first page; chapter 1 knows both.
-    assert [page.training_reading for page in pages] == [0, 0, 6]
+    assert [page.book_reading for page in pages] == [0, 0, 6]
     assert [page.training_quiz for page in pages] == [6, 6, 6]
     assert [[o.tapped for o in page.occurrences] for page in pages] == [
         [True, False, False],
