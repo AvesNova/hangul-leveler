@@ -88,7 +88,11 @@ main:has(.reader) {
   font: inherit;
   line-height: inherit;
   appearance: none;
+  /* No browser flash on touch: a real lookup is shown by the mark, and a tap that only closes
+     an open bubble must not look like a lookup. */
+  -webkit-tap-highlight-color: transparent;
 }
+.reader .reading-word:focus:not(:focus-visible) { outline: none; }
 .reader .reading-word.marked::before,
 .reader .reading-word.checked::before {
   content: "";
