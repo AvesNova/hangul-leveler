@@ -1,3 +1,4 @@
+import { base, stateKey } from "/static/reader_mode.js";
 import { openQuiz, pendingQuestions, quizOpen } from "/static/reader_quiz.js";
 
 const element = (id) => document.getElementById(id);
@@ -12,8 +13,8 @@ const bookSelect = element("reader-book");
 const contents = element("reader-chapters");
 const visit = crypto.randomUUID();
 const cache = new Map();
-const queueKey = "reader:events";
-const resumeKey = (book) => `reader:${book}:resume`;
+const queueKey = stateKey("events");
+const resumeKey = (book) => stateKey(`${book}:resume`);
 
 function read(key, fallback) {
   try {
@@ -48,7 +49,7 @@ async function sendQueued() {
     while (queue.length) {
       const events = queue.slice(0, 60);
       const body = JSON.stringify({ events });
-      const response = await fetch("/reader/events", {
+      const response = await fetch(`${base}/events`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body,
@@ -80,7 +81,7 @@ function record(kind, fields = {}) {
 function loadChapter(book, chapter) {
   const key = `${book}:${chapter}`;
   if (!cache.has(key)) {
-    const request = fetch(`/reader/books/${book}/chapters/${chapter}`).then((response) => {
+    const request = fetch(`${base}/books/${book}/chapters/${chapter}`).then((response) => {
       if (!response.ok) throw new Error("Chapter unavailable");
       return response.json();
     }).catch((error) => {
@@ -94,8 +95,8 @@ function loadChapter(book, chapter) {
 
 function prepareChapter(content) {
   data = content;
-  storageKey = `reader:${data.book}:${data.chapter}:${data.version}`;
-  const legacyKey = `reader:${data.chapter}:${data.version}`;
+  storageKey = stateKey(`${data.book}:${data.chapter}:${data.version}`);
+  const legacyKey = stateKey(`${data.chapter}:${data.version}`);
   const previous = read(storageKey, null) ??
     (data.book === library.legacy ? read(legacyKey, {}) : {});
   if (previous.queue?.length) {
@@ -227,7 +228,7 @@ function showPage(index, preserveAnchor = false) {
   for (let group = page.start; group < page.end; group++) groups[group].group.inert = false;
   if (!preserveAnchor) state.anchor = page.start;
   save(storageKey, state);
-  save("reader:book", data.book);
+  save(stateKey("book"), data.book);
   save(resumeKey(data.book), data.chapter);
   pageView = crypto.randomUUID();
   status.textContent = `${index + 1} / ${pages.length}`;
@@ -465,6 +466,6 @@ function openBook(book) {
 
 const bookIds = Object.keys(library.books);
 if (bookIds.length) {
-  const last = read("reader:book", library.active ?? library.legacy);
+  const last = read(stateKey("book"), library.active ?? library.legacy);
   openBook(bookIds.includes(last) ? last : bookIds[0]);
 }

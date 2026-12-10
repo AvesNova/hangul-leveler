@@ -108,7 +108,15 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     lines = (private / "reader" / "events.jsonl").read_text().splitlines()
     assert len(lines) == 3 and json.loads(lines[2])["id"] == fresh_view["id"]
     lines = lines[:2]
-    del app.state.reader.history  # reconstruct from disk like a restarted server
+
+    # The dev view logs apart: its events never reach the reading log, and its marks are its own.
+    dev_tap = {**reading_event, "id": str(uuid4())}
+    assert client.post("/dev/reader/events", json={"events": [dev_tap]}).status_code == 200
+    assert (private / "reader" / "dev" / "events.jsonl").read_text().count(dev_tap["id"]) == 1
+    assert dev_tap["id"] not in (private / "reader" / "events.jsonl").read_text()
+    assert client.get("/dev/reader/books/" + BOOK + "/chapters/0").json()["marks"] == [school[0]]
+    assert "DEV" in client.get("/dev/reader").text and "DEV" not in client.get("/reader").text
+    del app.state.reader.reading_log.history  # reconstruct from disk like a restarted server
     assert client.get(chapter_url).json()["marks"] == [school[0]]
     assert client.get(chapter_url).json()["position"] == 2
     assert client.get(other_chapter_url).json()["marks"] == []
@@ -139,7 +147,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     delayed_tap = {**reading_event, "id": str(uuid4())}
     batch = {"events": [undo, delayed_tap, undo]}
     assert client.post("/reader/events", json=batch).status_code == 200
-    del app.state.reader.history
+    del app.state.reader.reading_log.history
     assert client.get(chapter_url).json()["marks"] == []
     assert client.get(chapter_url).json()["position"] == 2
 
@@ -178,7 +186,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
         start=0,
         end=3,
     )
-    reader.append(
+    reader.reading_log.append(
         [
             ReadingEvent(
                 id=uuid4(),

@@ -5,7 +5,8 @@
   <script type="module" src="/static/reader.js"></script>
 {% endblock %}
 {% block content %}
-<section class="reader" aria-label="Reader">
+<section class="reader{% if dev %} dev{% endif %}" aria-label="Reader">
+  {% if dev %}<div class="dev-badge" role="status">DEV · not your reading</div>{% endif %}
   <header class="reader-toolbar">
     <button type="button" id="open-reader-menu" aria-label="Chapters and reading settings" aria-haspopup="dialog">
       <span class="reader-menu-icon" aria-hidden="true"></span>
