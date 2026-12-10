@@ -27,6 +27,16 @@ from leveler.learner.quiz_session import QuizBank
 PACKAGE_DIR = Path(__file__).parent
 
 
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files the browser must revalidate before each use (a cheap 304 when unchanged),
+    so a phone never keeps running an old version of the reader's scripts."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(
     settings: AppSettings, load_quiz_bank: Callable[[], QuizBank] | None = None
 ) -> FastAPI:
@@ -82,7 +92,17 @@ def create_app(
         print(f"refused {request.method} {request.url.path}: {reasons}{fields}", file=sys.stderr)
         return await request_validation_exception_handler(request, error)
 
-    app.mount("/static", StaticFiles(directory=PACKAGE_DIR / "static"), name="static")
+    app.mount("/static", RevalidatedStaticFiles(directory=PACKAGE_DIR / "static"), name="static")
+
+    @app.get("/sync/assets")
+    def sync_assets() -> list[str]:
+        """Every page script and style, for the Sync button to fetch fresh."""
+        return sorted(
+            f"/static/{path.name}"
+            for path in (PACKAGE_DIR / "static").iterdir()
+            if path.suffix in {".js", ".css"}
+        )
+
     app.include_router(router)
     app.include_router(quiz_router)
     app.include_router(reader_router)
