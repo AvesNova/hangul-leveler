@@ -112,7 +112,7 @@ def _run(args: argparse.Namespace) -> None:
     from .difficulty import Budget
     from .library import Library
     from .roles import Calls, roles_with
-    from .run import rewrite_sections, run_config, start_run, write_book
+    from .run import continue_run, rewrite_sections, run_config, start_run, write_book
 
     library = Library(library_settings(args))
     path, chapters, sections = _book_sections(args, library)
@@ -136,6 +136,9 @@ def _run(args: argparse.Namespace) -> None:
     )
     start_run(run_dir, config)
     print(f"run directory: {run_dir}", file=sys.stderr)
+    if args.continue_from:
+        copied = continue_run(run_dir, args.continue_from)
+        print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
     calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
 
     def publish(records: list[dict]) -> None:
@@ -196,6 +199,11 @@ def add_parser(sub) -> None:
     p.add_argument("--rounds", type=int, default=3, help="Repairs after the draft")
     p.add_argument("--limit", type=int, help="Only rewrite this many not-yet-done sections")
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
+    p.add_argument(
+        "--continue-from",
+        type=Path,
+        help="An earlier run whose finished sections a new run starts from, unchanged",
+    )
     p.add_argument(
         "--role",
         action="append",

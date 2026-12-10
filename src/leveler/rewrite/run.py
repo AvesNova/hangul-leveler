@@ -10,7 +10,9 @@ rewritten book the reader shows.
       rewrite.json     source book, run, and each section's id, title and quiz
 
 A rerun with the same run directory skips the sections already in sections.jsonl, so an
-interrupted run resumes. Sections run in book order, because each one is given the previous
+interrupted run resumes. A new run (new prompts or settings) can continue an earlier one: its
+finished sections, which the owner may already have read, are copied in unchanged and marked
+with the run they came from. Sections run in book order, because each one is given the previous
 section's final rewrite.
 """
 
@@ -63,6 +65,26 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "cost_usd": round(cost, 4),
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+
+
+SECTIONS_FILE = "sections.jsonl"
+
+
+def continue_run(run_dir: Path, earlier: Path) -> int:
+    """Copy the earlier run's finished sections into a new run that has none yet, each marked
+    `continued_from`; returns how many were copied."""
+    target = run_dir / SECTIONS_FILE
+    if target.is_file():
+        return 0
+    records = read_records(earlier / SECTIONS_FILE)
+    if not records:
+        raise SystemExit(f"{earlier} has no finished sections to continue from")
+    lines = [
+        json.dumps({**record, "continued_from": str(earlier)}, ensure_ascii=False)
+        for record in records.values()
+    ]
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(lines)
 
 
 def read_records(path: Path) -> dict[str, dict]:
@@ -149,7 +171,7 @@ def rewrite_sections(
     progress: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
 ) -> list[dict]:
     """Rewrite the sections not yet in the run, in order; returns every finished record."""
-    path = calls.directory / "sections.jsonl"
+    path = calls.directory / SECTIONS_FILE
     done = read_records(path)
     previous: tuple[str, ...] = ()
     started = 0
