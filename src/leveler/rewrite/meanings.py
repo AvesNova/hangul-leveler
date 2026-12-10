@@ -35,7 +35,9 @@ DEFAULT_GLOSSER = RoleSettings(model="claude-haiku-5-5", max_tokens=32000)
 WORDS = "words"
 GRAMMAR = "grammar"
 BATCH_UNITS = 150  # units per call: a whole chapter's reply can pass the output limit
-KINDS = {WORDS: (tags.KIND_CONTENT,), GRAMMAR: (tags.KIND_GRAMMAR,)}
+# The units numbered for each call: the grammar call sees the words too, as a construction can
+# include one (the 수 of -(으)ㄹ 수 있다).
+KINDS = {WORDS: (tags.KIND_CONTENT,), GRAMMAR: (tags.KIND_CONTENT, tags.KIND_GRAMMAR)}
 
 WORDS_SYSTEM = """\
 You write the meanings a learner of Korean sees when they tap a word while reading a novel. \
@@ -57,18 +59,44 @@ Reply in JSON: `meanings` lists every number once, in order, with its meaning.""
 GRAMMAR_SYSTEM = """\
 You write the explanations a learner of Korean sees when they tap a piece of grammar while \
 reading a novel: a particle, an ending, a suffix or a grammatical word. They know common \
-grammar; the explanation must tell them at a glance what this piece does in this sentence.
+grammar; the explanation must tell them at a glance what the grammar does in this sentence.
 
-For each numbered piece, say in English what it does here, in a few words: "object marker", \
-"past tense", "and then (sequence)", "because", "while (at the same time)", "polite ending". \
-Give the job it has in this sentence, not a list of everything it can do.
+The units of the passage are numbered, words included; grammar pieces are marked [grammar]. \
+Explain every grammar piece, each in exactly one entry:
+- A piece that works on its own gets an entry of its own: numbers [its number], `form` as a \
+grammar reference names it ("을/를", "-았/었-", "-는데"), `meaning` its job here in a few \
+words ("object marker", "past tense", "background: and/but").
+- Pieces that together form one construction get one entry: `numbers` lists all of its \
+pieces, including any word that belongs to it, `form` names the whole construction, \
+`meaning` says what it means here. For example -(으)ㄹ 수 있다 "can", -고 있다 "-ing (in \
+progress)", -기도 전에 "even before". Only group pieces a learner would look up as one \
+grammar point; a particle that adds its own meaning (도 "even", 만 "only") is part of the \
+construction only when the construction includes it, as in -기도 전에.
 
-Several numbered pieces can form one construction (as -(으)ㄹ 수 있다 "can", -고 있다 \
-"-ing (in progress)", -아/어야 하다 "have to"). Explain the construction once, on its first \
-piece, as "-(으)ㄹ 수 있다: can"; on each of its other pieces write "part of" and the \
-construction: "part of -(으)ㄹ 수 있다".
+Give the job the grammar has in this sentence, not a list of everything it can do.
 
-Reply in JSON: `meanings` lists every number once, in order, with its explanation."""
+Reply in JSON: `explanations`, in reading order."""
+
+GRAMMAR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "explanations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "numbers": {"type": "array", "items": {"type": "integer"}},
+                    "form": {"type": "string"},
+                    "meaning": {"type": "string"},
+                },
+                "required": ["numbers", "form", "meaning"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["explanations"],
+    "additionalProperties": False,
+}
 
 SCHEMA = {
     "type": "object",
@@ -87,9 +115,8 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
-SYSTEMS = {WORDS: WORDS_SYSTEM, GRAMMAR: GRAMMAR_SYSTEM}
 PROMPT_VERSION = hashlib.sha256(
-    json.dumps([WORDS_SYSTEM, GRAMMAR_SYSTEM, SCHEMA]).encode()
+    json.dumps([WORDS_SYSTEM, GRAMMAR_SYSTEM, SCHEMA, GRAMMAR_SCHEMA]).encode()
 ).hexdigest()[:12]
 
 
@@ -100,6 +127,7 @@ class Item:
     lemma: str
     surface: str
     sentence: int
+    grammar: bool = False
 
 
 def numbered_items(paragraphs: list[str], units: dict, kind: str) -> list[Item]:
@@ -119,8 +147,16 @@ def numbered_items(paragraphs: list[str], units: dict, kind: str) -> list[Item]:
                 len(spans) - 1,
             )
             surface = paragraph[unit.start : unit.end]
+            grammar = unit.kind == tags.KIND_GRAMMAR
             items.append(
-                Item(len(items) + 1, word_id, unit.resolved.lemma, surface, sentence + index + 1)
+                Item(
+                    len(items) + 1,
+                    word_id,
+                    unit.resolved.lemma,
+                    surface,
+                    sentence + index + 1,
+                    grammar,
+                )
             )
         sentence += len(spans)
     return items
@@ -143,7 +179,8 @@ def units_text(paragraphs: list[str], items: list[Item]) -> str:
         if item.sentence != current:
             current = item.sentence
             lines.append(f"Sentence {current}: {sentences[current - 1]}")
-        lines.append(f"  {item.number}. {item.lemma} ({item.surface})")
+        mark = " [grammar]" if item.grammar else ""
+        lines.append(f"  {item.number}. {item.lemma} ({item.surface}){mark}")
     return "<units>\n" + "\n".join(lines) + "\n</units>"
 
 
@@ -162,13 +199,11 @@ def batches(items: list[Item], size: int = BATCH_UNITS) -> list[list[Item]]:
     return result
 
 
-def write_meanings(
-    calls: Calls, paragraphs: list[str], units: dict, kind: str, label: str
-) -> dict[str, dict]:
-    """word id -> {lemma, surface, meaning} for every unit of `kind`, asked in batches with the
+def write_meanings(calls: Calls, paragraphs: list[str], units: dict, label: str) -> dict[str, dict]:
+    """word id -> {lemma, surface, meaning} for every content word, asked in batches with the
     whole passage cached in front; one retry for the units the replies skipped. A unit still
     without a meaning is left out."""
-    items = numbered_items(paragraphs, units, kind)
+    items = numbered_items(paragraphs, units, WORDS)
     passage = {
         "type": "text",
         "text": passage_text(paragraphs),
@@ -180,7 +215,7 @@ def write_meanings(
         for batch in batches(pending):
             content = [passage, {"type": "text", "text": units_text(paragraphs, batch)}]
             reply = calls.json(
-                GLOSSER, SYSTEMS[kind], [{"role": "user", "content": content}], label, SCHEMA
+                GLOSSER, WORDS_SYSTEM, [{"role": "user", "content": content}], label, SCHEMA
             )
             numbers = {item.number for item in batch}
             for entry in reply["meanings"]:
@@ -198,6 +233,60 @@ def write_meanings(
         for item in items
         if item.number in meanings
     }
+
+
+def write_grammar(calls: Calls, paragraphs: list[str], units: dict, label: str) -> dict[str, dict]:
+    """grammar word id -> {lemma, surface, form, meaning, group} for every grammar unit: `group`
+    lists the word ids of its construction in reading order (just its own for a piece on its
+    own), and every piece of a construction carries the construction's form and meaning. Asked
+    in batches like the words; one retry for grammar pieces no entry covered."""
+    items = numbered_items(paragraphs, units, GRAMMAR)
+    by_number = {item.number: item for item in items}
+    passage = {
+        "type": "text",
+        "text": passage_text(paragraphs),
+        "cache_control": {"type": "ephemeral"},
+    }
+    found: dict[int, dict] = {}
+    pending = [item for item in items if item.grammar]
+    for _ in range(2):
+        for batch in batches(_with_sentences(items, pending)):
+            content = [passage, {"type": "text", "text": units_text(paragraphs, batch)}]
+            reply = calls.json(
+                GLOSSER,
+                GRAMMAR_SYSTEM,
+                [{"role": "user", "content": content}],
+                label,
+                GRAMMAR_SCHEMA,
+            )
+            numbers = {item.number for item in batch}
+            for entry in reply["explanations"]:
+                pieces = sorted({n for n in entry["numbers"] if n in numbers})
+                fresh = [n for n in pieces if by_number[n].grammar and n not in found]
+                if not fresh or not entry["meaning"].strip():
+                    continue
+                group = [by_number[n].word_id for n in pieces]
+                for number in fresh:
+                    found[number] = {
+                        "form": entry["form"].strip(),
+                        "meaning": entry["meaning"].strip(),
+                        "group": group,
+                    }
+        pending = [item for item in items if item.grammar and item.number not in found]
+        if not pending:
+            break
+    return {
+        item.word_id: {"lemma": item.lemma, "surface": item.surface, **found[item.number]}
+        for item in items
+        if item.number in found
+    }
+
+
+def _with_sentences(items: list[Item], pending: list[Item]) -> list[Item]:
+    """Every unit of the sentences that hold a pending piece: a construction's words come
+    along."""
+    sentences = {item.sentence for item in pending}
+    return [item for item in items if item.sentence in sentences]
 
 
 def save_meanings(

@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Reader · hangul-leveler{% endblock %}
 {% block scripts %}
+  <!-- The reading fonts: phones lack a Korean serif, so every font choice looked the same.
+       Google Fonts serves only the character ranges a page uses; the browser caches them. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600&family=Noto+Serif+KR:wght@400;600&display=swap">
   <link rel="stylesheet" href="/static/reader.css">
   <script type="module" src="/static/reader.js"></script>
 {% endblock %}

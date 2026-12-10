@@ -39,6 +39,10 @@ class ReadingEvent(BaseModel):
     # Only in converted old logs: the tap was on grammar attached to `word` (before every unit was
     # its own button), so it is not a tap on the word itself and is no vocabulary evidence.
     attachment_tap: Literal[True] | None = None
+    # A tap, undo or check on a grammar point of several units (-기도 전에): the word ids of all
+    # its units, `word` (the grammar unit tapped) among them. A content word inside it gets no
+    # evidence from this: the reader looked up the grammar point, not the word.
+    construction: list[WordId] | None = None
     meaning_shown: bool | None = None
     # A snapshot of the available quiz-based baseline, in reading order.
     baseline: dict[WordId, Probability | None] | None = None
@@ -61,6 +65,10 @@ class ReadingEvent(BaseModel):
             raise ValueError("A page must contain text")
         if (self.kind in {"tap", "gloss", "undo", "check"}) != (self.word is not None):
             raise ValueError("Word events must identify an occurrence")
+        if self.construction is not None and (
+            self.kind not in {"tap", "undo", "check"} or self.word not in self.construction
+        ):
+            raise ValueError("A construction must be marked through one of its units")
         if self.attachment_tap is not None and self.kind != "tap":
             raise ValueError("Only tap events can be attachment taps")
         if (self.kind == "gloss") != (self.meaning_shown is not None):

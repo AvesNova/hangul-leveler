@@ -172,7 +172,15 @@ def _meanings(args: argparse.Namespace) -> None:
     from leveler.books.glossary.calls import Budget as SpendCeiling
 
     from .library import Library
-    from .meanings import DEFAULT_GLOSSER, GLOSSER, save_meanings, write_meanings
+    from .meanings import (
+        DEFAULT_GLOSSER,
+        GLOSSER,
+        GRAMMAR,
+        WORDS,
+        save_meanings,
+        write_grammar,
+        write_meanings,
+    )
     from .roles import Calls
 
     library = Library(library_settings(args))
@@ -184,12 +192,12 @@ def _meanings(args: argparse.Namespace) -> None:
     out = args.out or path.parent / "meanings"
     calls = Calls({GLOSSER: settings}, out / "calls", SpendCeiling(args.max_cost))
     (out / "calls").mkdir(parents=True, exist_ok=True)
+    writers = {WORDS: write_meanings, GRAMMAR: write_grammar}
     for kind in args.kind:
-        meanings = write_meanings(
+        meanings = writers[kind](
             calls,
             chapter["layout"].paragraph_texts,
             chapter["units"],
-            kind,
             f"{args.book}/{args.chapter}/{kind}",
         )
         saved = save_meanings(out, args.chapter, kind, chapter["version"], settings.model, meanings)

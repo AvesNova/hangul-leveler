@@ -208,10 +208,16 @@ async function openChapter(book, chapter, position = "resume") {
   }
 }
 
+let layoutPending = false;
+
 function closeGloss(restoreFocus = false) {
   if (restoreFocus && opened) opened.focus({ preventScroll: true });
   opened = undefined;
   gloss.hidden = true;
+  if (layoutPending) {
+    layoutPending = false;
+    paginate();
+  }
 }
 
 function showPage(index, preserveAnchor = false) {
@@ -336,26 +342,42 @@ function showMark(button, mark) {
   button.classList.toggle("checked", mark === "check");
 }
 
-function setMark(word, button, mark) {
-  state.marked[word] = mark;
+// The units a tap on `word` looks up: a grammar point of several units (-기도 전에) is one.
+function lookupUnits(word) {
+  const group = data.constructions?.[word]?.group;
+  return group && group.length > 1 ? group : [word];
+}
+
+function setMark(units, mark) {
+  for (const unit of units) {
+    state.marked[unit] = mark;
+    const button = flow.querySelector(`[data-lookup="${unit}"]`);
+    if (button) showMark(button, mark);
+  }
   save(storageKey, state);
-  showMark(button, mark);
+}
+
+// Logs a tap, undo or check; a grammar point's names all of its units.
+function recordMark(kind, word, units) {
+  record(kind, units.length > 1 ? { word, construction: units } : { word });
 }
 
 // A tap looks the word up. Reopening a word marked "just checking" shows it again without a new
 // tap; the check button then shows pressed, and pressing it again turns the check into a tap.
 function tap(word, button) {
+  const units = lookupUnits(word);
   const checked = state.marked[word] === "check";
   if (!checked) {
-    setMark(word, button, true);
-    record("tap", { word });
+    setMark(units, true);
+    recordMark("tap", word, units);
   }
   opened = button;
   opened.dataset.word = word;
   element("check-lookup").setAttribute("aria-pressed", String(checked));
   const { lemma, label, meanings, meaning_found } = data.words[word];
-  element("reading-lemma").textContent = lemma;
-  element("reading-kind").textContent = label;
+  const construction = data.constructions?.[word];
+  element("reading-lemma").textContent = construction?.form || lemma;
+  element("reading-kind").textContent = units.length > 1 ? "grammar point" : label;
   // The meaning in this passage, when one was written, comes first; the dictionary's list is
   // folded under it and opens when the popup is tapped.
   const context = data.context?.[word];
@@ -386,8 +408,9 @@ gloss.addEventListener("click", (event) => {
 element("undo-lookup").addEventListener("click", () => {
   if (!opened) return;
   const word = opened.dataset.word;
-  setMark(word, opened, false);
-  record("undo", { word });
+  const units = lookupUnits(word);
+  setMark(units, false);
+  recordMark("undo", word, units);
   closeGloss(true);
 });
 
@@ -397,9 +420,10 @@ element("undo-lookup").addEventListener("click", () => {
 element("check-lookup").addEventListener("click", () => {
   if (!opened) return;
   const word = opened.dataset.word;
+  const units = lookupUnits(word);
   const undoCheck = state.marked[word] === "check";
-  setMark(word, opened, undoCheck ? true : "check");
-  record(undoCheck ? "tap" : "check", { word });
+  setMark(units, undoCheck ? true : "check");
+  recordMark(undoCheck ? "tap" : "check", word, units);
   closeGloss(true);
 });
 
@@ -499,6 +523,12 @@ setSize(textSize);
 flow.style.textAlign = alignment;
 new ResizeObserver(paginate).observe(viewport);
 document.fonts.ready.then(paginate);
+// Web fonts arrive in character ranges as pages need them: lay the pages out again when one does,
+// once an open bubble is closed (laying out closes it).
+document.fonts.addEventListener("loadingdone", () => {
+  if (gloss.hidden) paginate();
+  else layoutPending = true;
+});
 void sendQueued();
 function openBook(book) {
   const { chapters, resume, first } = library.books[book];

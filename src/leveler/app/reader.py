@@ -24,7 +24,7 @@ from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.store import run_stamp
 from leveler.books.rewritten import (
-    context_meanings,
+    chapter_meanings,
     english_gloss_spans,
     rewrite_source,
     section_quiz,
@@ -210,12 +210,7 @@ class Reader:
         shown = shown_quiz(quiz, log.quizzes.answers(book, quiz["section"])) if quiz else None
         return {
             **data,
-            # word id -> its meaning (a word) or job (grammar) in this passage, when a model
-            # wrote them for the chapter
-            "context": {
-                **context_meanings(path, chapter, data["version"], "words"),
-                **context_meanings(path, chapter, data["version"], "grammar"),
-            },
+            **_context(path, chapter, data["version"]),
             "book": book,
             "chapter": chapter,
             "position": position,
@@ -545,9 +540,10 @@ class ReadingHistory:
                 self.last_views[event.book] = event
         if event.word is not None and event.kind in MARK_KINDS and not event.attachment_tap:
             word_events = self.marks.setdefault(chapter, {})
-            previous = word_events.get(event.word)
-            if previous is None or event.time >= previous.time:
-                word_events[event.word] = event
+            for word in event.construction or [event.word]:  # a grammar point marks every unit
+                previous = word_events.get(word)
+                if previous is None or event.time >= previous.time:
+                    word_events[word] = event
 
     def chapter(self, book: str, index: int, version: str):
         chapter = (book, index, version)
@@ -556,6 +552,20 @@ class ReadingHistory:
         marked = sorted(word for word, event in last.items() if event.kind == "tap")
         checked = sorted(word for word, event in last.items() if event.kind == "check")
         return position.start if position else 0, marked, checked
+
+
+def _context(path: Path, chapter: int, version: str) -> dict:
+    """What a model wrote for the chapter's popups: `context`, word id -> the meaning of a word
+    or the job of a grammar piece in this passage; `constructions`, grammar word id -> the form
+    and the word ids of the grammar point it belongs to (tapped and shown as one)."""
+    words = chapter_meanings(path, chapter, version, "words")
+    grammar = chapter_meanings(path, chapter, version, "grammar")
+    return {
+        "context": {key: entry["meaning"] for key, entry in {**words, **grammar}.items()},
+        "constructions": {
+            key: {"form": entry["form"], "group": entry["group"]} for key, entry in grammar.items()
+        },
+    }
 
 
 def book_title(book: str) -> str:
