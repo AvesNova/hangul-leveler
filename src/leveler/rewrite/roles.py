@@ -19,6 +19,7 @@ from leveler.books.glossary.calls import CUT_OFF_REASONS, Budget, call_with_retr
 from .providers import Completion, Provider, cost_usd, make_provider
 
 REWRITER = "rewriter"
+EDITOR = "editor"
 FACT_WRITER = "fact_writer"
 QUIZ_WRITER = "quiz_writer"
 QUIZ_FILTER = "quiz_filter"
@@ -38,6 +39,7 @@ class RoleSettings:
 # Starting point: Opus writes, Sonnet writes the questions, Haiku answers them.
 DEFAULT_ROLES = {
     REWRITER: RoleSettings(model="claude-opus-5-5", effort="high", thinking=True, max_tokens=64000),
+    EDITOR: RoleSettings(model="claude-opus-5-5", effort="high", thinking=True, max_tokens=64000),
     FACT_WRITER: RoleSettings(model="claude-sonnet-5-5", effort="medium", thinking=True),
     QUIZ_WRITER: RoleSettings(model="claude-sonnet-5-5", effort="high", thinking=True),
     QUIZ_FILTER: RoleSettings(),

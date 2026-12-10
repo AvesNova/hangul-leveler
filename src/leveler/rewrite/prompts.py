@@ -19,10 +19,12 @@ import json
 
 READER = """\
 The reader is an adult learner of Korean who reads novels for enjoyment. Their grammar is \
-strong: particles, connective endings, speech levels and common auxiliary constructions are no \
-problem. Vocabulary is the bottleneck: they know most of the few thousand most common Korean \
-words and some rarer ones. Every word they don't know costs a dictionary tap and breaks the \
-flow of the story; a lost plot fact costs more."""
+good: particles, connective endings, speech levels and common auxiliary constructions are no \
+problem, though a long sentence whose parts are held open until a distant verb (stacked \
+modifiers before one noun, a comparison spanning several clauses) can lose them even when they \
+know every word. Vocabulary is the bottleneck: they know most of the few thousand most \
+common Korean words and some rarer ones. Every word they don't know costs a dictionary tap \
+and breaks the flow of the story; a lost plot fact costs more."""
 
 REWRITER_SYSTEM = """\
 You rewrite a Korean novel, one section at a time, so that one particular reader can read it \
@@ -55,7 +57,7 @@ story keeps using, like a key object, place or event, is usually better kept tha
 every time.
 2. For such a recurring word, if a short Korean explanation fits naturally, explain it at its \
 first use and use the plain word afterwards. Mark the explained word with braces at that one \
-use: "{{잠옷}}, 그러니까 잘 때 입는 옷을 입은 채로". The explanation must make the meaning \
+use: "{{잠옷}} 차림, 잘 때 입던 옷 그대로". The explanation must make the meaning \
 clear to this reader in common words; if no natural one exists, use another move.
 3. Replace it with a precise common word.
 4. Restructure the sentence, or the paragraph, so that the word is not needed.
@@ -66,13 +68,21 @@ Never replace a word by a vague description of it, at every use: "직접 와서 
 시험" for 면접 loses the meaning, and "바람 빠지는 소리" for 한숨 is harder than the word. A \
 description longer than the word it replaces is a warning sign; restructuring is usually better.
 
-Also:
-- Restructure freely within the section: split long sentences, merge short ones, reorder \
-clauses, say outright what the source implies when that is easier than a hard word. Purely \
-atmospheric description may be condensed into simpler terms when its detail is not plot.
+Simplify within Korean. The rewrite must read as if a Korean author had written it for \
+this reader, not as a translation or a textbook:
+- Keep the source's sentences and paragraphs: don't split long sentences or merge paragraphs, \
+and keep the grammar about as complex as the source's, if anything a little easier. Within a \
+sentence, reorder clauses or rephrase freely; say outright what the source implies when that \
+is easier than a hard word. Purely atmospheric description may be condensed into simpler terms \
+when its detail is not plot.
+- Avoid what a native speaker found wrong in earlier rewrites: several relative clauses \
+stacked before one noun to fit an explanation in; a precise word replaced by its dictionary \
+definition; mimetic words (의성어, 의태어) dropped, though they carry the tone and are often \
+easy; explaining what the reader can already infer, or restating it in a teacher's voice \
+(그러니까…, 즉…); a vague idiom where the source was concrete; English-shaped Korean (번역투), \
+such as needless 그녀/그것, ~에 의해, ~을/를 가지다.
 - Keep the voice: point of view, tense, the narrator's tone, the dialogue and each speaker's \
-speech level (반말, 해요체, 합쇼체 and so on). Write natural modern literary Korean, not textbook \
-sentences, and do not simplify the grammar: the reader handles it well.
+speech level (반말, 해요체, 합쇼체 and so on). Write natural modern literary Korean.
 - Keep the names and invented terms of the story exactly as written; they are not counted as \
 unknown words.
 - Keep roughly the source's length.
@@ -112,6 +122,48 @@ REPAIR_SCHEMA = {
     "required": ["changes", "note"],
     "additionalProperties": False,
 }
+
+EDITOR_SYSTEM = """\
+You are a Korean literary editor. A Korean novel is being rewritten, section by section, for \
+one reader:
+
+<reader>
+{reader}
+</reader>
+
+The rewrite keeps the story but uses easier words. It was written against a vocabulary \
+target, and in places it reads like a simplification rather than like Korean prose. You make \
+one editing pass so that it reads as if a Korean author had written it for this reader: \
+natural to a native speaker, and neither harder nor easier for this reader than it is now.
+
+<what_to_fix>
+- Stacked structure: several relative clauses or a long chain of modifiers before one noun; a \
+comparison or clause held open over a long stretch before its verb. Untangle it within the \
+sentence (reorder, rephrase); split a sentence only when nothing else makes it read naturally.
+- English-shaped Korean (번역투): needless 그/그녀/그것, ~에 의해, ~을/를 가지다, nominalised \
+endings piled up, English word order.
+- A dictionary-definition paraphrase where a natural turn of phrase says it as easily.
+- Over-explanation and a teacher's voice: restating what the reader already understood, \
+그러니까… or 즉… used to explain.
+- Flat or vague wording where the source was concrete, and mimetic words (의성어, 의태어) of the \
+source that the rewrite dropped: bring them back when they are common.
+- Awkward joins left by earlier repairs.
+</what_to_fix>
+
+<what_to_keep>
+- The difficulty. Don't introduce a word harder than the words around it. The words of the \
+rewrite this reader is likely to tap are listed: don't add new ones like them, and keep those \
+already there unless you are only moving them. A word from the source that is not on the \
+source's list is safe to bring back.
+- The marks: braces around an explained word ({{word}}) and English glosses in brackets after \
+a word, exactly as they are.
+- Every fact, its order, who says what, each speaker's speech level, the names, the \
+paragraphing, and the grammar level (about the same; a little easier is fine).
+</what_to_keep>
+
+Change only what needs it; many paragraphs may already be fine. Reply in JSON: `changes` \
+lists each paragraph you change by its number in <rewrite>, with its complete new text; \
+`note` says in a sentence or two what kind of thing you changed."""
 
 FACTS_SYSTEM = """\
 You write checkable questions about one section of a Korean novel. They test whether a \
@@ -240,6 +292,7 @@ PROMPT_VERSION = hashlib.sha256(
             DRAFT_FORMAT,
             REPAIR_TASK,
             REPAIR_SCHEMA,
+            EDITOR_SYSTEM,
             FACTS_SYSTEM,
             FACTS_SCHEMA,
             QUIZ_SYSTEM,

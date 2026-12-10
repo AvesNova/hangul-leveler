@@ -512,7 +512,13 @@ tap chances.
    paragraphs) and returns only the paragraphs it changes; the whole section is checked again.
 6. **Choice:** the first attempt with no problem, else the one with the least (a lost fact
    weighs as much as 5 taps per 100 eojeol over the band). It is kept and flagged if not
-   accepted. A model answers the quiz from it; the owner answers it after reading.
+   accepted.
+7. **Edit for naturalness** (editor, sees the source, the chosen attempt and both texts' likely
+   taps): one pass so the text reads as if a Korean author wrote it for this reader, neither
+   harder nor easier (untangle stacked structure, remove 번역투, definition paraphrases, the
+   teacher's voice; bring back the source's common mimetic words). Checked like any attempt;
+   kept only if no worse on any check and its rate moved by at most 1 tap per 100 eojeol.
+   A model answers the quiz from the final text; the owner answers it after reading.
 
 Everything is logged per run in `rewrites/<book>/<run>/` in the private repo: every call with
 its full messages, reply, usage and cost, and one record per section.
@@ -520,10 +526,13 @@ its full messages, reply, usage and cost, and one record per section.
 Open experiments: one large draft plus local repairs (current) against uniform small sections
 rewritten whole; a cheaper rewriter once the loop is stable.
 
-Style rules for the rewriter: restructure freely (split, merge, reorder within the beat, make
-implied things explicit); elaborate teach words so context explains them; keep voice, point of
-view, tense, dialogue and each speaker's speech level; natural literary Korean, not textbook prose;
-don't oversimplify grammar.
+Style rules for the rewriter: simplify within Korean, so the text reads as if a Korean author
+wrote it, not as a translation (no 번역투). Keep the source's sentences and paragraphs (no
+splitting or merging) and its grammar complexity, if anything a little easier; reorder and
+rephrase within a sentence, make implied things explicit. Named failure modes from a native
+speaker's review: stacked relative clauses, dictionary-definition paraphrases, dropped mimetic
+words, over-explanation in a teacher's voice, vague idioms. Keep voice, point of view, tense,
+dialogue and each speaker's speech level.
 
 ### How the prompts are written
 
@@ -556,6 +565,7 @@ A hybrid of open guidance and specific rules, each where it works best:
 | Quiz writer | source section | fact checks | Sonnet 5.5, high effort |
 | Quiz filters | quiz (+ source for open book) | — | Haiku 5.5 |
 | Rewriter | context, source, hardest words; at repair its rewrite and the check results (lost facts included) | quiz | Opus 5.5, high effort, adaptive thinking; compared with cheaper models later (§7) |
+| Editor | source, the chosen attempt, both texts' likely taps | quiz, fact checks | Opus 5.5, high effort, adaptive thinking |
 | Code checks | rewrite, learner model | — | no model |
 | Checker | rewrite (or source, to vet the fact checks) and the fact checks | quiz | Haiku 5.5 |
 | Final answerer | final rewrite and quiz | source, fact checks | Haiku 5.5 |

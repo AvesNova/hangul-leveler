@@ -8,7 +8,10 @@
   4. repairs: the rewriter sees the numbered draft and every problem, and replaces only the
      paragraphs it needs to; the whole section is checked again. Up to `rounds` repairs.
   5. the best attempt is kept: accepted if it has no problem, else the one with the least
-     (failed facts weigh most). The quiz is answered from it by a model.
+     (failed facts weigh most)
+  6. an editor makes one pass for naturalness, told to keep the difficulty; the edit is checked
+     like any attempt and kept only if it is no worse and its rate moved by at most
+     EDIT_RATE_DRIFT. The quiz is answered from the final text by a model.
 
 Each rewriter call is a fresh conversation that starts with the same context and source,
 so the provider caches that prefix across the section's draft and repairs.
@@ -23,6 +26,7 @@ from .difficulty import Budget, Difficulty, Problem, SectionScorer
 from .marks import CUE, GLOSS, published
 from .prompts import (
     DRAFT_FORMAT,
+    EDITOR_SYSTEM,
     READER,
     REPAIR_SCHEMA,
     REPAIR_TASK,
@@ -41,7 +45,7 @@ from .questions import (
     write_facts,
     write_quiz,
 )
-from .roles import REWRITER, Calls
+from .roles import EDITOR, REWRITER, Calls
 from .sections import Section
 
 HARD_WORD_TAP = 0.2  # words of the source listed for the rewriter: tap chance at least this
@@ -50,6 +54,7 @@ PARAGRAPH_GROWTH_EOJEOL = 6  # a paragraph is listed as grown if at least this m
 PARAGRAPH_GROWTH_RATIO = 1.5  # and this many times longer
 SPOTS_SHOWN = 15
 WORDS_PER_SPOT = 6
+EDIT_RATE_DRIFT = 1.0  # expected taps per 100 eojeol the editor's pass may move the rate
 FAILED_FACT_WEIGHT = 5.0  # in the attempt ranking, one lost fact ~ 5 taps per 100 eojeol over
 
 
@@ -237,7 +242,7 @@ def apply_changes(paragraphs: list[str], changes: list[dict]) -> list[str]:
 
 @dataclass
 class Attempt:
-    kind: str  # draft | repair
+    kind: str  # draft | repair | edit
     paragraphs: list[str]
     difficulty: Difficulty
     problems: list[Problem]
@@ -352,7 +357,62 @@ def rewrite_section(
     result.chosen = min(
         range(len(result.attempts)), key=lambda i: result.attempts[i].badness(budget)
     )
+    edited = edit_pass(calls, scorer, budget, section, source, result.final, facts)
+    if edited is not None:
+        result.attempts.append(edited)
+        if edit_kept(result.final, edited, budget):
+            result.chosen = len(result.attempts) - 1
     result.quiz_answers = final_answers(
         calls, section.id, quiz, [published(p) for p in result.final.paragraphs]
     )
     return result
+
+
+def edit_pass(
+    calls: Calls,
+    scorer: SectionScorer,
+    budget: Budget,
+    section: Section,
+    source: Difficulty,
+    chosen: Attempt,
+    facts: list[Question],
+) -> Attempt | None:
+    """The editor's one pass for naturalness over the chosen attempt, checked like any attempt;
+    None when the editor changed nothing."""
+    request = (
+        f"<source_section>\n{numbered(section.paragraphs)}\n</source_section>\n\n"
+        f"<rewrite>\n{numbered(chosen.paragraphs)}\n</rewrite>\n\n"
+        "<likely_taps>\nWords this reader is likely to tap (dictionary form, as written, chance "
+        f"of a tap at each use).\n\nIn the source:\n{hard_words(source)}\n\n"
+        f"In the rewrite:\n{hard_words(chosen.difficulty)}\n</likely_taps>"
+    )
+    reply = calls.json(
+        EDITOR,
+        EDITOR_SYSTEM.format(reader=READER),
+        [{"role": "user", "content": request}],
+        section.id,
+        REPAIR_SCHEMA,
+    )
+    paragraphs = apply_changes(chosen.paragraphs, reply["changes"])
+    if paragraphs == chosen.paragraphs:
+        return None
+    difficulty = scorer.difficulty(paragraphs)
+    return Attempt(
+        "edit",
+        paragraphs,
+        difficulty,
+        difficulty.problems(budget),
+        check_facts(calls, section.id, facts, [published(p) for p in paragraphs]),
+        reply["note"],
+    )
+
+
+def edit_kept(before: Attempt, edited: Attempt, budget: Budget) -> bool:
+    """The edit replaces the attempt it edited if it is no worse on any check and left the
+    difficulty about where it was."""
+    return (
+        edited.failed_facts <= before.failed_facts
+        and len(edited.problems) <= len(before.problems)
+        and edited.badness(budget) <= before.badness(budget)
+        and abs(edited.difficulty.rate - before.difficulty.rate) <= EDIT_RATE_DRIFT
+    )
