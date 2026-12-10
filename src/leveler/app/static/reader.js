@@ -107,8 +107,9 @@ function prepareChapter(content) {
   state = {
     anchor: previous.anchor ?? data.position,
     marked: {
-      ...Object.fromEntries([...data.marks, ...Object.keys(previous.ratings ?? {})]
-        .map((word) => [word, true])),
+      // true: looked up; "check": looked up to confirm a guess (just checking)
+      ...Object.fromEntries(data.marks.map((word) => [word, true])),
+      ...Object.fromEntries(data.checks.map((word) => [word, "check"])),
       ...previous.marked,
     },
     completed: previous.completed ?? {},
@@ -144,7 +145,7 @@ function prepareChapter(content) {
         button.className = "reading-word";
         button.type = "button";
         button.textContent = text;
-        button.classList.toggle("marked", Boolean(state.marked[word]));
+        showMark(button, state.marked[word]);
         button.dataset.lookup = word;
         button.dataset.kind = data.words[word].kind;
         button.addEventListener("click", () => tap(word, button));
@@ -333,13 +334,28 @@ function turn(direction) {
   }
 }
 
-function tap(word, button) {
-  state.marked[word] = true;
+function showMark(button, mark) {
+  button.classList.toggle("marked", mark === true);
+  button.classList.toggle("checked", mark === "check");
+}
+
+function setMark(word, button, mark) {
+  state.marked[word] = mark;
   save(storageKey, state);
-  button.classList.add("marked");
-  record("tap", { word });
+  showMark(button, mark);
+}
+
+// A tap looks the word up. Reopening a word marked "just checking" shows it again without a new
+// tap; the check button then shows pressed, and pressing it again turns the check into a tap.
+function tap(word, button) {
+  const checked = state.marked[word] === "check";
+  if (!checked) {
+    setMark(word, button, true);
+    record("tap", { word });
+  }
   opened = button;
   opened.dataset.word = word;
+  element("check-lookup").setAttribute("aria-pressed", String(checked));
   const { lemma, label, meanings, meaning_found } = data.words[word];
   element("reading-lemma").textContent = lemma;
   element("reading-kind").textContent = label;
@@ -359,10 +375,20 @@ function tap(word, button) {
 element("undo-lookup").addEventListener("click", () => {
   if (!opened) return;
   const word = opened.dataset.word;
-  state.marked[word] = false;
-  save(storageKey, state);
-  opened.classList.remove("marked");
+  setMark(word, opened, false);
   record("undo", { word });
+  closeGloss(true);
+});
+
+// "Just checking": the tap confirmed a guess. The word keeps an outline (it was looked up), and
+// the learner model reads the check as knowing the word. The bubble closes: the check is the
+// acknowledgement.
+element("check-lookup").addEventListener("click", () => {
+  if (!opened) return;
+  const word = opened.dataset.word;
+  const undoCheck = state.marked[word] === "check";
+  setMark(word, opened, undoCheck ? true : "check");
+  record(undoCheck ? "tap" : "check", { word });
   closeGloss(true);
 });
 

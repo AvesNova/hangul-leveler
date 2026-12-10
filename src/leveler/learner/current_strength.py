@@ -198,7 +198,7 @@ def current_strength(
                     Path(temporary.name).replace(cache)
                 finally:
                     Path(temporary.name).unlink(missing_ok=True)
-    reading_count = sum(item.outcome in {"tap", "no_tap"} for item in reading)
+    reading_count = sum(item.outcome in {"tap", "check", "no_tap"} for item in reading)
     return StrengthLearner(
         lexical, fit, counts, reading_count, sum(q.is_real_word for q in quizzes), key
     )

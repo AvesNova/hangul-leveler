@@ -115,6 +115,15 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     assert (private / "reader" / "dev" / "events.jsonl").read_text().count(dev_tap["id"]) == 1
     assert dev_tap["id"] not in (private / "reader" / "events.jsonl").read_text()
     assert client.get("/dev/reader/books/" + BOOK + "/chapters/0").json()["marks"] == [school[0]]
+    dev_check = {
+        **reading_event,
+        "id": str(uuid4()),
+        "kind": "check",
+        "time": (datetime.fromisoformat(reading_event["time"]) + timedelta(seconds=2)).isoformat(),
+    }
+    assert client.post("/dev/reader/events", json={"events": [dev_check]}).status_code == 200
+    dev_chapter = client.get("/dev/reader/books/" + BOOK + "/chapters/0").json()
+    assert dev_chapter["marks"] == [] and dev_chapter["checks"] == [school[0]]
     assert "DEV" in client.get("/dev/reader").text and "DEV" not in client.get("/reader").text
     del app.state.reader.reading_log.history  # reconstruct from disk like a restarted server
     assert client.get(chapter_url).json()["marks"] == [school[0]]

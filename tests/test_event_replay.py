@@ -21,7 +21,7 @@ from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
 
 
-def test_reader_replay_preserves_gloss_after_undo_and_waits_for_page_completion():
+def test_reader_replay_keeps_gloss_after_a_misclick_and_waits_for_page_completion():
     visit = uuid4()
     page_view = uuid4()
 
@@ -59,9 +59,11 @@ def test_reader_replay_preserves_gloss_after_undo_and_waits_for_page_completion(
     evidence = reading_evidence(
         [advance, gloss, shown, undo, tap, second_tap, tap], word_per_token_resolver
     )
+    # an undone tap is a misclick: no tap
     assert [(item.word, item.outcome) for item in evidence] == [
         ("undo", "gloss"),
         ("tap", "tap"),
+        ("undo", "no_tap"),
         ("read", "no_tap"),
     ]
     events = occasions(evidence, [])

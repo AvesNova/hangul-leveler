@@ -108,14 +108,19 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
     for item in reading:
         group = reading_group(item.appearance)
         is_gloss = item.outcome == "gloss"
+        # A check (tapped to confirm a guess) is read as a no-tap: with its slope tied to the
+        # no-tap readout's, a separate check category would carry the same evidence about the
+        # word, its intercept only absorbing how often the reader checks. The log keeps checks
+        # apart, so they can get their own readout once there are enough of them.
+        outcome = "no_tap" if item.outcome == "check" else item.outcome
         result.append(
             Occasion(
                 item.word,
                 READING,
                 item.window_start or item.time,  # a chapter is scored when it starts
                 item.available_at,
-                None if is_gloss else item.outcome == "no_tap",
-                (("exposure", "gloss"),) if is_gloss else ((group, item.outcome),),
+                None if is_gloss else outcome == "no_tap",
+                (("exposure", "gloss"),) if is_gloss else ((group, outcome),),
                 f"{item.book}/{item.chapter}",
             )
         )

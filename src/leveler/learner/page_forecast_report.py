@@ -276,22 +276,23 @@ def _wilson(successes: int, trials: int, z: float = 1.96) -> tuple[float, float]
 
 
 def _ratings(occurrences: Sequence[OccurrenceForecast]) -> list[str]:
-    tapped = [o for o in occurrences if o.tapped]
+    looked_up = [o for o in occurrences if o.outcome in {"tap", "check"}]
     groups = defaultdict(list)
-    for occurrence in tapped:
-        groups[occurrence.rating or "not rated"].append(occurrence)
+    for occurrence in looked_up:
+        groups[occurrence.outcome].append(occurrence)
     lines = [
         "## What the taps meant",
         "",
-        'Ratings the learner gave to tapped words. A tap rated "knew" was a confirmation, not '
-        'a gap: the share of those says how far a tap can be read as "did not know".',
+        'Words tapped and kept as taps, against words tapped and marked "just checking" (a '
+        "confirmed guess, scored as no tap). Their mean forecast says how far a check sits "
+        "between a tap and no tap.",
         "",
-        "| Rating | Taps | Mean chronological P(tap) |",
+        "| Outcome | Occurrences | Mean chronological P(tap) |",
         "|---|---:|---:|",
     ]
-    for rating, group in sorted(groups.items()):
+    for outcome, group in sorted(groups.items()):
         mean = np.mean([o.forecast_tap for o in group])
-        lines.append(f"| {rating} | {len(group)} | {mean:.2f} |")
+        lines.append(f"| {outcome} | {len(group)} | {mean:.2f} |")
     return lines
 
 

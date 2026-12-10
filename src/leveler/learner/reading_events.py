@@ -29,7 +29,9 @@ class ReadingEvent(BaseModel):
     version: str = Field(pattern=r"^[0-9a-f]{16}$")
     time: AwareDatetime
     elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
-    kind: Literal["shown", "advance", "tap", "gloss", "undo", "rating", "hidden", "visible"]
+    # undo: the tap was a misclick (counts as no tap); check: the reader tapped to confirm a guess
+    # and marked it "just checking" (they knew the word).
+    kind: Literal["shown", "advance", "tap", "gloss", "undo", "check", "hidden", "visible"]
     page_view: UUID
     start: int = Field(ge=0)
     end: int = Field(gt=0)
@@ -37,7 +39,6 @@ class ReadingEvent(BaseModel):
     # Only in converted old logs: the tap was on grammar attached to `word` (before every unit was
     # its own button), so it is not a tap on the word itself and is no vocabulary evidence.
     attachment_tap: Literal[True] | None = None
-    rating: Literal["knew", "figured_out", "didnt_know"] | None = None
     meaning_shown: bool | None = None
     # A snapshot of the available quiz-based baseline, in reading order.
     baseline: dict[WordId, Probability | None] | None = None
@@ -58,10 +59,8 @@ class ReadingEvent(BaseModel):
     def validate_event(self):
         if self.start >= self.end:
             raise ValueError("A page must contain text")
-        if (self.kind in {"tap", "gloss", "undo", "rating"}) != (self.word is not None):
+        if (self.kind in {"tap", "gloss", "undo", "check"}) != (self.word is not None):
             raise ValueError("Word events must identify an occurrence")
-        if (self.kind == "rating") != (self.rating is not None):
-            raise ValueError("Ratings must identify an outcome")
         if self.attachment_tap is not None and self.kind != "tap":
             raise ValueError("Only tap events can be attachment taps")
         if (self.kind == "gloss") != (self.meaning_shown is not None):

@@ -81,9 +81,11 @@ def test_stored_occurrences_in_one_current_unit_are_one_sighting_tapped_if_any_w
     assert [(e.word, e.outcome) for e in reading_evidence(events, merged)] == [("이병", "tap")]
 
 
-def test_an_undone_tap_on_any_part_leaves_an_untapped_unit_without_evidence():
+def test_an_undone_tap_is_a_misclick_and_a_check_is_its_own_outcome():
     events = page_events({"0:0": "이", "0:2": "병"}, START, [("tap", "0:0"), ("undo", "0:0")])
-    assert reading_evidence(events, merged) == []
+    assert [item.outcome for item in reading_evidence(events, merged)] == ["no_tap"]
+    events = page_events({"0:0": "이", "0:2": "병"}, START, [("tap", "0:0"), ("check", "0:0")])
+    assert [item.outcome for item in reading_evidence(events, merged)] == ["check"]
 
 
 def quiz(word: str, answer: str, at: datetime) -> Observation:
@@ -132,3 +134,39 @@ def test_a_chapter_is_forecast_from_evidence_completed_before_it_started(lexicon
     assert appearances[0, words[2]] == 1  # second appearance in chapter 0
     assert appearances[1, words[2]] == 0  # a new chapter starts the count again
     assert {item.window_start for item in evidence if item.chapter == 0} == {START}
+
+
+def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started():
+    lemmas = {"0:0": "이", "0:2": "병"}
+
+    def view(at, marks, chapter=0, completed=True):
+        events = page_events(lemmas, at, marks, chapter=chapter)
+        return events if completed else events[:-1]
+
+    def mark(view_events, kind, word, at):
+        common = {
+            key: getattr(view_events[0], key)
+            for key in ("visit", "page_view", "chapter", "version", "start", "end")
+        }
+        elapsed = (at - view_events[0].time).total_seconds() * 1000
+        return ReadingEvent(id=uuid4(), time=at, elapsed_ms=elapsed, kind=kind, word=word, **common)
+
+    hour = timedelta(hours=1)
+    before = view(START, [("tap", "0:0")], completed=False)  # left before turning the page
+    finished = view(START + hour, [])
+    back = view(START + 2 * hour, [], completed=False)  # went back to check after reading on
+    back.append(mark(back, "tap", "0:2", START + 2 * hour + timedelta(seconds=5)))
+    other_chapter = view(START + 3 * hour, [], chapter=1)
+    late = view(START + 4 * hour, [], completed=False)  # a re-read after the next chapter
+    late.append(mark(late, "tap", "0:0", START + 4 * hour + timedelta(seconds=5)))
+    events = before + finished + back + other_chapter + late
+    evidence = [
+        (item.word, item.outcome, item.chapter)
+        for item in reading_evidence(events, word_per_token_resolver)
+    ]
+    assert sorted(evidence) == [
+        ("병", "no_tap", 1),
+        ("병", "tap", 0),  # tapped when going back after finishing the page
+        ("이", "no_tap", 1),
+        ("이", "tap", 0),  # tapped on a view left before the page was finished
+    ]  # the re-read tap after chapter 1 was started does not count
