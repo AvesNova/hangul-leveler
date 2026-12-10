@@ -6,14 +6,14 @@ placed on the eojeol it starts in, so expected taps become a sequence over the s
 
 The budget (docs/SPEC.md, Rewriter, Budgets) has three levels:
 
-  section   expected taps per 100 eojeol inside a band [low, high], default 3-6. There are
-            about 0.95 content words per eojeol, and in English about half of running words
-            are function words, so 5 per 100 eojeol is roughly 97.5% coverage of running words
-            (the fiction literature: 95% minimum, 98% optimum). The owner read The Hand in the
-            Darkness at about 17 per 100 (~91%) and found it a little too hard. Below the band
-            the rewrite has been made easier than it needs to be.
-  paragraph any 50 consecutive eojeol: at most 5 expected taps
-  clause    any 8 consecutive eojeol: at most 1.5 expected taps (no clusters of unknown words)
+  section   expected taps per 100 eojeol inside a band [low, high], default 2.5-4.5. There
+            are about 0.95 content words per eojeol, and in English about half of running words
+            are function words, so 3.5 per 100 eojeol is roughly 98% coverage of running words
+            (the fiction literature: 95% minimum, 98% optimum). The owner's first rewritten
+            sections: 4.6 per 100 read as "a touch too hard" with moments of flow, 7.3 as "too
+            hard but passable" (2026-12-11).
+  paragraph any 50 consecutive eojeol: at most 3.5 expected taps
+  clause    any 8 consecutive eojeol: at most 1.2 expected taps (no clusters of unknown words)
   glosses   at most 2 inline English glosses per section (they are not counted as taps)
 
 Windows slide across paragraph breaks, so a dense spot is caught wherever it falls. All numbers
@@ -63,8 +63,8 @@ class Budget:
     stop once a section is inside it, so the rewriter aims at the target without being sent
     back for small misses."""
 
-    target: Band = Band(3.0, 6.0, (WindowCap(50, 5.0), WindowCap(8, 1.5)))
-    accept: Band = Band(2.0, 7.0, (WindowCap(50, 6.0), WindowCap(8, 2.0)))
+    target: Band = Band(2.5, 4.5, (WindowCap(50, 3.5), WindowCap(8, 1.2)))
+    accept: Band = Band(2.0, 5.5, (WindowCap(50, 4.5), WindowCap(8, 1.6)))
     english_glosses: int = 2  # most inline English glosses per section
     # The editor's pass for naturalness tends to make a section harder (it brings back the
     # source's wording), so the rewriter aims this fraction of every band and cap, and only the

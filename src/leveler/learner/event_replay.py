@@ -62,6 +62,7 @@ class Occasion:
     emissions: tuple[tuple[str, str], ...]
     passage: str | None = None
     validation_branch: str | None = None
+    book: str | None = None  # the book of a reading occasion
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,7 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
                 None if is_gloss else outcome == "no_tap",
                 (("exposure", "gloss"),) if is_gloss else ((group, outcome),),
                 f"{item.book}/{item.chapter}",
+                book=item.book,
             )
         )
     return sorted(result, key=lambda occasion: occasion.at)
@@ -139,14 +141,29 @@ def reading_group_index(occasion: Occasion) -> int:
     return READING_GROUPS.index(occasion.emissions[0][0])
 
 
-def word_emission_counts(events: Sequence[Occasion]) -> dict[str, np.ndarray]:
-    """Aggregate static response evidence using the same emissions for offline and live fits."""
+def evidence_books(events: Sequence[Occasion]) -> tuple[str, ...]:
+    """The books with reading evidence, least recently read first: book slot b is index b - 1."""
+    last: dict[str, datetime] = {}
+    for event in events:
+        if event.book is not None:
+            last[event.book] = max(last.get(event.book, event.at), event.at)
+    return tuple(sorted(last, key=lambda book: (last[book], book)))
+
+
+def word_emission_counts(
+    events: Sequence[Occasion], books: Sequence[str] = ()
+) -> dict[str, np.ndarray]:
+    """Each word's evidence as (slots, emissions) counts, the same for offline and live fits:
+    slot 0 holds evidence with no book (quiz answers), slot b the reading outcomes in
+    books[b - 1]. With no books every reading outcome is pooled into slot 0."""
+    slots = {book: number for number, book in enumerate(books, start=1)}
     counts: dict[str, np.ndarray] = {}
     for event in events:
-        word = counts.setdefault(event.word, np.zeros(len(EMISSIONS)))
+        word = counts.setdefault(event.word, np.zeros((len(books) + 1, len(EMISSIONS))))
+        slot = slots.get(event.book, 0) if event.book is not None else 0
         for emission in event.emissions:
             if (index := EMISSION_INDEX.get(emission)) is not None:
-                word[index] += 1
+                word[slot, index] += 1
     return counts
 
 

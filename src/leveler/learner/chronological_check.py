@@ -47,18 +47,20 @@ def compare(
     if not words:
         raise ValueError("the cutoff leaves no completed training evidence")
     lexical = LexicalDesign(source, words)
+    # One evidence slot: this comparison pools every book's reading (no book offsets).
     counts_by_word = word_emission_counts(training)
     training_lexical = lexical.transform(words)
-    training_counts = np.array([counts_by_word[word] for word in words])
+    slot_counts = np.array([counts_by_word[word] for word in words])
+    training_counts = slot_counts[:, 0]
     latent_models = {
         "two-class": ClassModel.fit(training_lexical, training_counts, classes=2),
         "three-class": ClassModel.fit(training_lexical, training_counts, classes=3),
-        "three-point strength": StrengthModel.fit(training_lexical, training_counts, points=3),
+        "three-point strength": StrengthModel.fit(training_lexical, slot_counts, points=3),
         "continuous strength": StrengthModel.fit(
-            training_lexical, training_counts, points=CONTINUOUS_POINTS
+            training_lexical, slot_counts, points=CONTINUOUS_POINTS
         ),
         "coupled strengths": StrengthModel.fit(
-            training_lexical, training_counts, points=9, coupled=True
+            training_lexical, slot_counts, points=9, coupled=True
         ),
     }
     scores = []
@@ -95,7 +97,7 @@ def compare(
                     test_rows,
                     model.predict(
                         test_lexical,
-                        test_counts,
+                        test_counts[:, None] if isinstance(model, StrengthModel) else test_counts,
                         channels,
                         np.array([reading_group_index(row.occasion) for row in test_rows]),
                     ),

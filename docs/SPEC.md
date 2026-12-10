@@ -439,21 +439,21 @@ wording when it carries voice or nuance. The dry run found cases where vague par
 actions and sounds were harder than the original. Check that replacements preserve the precision
 the story needs.
 
-### Budgets (agreed 2026-12-10)
+### Budgets (agreed 2026-12-10, lowered 2026-12-11)
 
 Expected taps (1 − P(no tap) from the learner model, summed over content words, each at its
 appearance in the section) are measured at three levels (`rewrite/difficulty.py`):
 
-| Level | Rule (starting values, agreed 2026-12-10) | Why |
+| Level | Rule (agreed 2026-12-11, after the first two rewritten sections) | Why |
 |---|---|---|
-| Section | 3–6 expected taps per 100 eojeol (a band, not a cap), centred on 5 | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 5 per 100 eojeol ≈ 97.5% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard. Below the band the rewrite is easier than it needs to be. |
-| Paragraph | at most 5 in any 50 consecutive eojeol | about 95% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
-| Clause | at most 1.5 in any 8 consecutive eojeol | no clusters of unknown words |
+| Section | 2.5–4.5 expected taps per 100 eojeol (a band, not a cap), centred on 3.5 | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 3.5 per 100 eojeol ≈ 98% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard; the first rewritten Dallergut sections read at 4.6 per 100 ("a touch too hard", moments of flow) and 7.3 ("too hard but passable"). The first band, 3–6 centred on 5, was lowered for that. Below the band the rewrite is easier than it needs to be. |
+| Paragraph | at most 3.5 in any 50 consecutive eojeol | about 96% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
+| Clause | at most 1.2 in any 8 consecutive eojeol | no clusters of unknown words |
 | English glosses | at most 2 per section | not counted as taps; for words that must stay, are hard to explain and are not worth learning |
 
 These are the **target**, what the rewriter is told. Repairs stop once a section is inside a
-looser **acceptance** band that the rewriter is not told: 2–7 per 100, at most 6 in any 50
-eojeol, at most 2 in any 8. Early on there is little evidence for the exact numbers, so small
+looser **acceptance** band that the rewriter is not told: 2–5.5 per 100, at most 4.5 in any 50
+eojeol, at most 1.6 in any 8. Early on there is little evidence for the exact numbers, so small
 misses are not worth paying to repair; the bands tighten once the owner's taps on rewrites
 show where they should be. Windows slide across paragraph breaks. No teach words in V0. Unedited
 Dallergut sections score about 17–24 expected taps per 100 eojeol. The number of plain hard

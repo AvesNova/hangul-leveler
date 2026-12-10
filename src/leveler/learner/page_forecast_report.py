@@ -46,19 +46,18 @@ def format_page_report(pages: Sequence[PageForecast], book: str, seed: int = 0) 
     """The whole report: data, totals, per-page table, ranking, scores, breakdowns, surprises."""
     scored = [page for page in pages if page.occurrences]
     occurrences = [occurrence for page in scored for occurrence in page.occurrences]
-    later = [
-        occurrence for page in scored if page.training_reading for occurrence in page.occurrences
-    ]
+    later = [occurrence for page in scored if page.book_reading for occurrence in page.occurrences]
     lines = [
         f"# Level scorer against the reading log: {book}",
         "",
         f"{len(scored)} completed pages with content words, {len(occurrences)} content "
         f"occurrences, {sum(o.tapped for o in occurrences)} taps "
-        f"(undone taps and attachment taps are left out). Times are KST.",
+        f"(checks and undone taps count as no tap; attachment taps are left out). Times are KST.",
         "",
-        "Chronological forecast: the shared continuous model refitted, for each page, on the quiz "
-        "answers and reading outcomes completed before the page was shown, then the level "
-        "scorer's no-tap probability of each occurrence. In-sample: the same model fitted on all "
+        "Chronological forecast: the shared continuous model refitted when each chapter started, "
+        "on the quiz answers and the reading outcomes of every book completed before then, then "
+        "the level scorer's no-tap probability of each occurrence with this book's tap-rate "
+        "offset. In-sample: the same model fitted on all "
         "evidence, this page included. Logged: the baseline the reader stored when it showed the "
         "page (an older model; missing values count as 0).",
         "",
@@ -68,7 +67,7 @@ def format_page_report(pages: Sequence[PageForecast], book: str, seed: int = 0) 
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for name, forecast in FORECASTS.items():
-        for label, sample in (("all", occurrences), ("with reading evidence", later)):
+        for label, sample in (("all", occurrences), ("after reading in this book", later)):
             if not sample:
                 continue
             observed, predicted = _arrays(sample, forecast)
@@ -120,7 +119,7 @@ def _page_table(pages: Sequence[PageForecast]) -> list[str]:
     lines = [
         "## Pages",
         "",
-        "| # | Shown | Ch. | Groups | Words | Reading evidence | Taps | Chronological ± sd "
+        "| # | Shown | Ch. | Groups | Words | Book read before | Taps | Chronological ± sd "
         "| z | In-sample | Logged |",
         "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
@@ -129,19 +128,19 @@ def _page_table(pages: Sequence[PageForecast]) -> list[str]:
         observed, predicted = _arrays(page.occurrences, FORECASTS["chronological"])
         sd = np.sqrt((predicted * (1 - predicted)).sum())
         z = (observed.sum() - predicted.sum()) / sd if sd else 0.0
-        if page.training_reading:
+        if page.book_reading:
             squared.append(z * z)
         in_sample = sum(occurrence.in_sample_tap for occurrence in page.occurrences)
         logged = sum(occurrence.logged_tap or 0.0 for occurrence in page.occurrences)
         lines.append(
             f"| {number} | {page.shown_at.astimezone(KOREA):%m-%d %H:%M} | {page.chapter} | "
-            f"{page.start}–{page.end} | {len(page.occurrences)} | {page.training_reading} | "
+            f"{page.start}–{page.end} | {len(page.occurrences)} | {page.book_reading} | "
             f"{observed.sum():.0f} | {predicted.sum():.1f} ± {sd:.1f} | {z:+.1f} | "
             f"{in_sample:.1f} | {logged:.1f} |"
         )
     lines += [
         "",
-        f"Mean z² over the {len(squared)} pages with reading evidence: "
+        f"Mean z² over the {len(squared)} pages after reading in this book: "
         f"{np.mean(squared):.2f} (1 if pages scatter only by chance under the model).",
     ]
     return lines
@@ -180,18 +179,18 @@ def _ranking(pages: Sequence[PageForecast], seed: int) -> list[str]:
 
 
 def _scores(pages: Sequence[PageForecast]) -> list[str]:
-    """Per-occurrence log loss and Brier score on pages with reading evidence, against a
+    """Per-occurrence log loss and Brier score on pages after reading in this book, against a
     forecast that knows nothing about words: the tap rate of all earlier pages."""
     rows = []
     taps = words = 0
     for page in pages:
-        if page.training_reading:
+        if page.book_reading:
             rows += [(o, taps / words) for o in page.occurrences]
         taps += sum(o.tapped for o in page.occurrences)
         words += len(page.occurrences)
     observed = np.array([o.tapped for o, _ in rows], dtype=float)
     lines = [
-        "## Occurrence scores (pages with reading evidence)",
+        "## Occurrence scores (pages after reading in this book)",
         "",
         "Lower is better. The running tap rate forecasts every word on a page with the tap rate "
         "of all earlier pages: a model must beat it to be using what it knows about words.",
