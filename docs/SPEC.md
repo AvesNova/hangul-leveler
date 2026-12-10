@@ -451,8 +451,11 @@ appearance in the section) are measured at three levels (`rewrite/difficulty.py`
 | Clause | at most 1.5 in any 8 consecutive eojeol | no clusters of unknown words |
 | English glosses | at most 2 per section | not counted as taps; for words that must stay, are hard to explain and are not worth learning |
 
-Windows slide across paragraph breaks. The numbers are to be tuned against the owner's taps
-(do dense windows predict clustered taps and slower pages?). No teach words in V0. Unedited
+These are the **target**, what the rewriter is told. Repairs stop once a section is inside a
+looser **acceptance** band that the rewriter is not told: 2–7 per 100, at most 6 in any 50
+eojeol, at most 2 in any 8. Early on there is little evidence for the exact numbers, so small
+misses are not worth paying to repair; the bands tighten once the owner's taps on rewrites
+show where they should be. Windows slide across paragraph breaks. No teach words in V0. Unedited
 Dallergut sections score about 17–24 expected taps per 100 eojeol. The number of plain hard
 words, Korean cues and English glosses is logged per section, so separate budgets per kind can
 be set later from data.
@@ -492,16 +495,19 @@ tap chances.
 ### The loop, per section (`rewrite/loop.py`)
 
 1. **Fact checks** (fact writer, sees the source): yes/no questions (about half answered "no")
-   and A–D questions, about one per 70 eojeol, each with the source paragraphs it rests on. The
+   and A–D questions, about one per 40 eojeol while the loop is being checked, each with the source paragraphs it rests on. The
    checker answers them from the *source*; a question it gets wrong there is dropped.
-2. **Held-out quiz** (quiz writer, sees the source): twelve A–E questions on causes, motives,
-   sequence and reveals. Kept only if a model guesses it wrong without the text (closed book)
-   and answers it right with the source (open book); the first four kept are the quiz. The
-   rewriter never sees it.
+2. **Held-out quiz** (quiz writer, sees the source): twenty A–E questions in English on causes,
+   motives, sequence and reveals. Kept only if a model guesses it wrong without the text
+   (closed book) and answers it right with the source (open book); the first eight kept are the
+   quiz. The rewriter never sees it. The reader asks it when the owner turns past the section's
+   last page (one question at a time, A–E or "I don't know", right or wrong shown after each,
+   a misclick can be changed, "Later" postpones it); answers are graded on the server and
+   logged in `reader/section_quizzes.jsonl` in the private repo.
 3. **Draft:** the rewriter writes the whole section as plain prose, free to restructure.
 4. **Checks:** code scores the band and the windows; the checker answers the fact checks from
    the rewrite alone (one word per answer: yes, no, a letter or not_stated; code grades).
-5. **Repair** (up to 3 rounds): the rewriter sees its numbered rewrite and every problem (the
+5. **Repair** (up to 3 rounds, only while outside the acceptance band): the rewriter sees its numbered rewrite and every problem (the
    rate, each dense spot with its paragraphs and hardest words, each lost fact with its source
    paragraphs) and returns only the paragraphs it changes; the whole section is checked again.
 6. **Choice:** the first attempt with no problem, else the one with the least (a lost fact

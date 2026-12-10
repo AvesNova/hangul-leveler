@@ -58,8 +58,8 @@ def _sections(args: argparse.Namespace) -> None:
     scorer = library.scorer(path)
     budget = Budget()
     print(
-        f"budget: {budget.low:g}-{budget.high:g} expected taps per 100 eojeol; "
-        + ", ".join(f"at most {c.taps:g} in any {c.eojeol} eojeol" for c in budget.caps)
+        f"target: {budget.target.low:g}-{budget.target.high:g} expected taps per 100 eojeol; "
+        + ", ".join(f"at most {c.taps:g} in any {c.eojeol} eojeol" for c in budget.target.caps)
     )
     for section in sections:
         if section.number == 1:
@@ -72,7 +72,7 @@ def _sections(args: argparse.Namespace) -> None:
         windows = ", ".join(
             f"max {difficulty.window_max(c.eojeol):.2f}/{c.eojeol} "
             f"({len(difficulty.dense_spots(c))} over)"
-            for c in budget.caps
+            for c in budget.accept.caps
         )
         print(
             f"  {section.id}: {section.eojeol} eojeol, {len(section.paragraphs)} paragraphs, "

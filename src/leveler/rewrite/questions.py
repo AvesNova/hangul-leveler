@@ -31,9 +31,9 @@ from .prompts import (
 from .roles import ANSWERER, CHECKER, FACT_WRITER, QUIZ_FILTER, QUIZ_WRITER, Calls
 from .sections import Section
 
-EOJEOL_PER_FACT = 70
-QUIZ_WRITTEN = 12
-QUIZ_KEPT = 4
+EOJEOL_PER_FACT = 40  # dense while the loop is being checked; can be cut later
+QUIZ_WRITTEN = 20
+QUIZ_KEPT = 8
 NOT_STATED = "not_stated"
 
 

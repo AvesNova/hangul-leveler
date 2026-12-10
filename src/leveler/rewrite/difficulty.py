@@ -51,10 +51,20 @@ class WindowCap:
 
 
 @dataclass(frozen=True)
+class Band:
+    low: float  # expected taps per 100 eojeol
+    high: float
+    caps: tuple[WindowCap, ...]  # wide (paragraph) first, then narrow (clause)
+
+
+@dataclass(frozen=True)
 class Budget:
-    low: float = 3.0  # expected taps per 100 eojeol
-    high: float = 6.0
-    caps: tuple[WindowCap, ...] = (WindowCap(50, 5.0), WindowCap(8, 1.5))
+    """`target` is what the rewriter is told; `accept` is looser and hidden from it: repairs
+    stop once a section is inside it, so the rewriter aims at the target without being sent
+    back for small misses."""
+
+    target: Band = Band(3.0, 6.0, (WindowCap(50, 5.0), WindowCap(8, 1.5)))
+    accept: Band = Band(2.0, 7.0, (WindowCap(50, 6.0), WindowCap(8, 2.0)))
     english_glosses: int = 2  # most inline English glosses per section
 
 
@@ -144,22 +154,17 @@ class Difficulty:
         return spots
 
     def problems(self, budget: Budget) -> list[Problem]:
+        """What falls outside the acceptance band; messages state the target."""
+        target, accept = budget.target, budget.accept
+        band = f"the target is {target.low:g}-{target.high:g}"
         found = []
-        if self.rate > budget.high:
+        if self.rate > accept.high:
             found.append(
-                Problem(
-                    "too_hard",
-                    f"{self.rate:.2f} expected taps per 100 eojeol; the band is "
-                    f"{budget.low:g}-{budget.high:g}",
-                )
+                Problem("too_hard", f"{self.rate:.2f} expected taps per 100 eojeol; {band}")
             )
-        elif self.rate < budget.low:
+        elif self.rate < accept.low:
             found.append(
-                Problem(
-                    "too_easy",
-                    f"{self.rate:.2f} expected taps per 100 eojeol; the band is "
-                    f"{budget.low:g}-{budget.high:g}",
-                )
+                Problem("too_easy", f"{self.rate:.2f} expected taps per 100 eojeol; {band}")
             )
         glosses = len(self.supported(GLOSS))
         if glosses > budget.english_glosses:
@@ -169,13 +174,13 @@ class Difficulty:
                     f"{glosses} English glosses; at most {budget.english_glosses} per section",
                 )
             )
-        for cap in budget.caps:
-            for spot in self.dense_spots(cap):
+        for accepted, aimed in zip(accept.caps, target.caps, strict=True):
+            for spot in self.dense_spots(accepted):
                 found.append(
                     Problem(
                         "dense",
-                        f"{spot.peak:.2f} expected taps within {cap.eojeol} eojeol "
-                        f"(at most {cap.taps:g})",
+                        f"{spot.peak:.2f} expected taps within {aimed.eojeol} eojeol "
+                        f"(aim for at most {aimed.taps:g})",
                         spot,
                     )
                 )

@@ -31,6 +31,17 @@
       </div>
       <div id="reading-meanings"></div>
     </aside>
+    <section id="section-quiz" class="section-quiz" aria-label="Section quiz" hidden>
+      <div class="progress"><span id="quiz-position"></span><span class="bar"><span id="quiz-bar"></span></span></div>
+      <p id="quiz-question" class="quiz-question"></p>
+      <div id="quiz-choices" class="choices"></div>
+      <p id="quiz-outcome" class="prompt" role="status"></p>
+      <button type="button" id="quiz-next" class="choice primary" hidden>Next question</button>
+      <div class="links">
+        <button type="button" id="quiz-misclick" class="link" hidden>Misclick? Change the answer</button>
+        <button type="button" id="quiz-later" class="link">Later</button>
+      </div>
+    </section>
   </div>
   <footer id="reader-status" class="reader-status" role="status">{% if not data.books %}The private book checkout is unavailable.{% endif %}</footer>
   <dialog id="reader-menu" class="reader-menu" aria-labelledby="reader-menu-title">

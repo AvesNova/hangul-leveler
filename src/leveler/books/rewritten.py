@@ -34,3 +34,15 @@ def rewrite_source(book_path: Path) -> Path | None:
         return None
     source = json.loads(info.read_text(encoding="utf-8"))["source_book"]
     return book_path.parent.parent / source / "book.md"
+
+
+def section_quiz(book_path: Path, chapter: int) -> dict | None:
+    """The held-out quiz of chapter `chapter` of a rewritten book: {"section": id,
+    "questions": [{question, options, answer, paragraphs}]}, or None (not rewritten, no quiz)."""
+    info = book_path.parent / REWRITE_FILE
+    if not info.is_file():
+        return None
+    sections = json.loads(info.read_text(encoding="utf-8"))["sections"]
+    if not 0 <= chapter < len(sections) or not sections[chapter].get("quiz"):
+        return None
+    return {"section": sections[chapter]["id"], "questions": sections[chapter]["quiz"]}

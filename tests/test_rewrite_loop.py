@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.rewritten import rewrite_source
-from leveler.rewrite.difficulty import Budget, SectionScorer, WindowCap
+from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
 from leveler.rewrite.loop import Context, apply_changes, paragraphs_of, rewrite_section
 from leveler.rewrite.prompts import ANSWER_BLIND_SYSTEM, FACTS_SYSTEM, QUIZ_SYSTEM
 from leveler.rewrite.providers import FakeProvider, content_text
@@ -67,7 +67,8 @@ def _calls(tmp_path, model=_model) -> Calls:
     )
 
 
-BUDGET = Budget(low=0.0, high=10.0, caps=(WindowCap(50, 2.5), WindowCap(4, 0.5)))
+BAND = Band(0.0, 10.0, (WindowCap(50, 2.5), WindowCap(4, 0.5)))
+BUDGET = Budget(target=BAND, accept=BAND)
 
 
 def test_paragraph_parsing_and_changes():

@@ -62,11 +62,11 @@ class Context:
 
 
 def rewriter_system(budget: Budget) -> str:
-    wide, narrow = budget.caps
+    wide, narrow = budget.target.caps
     return REWRITER_SYSTEM.format(
         reader=READER,
-        low=budget.low,
-        high=budget.high,
+        low=budget.target.low,
+        high=budget.target.high,
         wide_eojeol=wide.eojeol,
         wide_taps=wide.taps,
         narrow_eojeol=narrow.eojeol,
@@ -137,8 +137,8 @@ def context_message(section: Section, context: Context, source: Difficulty, budg
             "<next_section_start>\nHow the source continues after this section (do not "
             f"rewrite it):\n\n{chr(10).join(context.next_source)}\n</next_section_start>"
         )
-    low_taps = budget.low * source.eojeol / 100
-    high_taps = budget.high * source.eojeol / 100
+    low_taps = budget.target.low * source.eojeol / 100
+    high_taps = budget.target.high * source.eojeol / 100
     parts.append(
         f"<difficulty>\nThe source has {source.expected_taps:.0f} expected taps in "
         f"{source.eojeol} eojeol ({source.rate:.1f} per 100). For a rewrite of about this "
@@ -254,7 +254,7 @@ class Attempt:
 
     def badness(self, budget: Budget) -> float:
         rate = self.difficulty.rate
-        outside = max(rate - budget.high, budget.low - rate, 0.0)
+        outside = max(rate - budget.accept.high, budget.accept.low - rate, 0.0)
         dense = sum(p.spot.peak - p.spot.cap.taps for p in self.problems if p.spot)
         return FAILED_FACT_WEIGHT * self.failed_facts + outside + dense
 
@@ -269,7 +269,7 @@ class Attempt:
             "glosses": [w.surface for w in d.supported(GLOSS)],
             "expected_taps": round(d.expected_taps, 2),
             "rate": round(d.rate, 3),
-            "window_max": {c.eojeol: round(d.window_max(c.eojeol), 3) for c in budget.caps},
+            "window_max": {c.eojeol: round(d.window_max(c.eojeol), 3) for c in budget.target.caps},
             "problems": [p.message for p in self.problems],
             "failed_facts": self.failed_facts,
             "fact_answers": [g.answered for g in self.facts],

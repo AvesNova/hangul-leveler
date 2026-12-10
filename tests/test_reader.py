@@ -250,3 +250,58 @@ def test_decomposed_hangul_and_zero_width_text_keeps_spans_and_layout_in_agreeme
     for word in layout["words"].values():
         assert text[word["start"] : word["end"]] == word["surface"]
     assert {word["lemma"] for word in data["words"].values()} >= {"학교"}
+
+
+def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
+    from leveler.rewrite.run import write_book
+
+    private = tmp_path / "external"
+    client = TestClient(
+        create_app(
+            AppSettings(
+                lexicon=lexicon_path,
+                private_repo=private,
+                data_dir=tmp_path,
+                observations=tmp_path / "no-observations.jsonl",
+                prepare_plans_on_startup=False,
+            )
+        )
+    )
+    source = private / "books" / "story" / "book.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("# 장\n\n민지가 학교에 갔다.", encoding="utf-8")
+    write_active_run(source, ["민지"])
+    question = {"question": "Where?", "options": list("vwxyz"), "answer": "C", "paragraphs": [1]}
+    record = {
+        "id": "ch00-s01-x",
+        "title": "장 (1/1)",
+        "accepted": True,
+        "quiz": [question, {**question, "answer": "A"}],
+        "paragraphs": ["민지가 가운(gown)을 입고 학교에 갔다."],
+    }
+    write_book(private / "books", "story", tmp_path / "run", [record])
+
+    url = "/reader/books/story-rewrite/chapters/0"
+    data = client.get(url).json()
+    kinds = {word["lemma"]: word["kind"] for word in data["words"].values()}
+    assert kinds["민지"] == "name"  # the source book's names list
+    assert "gown" not in kinds  # an English gloss is never tappable
+    pieces = [piece for group in data["paragraphs"][0] for piece in group]
+    assert ["(gown)", None, True] in pieces
+    quiz = data["quiz"]
+    assert quiz["section"] == "ch00-s01-x" and quiz["answered"] == {}
+    assert "answer" not in quiz["questions"][0]
+
+    answer = {"id": "a1", "question": 0, "choice": "B", "time": datetime.now(UTC).isoformat()}
+    reply = client.post(f"{url}/quiz", json=answer).json()
+    assert reply == {"key": "C", "correct": False, "id": "a1"}
+    assert client.post(f"{url}/quiz", json=answer).json()["id"] == "a1"  # a retry is logged once
+    fixed = {**answer, "id": "a2", "choice": "C", "replaces": "a1"}
+    assert client.post(f"{url}/quiz", json=fixed).json()["correct"] is True
+    assert client.post(f"{url}/quiz", json={**answer, "question": 9}).status_code == 404
+    assert client.post(f"{url}/quiz", json={**answer, "choice": "Z"}).status_code == 422
+
+    log = private / "reader" / "section_quizzes.jsonl"
+    assert [json.loads(line)["id"] for line in log.read_text().splitlines()] == ["a1", "a2"]
+    answered = client.get(url).json()["quiz"]["answered"]
+    assert answered == {"0": {"choice": "C", "key": "C", "id": "a2"}}

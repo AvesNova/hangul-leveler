@@ -1,3 +1,5 @@
+import { openQuiz, pendingQuestions, quizOpen } from "/static/reader_quiz.js";
+
 const element = (id) => document.getElementById(id);
 const library = JSON.parse(element("reader-data").textContent);
 const surface = element("reading-surface");
@@ -298,7 +300,7 @@ function paginate() {
 }
 
 function turn(direction) {
-  if (!data || menu.open || loading) return;
+  if (!data || menu.open || loading || quizOpen()) return;
   const page = pages[current];
   if (page && direction > 0) {
     const key = `${page.start}:${page.end}`;
@@ -313,10 +315,19 @@ function turn(direction) {
     showPage(next);
   } else {
     const chapter = data.chapter + direction;
-    if (chapter >= 0 && chapter < library.books[data.book].chapters.length) {
-      void openChapter(data.book, chapter, direction < 0 ? "end" : "start");
-    } else {
+    const go = () => {
+      if (chapter >= 0 && chapter < library.books[data.book].chapters.length) {
+        void openChapter(data.book, chapter, direction < 0 ? "end" : "start");
+      } else {
+        closeGloss();
+      }
+    };
+    // The end of a rewritten section: its comprehension quiz first, while it is unanswered.
+    if (direction > 0 && pendingQuestions(data.quiz).length) {
       closeGloss();
+      openQuiz(data, go);
+    } else {
+      go();
     }
   }
 }

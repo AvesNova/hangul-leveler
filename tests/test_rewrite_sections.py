@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from leveler.rewrite.difficulty import Budget, SectionScorer, WindowCap
+from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
 from leveler.rewrite.sections import chapter_sections, section_breaks
 from leveler.text import tags
 
@@ -55,7 +55,8 @@ def test_rate_band_and_dense_windows():
     assert difficulty.eojeol == 100
     assert difficulty.rate == pytest.approx(1.5)
     assert difficulty.window_max(8) == pytest.approx(1.5)
-    budget = Budget(low=1.0, high=3.0, caps=(WindowCap(8, 1.0),))
+    band = Band(1.0, 3.0, (WindowCap(8, 1.0),))
+    budget = Budget(target=band, accept=band)
     [problem] = difficulty.problems(budget)
     assert problem.kind == "dense"
     spot = problem.spot
@@ -68,9 +69,13 @@ def test_rate_band_and_dense_windows():
 def test_too_easy_and_too_hard():
     paragraphs = [" ".join(f"말{number}" for number in range(100))]
     easy = _scorer({}).difficulty(paragraphs)
-    assert [p.kind for p in easy.problems(Budget(caps=()))] == ["too_easy"]
+    loose = Budget(accept=Band(2.0, 7.0, ()), target=Band(3.0, 6.0, ()))
+    assert [p.kind for p in easy.problems(loose)] == ["too_easy"]
     hard = _scorer({f"말{n}": 0.9 for n in range(10)}).difficulty(paragraphs)
-    assert [p.kind for p in hard.problems(Budget(caps=()))] == ["too_hard"]
+    assert [p.kind for p in hard.problems(loose)] == ["too_hard"]
+    # 6.5 per 100: over the target, inside the acceptance band
+    near = _scorer({f"말{n}": 0.65 for n in range(10)}).difficulty(paragraphs)
+    assert near.problems(loose) == []
 
 
 def test_non_content_units_are_not_scored():
@@ -93,6 +98,9 @@ def test_cue_counts_half_and_gloss_not_at_all():
     [gloss] = difficulty.supported("gloss")
     assert gloss.tap == 0.0 and gloss.model_tap == 0.8
     assert difficulty.expected_taps == pytest.approx(0.4)
-    assert [p.kind for p in difficulty.problems(Budget(low=0, english_glosses=0, caps=()))] == [
-        "glosses"
-    ]
+    assert [
+        p.kind
+        for p in difficulty.problems(
+            Budget(target=Band(0, 6, ()), accept=Band(0, 7, ()), english_glosses=0)
+        )
+    ] == ["glosses"]

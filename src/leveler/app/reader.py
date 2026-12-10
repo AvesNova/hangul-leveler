@@ -14,13 +14,14 @@ from typing import NamedTuple
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from leveler.app.section_quiz import LETTERS, QuizAnswer, SectionQuizzes, shown_quiz
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.store import run_stamp
-from leveler.books.rewritten import english_gloss_spans, rewrite_source
+from leveler.books.rewritten import english_gloss_spans, rewrite_source, section_quiz
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -73,6 +74,7 @@ class Reader:
         self.settings = settings
         self.books_dir = settings.private_repo / "books"
         self.log = settings.private_repo / "reader" / "events.jsonl"
+        self.quizzes = SectionQuizzes(settings.private_repo / "reader" / "section_quizzes.jsonl")
         self.lock = Lock()
         self.preparation_lock = Lock()
         self.model_lock = Lock()
@@ -188,7 +190,16 @@ class Reader:
             )
         with self.lock:
             position, marks = self.history.chapter(book, chapter, data["version"])
-        return {**data, "book": book, "chapter": chapter, "position": position, "marks": marks}
+        quiz = section_quiz(path, chapter)
+        shown = shown_quiz(quiz, self.quizzes.answers(book, quiz["section"])) if quiz else None
+        return {
+            **data,
+            "book": book,
+            "chapter": chapter,
+            "position": position,
+            "marks": marks,
+            "quiz": shown,
+        }
 
     def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
         """Materialize evidence from a consistent read of the append-only log."""
@@ -534,6 +545,22 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
         raise HTTPException(status_code=404, detail="Chapter unavailable")
     title, body = chapters[chapter]
     return JSONResponse(reader.chapter_data(path, chapter, title, body), headers=PRIVATE)
+
+
+@router.post("/books/{book}/chapters/{chapter}/quiz")
+def answer_quiz(request: Request, book: BookId, chapter: int, answer: QuizAnswer):
+    """Grade and log one answer of a section's quiz; returns the key."""
+    reader = request.app.state.reader
+    path = reader.books().get(book)
+    quiz = section_quiz(path, chapter) if path else None
+    if quiz is None or not 0 <= answer.question < len(quiz["questions"]):
+        raise HTTPException(status_code=404, detail="Quiz unavailable")
+    if answer.choice is not None and answer.choice not in LETTERS:
+        raise HTTPException(status_code=422, detail="Choice must be A-E or null")
+    record = reader.quizzes.record(book, chapter, quiz, answer)
+    return JSONResponse(
+        {"key": record["key"], "correct": record["correct"], "id": record["id"]}, headers=PRIVATE
+    )
 
 
 @router.post("/events")
