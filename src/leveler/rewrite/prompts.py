@@ -148,11 +148,18 @@ Write {count} questions in simple English, each with five options A to E and exa
 correct. Ask about understanding, not single words: causes and motives, the order of events, \
 what a character intends or feels and why, consequences, what was revealed. Wrong options \
 should tempt a careless reader or one who missed a sentence, and be clearly wrong to one who \
-understood: no trick questions, no "all of the above". The answer must not be guessable from \
-general knowledge or from the options alone (for example, the correct option should not be \
-the longest or the most specific). Use Korean names as written in the text. Spread the correct \
-answers over A to E. `paragraphs` lists the numbers of the source paragraphs the answer rests \
-on."""
+understood: no trick questions, no "all of the above".
+
+The quiz will be tested on someone who has not read the section: seeing only the question and \
+its five options, they should find all five about equally likely. So every option must fit \
+the question's wording and the story's world equally well, with similar length and detail. \
+Build the wrong options from things that really are in the section: another character's \
+action, a detail from a different moment, a true event given the wrong cause. Never let the \
+question's own words point to the answer, and never make the wrong options absurd or \
+off-topic.
+
+Use Korean names as written in the text. Spread the correct answers over A to E. `paragraphs` \
+lists the numbers of the source paragraphs the answer rests on."""
 
 QUIZ_SCHEMA = {
     "type": "object",

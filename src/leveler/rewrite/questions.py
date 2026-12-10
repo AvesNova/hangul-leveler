@@ -32,7 +32,7 @@ from .roles import ANSWERER, CHECKER, FACT_WRITER, QUIZ_FILTER, QUIZ_WRITER, Cal
 from .sections import Section
 
 EOJEOL_PER_FACT = 70
-QUIZ_WRITTEN = 7
+QUIZ_WRITTEN = 12
 QUIZ_KEPT = 4
 NOT_STATED = "not_stated"
 
