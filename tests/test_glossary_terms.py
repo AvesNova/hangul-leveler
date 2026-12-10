@@ -25,6 +25,7 @@ from leveler.books.glossary.terms import (
     KIND_ALIAS,
     KIND_INVENTED,
     KIND_NAME,
+    KIND_TITLE,
     KIND_UPDATE,
     Proposal,
     TermList,
@@ -32,7 +33,7 @@ from leveler.books.glossary.terms import (
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.resolver import Resolver
 
-EMPTY_ANSWER = {"names": [], "invented": [], "aliases": [], "updates": []}
+EMPTY_ANSWER = {"names": [], "invented": [], "titles": [], "aliases": [], "updates": []}
 
 
 def answer(**sections) -> str:
@@ -54,9 +55,9 @@ def one_step(text: str):
 
 
 def test_system_prompt_is_fixed_and_the_schema_is_strict():
-    assert PROMPT_VERSION == "glossary-v0-terms"
+    assert PROMPT_VERSION == "glossary-v0-terms-3"
     assert SYSTEM_PROMPT.startswith("You are reading a Korean novel in order")
-    assert SCHEMA["required"] == ["names", "invented", "aliases", "updates"]
+    assert SCHEMA["required"] == ["names", "invented", "titles", "aliases", "updates"]
     assert RESPONSE_FORMAT["json_schema"]["strict"] is True
     assert RESPONSE_FORMAT["type"] == "json_schema"
 
@@ -90,16 +91,18 @@ def test_parse_reply_reads_every_section_in_answer_order():
     text = answer(
         names=[{"term": "도윤", "description": "baker"}],
         invented=[{"term": "루미나크", "gloss": "glow moth", "description": "lights"}],
+        titles=[{"term": "푸른 달 서점", "description": "bookshop"}],
         aliases=[{"term": "벨리니", "of": "마르코 벨리니"}],
         updates=[{"term": "도윤", "description": "head baker"}],
     )
     assert parse_reply(text) == [
         Proposal(KIND_NAME, "도윤", "baker"),
         Proposal(KIND_INVENTED, "루미나크", "lights", "glow moth"),
+        Proposal(KIND_TITLE, "푸른 달 서점", "bookshop"),
         Proposal(KIND_ALIAS, "벨리니", alias_of="마르코 벨리니"),
         Proposal(KIND_UPDATE, "도윤", "head baker"),
     ]
-    assert new_terms(parse_reply(text)) == {"도윤", "루미나크", "벨리니"}
+    assert new_terms(parse_reply(text)) == {"도윤", "루미나크", "푸른 달 서점", "벨리니"}
 
 
 @pytest.mark.parametrize(
@@ -182,6 +185,23 @@ def test_fold_keeps_first_step_and_description_updates():
     assert entry.updates == [(3, "head baker")]
     assert TermList.from_json(json.loads(json.dumps(terms.to_json())))["도윤"] == entry
     assert terms.term_set(through_step=0) == frozenset() and terms.term_set(1) == {"도윤"}
+
+
+def test_titles_and_their_aliases_are_listed_but_not_terms():
+    # A title is ordinary Korean read word by word, so the analyser must see its words.
+    terms = TermList()
+    terms.fold(
+        [
+            Proposal(KIND_NAME, "도윤", "baker"),
+            Proposal(KIND_TITLE, "푸른 달 서점", "bookshop"),
+            Proposal(KIND_ALIAS, "푸른 달", alias_of="푸른 달 서점"),
+            Proposal(KIND_ALIAS, "윤", alias_of="도윤"),
+        ],
+        1,
+        0,
+    )
+    assert "푸른 달 서점" in terms.by_term
+    assert terms.term_set() == {"도윤", "윤"}
 
 
 # --- occurrences -------------------------------------------------------------------------

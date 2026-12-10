@@ -170,7 +170,7 @@ def _terms_report(store: RunStore) -> str:
     characters = sum(record["characters"] for record in records if record["status"] == "ok")
     accepted = [item for record in records for item in record["accepted"]]
     added = Counter(item["kind"] for item in accepted)
-    new_count = sum(added[kind] for kind in ("name", "invented", "alias"))
+    new_count = sum(added[kind] for kind in ("name", "invented", "title", "alias"))
     billed = sum(attempt.get("cost_source") == "billed" for attempt in attempts)
     statuses = Counter(attempt["status"] for attempt in attempts)
     hosts = Counter(attempt.get("provider") or "?" for attempt in attempts if "reply" in attempt)
@@ -204,8 +204,8 @@ def _terms_report(store: RunStore) -> str:
         f"rate-limit waits {sum(sum(a.get('rate_limit_waits', [])) for a in attempts):.0f} s",
         "hosts: " + (", ".join(f"{host} x{count}" for host, count in hosts.most_common()) or "-"),
         f"terms listed: {new_count} ({added['name']} names, {added['invented']} invented, "
-        f"{added['alias']} aliases), {added['update']} updates; per 1,000 characters: "
-        + (f"{new_count * 1000 / characters:.2f}" if characters else "-"),
+        f"{added['title']} titles, {added['alias']} aliases), {added['update']} updates; "
+        "per 1,000 characters: " + (f"{new_count * 1000 / characters:.2f}" if characters else "-"),
         "dropped items: "
         + (", ".join(f"{reason} x{count}" for reason, count in dropped.most_common()) or "none"),
         "length and language warnings: "

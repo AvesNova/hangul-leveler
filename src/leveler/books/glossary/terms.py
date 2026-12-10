@@ -1,6 +1,8 @@
 """The running list of terms (docs/glossary.md section 3.1): what a step's answer adds to it.
 
-A term is a name, an invented word, or an alias of a listed name. It keeps the step (and
+A term is a name, an invented word, a title (a name made of ordinary words, such as a dream's
+or a book's title), or an alias of a listed term. Titles are kept for the rewriter and the
+descriptions; the reader and scorer read their words as ordinary text. It keeps the step (and
 chapter) it was first listed in, and every description update with the step that made it. The
 list is rebuilt by folding the accepted items of each step's record in order, so it never
 depends on a stored copy.
@@ -14,6 +16,7 @@ from dataclasses import dataclass, field
 KIND_NAME = "name"
 KIND_INVENTED = "invented"
 KIND_ALIAS = "alias"
+KIND_TITLE = "title"
 KIND_UPDATE = "update"  # a proposal's kind only: it changes a listed term
 
 
@@ -44,7 +47,7 @@ class Proposal:
 @dataclass
 class Term:
     term: str
-    kind: str  # name, invented or alias
+    kind: str  # name, invented, title or alias
     description: str  # the latest one
     step: int  # first listed in this step
     chapter: int  # ... of this chapter (0-based index, as in the reader's URL)
@@ -98,10 +101,18 @@ class TermList:
 
     def term_set(self, through_step: int | None = None) -> frozenset[str]:
         """The terms the reader treats as names, those listed up to `through_step` (all when
-        None)."""
+        None). Titles and aliases of titles are not among them: their words are read as text."""
         return frozenset(
-            entry.term for entry in self if through_step is None or entry.step <= through_step
+            entry.term
+            for entry in self
+            if (through_step is None or entry.step <= through_step) and not self.is_title(entry)
         )
+
+    def is_title(self, entry: Term) -> bool:
+        """A title, or an alias of one."""
+        if entry.kind == KIND_ALIAS and entry.alias_of in self.by_term:
+            entry = self.by_term[entry.alias_of]
+        return entry.kind == KIND_TITLE
 
     def fold(self, proposals: list[Proposal], step: int, chapter: int) -> None:
         """Add a step's accepted proposals: new terms, and updates of listed ones."""
