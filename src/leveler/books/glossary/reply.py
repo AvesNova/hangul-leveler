@@ -16,6 +16,7 @@ from leveler.books.glossary.terms import (
     KIND_ALIAS,
     KIND_INVENTED,
     KIND_NAME,
+    KIND_TITLE,
     KIND_UPDATE,
     Proposal,
     TermList,
@@ -26,6 +27,7 @@ from leveler.text.names import normalise
 _SECTIONS = (
     ("names", KIND_NAME, ("term", "description")),
     ("invented", KIND_INVENTED, ("term", "gloss", "description")),
+    ("titles", KIND_TITLE, ("term", "description")),
     ("aliases", KIND_ALIAS, ("term", "of")),
     ("updates", KIND_UPDATE, ("term", "description")),
 )
@@ -45,13 +47,13 @@ class Checked:
 
 
 def parse_reply(text: str) -> list[Proposal]:
-    """The reply's items in answer order (names, invented, aliases, updates)."""
+    """The reply's items in answer order (names, invented, titles, aliases, updates)."""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as error:
         raise ReplyError(f"invalid JSON ({error})") from None
     if not isinstance(data, dict) or set(data) != {key for key, _, _ in _SECTIONS}:
-        raise ReplyError("not an object with the four answer lists")
+        raise ReplyError("not an object with the five answer lists")
     proposals = []
     for key, kind, fields in _SECTIONS:
         entries = data[key]

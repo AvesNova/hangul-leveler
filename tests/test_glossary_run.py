@@ -34,7 +34,7 @@ BOOK = """# 첫 장
 루미나크가 날았다. 도윤은 웃었다.
 """
 HELLO = [{"role": "user", "content": "hi"}]
-EMPTY = {"names": [], "invented": [], "aliases": [], "updates": []}
+EMPTY = {"names": [], "invented": [], "titles": [], "aliases": [], "updates": []}
 # what the scripted model answers, by the chapter title found in the passage
 REPLIES = {
     "첫 장": {
