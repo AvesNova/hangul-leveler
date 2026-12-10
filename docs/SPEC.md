@@ -517,7 +517,9 @@ tap chances.
    taps): one pass so the text reads as if a Korean author wrote it for this reader, neither
    harder nor easier (untangle stacked structure, remove 번역투, definition paraphrases, the
    teacher's voice; bring back the source's common mimetic words). Checked like any attempt;
-   kept only if no worse on any check and its rate moved by at most 1 tap per 100 eojeol.
+   kept only if no worse on any check and its rate moved by at most 1.5 taps per 100 eojeol.
+   Because the edit tends to make the text harder, steps 3-6 aim at 85% of every band and cap
+   (`Budget.rewriter_aim`); the edit and the section's acceptance use the full budget.
    A model answers the quiz from the final text; the owner answers it after reading.
 
 Everything is logged per run in `rewrites/<book>/<run>/` in the private repo: every call with

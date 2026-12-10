@@ -76,7 +76,7 @@ def _calls(tmp_path, model=_model) -> Calls:
 
 
 BAND = Band(0.0, 10.0, (WindowCap(50, 2.5), WindowCap(4, 0.5)))
-BUDGET = Budget(target=BAND, accept=BAND)
+BUDGET = Budget(target=BAND, accept=BAND, rewriter_aim=1.0)
 
 
 def test_paragraph_parsing_and_changes():
@@ -100,6 +100,7 @@ def test_section_draft_fails_then_repair_is_accepted(tmp_path):
     assert not draft.accepted and draft.failed_facts == 1
     assert [p.kind for p in draft.problems] == ["dense"]
     assert repair.accepted and repair.kind == "repair" and repair.note == "어려운 removed"
+    assert result.accepted
     assert result.chosen == 1 and result.final.paragraphs == [
         "민지는 시장에 갔다 그리고 사과를 샀다",
         "민지는 집에 돌아왔다",

@@ -59,7 +59,7 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "quiz_model_answers": [g.answered for g in result.quiz_answers],
         "attempts": [a.summary(budget, result.source) for a in result.attempts],
         "chosen": result.chosen,
-        "accepted": result.final.accepted,
+        "accepted": result.accepted,
         "marked_paragraphs": result.final.paragraphs,
         "paragraphs": [published(p) for p in result.final.paragraphs],
         "cost_usd": round(cost, 4),
@@ -198,9 +198,10 @@ def rewrite_sections(
         previous = tuple(record["paragraphs"])
         final = result.final
         progress(
-            f"  {'accepted' if final.accepted else 'NOT accepted'}: "
+            f"  {'accepted' if result.accepted else 'NOT accepted'}: "
             f"{result.source.rate:.1f} -> {final.difficulty.rate:.2f} taps/100, "
-            f"{len(final.problems)} budget problems, {final.failed_facts} lost facts, "
+            f"{len(final.problems)} budget problems ({final.kind}), "
+            f"{final.failed_facts} lost facts, "
             f"attempt {result.chosen + 1} of {len(result.attempts)}, "
             f"quiz {sum(g.correct for g in result.quiz_answers)}/{len(result.quiz_answers)}, "
             f"${record['cost_usd']:.2f} (run ${calls.budget.spent:.2f})"
