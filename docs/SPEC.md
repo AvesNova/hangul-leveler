@@ -439,78 +439,86 @@ wording when it carries voice or nuance. The dry run found cases where vague par
 actions and sounds were harder than the original. Check that replacements preserve the precision
 the story needs.
 
-### Budgets
+### Budgets (agreed 2026-12-10)
 
-- Report expected lookups for the page and for its hardest paragraph (§4). Track teach words,
-  inline cues and English glosses explicitly so that reducing one metric cannot hide a large
-  support burden. Set difficulty and teach-word targets after the reading pilot.
-- Keep natural multi-clause sentences and connective endings. Use grammar analysis to diagnose
-  difficult constructions and split sentences where it helps the passage.
-- Set a spending cap and a retry cap per chapter. Count all provider calls, including
-  annotation, checks and failed attempts. Track cost per chapter accepted by the checks
-  alongside reading outcomes.
+Expected taps (1 − P(no tap) from the learner model, summed over content words, each at its
+appearance in the section) are measured at three levels (`rewrite/difficulty.py`):
+
+| Level | Rule (starting values, agreed 2026-12-10) | Why |
+|---|---|---|
+| Section | 3–6 expected taps per 100 eojeol (a band, not a cap), centred on 5 | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 5 per 100 eojeol ≈ 97.5% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard. Below the band the rewrite is easier than it needs to be. |
+| Paragraph | at most 5 in any 50 consecutive eojeol | about 95% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
+| Clause | at most 1.5 in any 8 consecutive eojeol | no clusters of unknown words |
+| English glosses | at most 2 per section | not counted as taps; for words that must stay, are hard to explain and are not worth learning |
+
+These are the **target**, what the rewriter is told. Repairs stop once a section is inside a
+looser **acceptance** band that the rewriter is not told: 2–7 per 100, at most 6 in any 50
+eojeol, at most 2 in any 8. Early on there is little evidence for the exact numbers, so small
+misses are not worth paying to repair; the bands tighten once the owner's taps on rewrites
+show where they should be. Windows slide across paragraph breaks. No teach words in V0. Unedited
+Dallergut sections score about 17–24 expected taps per 100 eojeol. The number of plain hard
+words, Korean cues and English glosses is logged per section, so separate budgets per kind can
+be set later from data.
+
+**The rewriter's toolbox**, preferring earlier moves for each hard word:
+
+1. keep it, if the budget allows; a recurring word gets cheaper with each use (the rewriter is
+   shown the tap chance at every use), so key recurring words are usually kept;
+2. for a recurring word with a natural, clear Korean explanation: explain it at its first use,
+   marked `{잠옷}`, then use the plain word;
+3. a precise common synonym;
+4. restructure the sentence or paragraph;
+5. rarely, an inline English gloss, `가운(gown)`.
+
+Never a vague description in place of the word at every use (면접 → "직접 와서 질문에 대답하는
+시험"). Scoring: a cued occurrence counts at half its tap chance (a provisional guess, to be
+fitted from taps on cued words), a glossed one not at all. Length (rewrite against source, and
+paragraphs that grew by half) is logged and shown to the rewriter, not a rule. The reader shows
+English glosses inline or small and grey (a reader setting) and never makes them tappable.
 
 ### Unit and context
 
-Rewrite unit = a **beat**: a paragraph group of ~150–300 eojeol. Context given with it: the previous
-beat's final rewrite, the start of the next beat's source (about one paragraph, for transitions), a
-running chapter summary, and the book state (names, words already taught, one-offs already glossed).
+Rewrite unit = a **section** of about 800 eojeol (≈ 15–20 minutes at the owner's measured
+24 eojeol/min on unedited text; faster on rewrites): a chapter is split into
+round(eojeol / 800) near-equal sections, cut at the nearest paragraph break
+(`rewrite/sections.py`). The section is also the scoring window: each becomes one chapter of
+the rewritten book (`books/<slug>-rewrite/`), so the reader and the level scorer score it before
+any of its taps, with repeats counted inside it. Context given with it: the previous section's
+final rewrite, the first two paragraphs of the next section's source, the names and invented
+terms that occur in it (from the book's glossary), and the source's hardest words with their
+tap chances.
 
-- **Causal context by default:** nothing from later in the book except that short look-ahead. A
-  rewriter that knows the plot tends to leak foreshadowing (our style rules ask it to make implied
-  things explicit). What genuinely needs the whole book (which words recur, which names matter) is
-  computed by code. A whole-book synopsis is a possible later experiment, judged by "does this beat
-  reveal anything the source hasn't yet?".
-- **A fresh conversation per beat**, built on a long stable prefix (instructions, book state,
-  chapter plan and source) that is cached and reused by every beat of the chapter. A conversation
-  growing across the chapter costs more each beat, degrades in very long contexts, and would carry
-  earlier beats' repair rounds. Within a beat, continuing vs restarting is the patch-vs-regenerate
-  experiment (§7).
-- **Prompt order serves caching first:** stable content first (instructions → book → chapter →
-  beat), anything that changes per call last. Within that, order for how models read: put the
-  material before the task, and restate the task at the end.
+- **Causal context by default:** nothing from later in the book except the short look-ahead.
+- **A fresh conversation per call**, each starting with the same cached block (context and
+  source), so the draft and every repair of a section share the cached prefix.
 
-A chapter planning pass produces the brief automatically. Code supplies calibrated page and
-paragraph difficulty, repeated terms, the learner profile and the budget. An LLM identifies
-the details essential for following each beat, what must stay hidden until the reveal, and the
-features that give the passage its voice. Use a few critical anchors in the brief and reserve the
-full fidelity checklist for repair. Assemble these into a short, versioned prompt that
-describes the goal, troublesome regions and checks. Include possible cues or substitutions
-when useful. Choose placements through the rewrite and its checks.
+### The loop, per section (`rewrite/loop.py`)
 
-### The loop, per beat
+1. **Fact checks** (fact writer, sees the source): yes/no questions (about half answered "no")
+   and A–D questions, about one per 40 eojeol while the loop is being checked, each with the source paragraphs it rests on. The
+   checker answers them from the *source*; a question it gets wrong there is dropped.
+2. **Held-out quiz** (quiz writer, sees the source): twenty A–E questions in English on causes,
+   motives, sequence and reveals. Kept only if a model guesses it wrong without the text
+   (closed book) and answers it right with the source (open book); the first eight kept are the
+   quiz. The rewriter never sees it. The reader asks it when the owner turns past the section's
+   last page (one question at a time, A–E or "I don't know", right or wrong shown after each,
+   a misclick can be changed, "Later" postpones it); answers are graded on the server and
+   logged in `reader/section_quizzes.jsonl` in the private repo.
+3. **Draft:** the rewriter writes the whole section as plain prose, free to restructure.
+4. **Checks:** code scores the band and the windows; the checker answers the fact checks from
+   the rewrite alone (one word per answer: yes, no, a letter or not_stated; code grades).
+5. **Repair** (up to 3 rounds, only while outside the acceptance band): the rewriter sees its numbered rewrite and every problem (the
+   rate, each dense spot with its paragraphs and hardest words, each lost fact with its source
+   paragraphs) and returns only the paragraphs it changes; the whole section is checked again.
+6. **Choice:** the first attempt with no problem, else the one with the least (a lost fact
+   weighs as much as 5 taps per 100 eojeol over the band). It is kept and flagged if not
+   accepted. A model answers the quiz from it; the owner answers it after reading.
 
-0. **Prepare and plan.** Resolve contextual annotations and generate the brief from the
-   source, difficulty report and learner profile.
-1. **Fact writer and question writer: two separate calls**, each seeing only the source beat
-   (sharing its cached prefix, so the second is cheap). (a) A complete list of atomic facts.
-   (b) Multiple-choice comprehension questions with fair but tempting wrong options (SAT-style),
-   focused on causes, motives and sequence. Separate calls so the questions don't simply restate
-   the facts the rewriter is later repaired against. Facts are used for feedback; questions are held
-   out (never shown to the rewriter) and are also what the learner answers after reading.
-   **Question filters:** a *closed-book* test (a model sees only question and options, 3 tries;
-   well above chance → general knowledge or a giveaway option → drop) and an *open-book* test
-   (a model with the source must answer correctly; otherwise ambiguous or wrongly keyed → drop).
-   Write more questions than needed and keep the best K that pass, rather than regenerating
-   one at a time.
-2. **Rewriter** (source, plan, context, style guidance; thinking on, depth set by effort): writes the beat as
-   **plain prose**. Then, in the same conversation, a separate **alignment step**: number the
-   sentences and give the source sentences each covers (merges and splits allowed).
-3. **Automatic checks.** Rescore the output for expected lookups and dense paragraphs. Check
-   support density, names, grammar and length. Compare with the raw passage.
-4. **Fidelity check** (sees rewrite and fact list; to start, not the source): each fact present /
-   missing / contradicted, and where; plus any claims in the rewrite the facts don't support.
-   Without the source it judges what a reader can actually get from the page; the risk is missing
-   inventions the fact list doesn't cover, hence the extra question and the reverse check.
-   **Reverse check** (diagnostic, at least in experiments): extract facts from the rewrite and
-   compare them with the source, to catch additions and distortions the forward check misses.
-5. **Repair within the chapter's budget.** Retry only when a specific check fails and enough
-   budget remains for another attempt and its checks. Point to the dense area, missing fact,
-   contradiction or early reveal and let the model choose a repair. Keep the best draft that
-   passed the required checks. If none passed within budget, retain the source for that beat
-   and log the reason. Compare patching with regenerating in the pilot (§7).
-6. **Final evaluation:** an answerer that sees only the final rewrite answers the held-out
-   questions; the score is logged.
+Everything is logged per run in `rewrites/<book>/<run>/` in the private repo: every call with
+its full messages, reply, usage and cost, and one record per section.
+
+Open experiments: one large draft plus local repairs (current) against uniform small sections
+rewritten whole; a cheaper rewriter once the loop is stable.
 
 Style rules for the rewriter: restructure freely (split, merge, reorder within the beat, make
 implied things explicit); elaborate teach words so context explains them; keep voice, point of
@@ -542,18 +550,19 @@ A hybrid of open guidance and specific rules, each where it works best:
 
 ### Roles, providers and models
 
-| Role | Sees | Never sees | Model (starting point) |
+| Role | Sees | Never sees | Model (V0 start, `rewrite/roles.py`) |
 |---|---|---|---|
-| Context annotator | sentences, Kiwi spans, dictionary candidates | — | economical model, batched only for uncertain cases |
-| Brief writer | source beat, earlier context, scoped difficulty report and style requirements | held-out questions, later reveals | economical model; code assembles and versions the resulting prompt |
-| Fact writer | source beat | — | cheaper model |
-| Question writer | source beat | facts | cheaper model |
-| Question filters | question (+ source for open-book) | — | modest model |
-| Rewriter | source, plan, context, style guidance; facts only at repair | questions | the quality-critical role: compared across models (§7) |
+| Fact writer | source section | — | Sonnet 5.5, medium effort |
+| Quiz writer | source section | fact checks | Sonnet 5.5, high effort |
+| Quiz filters | quiz (+ source for open book) | — | Haiku 5.5 |
+| Rewriter | context, source, hardest words; at repair its rewrite and the check results (lost facts included) | quiz | Opus 5.5, high effort, adaptive thinking; compared with cheaper models later (§7) |
 | Code checks | rewrite, learner model | — | no model |
-| Fidelity check | rewrite and facts | source (to start), questions | cheaper model |
-| Reverse check (diagnostic) | rewrite, then source to compare | questions | cheaper model |
-| Final answerer | final rewrite only | source, facts | modest model, so it can't answer from general knowledge |
+| Checker | rewrite (or source, to vet the fact checks) and the fact checks | quiz | Haiku 5.5 |
+| Final answerer | final rewrite and quiz | source, fact checks | Haiku 5.5 |
+
+Not built in V0: a brief writer (the code's difficulty list and the names list stand in), a
+reverse check (facts extracted from the rewrite, compared with the source), and a context
+annotator. Roles are changed per run with `--role rewriter.model=...`.
 
 - **Provider layer: our own thin adapters**, not LiteLLM or a framework: native Anthropic (exact
   cache placement, effort) and one OpenAI-compatible adapter used first for **OpenRouter** (closed

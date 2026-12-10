@@ -1,3 +1,5 @@
+import { openQuiz, pendingQuestions, quizOpen } from "/static/reader_quiz.js";
+
 const element = (id) => document.getElementById(id);
 const library = JSON.parse(element("reader-data").textContent);
 const surface = element("reading-surface");
@@ -125,7 +127,14 @@ function prepareChapter(content) {
       group.className = "reading-group";
       group.inert = true;
       const words = [];
-      for (const [text, word] of pieces) {
+      for (const [text, word, english] of pieces) {
+        if (english) {
+          const gloss = document.createElement("span");
+          gloss.className = "english-gloss";
+          gloss.textContent = text;
+          group.append(gloss);
+          continue;
+        }
         if (!word) {
           group.append(text);
           continue;
@@ -291,7 +300,7 @@ function paginate() {
 }
 
 function turn(direction) {
-  if (!data || menu.open || loading) return;
+  if (!data || menu.open || loading || quizOpen()) return;
   const page = pages[current];
   if (page && direction > 0) {
     const key = `${page.start}:${page.end}`;
@@ -306,10 +315,19 @@ function turn(direction) {
     showPage(next);
   } else {
     const chapter = data.chapter + direction;
-    if (chapter >= 0 && chapter < library.books[data.book].chapters.length) {
-      void openChapter(data.book, chapter, direction < 0 ? "end" : "start");
-    } else {
+    const go = () => {
+      if (chapter >= 0 && chapter < library.books[data.book].chapters.length) {
+        void openChapter(data.book, chapter, direction < 0 ? "end" : "start");
+      } else {
+        closeGloss();
+      }
+    };
+    // The end of a rewritten section: its comprehension quiz first, while it is unanswered.
+    if (direction > 0 && pendingQuestions(data.quiz).length) {
       closeGloss();
+      openQuiz(data, go);
+    } else {
+      go();
     }
   }
 }
@@ -429,6 +447,7 @@ readingPreference("reader-spacing", "reader:spacing", "1.65", (value) => {
   flow.style.setProperty("--reading-spacing", value);
 });
 readingPreference("reader-font", "reader:font", "serif", (value) => { flow.dataset.font = value; });
+readingPreference("reader-gloss", "reader:gloss", "inline", (value) => { flow.dataset.gloss = value; });
 
 document.addEventListener("visibilitychange", () => record(document.hidden ? "hidden" : "visible"));
 window.addEventListener("online", sendQueued);

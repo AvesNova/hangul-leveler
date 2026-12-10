@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import Counter
+from dataclasses import replace
 from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
@@ -14,12 +14,14 @@ from typing import NamedTuple
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from leveler.app.section_quiz import LETTERS, QuizAnswer, SectionQuizzes, shown_quiz
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import Block, split_blocks, split_chapters
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.store import run_stamp
+from leveler.books.rewritten import english_gloss_spans, rewrite_source, section_quiz
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
@@ -43,7 +45,6 @@ from leveler.text.analyser import Analyser
 from leveler.text.lexicon import glosses
 from leveler.text.lexicon.table import Resolved
 from leveler.text.resolver import Resolver
-from leveler.text.scorer import unit_reading_probability
 
 router = APIRouter(prefix="/reader")
 PRIVATE = {"Cache-Control": "no-store"}
@@ -73,6 +74,7 @@ class Reader:
         self.settings = settings
         self.books_dir = settings.private_repo / "books"
         self.log = settings.private_repo / "reader" / "events.jsonl"
+        self.quizzes = SectionQuizzes(settings.private_repo / "reader" / "section_quizzes.jsonl")
         self.lock = Lock()
         self.preparation_lock = Lock()
         self.model_lock = Lock()
@@ -140,13 +142,20 @@ class Reader:
     def _resolver(self, lexicon_revision: int | None) -> Resolver:
         return Resolver(self.analyser, self.lexicon(lexicon_revision))
 
-    def _load_glossary(self, path: Path, _stamp: tuple) -> GlossaryRun | None:
-        return GlossaryRun.load(path)
+    def _load_glossary(self, path: Path, _stamp: tuple, steps: bool) -> GlossaryRun | None:
+        run = GlossaryRun.load(path)
+        if run is not None and not steps:
+            run = replace(run, step_of_block={}, step_of_text={})
+        return run
 
     def glossary(self, path: Path) -> GlossaryRun | None:
         """The book's active glossary run (reloaded when its files change), or None. The same
-        object is returned while nothing changed, so it can key the caches below."""
-        return self.load_glossary(path, run_stamp(path))
+        object is returned while nothing changed, so it can key the caches below. A rewritten
+        book uses its source book's run, every term at once (no steps)."""
+        source = rewrite_source(path)
+        if source is not None:
+            return self.load_glossary(source, run_stamp(source), False)
+        return self.load_glossary(path, run_stamp(path), True)
 
     def learner(self) -> StrengthLearner | None:
         """Return the cached joint model for the current evidence logs."""
@@ -181,7 +190,16 @@ class Reader:
             )
         with self.lock:
             position, marks = self.history.chapter(book, chapter, data["version"])
-        return {**data, "book": book, "chapter": chapter, "position": position, "marks": marks}
+        quiz = section_quiz(path, chapter)
+        shown = shown_quiz(quiz, self.quizzes.answers(book, quiz["section"])) if quiz else None
+        return {
+            **data,
+            "book": book,
+            "chapter": chapter,
+            "position": position,
+            "marks": marks,
+            "quiz": shown,
+        }
 
     def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
         """Materialize evidence from a consistent read of the append-only log."""
@@ -250,32 +268,15 @@ class Reader:
             key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
         }
         # The chapter is the scoring window: a unit's appearance counts its earlier ones in it.
-        earlier: Counter = Counter()
-        appearances = {}
-        for key, resolved in content.items():
-            appearances[key] = earlier[resolved.lemma]
-            earlier[resolved.lemma] += 1
-        probabilities = {}
-        if learner is not None:
-            needed = sorted(
-                {
-                    (entry.lemma, appearances[key])
-                    for key, resolved in content.items()
-                    for entry in resolved.scored_entries
-                }
-            )
-            values = learner.reading([lemma for lemma, _ in needed], [n for _, n in needed])
-            probabilities = dict(zip(needed, values.tolist(), strict=True))
+        baselines = (
+            dict(zip(content, learner.window_reading(list(content.values())), strict=True))
+            if learner is not None
+            else {}
+        )
         words = {}
         for key, unit in units.items():
             popup = self.popups.popup(unit.kind, unit.resolved, unit.gloss)
-            baseline = None
-            if key in content and learner is not None:
-                baseline = unit_reading_probability(
-                    unit.resolved,
-                    lambda lemma, appearance: probabilities.get((lemma, appearance)),
-                    appearances[key],
-                )
+            baseline = baselines.get(key)
             words[key] = {
                 "lemma": unit.resolved.lemma,
                 "kind": unit.kind,
@@ -345,6 +346,7 @@ class Reader:
             units = []
             cursor = 0
             shown = shown_units(block.text, base, glossary, step) if block.scored else []
+            glosses = english_gloss_spans(block.text)
             for shown_unit in shown:
                 resolved = shown_unit.resolved
                 unit = resolved.unit
@@ -353,7 +355,7 @@ class Reader:
                     continue
                 start = max(cursor, min(m.start for m in unit.morphs))
                 end = max(m.end for m in unit.morphs)
-                if start >= end:
+                if start >= end or any(left <= start < right for left, right in glosses):
                     continue
                 units.append(TappableUnit(start, end, resolved, kind, shown_unit.gloss))
                 cursor = end
@@ -389,13 +391,16 @@ class Reader:
             }
             paragraph_groups = []
             content_groups = []
+            glosses = english_gloss_spans(paragraph)
             for match in re.finditer(r"\S+", paragraph):
                 start, end = match.span()
                 group_words = tuple(
                     spans[offset][1] for offset in range(start, end) if offset in spans
                 )
                 groups.append(PageGroup(number, start, end, group_words))
-                paragraph_groups.append(group_pieces(paragraph, start, end, spans))
+                paragraph_groups.append(
+                    flag_glosses(group_pieces(paragraph, start, end, spans), start, glosses)
+                )
                 content_groups.append(group_pieces(paragraph, start, end, content_spans))
             rendered.append(paragraph_groups)
             content_rendered.append(content_groups)
@@ -442,6 +447,26 @@ def group_pieces(paragraph: str, start: int, end: int, spans: dict[int, tuple[in
     if start < end:
         pieces.append([paragraph[start:end], None])
     return pieces
+
+
+def flag_glosses(pieces: list[list], start: int, glosses: list[tuple[int, int]]) -> list[list]:
+    """Split the pieces of a group starting at `start` at the edges of English glosses, and
+    add a third element, True, to each piece inside one (the reader styles them)."""
+    if not glosses:
+        return pieces
+    flagged = []
+    offset = start
+    for text, word in pieces:
+        end = offset + len(text)
+        edges = {offset, end} | {e for span in glosses for e in span if offset < e < end}
+        cuts = sorted(edges)
+        for left, right in zip(cuts, cuts[1:], strict=False):
+            piece = [text[left - offset : right - offset], word]
+            if any(g_start <= left < g_end for g_start, g_end in glosses):
+                piece.append(True)
+            flagged.append(piece)
+        offset = end
+    return flagged
 
 
 class ReadingHistory:
@@ -520,6 +545,22 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
         raise HTTPException(status_code=404, detail="Chapter unavailable")
     title, body = chapters[chapter]
     return JSONResponse(reader.chapter_data(path, chapter, title, body), headers=PRIVATE)
+
+
+@router.post("/books/{book}/chapters/{chapter}/quiz")
+def answer_quiz(request: Request, book: BookId, chapter: int, answer: QuizAnswer):
+    """Grade and log one answer of a section's quiz; returns the key."""
+    reader = request.app.state.reader
+    path = reader.books().get(book)
+    quiz = section_quiz(path, chapter) if path else None
+    if quiz is None or not 0 <= answer.question < len(quiz["questions"]):
+        raise HTTPException(status_code=404, detail="Quiz unavailable")
+    if answer.choice is not None and answer.choice not in LETTERS:
+        raise HTTPException(status_code=422, detail="Choice must be A-E or null")
+    record = reader.quizzes.record(book, chapter, quiz, answer)
+    return JSONResponse(
+        {"key": record["key"], "correct": record["correct"], "id": record["id"]}, headers=PRIVATE
+    )
 
 
 @router.post("/events")
