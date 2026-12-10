@@ -12,6 +12,7 @@ from leveler.rewrite.meanings import (
     numbered_items,
     passage_text,
     units_text,
+    write_grammar,
     write_meanings,
 )
 from leveler.rewrite.providers import FakeProvider, content_text
@@ -69,7 +70,46 @@ def test_replies_line_up_with_word_ids_and_skipped_units_are_asked_again(tmp_pat
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
-    meanings = write_meanings(calls, PARAGRAPHS, UNITS, WORDS, "test")
+    meanings = write_meanings(calls, PARAGRAPHS, UNITS, "test")
     assert asked == [[1, 2, 3, 4, 5], [5]]
     assert meanings["0:8"] == {"lemma": "풀다", "surface": "풀었다", "meaning": "m3"}
     assert meanings["0:17"]["meaning"] == "m5" and "0:2" not in meanings
+
+
+def test_a_grammar_point_of_several_units_is_one_entry_for_all_its_grammar_units(tmp_path):
+    units = {
+        **UNITS,
+        "0:10": unit(10, 11, "었", tags.KIND_GRAMMAR),
+        "0:11": unit(11, 12, "다", tags.KIND_GRAMMAR),
+    }
+    seen = []
+
+    def model(system, messages):
+        text = content_text(messages[-1]["content"])
+        seen.append(text)
+        lines = [line for line in text.splitlines() if line.startswith("  ")]
+        number = {line.split(". ")[1].split(" ")[0]: int(line.split(".")[0]) for line in lines}
+        explanations = [
+            {"numbers": [number["가"]], "form": "이/가", "meaning": "subject marker"},
+            # a construction of the verb and both endings; the word itself gets no grammar entry
+            {
+                "numbers": [number["풀다"], number["었"], number["다"]],
+                "form": "-었다",
+                "meaning": "did",
+            },
+        ]
+        return json.dumps({"explanations": explanations})
+
+    calls = Calls(
+        {GLOSSER: DEFAULT_GLOSSER},
+        tmp_path,
+        SpendCeiling(None),
+        provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
+    )
+    grammar = write_grammar(calls, PARAGRAPHS, units, "test")
+    assert "2. 가 (가) [grammar]" in seen[0] and "1. 아이 (아이)" in seen[0]
+    assert set(grammar) == {"0:2", "0:10", "0:11"}
+    shared = ("form", "meaning", "group")
+    assert [grammar["0:10"][key] for key in shared] == [grammar["0:11"][key] for key in shared]
+    assert grammar["0:11"]["group"] == ["0:8", "0:10", "0:11"]
+    assert grammar["0:2"]["group"] == ["0:2"] and grammar["0:2"]["form"] == "이/가"

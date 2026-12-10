@@ -127,8 +127,11 @@ class PageView:
     def outcome(self, word_id: str) -> str | None:
         """tap, check or no_tap from the last action on the occurrence; an undo is a misclick,
         the same as no tap. None for an attachment tap (from converted old logs: a tap on the
-        grammar attached to the word, neither a tap on it nor a sign it was known)."""
+        grammar attached to the word, neither a tap on it nor a sign it was known) and for a word
+        marked only as part of a grammar point it belongs to."""
         mark = self.marks().get(word_id)
+        if mark is None and any(word_id in (e.construction or ()) for e in self.marks_events):
+            return None  # only looked up as part of a grammar point
         if mark is None or mark.kind == "undo":
             return NO_TAP
         if mark.attachment_tap:

@@ -321,6 +321,17 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     assert "gown" not in kinds  # an English gloss is never tappable
     pieces = [piece for group in data["paragraphs"][0] for piece in group]
     assert ["(gown)", None, True] in pieces
+
+    # Meanings in context, written for this chapter version, reach the popup by word id
+    from leveler.rewrite.meanings import save_meanings
+
+    school = next(key for key, word in data["words"].items() if word["lemma"] == "학교")
+    meanings_dir = private / "books" / "story-rewrite" / "meanings"
+    entry = {"lemma": "학교", "surface": "학교", "meaning": "school"}
+    save_meanings(meanings_dir, 0, "words", data["version"], "m", {school: entry})
+    assert client.get(url).json()["context"] == {school: "school"}
+    save_meanings(meanings_dir, 0, "words", "0" * 16, "m", {school: entry})
+    assert client.get(url).json()["context"] == {}  # written for another version
     quiz = data["quiz"]
     assert quiz["section"] == "ch00-s01-x" and quiz["answered"] == {}
     assert "answer" not in quiz["questions"][0]

@@ -155,6 +155,8 @@ function prepareChapter(content) {
     fragment.append(block);
   }
   flow.append(fragment);
+  indexGroups();
+  for (const unit of groupOf.keys()) showRun(unit);
 }
 
 function renderContents(book, chapter) {
@@ -208,10 +210,16 @@ async function openChapter(book, chapter, position = "resume") {
   }
 }
 
+let layoutPending = false;
+
 function closeGloss(restoreFocus = false) {
   if (restoreFocus && opened) opened.focus({ preventScroll: true });
   opened = undefined;
   gloss.hidden = true;
+  if (layoutPending) {
+    layoutPending = false;
+    paginate();
+  }
 }
 
 function showPage(index, preserveAnchor = false) {
@@ -334,30 +342,83 @@ function turn(direction) {
 function showMark(button, mark) {
   button.classList.toggle("marked", mark === true);
   button.classList.toggle("checked", mark === "check");
+  showRun(button.dataset.lookup);
 }
 
-function setMark(word, button, mark) {
-  state.marked[word] = mark;
+// A grammar point marked as a whole is drawn as one highlight: its units lose their inner
+// corners, and a unit after a space reaches back over it (run-gap). A unit of a grammar point
+// marked on its own (a word tapped by itself) keeps its own highlight.
+let groupOf = new Map();
+
+function indexGroups() {
+  groupOf = new Map();
+  for (const { group } of Object.values(data.constructions ?? {})) {
+    if (group.length > 1) for (const unit of group) groupOf.set(unit, group);
+  }
+}
+
+function showRun(word) {
+  const group = groupOf.get(word);
+  const button = flow.querySelector(`[data-lookup="${word}"]`);
+  if (!button) return;
+  const mark = state.marked[word];
+  const whole = group && mark && group.every((unit) => state.marked[unit] === mark);
+  const index = whole ? group.indexOf(word) : -1;
+  button.classList.toggle("run", whole);
+  button.classList.toggle("run-first", index === 0);
+  button.classList.toggle("run-last", whole && index === group.length - 1);
+  const previous = index > 0 ? flow.querySelector(`[data-lookup="${group[index - 1]}"]`) : null;
+  button.classList.toggle("run-gap", Boolean(previous) && previous.parentElement !== button.parentElement);
+}
+
+// The units a tap on `word` looks up: a grammar point of several units (-기도 전에) is one.
+function lookupUnits(word) {
+  const group = data.constructions?.[word]?.group;
+  return group && group.length > 1 ? group : [word];
+}
+
+function setMark(units, mark) {
+  for (const unit of units) state.marked[unit] = mark;
+  for (const unit of units) {
+    const button = flow.querySelector(`[data-lookup="${unit}"]`);
+    if (button) showMark(button, mark);
+  }
   save(storageKey, state);
-  showMark(button, mark);
+}
+
+// Logs a tap, undo or check; a grammar point's names all of its units.
+function recordMark(kind, word, units) {
+  record(kind, units.length > 1 ? { word, construction: units } : { word });
 }
 
 // A tap looks the word up. Reopening a word marked "just checking" shows it again without a new
 // tap; the check button then shows pressed, and pressing it again turns the check into a tap.
 function tap(word, button) {
+  const units = lookupUnits(word);
   const checked = state.marked[word] === "check";
   if (!checked) {
-    setMark(word, button, true);
-    record("tap", { word });
+    setMark(units, true);
+    recordMark("tap", word, units);
   }
   opened = button;
   opened.dataset.word = word;
   element("check-lookup").setAttribute("aria-pressed", String(checked));
   const { lemma, label, meanings, meaning_found } = data.words[word];
-  element("reading-lemma").textContent = lemma;
-  element("reading-kind").textContent = label;
+  const construction = data.constructions?.[word];
+  element("reading-lemma").textContent = construction?.form || lemma;
+  element("reading-kind").textContent = units.length > 1 ? "grammar point" : label;
+  // The meaning in this passage, when one was written, comes first; the dictionary's list is
+  // folded under it and opens when the popup is tapped.
+  const context = data.context?.[word];
+  const contextLine = element("reading-context");
+  contextLine.textContent = context ?? "";
+  contextLine.hidden = !context;
   const definitions = element("reading-meanings");
   definitions.textContent = meanings.join(" · ");
+  definitions.hidden = Boolean(context);
+  const more = element("reading-more");
+  more.hidden = !context || !meaning_found;
+  more.textContent = "▾";
   gloss.hidden = false;
   definitions.scrollTop = 0;
   const bounds = surface.getBoundingClientRect();
@@ -366,14 +427,25 @@ function tap(word, button) {
   const above = line.top - bounds.top - gloss.offsetHeight - 8;
   const top = below + gloss.offsetHeight <= bounds.height ? below : above;
   gloss.style.top = `${Math.max(0, top)}px`;
-  record("gloss", { word, meaning_shown: meaning_found });
+  record("gloss", { word, meaning_shown: meaning_found || Boolean(context) });
 }
+
+// Tapping the bubble opens the dictionary's list under the meaning in context, and folds it
+// away again; the arrow shows which way it goes.
+gloss.addEventListener("click", (event) => {
+  const more = element("reading-more");
+  if (event.target.closest("button") || more.hidden) return;
+  const definitions = element("reading-meanings");
+  definitions.hidden = !definitions.hidden;
+  more.textContent = definitions.hidden ? "▾" : "▴";
+});
 
 element("undo-lookup").addEventListener("click", () => {
   if (!opened) return;
   const word = opened.dataset.word;
-  setMark(word, opened, false);
-  record("undo", { word });
+  const units = lookupUnits(word);
+  setMark(units, false);
+  recordMark("undo", word, units);
   closeGloss(true);
 });
 
@@ -383,9 +455,10 @@ element("undo-lookup").addEventListener("click", () => {
 element("check-lookup").addEventListener("click", () => {
   if (!opened) return;
   const word = opened.dataset.word;
+  const units = lookupUnits(word);
   const undoCheck = state.marked[word] === "check";
-  setMark(word, opened, undoCheck ? true : "check");
-  record(undoCheck ? "tap" : "check", { word });
+  setMark(units, undoCheck ? true : "check");
+  recordMark(undoCheck ? "tap" : "check", word, units);
   closeGloss(true);
 });
 
@@ -434,7 +507,13 @@ surface.addEventListener("click", (event) => {
     event.stopImmediatePropagation();
     return;
   }
-  if (!event.target.closest("[data-lookup]") && !gloss.contains(event.target)) closeGloss();
+  // With a bubble open, a tap anywhere outside it only closes it: it never looks up the word
+  // under the finger (the capture phase stops the click before it reaches the word).
+  if (!gloss.hidden && !gloss.contains(event.target)) {
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    closeGloss();
+  }
 }, true);
 
 function setSize(size) {
@@ -479,6 +558,12 @@ setSize(textSize);
 flow.style.textAlign = alignment;
 new ResizeObserver(paginate).observe(viewport);
 document.fonts.ready.then(paginate);
+// Web fonts arrive in character ranges as pages need them: lay the pages out again when one does,
+// once an open bubble is closed (laying out closes it).
+document.fonts.addEventListener("loadingdone", () => {
+  if (gloss.hidden) paginate();
+  else layoutPending = true;
+});
 void sendQueued();
 function openBook(book) {
   const { chapters, resume, first } = library.books[book];

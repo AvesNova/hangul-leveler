@@ -170,3 +170,11 @@ def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started
         ("이", "no_tap", 1),
         ("이", "tap", 0),  # tapped on a view left before the page was finished
     ]  # the re-read tap after chapter 1 was started does not count
+
+
+def test_a_word_looked_up_only_as_part_of_a_grammar_point_is_no_evidence():
+    events = page_events({"0:0": "이", "0:2": "병"}, START, [("tap", "0:2")])
+    tap = events[1]
+    events[1] = ReadingEvent(**{**tap.model_dump(), "construction": ["0:0", "0:2"]})
+    evidence = reading_evidence(events, word_per_token_resolver)
+    assert [(item.word, item.outcome) for item in evidence] == [("병", "tap")]
