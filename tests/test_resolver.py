@@ -66,8 +66,13 @@ def test_compound_is_the_product_of_its_parts():
     assert r.match == "compound"
     assert [e.lemma for e in r.parts] == ["전", "학생"]
     probabilities = {"전": 0.9, "학생": 0.5}
-    assert unit_reading_probability(r, probabilities.get) == COMPOUND_DISCOUNT * 0.9 * 0.5
-    assert unit_reading_probability(r, {"전": 0.9}.get) == 0.0  # an unknown part: unknown
+    assert (
+        unit_reading_probability(r, lambda lemma, _: probabilities.get(lemma))
+        == COMPOUND_DISCOUNT * 0.9 * 0.5
+    )
+    assert (
+        unit_reading_probability(r, lambda lemma, _: {"전": 0.9}.get(lemma)) == 0.0
+    )  # an unknown part: unknown
 
 
 def test_proper_nouns_are_never_split_into_compounds():

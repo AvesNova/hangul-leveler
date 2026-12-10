@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
@@ -248,18 +249,33 @@ class Reader:
         content = {
             key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
         }
+        # The chapter is the scoring window: a unit's appearance counts its earlier ones in it.
+        earlier: Counter = Counter()
+        appearances = {}
+        for key, resolved in content.items():
+            appearances[key] = earlier[resolved.lemma]
+            earlier[resolved.lemma] += 1
         probabilities = {}
         if learner is not None:
-            lemmas = sorted(
-                {entry.lemma for unit in content.values() for entry in unit.scored_entries}
+            needed = sorted(
+                {
+                    (entry.lemma, appearances[key])
+                    for key, resolved in content.items()
+                    for entry in resolved.scored_entries
+                }
             )
-            probabilities = dict(zip(lemmas, learner.reading(lemmas).tolist(), strict=True))
+            values = learner.reading([lemma for lemma, _ in needed], [n for _, n in needed])
+            probabilities = dict(zip(needed, values.tolist(), strict=True))
         words = {}
         for key, unit in units.items():
             popup = self.popups.popup(unit.kind, unit.resolved, unit.gloss)
             baseline = None
             if key in content and learner is not None:
-                baseline = unit_reading_probability(unit.resolved, probabilities.get)
+                baseline = unit_reading_probability(
+                    unit.resolved,
+                    lambda lemma, appearance: probabilities.get((lemma, appearance)),
+                    appearances[key],
+                )
             words[key] = {
                 "lemma": unit.resolved.lemma,
                 "kind": unit.kind,

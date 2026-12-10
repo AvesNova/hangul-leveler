@@ -20,6 +20,7 @@ from leveler.learner.event_replay import (
     EMISSIONS,
     QUIZ,
     READING,
+    READING_GROUPS,
     Occasion,
     occasions,
     word_emission_counts,
@@ -30,7 +31,7 @@ from leveler.learner.reading_evidence import ReadingEvidence
 from leveler.learner.strength_models import CONTINUOUS_POINTS, StrengthModel
 from leveler.text.lexicon.table import Lexicon
 
-MODEL_VERSION = 2
+MODEL_VERSION = 3
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 
@@ -66,19 +67,28 @@ class StrengthLearner:
             [self.counts.get(word, empty) for word in words]
         )
 
-    def reading(self, words: Sequence[str]) -> np.ndarray:
-        """Return averaged-context no-tap probabilities."""
+    def reading(self, words: Sequence[str], appearances: Sequence[int] | None = None) -> np.ndarray:
+        """Return averaged-context no-tap probabilities. `appearances` counts each occurrence's
+        earlier appearances in the text being scored (default: none, a first appearance); their
+        outcomes are unknown, so a repeat uses its own fitted readout."""
         if not len(words):
             return np.empty(0)
+        groups = np.minimum(
+            np.zeros(len(words), dtype=int) if appearances is None else np.asarray(appearances),
+            len(READING_GROUPS) - 1,
+        )
         batches = []
         for start in range(0, len(words), BATCH_WORDS):
             batch = words[start : start + BATCH_WORDS]
             lexical, counts = self._input(batch)
-            batches.append(self.fit.predict(lexical, counts, np.zeros(len(batch), dtype=int)))
+            channel = np.zeros(len(batch), dtype=int)
+            batches.append(
+                self.fit.predict(lexical, counts, channel, groups[start : start + BATCH_WORDS])
+            )
         return np.concatenate(batches)
 
-    def _word_reading(self, word: str) -> float:
-        return float(self.reading([word])[0])
+    def _word_reading(self, word: str, appearance: int = 0) -> float:
+        return float(self.reading([word], [appearance])[0])
 
     def readout(
         self,

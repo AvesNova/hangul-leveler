@@ -9,7 +9,7 @@ analysis are vocabulary evidence; taps on grammar, titles and names stay in the 
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import groupby
 from typing import NamedTuple
@@ -47,6 +47,11 @@ class ReadingEvidence:
     available_at: datetime
     outcome: str
     page_shown_at: datetime | None = None
+    # The scoring window is the chapter: it is scored once, when its first page is shown, before
+    # any of its taps. `window_start` is that moment; `appearance` counts the word's earlier
+    # outcomes in the chapter, in reading order, which are unknown when the chapter is scored.
+    window_start: datetime | None = None
+    appearance: int = 0
 
 
 class Alignment(NamedTuple):
@@ -186,18 +191,50 @@ def reading_evidence(
     every view are kept."""
     evidence = []
     unaligned_count = 0
+    windows: dict[tuple[str, int], ScoringWindow] = {}
     for view in page_views(events):
         alignment = align_occurrences(
             view.shown, resolve_page(view.shown.book, view.shown.context_text)
         )
         unaligned_count += len(alignment.unaligned)
-        evidence.extend(_page_evidence(view, alignment))
+        window = chapter_window(windows, view)
+        evidence.extend(_page_evidence(view, alignment, window))
     if unaligned_count:
         logger.warning("%d stored occurrences used their logged lemma (unaligned)", unaligned_count)
     return sorted(evidence, key=lambda item: item.time)
 
 
-def _page_evidence(view: PageView, alignment: Alignment) -> Iterable[ReadingEvidence]:
+@dataclass
+class ScoringWindow:
+    """A chapter as the level scorer sees it: scored at `start` (its first completed page was
+    shown), with the appearances of each word so far, whose outcomes are unknown at `start`."""
+
+    start: datetime
+    appearances: Counter = field(default_factory=Counter)
+
+    def next_appearance(self, lemma: str) -> int:
+        """The number of earlier appearances of `lemma`, counting this one from now on."""
+        number = self.appearances[lemma]
+        self.appearances[lemma] += 1
+        return number
+
+
+def chapter_window(
+    windows: dict[tuple[str, int], ScoringWindow], view: PageView
+) -> ScoringWindow | None:
+    """The scoring window of a page view's outcomes, opened by the chapter's first completed
+    page (views must come in the order shown); None for a view without outcomes."""
+    if not view.first_completion:
+        return None
+    key = (view.shown.book, view.shown.chapter)
+    if key not in windows:
+        windows[key] = ScoringWindow(view.shown.time)
+    return windows[key]
+
+
+def _page_evidence(
+    view: PageView, alignment: Alignment, window: ScoringWindow | None
+) -> Iterable[ReadingEvidence]:
     """Gloss exposures of one page view and, on its first completion, its tap / no-tap
     outcomes (one per current unit, see `unit_outcomes`)."""
     shown = view.shown
@@ -206,17 +243,20 @@ def _page_evidence(view: PageView, alignment: Alignment) -> Iterable[ReadingEvid
         word = lemmas.get(event.word)
         if event.kind == "gloss" and word and event.meaning_shown:
             yield ReadingEvidence(word, shown.book, shown.chapter, event.time, event.time, "gloss")
-    if not view.first_completion:
+    if window is None:
         return
-    for outcome in unit_outcomes(view, alignment):
+    for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
+        lemma = outcome.unit.lemma
         yield ReadingEvidence(
-            outcome.unit.lemma,
+            lemma,
             shown.book,
             shown.chapter,
             outcome.at,
             view.advance.time,
             "tap" if outcome.tapped else "no_tap",
             shown.time,
+            window.start,
+            window.next_appearance(lemma),
         )
 
 

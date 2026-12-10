@@ -1,10 +1,12 @@
 """Coverage arithmetic.
 
-The word probability estimates a no-tap while reading in averaged context.
+The word probability estimates a no-tap while reading in averaged context, for a word with a
+given number of earlier appearances in the scored text: their outcomes are unknown when the text
+is scored, and the learner model fits how much easier a repeat is (see strength_models).
 Coverage is computed as an expected count:
 
-  token coverage = sum over content tokens of theta / content tokens
-  type coverage  = sum over distinct content units of theta / distinct units
+  token coverage = sum over content tokens of theta(appearance) / content tokens
+  type coverage  = sum over distinct content units of theta(first appearance) / distinct units
 
 Only `content` units count (see `tags.py` for what that includes); grammar is
 assumed known, listed names and `other` tokens are excluded. A partial or missing lexical
@@ -30,7 +32,8 @@ from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 from leveler.text.validity import Validity, check
 
-type WordProbability = Callable[[str], float | None]
+# (lemma, earlier appearances of its unit in the scored text) -> P(no tap), None if unknown
+type WordProbability = Callable[[str, int], float | None]
 
 
 # A compound is read as the product of its parts' probabilities times this factor. 1.0 is the
@@ -38,15 +41,18 @@ type WordProbability = Callable[[str], float | None]
 COMPOUND_DISCOUNT = 1.0
 
 
-def unit_reading_probability(r: Resolved, probability: WordProbability) -> float:
-    """Return the word prediction, treating unusable lexical matches as unknown. A compound's
-    probability is the product of its parts'."""
+def unit_reading_probability(
+    r: Resolved, probability: WordProbability, appearance: int = 0
+) -> float:
+    """Return the word prediction at its `appearance` (earlier appearances of the unit), treating
+    unusable lexical matches as unknown. A compound's probability is the product of its parts'
+    at the compound's appearance."""
     entries = r.scored_entries
     if not entries:
         return 0.0
     result = COMPOUND_DISCOUNT if r.parts else 1.0
     for entry in entries:
-        result *= probability(entry.lemma) or 0.0
+        result *= probability(entry.lemma, appearance) or 0.0
     return result
 
 
@@ -58,7 +64,8 @@ class UnitStat:
     rank: int | None
     rank_source: str | None
     match: str
-    recall: float
+    recall: float  # P(no tap) at the first appearance
+    known_occurrences: float  # expected no-tap occurrences over all `count` appearances
 
     @property
     def ranked(self) -> bool:
@@ -118,6 +125,7 @@ def _stats(units: list[Resolved], probability: WordProbability) -> list[UnitStat
                 e.rank_source if e else None,
                 r.match,
                 unit_reading_probability(r, probability),
+                sum(unit_reading_probability(r, probability, number) for number in range(n)),
             )
         )
     # most frequent first; ties: rarer word first, then alphabetical
@@ -135,7 +143,7 @@ def score(resolved: Iterable[Resolved], probability: WordProbability) -> Score:
         category_tokens={c: cat_tokens.get(c, 0) for c in tags.CATEGORIES},
         content_tokens=len(content),
         content_types=len(stats),
-        known_tokens=sum(s.recall * s.count for s in stats),
+        known_tokens=sum(s.known_occurrences for s in stats),
         known_types=sum(s.recall for s in stats),
         validity=check(resolved),
         unknown=unknown,

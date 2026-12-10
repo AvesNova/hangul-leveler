@@ -1,9 +1,12 @@
 """Chronological check of the level scorer against the reading log.
 
-For every page the learner completed (its first completed view), the shared continuous model is
-refitted on the evidence that existed when the page was shown: quiz answers and reading outcomes
-completed before that moment. The page's stored text is re-resolved with the current analysis and
-each content occurrence is scored the way the reader and the rewriter score it
+Every chapter is forecast whole when its first page is shown, as the rewriter must score a
+chapter before any taps in it: the shared continuous model is refitted on the quiz answers and
+reading outcomes completed before that moment, and a word's later appearances in the chapter use
+the repeat readouts (their earlier outcomes are unknown). Each completed page (its first completed
+view) is then compared with its part of that forecast. The page's stored text is re-resolved with
+the current analysis and each content occurrence is scored the way the reader and the rewriter
+score it
 (`unit_reading_probability`: a compound is the product of its parts, an unmatched word counts as
 unknown). The forecast P(tap) of an occurrence is 1 minus that no-tap probability.
 
@@ -27,7 +30,9 @@ from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import (
     PageResolver,
     ResolvedSpan,
+    ScoringWindow,
     align_occurrences,
+    chapter_window,
     page_views,
     reading_evidence,
     unit_outcomes,
@@ -75,15 +80,18 @@ def forecast_pages(
     in_sample = fit_strength_learner(source, all_occasions)
     # The training set only grows with the cutoff, so its size identifies it.
     fits: dict[int, StrengthLearner] = {}
+    windows: dict[tuple[str, int], ScoringWindow] = {}
     pages = []
     for view in page_views(events):
-        if not view.first_completion:
+        window = chapter_window(windows, view)
+        if window is None:
             continue
         shown = view.shown
+        # The whole chapter is forecast when it starts, from evidence completed before then.
         training = [
             occasion
             for occasion in all_occasions
-            if occasion.at < shown.time and occasion.available_at < shown.time
+            if occasion.at < window.start and occasion.available_at < window.start
         ]
         if len(training) not in fits:
             fits[len(training)] = fit_strength_learner(source, training)
@@ -91,8 +99,9 @@ def forecast_pages(
         alignment = align_occurrences(shown, resolve_page(shown.book, shown.context_text))
         ratings = view.ratings()
         occurrences = []
-        for outcome in unit_outcomes(view, alignment):
+        for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
             unit = outcome.unit
+            appearance = window.next_appearance(unit.lemma)
             logged = [shown.baseline.get(word_id) for word_id in outcome.word_ids]
             rated = [ratings[word_id] for word_id in outcome.word_ids if word_id in ratings]
             occurrences.append(
@@ -102,8 +111,8 @@ def forecast_pages(
                     unit.lemma,
                     unit.resolved.match if unit.resolved else UNALIGNED,
                     unit.resolved.rank if unit.resolved else source.frequency_rank(unit.lemma),
-                    1 - _no_tap(unit, learner),
-                    1 - _no_tap(unit, in_sample),
+                    1 - _no_tap(unit, learner, appearance),
+                    1 - _no_tap(unit, in_sample, appearance),
                     # Several stored occurrences: P(any of them tapped), as if independent.
                     None if None in logged else 1 - math.prod(logged),
                     outcome.tapped,
@@ -124,8 +133,9 @@ def forecast_pages(
     return pages
 
 
-def _no_tap(unit: ResolvedSpan, learner: StrengthLearner) -> float:
-    """The level scorer's no-tap probability of one occurrence."""
+def _no_tap(unit: ResolvedSpan, learner: StrengthLearner, appearance: int) -> float:
+    """The level scorer's no-tap probability of one occurrence with `appearance` earlier ones
+    of its unit in the chapter."""
     if unit.resolved is None:
-        return learner.word_reading(unit.lemma)
-    return unit_reading_probability(unit.resolved, learner.word_reading)
+        return learner.word_reading(unit.lemma, appearance)
+    return unit_reading_probability(unit.resolved, learner.word_reading, appearance)

@@ -17,6 +17,7 @@ from leveler.learner.event_replay import (
     ReplayRow,
     emission_counts,
     history_features,
+    reading_group_index,
     replay,
     word_emission_counts,
 )
@@ -92,7 +93,12 @@ def compare(
                     name,
                     mode,
                     test_rows,
-                    model.predict(test_lexical, test_counts, channels),
+                    model.predict(
+                        test_lexical,
+                        test_counts,
+                        channels,
+                        np.array([reading_group_index(row.occasion) for row in test_rows]),
+                    ),
                     model.correlation if isinstance(model, StrengthModel) else None,
                 )
             )
