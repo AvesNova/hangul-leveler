@@ -8,8 +8,10 @@ from leveler.rewrite.meanings import (
     DEFAULT_GLOSSER,
     GLOSSER,
     WORDS,
+    batches,
     numbered_items,
-    request_text,
+    passage_text,
+    units_text,
     write_meanings,
 )
 from leveler.rewrite.providers import FakeProvider, content_text
@@ -42,8 +44,12 @@ def test_units_are_numbered_in_reading_order_under_their_sentences():
         (4, "0:13", "엄마", 2),
         (5, "0:17", "웃었다", 2),
     ]
-    text = request_text(PARAGRAPHS, items)
-    assert text.startswith("<passage>\n아이가 숙제를 풀었다. 엄마가 웃었다.\n\n끝.\n</passage>")
+    assert (
+        passage_text(PARAGRAPHS)
+        == "<passage>\n아이가 숙제를 풀었다. 엄마가 웃었다.\n\n끝.\n</passage>"
+    )
+    text = units_text(PARAGRAPHS, items)
+    assert [[i.number for i in batch] for batch in batches(items, size=2)] == [[1, 2, 3], [4, 5]]
     assert "Sentence 2: 엄마가 웃었다.\n  4. 엄마 (엄마)\n  5. 웃다 (웃었다)" in text
 
 

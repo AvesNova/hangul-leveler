@@ -187,7 +187,7 @@ def _meanings(args: argparse.Namespace) -> None:
     for kind in args.kind:
         meanings = write_meanings(
             calls,
-            chapter["layout"].paragraphs,
+            chapter["layout"].paragraph_texts,
             chapter["units"],
             kind,
             f"{args.book}/{args.chapter}/{kind}",

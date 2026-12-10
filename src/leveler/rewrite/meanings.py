@@ -7,10 +7,11 @@ Two separate calls per chapter, so word meanings and grammar explanations can ch
 - grammar: every particle, ending and other grammar unit, its job here; a construction spread
   over several units is explained once, on its first unit.
 
-The model gets the passage twice: as plain text, to read it the way it reads any prose, and as
-numbered units grouped by sentence (dictionary form and form as written), to know exactly which
+The model gets the passage twice: as plain text (cached, the same for every batch), to read it
+the way it reads any prose, and as numbered units grouped by sentence (dictionary form and form as written), to know exactly which
 units to explain. Our analysis numbers the units, so every answer lines up with a word id of the
-reader by construction. A unit the reply skips is asked again once.
+reader by construction. Units are asked in batches that end on a sentence boundary; a unit a
+reply skips is asked again once.
 
 The result is stored per chapter as `meanings/<chapter>.<kind>.json` next to the book, keyed by
 the reader's word ids and the chapter version they belong to.
@@ -32,6 +33,7 @@ GLOSSER = "glosser"
 DEFAULT_GLOSSER = RoleSettings(model="claude-haiku-5-5", max_tokens=32000)
 WORDS = "words"
 GRAMMAR = "grammar"
+BATCH_UNITS = 150  # units per call: a whole chapter's reply can pass the output limit
 KINDS = {WORDS: (tags.KIND_CONTENT,), GRAMMAR: (tags.KIND_GRAMMAR,)}
 
 WORDS_SYSTEM = """\
@@ -123,8 +125,13 @@ def numbered_items(paragraphs: list[str], units: dict, kind: str) -> list[Item]:
     return items
 
 
-def request_text(paragraphs: list[str], items: list[Item]) -> str:
-    """The passage as plain text, then the numbered units grouped under their sentences."""
+def passage_text(paragraphs: list[str]) -> str:
+    passage = "\n\n".join(p for p in paragraphs if p.strip())
+    return f"<passage>\n{passage}\n</passage>"
+
+
+def units_text(paragraphs: list[str], items: list[Item]) -> str:
+    """The numbered units grouped under their sentences."""
     sentences = [
         paragraph[start:end].strip()
         for paragraph in paragraphs
@@ -136,33 +143,51 @@ def request_text(paragraphs: list[str], items: list[Item]) -> str:
             current = item.sentence
             lines.append(f"Sentence {current}: {sentences[current - 1]}")
         lines.append(f"  {item.number}. {item.lemma} ({item.surface})")
-    passage = "\n\n".join(p for p in paragraphs if p.strip())
-    return f"<passage>\n{passage}\n</passage>\n\n<units>\n" + "\n".join(lines) + "\n</units>"
+    return "<units>\n" + "\n".join(lines) + "\n</units>"
+
+
+def batches(items: list[Item], size: int = BATCH_UNITS) -> list[list[Item]]:
+    """Consecutive runs of at most about `size` units that end on a sentence boundary (a
+    sentence longer than `size` is a batch of its own)."""
+    result: list[list[Item]] = []
+    current: list[Item] = []
+    for item in items:
+        if len(current) >= size and item.sentence != current[-1].sentence:
+            result.append(current)
+            current = []
+        current.append(item)
+    if current:
+        result.append(current)
+    return result
 
 
 def write_meanings(
     calls: Calls, paragraphs: list[str], units: dict, kind: str, label: str
 ) -> dict[str, dict]:
-    """word id -> {lemma, surface, meaning} for every unit of `kind`; one retry for the units a
-    reply skipped. A unit still without a meaning is left out."""
+    """word id -> {lemma, surface, meaning} for every unit of `kind`, asked in batches with the
+    whole passage cached in front; one retry for the units the replies skipped. A unit still
+    without a meaning is left out."""
     items = numbered_items(paragraphs, units, kind)
+    passage = {
+        "type": "text",
+        "text": passage_text(paragraphs),
+        "cache_control": {"type": "ephemeral"},
+    }
     meanings: dict[int, str] = {}
     pending = items
     for _ in range(2):
+        for batch in batches(pending):
+            content = [passage, {"type": "text", "text": units_text(paragraphs, batch)}]
+            reply = calls.json(
+                GLOSSER, SYSTEMS[kind], [{"role": "user", "content": content}], label, SCHEMA
+            )
+            numbers = {item.number for item in batch}
+            for entry in reply["meanings"]:
+                if entry["number"] in numbers and entry["meaning"].strip():
+                    meanings.setdefault(entry["number"], entry["meaning"].strip())
+        pending = [item for item in items if item.number not in meanings]
         if not pending:
             break
-        reply = calls.json(
-            GLOSSER,
-            SYSTEMS[kind],
-            [{"role": "user", "content": request_text(paragraphs, pending)}],
-            label,
-            SCHEMA,
-        )
-        numbers = {item.number for item in pending}
-        for entry in reply["meanings"]:
-            if entry["number"] in numbers and entry["meaning"].strip():
-                meanings.setdefault(entry["number"], entry["meaning"].strip())
-        pending = [item for item in items if item.number not in meanings]
     return {
         item.word_id: {
             "lemma": item.lemma,
