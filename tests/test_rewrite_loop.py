@@ -7,7 +7,12 @@ from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.rewritten import rewrite_source
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
 from leveler.rewrite.loop import Context, apply_changes, paragraphs_of, rewrite_section
-from leveler.rewrite.prompts import ANSWER_BLIND_SYSTEM, FACTS_SYSTEM, QUIZ_SYSTEM
+from leveler.rewrite.prompts import (
+    ANSWER_BLIND_SYSTEM,
+    EDITOR_SYSTEM,
+    FACTS_SYSTEM,
+    QUIZ_SYSTEM,
+)
 from leveler.rewrite.providers import FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.run import rewrite_sections, write_book
@@ -38,8 +43,11 @@ def _scorer() -> SectionScorer:
     )
 
 
-def _model(system: str, messages: list[dict]) -> str:
+def _model(system: str, messages: list[dict], edit: str | None = None) -> str:
     text = content_text(messages[-1]["content"])
+    if system.startswith(EDITOR_SYSTEM[:40]):
+        changes = [{"paragraph": 2, "text": edit}] if edit else []
+        return json.dumps({"changes": changes, "note": "smoother"})
     if system.startswith(FACTS_SYSTEM[:40]):
         return json.dumps({"facts": [{**FACT, "paragraphs": [1]}]})
     if system.startswith(QUIZ_SYSTEM[:40]):
@@ -109,12 +117,31 @@ def test_section_draft_fails_then_repair_is_accepted(tmp_path):
         "checker",
         "rewriter",
         "checker",
+        "editor",
         "answerer",
     ]
     # the rewriter's context (source, names) is the same cached block in draft and repair
     draft_call, repair_call = (r for r in records if r["role"] == "rewriter")
     assert draft_call["messages"][0]["content"][0] == repair_call["messages"][0]["content"][0]
     assert "<names>\n민지\n</names>" in draft_call["messages"][0]["content"][0]["text"]
+
+
+def test_the_edit_is_kept_only_if_no_worse(tmp_path):
+    section = Section(0, "장", 1, 1, SOURCE)
+
+    def edited(text, directory):
+        model = lambda system, messages: _model(system, messages, edit=text)  # noqa: E731
+        calls = _calls(directory, model)
+        return rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ()), rounds=3)
+
+    smoother = edited("민지는 곧 집에 돌아왔다", tmp_path / "smooth")
+    assert [a.kind for a in smoother.attempts] == ["draft", "repair", "edit"]
+    assert smoother.chosen == 2 and smoother.final.paragraphs[1] == "민지는 곧 집에 돌아왔다"
+    assert smoother.final.note == "smoother"
+
+    # the edit brings a hard word back: denser than the cap, so the repair stays final
+    harder = edited("민지는 어려운 집에 돌아왔다", tmp_path / "hard")
+    assert harder.attempts[2].problems and harder.chosen == 1
 
 
 def test_run_resumes_and_writes_the_rewritten_book(tmp_path):
