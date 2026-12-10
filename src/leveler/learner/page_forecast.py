@@ -54,8 +54,12 @@ class OccurrenceForecast:
     forecast_tap: float  # chronological: fitted on evidence completed before the page was shown
     in_sample_tap: float  # fitted on all evidence, this page included
     logged_tap: float | None  # 1 - the baseline logged when the page was shown, if any
-    tapped: bool
-    rating: str | None  # the learner's rating of a tapped word, if given
+    outcome: str  # tap | check | no_tap
+
+    @property
+    def tapped(self) -> bool:
+        """A check (the reader confirmed a guess) is not a tap: the forecast is of taps."""
+        return self.outcome == "tap"
 
 
 @dataclass(frozen=True)
@@ -97,13 +101,11 @@ def forecast_pages(
             fits[len(training)] = fit_strength_learner(source, training)
         learner = fits[len(training)]
         alignment = align_occurrences(shown, resolve_page(shown.book, shown.context_text))
-        ratings = view.ratings()
         occurrences = []
         for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
             unit = outcome.unit
             appearance = window.next_appearance(unit.lemma)
             logged = [shown.baseline.get(word_id) for word_id in outcome.word_ids]
-            rated = [ratings[word_id] for word_id in outcome.word_ids if word_id in ratings]
             occurrences.append(
                 OccurrenceForecast(
                     outcome.word_ids[0],
@@ -115,8 +117,7 @@ def forecast_pages(
                     1 - _no_tap(unit, in_sample, appearance),
                     # Several stored occurrences: P(any of them tapped), as if independent.
                     None if None in logged else 1 - math.prod(logged),
-                    outcome.tapped,
-                    rated[-1] if rated and outcome.tapped else None,
+                    outcome.outcome,
                 )
             )
         pages.append(

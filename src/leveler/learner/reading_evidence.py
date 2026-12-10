@@ -96,65 +96,83 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
     return Alignment(units, unaligned, excluded)
 
 
+# Outcomes of an occurrence, from the reader's last action on it (see PageView.outcome).
+TAP = "tap"
+CHECK = "check"  # tapped to confirm a guess, then marked "just checking": the reader knew it
+NO_TAP = "no_tap"
+MARK_KINDS = frozenset({"tap", "undo", "check"})
+
+
 @dataclass(frozen=True)
 class PageView:
     """One view of a page: its "shown" event and the events from then until it was left.
 
     `advance` is the event that completed the page (None if it was never completed). Only the
-    first completed view of a page (book, chapter, version, start, end) yields tap / no-tap
-    outcomes: later views of text the reader already knows are not fresh evidence."""
+    first completed view of a page (book, chapter, version, start, end) yields outcomes: later
+    views of text the reader already knows are not fresh evidence. Its outcomes count every tap
+    on the page's occurrences, in any view of the page, from its first view until the reader
+    starts another chapter of the book (`marks_events`): going back to check a word after
+    reading on is part of reading the section."""
 
     shown: ReadingEvent
     events: list[ReadingEvent]  # from the shown event on, in order, up to and including advance
     advance: ReadingEvent | None
     first_completion: bool
+    marks_events: list[ReadingEvent] = field(default_factory=list)  # tap, undo, check, by time
 
     def marks(self) -> dict[str, ReadingEvent]:
-        """word id -> the last tap or undo on it before the page was completed."""
-        return {event.word: event for event in self.events if event.kind in {"tap", "undo"}}
+        """word id -> the reader's last tap, undo or check on it."""
+        return {event.word: event for event in self.marks_events}
 
-    def ratings(self) -> dict[str, str]:
-        """word id -> the last rating given to it on this view."""
-        return {event.word: event.rating for event in self.events if event.kind == "rating"}
-
-    def tapped(self, word_id: str) -> bool | None:
-        """True for a tap, False for no tap, None for no evidence: an undone tap (a likely
-        mis-tap) or an attachment tap (neither a tap on the word nor a sign it was known)."""
+    def outcome(self, word_id: str) -> str | None:
+        """tap, check or no_tap from the last action on the occurrence; an undo is a misclick,
+        the same as no tap. None for an attachment tap (from converted old logs: a tap on the
+        grammar attached to the word, neither a tap on it nor a sign it was known)."""
         mark = self.marks().get(word_id)
-        if mark is None:
-            return False
-        return None if mark.kind == "undo" or mark.attachment_tap else True
+        if mark is None or mark.kind == "undo":
+            return NO_TAP
+        if mark.attachment_tap:
+            return None
+        return TAP if mark.kind == "tap" else CHECK
 
 
 class UnitOutcome(NamedTuple):
-    """Whether one current content unit of a completed page was tapped."""
+    """The outcome of one current content unit of a completed page."""
 
     word_ids: tuple[str, ...]  # the stored occurrences that lie in it, in page order
     unit: ResolvedSpan
-    tapped: bool
-    at: datetime  # the first tap, or the page's completion when not tapped
+    outcome: str  # tap | check | no_tap
+    at: datetime  # the first tap or check, or the page's completion when neither
+
+    @property
+    def tapped(self) -> bool:
+        return self.outcome == TAP
 
 
 def unit_outcomes(view: PageView, alignment: Alignment) -> list[UnitOutcome]:
     """One outcome per current content unit of a completed page view.
 
     Several stored occurrences can lie in one current unit (an older analysis split 이병 into
-    이 and 병): together they are one sighting of it. It was tapped if any of them was; with
-    no tap, an undone or attachment tap on any of them leaves the unit without evidence."""
+    이 and 병): together they are one sighting of it. It was tapped if any of them was, else
+    checked if any was; an attachment tap on any of them leaves it without evidence."""
     groups: dict[tuple[int, int], list[str]] = {}
     for word_id, unit in alignment.units.items():
         groups.setdefault((unit.start, unit.end), []).append(word_id)
     marks = view.marks()
-    outcomes = []
+    result = []
     for word_ids in groups.values():
-        tapped = [view.tapped(word_id) for word_id in word_ids]
+        outcomes = [view.outcome(word_id) for word_id in word_ids]
         unit = alignment.units[word_ids[0]]
-        if any(tapped):
-            first = min(marks[w].time for w, t in zip(word_ids, tapped, strict=True) if t)
-            outcomes.append(UnitOutcome(tuple(word_ids), unit, True, first))
-        elif None not in tapped:
-            outcomes.append(UnitOutcome(tuple(word_ids), unit, False, view.advance.time))
-    return outcomes
+        for kind in (TAP, CHECK):
+            if kind in outcomes:
+                pairs = zip(word_ids, outcomes, strict=True)
+                first = min(marks[w].time for w, o in pairs if o == kind)
+                result.append(UnitOutcome(tuple(word_ids), unit, kind, first))
+                break
+        else:
+            if None not in outcomes:
+                result.append(UnitOutcome(tuple(word_ids), unit, NO_TAP, view.advance.time))
+    return result
 
 
 def page_views(events: Iterable[ReadingEvent]) -> list[PageView]:
@@ -171,14 +189,45 @@ def page_views(events: Iterable[ReadingEvent]) -> list[PageView]:
         if advance is not None:
             after = after[: after.index(advance) + 1]
         views.append((shown, after, advance))
+    views.sort(key=lambda view: view[0].time)
+
+    def page_of(shown: ReadingEvent) -> tuple:
+        return (shown.book, shown.chapter, shown.version, shown.start, shown.end)
+
+    marks_by_page: dict[tuple, list[ReadingEvent]] = {}
+    for shown, after, _ in views:
+        marks_by_page.setdefault(page_of(shown), []).extend(
+            event for event in after if event.kind in MARK_KINDS and event.word is not None
+        )
+    chapter_starts: dict[str, list[tuple[datetime, int]]] = {}
+    for shown, _, _ in views:
+        chapter_starts.setdefault(shown.book, []).append((shown.time, shown.chapter))
+
+    def window_end(shown: ReadingEvent, completed: datetime) -> datetime | None:
+        """When the reader first showed another chapter of the book after `completed`."""
+        return next(
+            (
+                time
+                for time, chapter in chapter_starts[shown.book]
+                if time > completed and chapter != shown.chapter
+            ),
+            None,
+        )
+
     completed_pages = set()
     result = []
-    for shown, after, advance in sorted(views, key=lambda view: view[0].time):
-        page = (shown.book, shown.chapter, shown.version, shown.start, shown.end)
+    for shown, after, advance in views:
+        page = page_of(shown)
         first = advance is not None and page not in completed_pages
-        if advance is not None:
+        marks_events: list[ReadingEvent] = []
+        if first:
             completed_pages.add(page)
-        result.append(PageView(shown, after, advance, first))
+            end = window_end(shown, advance.time)
+            marks_events = sorted(
+                (e for e in marks_by_page[page] if end is None or e.time < end),
+                key=lambda event: event.time,
+            )
+        result.append(PageView(shown, after, advance, first, marks_events))
     return result
 
 
@@ -235,7 +284,7 @@ def chapter_window(
 def _page_evidence(
     view: PageView, alignment: Alignment, window: ScoringWindow | None
 ) -> Iterable[ReadingEvidence]:
-    """Gloss exposures of one page view and, on its first completion, its tap / no-tap
+    """Gloss exposures of one page view and, on its first completion, its tap, check or no-tap
     outcomes (one per current unit, see `unit_outcomes`)."""
     shown = view.shown
     lemmas = alignment.lemmas
@@ -245,6 +294,8 @@ def _page_evidence(
             yield ReadingEvidence(word, shown.book, shown.chapter, event.time, event.time, "gloss")
     if window is None:
         return
+    # Known once the page is completed, or at the last tap or check counted on it, if later.
+    available = max([view.advance.time, *(event.time for event in view.marks_events)])
     for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
         lemma = outcome.unit.lemma
         yield ReadingEvidence(
@@ -252,8 +303,8 @@ def _page_evidence(
             shown.book,
             shown.chapter,
             outcome.at,
-            view.advance.time,
-            "tap" if outcome.tapped else "no_tap",
+            available,
+            outcome.outcome,
             shown.time,
             window.start,
             window.next_appearance(lemma),

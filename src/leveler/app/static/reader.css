@@ -89,7 +89,8 @@ main:has(.reader) {
   line-height: inherit;
   appearance: none;
 }
-.reader .reading-word.marked::before {
+.reader .reading-word.marked::before,
+.reader .reading-word.checked::before {
   content: "";
   position: absolute;
   z-index: -1;
@@ -195,4 +196,16 @@ main:has(.reader) {
   position: fixed; top: .4rem; right: .4rem; z-index: 50; pointer-events: none;
   background: #c62828; color: #fff; font: 700 .75rem/1.4 system-ui, sans-serif;
   padding: .1rem .5rem; border-radius: .3rem;
+}
+
+/* A word looked up "just checking": the same colour as a lookup, outline only. */
+.reader .reading-word.checked::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 0.11em var(--reader-lookup);
+  border-radius: 0.32em;
+}
+#check-lookup[aria-pressed="true"] {
+  color: var(--reader-text, inherit);
+  background: var(--reader-lookup);
+  border-radius: 0.4rem;
 }

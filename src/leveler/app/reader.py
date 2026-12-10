@@ -34,7 +34,12 @@ from leveler.learner.reading_events import (
     ReadingEvent,
     read_reading_events,
 )
-from leveler.learner.reading_evidence import ReadingEvidence, ResolvedSpan, reading_evidence
+from leveler.learner.reading_evidence import (
+    MARK_KINDS,
+    ReadingEvidence,
+    ResolvedSpan,
+    reading_evidence,
+)
 from leveler.learner.reading_pages import (
     PARAGRAPH_SEPARATOR,
     ChapterLayout,
@@ -195,7 +200,7 @@ class Reader:
                 chapter, title, body, glossary, revision(self.settings.lexicon), learner
             )
         with log.lock:
-            position, marks = log.history.chapter(book, chapter, data["version"])
+            position, marks, checks = log.history.chapter(book, chapter, data["version"])
         quiz = section_quiz(path, chapter)
         shown = shown_quiz(quiz, log.quizzes.answers(book, quiz["section"])) if quiz else None
         return {
@@ -204,6 +209,7 @@ class Reader:
             "chapter": chapter,
             "position": position,
             "marks": marks,
+            "checks": checks,
             "quiz": shown,
         }
 
@@ -526,7 +532,7 @@ class ReadingHistory:
             if last is None or event.time >= last.time:
                 self.last_views.pop(event.book, None)
                 self.last_views[event.book] = event
-        if event.word is not None and event.kind in {"tap", "undo"} and not event.attachment_tap:
+        if event.word is not None and event.kind in MARK_KINDS and not event.attachment_tap:
             word_events = self.marks.setdefault(chapter, {})
             previous = word_events.get(event.word)
             if previous is None or event.time >= previous.time:
@@ -535,10 +541,10 @@ class ReadingHistory:
     def chapter(self, book: str, index: int, version: str):
         chapter = (book, index, version)
         position = self.positions.get(chapter)
-        marked = sorted(
-            word for word, event in self.marks.get(chapter, {}).items() if event.kind == "tap"
-        )
-        return position.start if position else 0, marked
+        last = self.marks.get(chapter, {})
+        marked = sorted(word for word, event in last.items() if event.kind == "tap")
+        checked = sorted(word for word, event in last.items() if event.kind == "check")
+        return position.start if position else 0, marked, checked
 
 
 def book_title(book: str) -> str:
