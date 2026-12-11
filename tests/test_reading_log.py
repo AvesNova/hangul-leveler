@@ -354,3 +354,27 @@ def test_conversion_never_writes_over_its_source_or_guesses_a_page_view(tmp_path
     )
     with pytest.raises(ConversionError, match="does not describe itself"):
         convert_reading_log(legacy, tmp_path / "new.jsonl")
+
+
+def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_appearance():
+    snapshot = page_snapshot_fields({"0:0": "가운(gown)을", "0:10": "가운을", "0:14": "학교"})
+    shown = shown_event(baseline={"0:0": None, "0:10": None, "0:14": None}, **snapshot)
+    after = dict(page_view=shown.page_view, baseline=None, **dict.fromkeys(_SNAPSHOT_FIELDS))
+    tap = shown_event(**after, kind="tap", word="0:0", elapsed_ms=1000)
+    advance = shown_event(**after, kind="advance", elapsed_ms=5000)
+
+    def resolve(book, text):
+        return [
+            ResolvedSpan(0, 2, "가운"),
+            ResolvedSpan(10, 12, "가운"),
+            ResolvedSpan(14, 16, "학교"),
+        ]
+
+    for events in ([shown, advance], [shown, tap, advance]):
+        evidence = reading_evidence(events, resolve)
+        # the glossed use, tapped or not, says nothing; the plain use later counts as the
+        # word's second appearance in the chapter
+        assert [(row.word, row.outcome, row.appearance) for row in evidence] == [
+            ("가운", "no_tap", 1),
+            ("학교", "no_tap", 0),
+        ]

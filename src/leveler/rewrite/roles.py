@@ -94,10 +94,20 @@ class Calls:
         return digest
 
     def text(
-        self, role: str, system: str, messages: list[dict], section: str, schema: dict | None = None
+        self,
+        role: str,
+        system: str,
+        messages: list[dict],
+        section: str,
+        schema: dict | None = None,
+        system_cache_ttl: str | None = None,
     ) -> Completion:
+        """One call, logged. `system_cache_ttl` "1h" keeps the cached system prompt an hour, for
+        a role whose calls are more than five minutes apart (one call per section)."""
         settings = self.roles[role]
         params: dict = {"max_tokens": settings.max_tokens}
+        if system_cache_ttl:
+            params["system_cache_ttl"] = system_cache_ttl
         if settings.effort:
             params["effort"] = settings.effort
         if settings.thinking:
@@ -137,6 +147,13 @@ class Calls:
         return completion
 
     def json(
-        self, role: str, system: str, messages: list[dict], section: str, schema: dict
+        self,
+        role: str,
+        system: str,
+        messages: list[dict],
+        section: str,
+        schema: dict,
+        system_cache_ttl: str | None = None,
     ) -> dict:
-        return json.loads(self.text(role, system, messages, section, schema).text)
+        reply = self.text(role, system, messages, section, schema, system_cache_ttl)
+        return json.loads(reply.text)

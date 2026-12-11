@@ -14,7 +14,8 @@ The budget (docs/SPEC.md, Rewriter, Budgets) has three levels:
             hard but passable" (2026-12-11).
   paragraph any 50 consecutive eojeol: at most 3.5 expected taps
   clause    any 8 consecutive eojeol: at most 1.2 expected taps (no clusters of unknown words)
-  glosses   at most 2 inline English glosses per section (they are not counted as taps)
+  glosses   inline English glosses: about 1.5 glossed words per 100 eojeol, at most 2.5, and
+            no two within 8 eojeol; each glossed occurrence counts as GLOSS_TAP_COST of a tap
 
 Windows slide across paragraph breaks, so a dense spot is caught wherever it falls. All numbers
 are starting values, to be tuned against the owner's taps.
@@ -23,7 +24,7 @@ are starting values, to be tuned against the owner's taps.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 import numpy as np
@@ -31,7 +32,7 @@ import numpy as np
 from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 
-from .marks import CUE, CUE_TAP_SHARE, GLOSS, GLOSS_TEXT, read_marks, support_at
+from .marks import CUE, CUE_TAP_SHARE, GLOSS, GLOSS_TAP_COST, GLOSS_TEXT, read_marks, support_at
 
 
 class AnalysedUnit(Protocol):
@@ -65,7 +66,12 @@ class Budget:
 
     target: Band = Band(2.5, 4.5, (WindowCap(50, 3.5), WindowCap(8, 1.2)))
     accept: Band = Band(2.0, 5.5, (WindowCap(50, 4.5), WindowCap(8, 1.6)))
-    english_glosses: int = 2  # most inline English glosses per section
+    # Inline English glosses, in glossed words per 100 eojeol: the rewriter is told the target
+    # and the cap; above the cap, or two glossed words closer than `gloss_spacing_eojeol`, is a
+    # problem.
+    gloss_rate_target: float = 1.5
+    gloss_rate_cap: float = 2.5
+    gloss_spacing_eojeol: int = 8
     # The editor's pass for naturalness tends to make a section harder (it brings back the
     # source's wording), so the rewriter aims this fraction of every band and cap, and only the
     # edit is judged against the full bands.
@@ -73,12 +79,12 @@ class Budget:
 
     def for_rewriter(self) -> Budget:
         """The budget the rewriter writes and repairs against: every band and cap scaled by
-        `rewriter_aim`."""
-        return Budget(
-            _scaled(self.target, self.rewriter_aim),
-            _scaled(self.accept, self.rewriter_aim),
-            self.english_glosses,
-            1.0,
+        `rewriter_aim` (the gloss limits stay as they are)."""
+        return replace(
+            self,
+            target=_scaled(self.target, self.rewriter_aim),
+            accept=_scaled(self.accept, self.rewriter_aim),
+            rewriter_aim=1.0,
         )
 
 
@@ -93,7 +99,7 @@ class WordTap:
     eojeol: int  # index of the eojeol it starts in, counted over the whole section
     surface: str
     lemma: str
-    tap: float  # expected tap as counted: 1 - P(no tap), reduced for a cue, 0 for a gloss
+    tap: float  # expected tap as counted: 1 - P(no tap), reduced for a cue, fixed for a gloss
     model_tap: float  # 1 - P(no tap) from the learner model, before any support mark
     support: str = ""  # cue | gloss (marks.py) | empty
 
@@ -112,9 +118,10 @@ class DenseSpot:
 
 @dataclass(frozen=True)
 class Problem:
-    kind: str  # too_hard | too_easy | dense | glosses
+    kind: str  # too_hard | too_easy | dense | glosses | gloss_spacing
     message: str
     spot: DenseSpot | None = None
+    paragraphs: tuple[int, ...] = ()  # where it is (from 0), for a dense spot or close glosses
 
 
 @dataclass
@@ -185,14 +192,7 @@ class Difficulty:
             found.append(
                 Problem("too_easy", f"{self.rate:.2f} expected taps per 100 eojeol; {band}")
             )
-        glosses = len(self.supported(GLOSS))
-        if glosses > budget.english_glosses:
-            found.append(
-                Problem(
-                    "glosses",
-                    f"{glosses} English glosses; at most {budget.english_glosses} per section",
-                )
-            )
+        found += self.gloss_problems(budget)
         for accepted, aimed in zip(accept.caps, target.caps, strict=True):
             for spot in self.dense_spots(accepted):
                 found.append(
@@ -201,9 +201,49 @@ class Difficulty:
                         f"{spot.peak:.2f} expected taps within {aimed.eojeol} eojeol "
                         f"(aim for at most {aimed.taps:g})",
                         spot,
+                        spot.paragraphs,
                     )
                 )
         return found
+
+    def gloss_problems(self, budget: Budget) -> list[Problem]:
+        """Too many glossed words for the section's length, and glossed words too close."""
+        glossed = self.supported(GLOSS)
+        found = []
+        rate = 100 * len(glossed) / self.eojeol if self.eojeol else 0.0
+        if rate > budget.gloss_rate_cap + 1e-9:
+            found.append(
+                Problem(
+                    "glosses",
+                    f"{len(glossed)} English glosses, {rate:.1f} per 100 eojeol; at most "
+                    f"{budget.gloss_rate_cap:g} per 100 (about {budget.gloss_rate_target:g} is "
+                    "right)",
+                )
+            )
+        for first, second in zip(glossed, glossed[1:], strict=False):
+            if second.eojeol - first.eojeol < budget.gloss_spacing_eojeol:
+                found.append(
+                    Problem(
+                        "gloss_spacing",
+                        f"the English glosses of {first.surface} and {second.surface} are "
+                        f"{second.eojeol - first.eojeol} eojeol apart; keep glossed words at "
+                        f"least {budget.gloss_spacing_eojeol} apart",
+                        paragraphs=tuple(sorted({first.paragraph, second.paragraph})),
+                    )
+                )
+        return found
+
+    def paragraph_taps(self) -> list[float]:
+        """Expected taps in each paragraph."""
+        ends = [*self.paragraph_starts[1:], self.eojeol]
+        return [
+            float(self.taps[start:end].sum())
+            for start, end in zip(self.paragraph_starts, ends, strict=True)
+        ]
+
+    def paragraph_eojeol(self) -> list[int]:
+        ends = [*self.paragraph_starts[1:], self.eojeol]
+        return [end - start for start, end in zip(self.paragraph_starts, ends, strict=True)]
 
     def supported(self, kind: str) -> list[WordTap]:
         return [w for w in self.words if w.support == kind]
@@ -239,12 +279,18 @@ class SectionScorer:
             group_starts.append(offsets)
             count += len(offsets)
         placed = []
+        glossed = set()  # (paragraph, start) of the glosses already placed
         for number, units in enumerate(analysed):
             offsets = group_starts[number]
             for unit in units:
                 support = support_at(marked[number][1], unit.start)
                 if unit.kind != tags.KIND_CONTENT or (support and support.kind == GLOSS_TEXT):
                     continue
+                if support and support.kind == GLOSS:
+                    # a glossed word analysed as several units is one glossed word
+                    if (number, support.start) in glossed:
+                        continue
+                    glossed.add((number, support.start))
                 local = max(0, int(np.searchsorted(offsets, unit.start, side="right")) - 1)
                 placed.append(
                     (number, starts[number] + local, unit, support.kind if support else "")
@@ -254,7 +300,9 @@ class SectionScorer:
         words = []
         for (number, position, unit, support), probability in zip(placed, no_tap, strict=True):
             model_tap = 1 - probability
-            counted = {CUE: model_tap * CUE_TAP_SHARE, GLOSS: 0.0}.get(support, model_tap)
+            counted = {CUE: model_tap * CUE_TAP_SHARE, GLOSS: GLOSS_TAP_COST}.get(
+                support, model_tap
+            )
             taps[position] += counted
             paragraph = paragraphs[number]
             end = max((m.end for m in unit.resolved.unit.morphs), default=unit.start)

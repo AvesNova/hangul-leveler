@@ -98,8 +98,15 @@ def test_anthropic_provider_request_and_usage():
     assert "temperature" not in body and "thinking" not in body
 
     schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
-    p.complete("SYSTEM", [{"role": "user", "content": "가"}], schema=schema, thinking=True)
+    p.complete(
+        "SYSTEM",
+        [{"role": "user", "content": "가"}],
+        schema=schema,
+        thinking=True,
+        system_cache_ttl="1h",
+    )
     body = seen["body"]
+    assert body["system"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert body["output_config"] == {
         "effort": "low",
         "format": {"type": "json_schema", "schema": schema},
@@ -112,6 +119,9 @@ def test_cost_from_usage_and_prices():
     assert cost_usd("claude-sonnet-5-5", usage) == pytest.approx(2.0 + 1.0)
     assert cost_usd("claude-unknown", usage) is None
     assert cost_usd("any/model", {"cost_usd": 0.25}) == 0.25
+    # cache writes: 5-minute ones at the write price, 1-hour ones at twice the input price
+    writes = {"cache_creation_input_tokens": 3_000_000, "cache_creation_1h_input_tokens": 1_000_000}
+    assert cost_usd("claude-opus-5-5", writes) == pytest.approx(2 * 5.0 + 1 * 8.0)
 
 
 def test_openai_compatible_provider_roundtrip():

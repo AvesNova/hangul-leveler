@@ -43,14 +43,18 @@ class Library:
         return SectionScorer(analyse, lambda units: learner.window_reading(units, reading_book))
 
     def names(self, glossary_book: Path):
-        """A function giving the names and invented terms of `glossary_book` found in a text."""
+        """A function giving the names and invented terms of `glossary_book` (the terms the
+        reader treats as names) first listed in a chapter up to the given one (0-based): one
+        list for every section of a chapter, so the rewriter's prompts share it, and nothing
+        from later chapters."""
         glossary = self.reader.glossary(glossary_book)
-        terms = sorted(glossary.terms.term_set()) if glossary else []
+        terms = glossary.terms if glossary else None
+        named = [t for t in terms if not terms.is_title(t)] if terms else []
 
-        def found(text: str) -> tuple[str, ...]:
-            return tuple(term for term in terms if term in text)
+        def up_to(chapter: int) -> tuple[str, ...]:
+            return tuple(sorted(t.term for t in named if t.chapter <= chapter))
 
-        return found
+        return up_to
 
     def learner_fingerprint(self) -> str:
         learner = self.reader.learner()

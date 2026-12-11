@@ -123,7 +123,7 @@ def test_non_content_units_are_not_scored():
     assert difficulty.taps.tolist() == [0.0, 1.0]
 
 
-def test_cue_counts_half_and_gloss_not_at_all():
+def test_cue_counts_half_and_gloss_a_fixed_quarter():
     paragraphs = ["{잠옷}, 그러니까 잘 때 입는 옷을 입고 가운(gown)을 걸쳤다"]
     scorer = _scorer({"잠옷,": 0.8, "가운(gown)을": 0.8})
     difficulty = scorer.difficulty(paragraphs)
@@ -131,13 +131,11 @@ def test_cue_counts_half_and_gloss_not_at_all():
     [cue] = difficulty.supported("cue")
     assert (cue.surface, cue.model_tap, cue.tap) == ("잠옷,", 0.8, 0.4)
     [gloss] = difficulty.supported("gloss")
-    assert gloss.tap == 0.0 and gloss.model_tap == 0.8
-    assert difficulty.expected_taps == pytest.approx(0.4)
+    assert gloss.tap == 0.25 and gloss.model_tap == 0.8
+    assert difficulty.expected_taps == pytest.approx(0.65)
+    # one glossed word in 9 eojeol is 11 per 100, over the cap of 2.5
     assert [
-        p.kind
-        for p in difficulty.problems(
-            Budget(target=Band(0, 6, ()), accept=Band(0, 7, ()), english_glosses=0)
-        )
+        p.kind for p in difficulty.problems(Budget(target=Band(0, 60, ()), accept=Band(0, 70, ())))
     ] == ["glosses"]
 
 
@@ -149,4 +147,4 @@ def test_the_rewriter_aims_below_the_budget_to_leave_room_for_the_edit():
     aimed = budget.for_rewriter()
     assert (aimed.target.low, aimed.target.high) == (2.55, 5.1)
     assert [cap.taps for cap in aimed.accept.caps] == [5.1, 1.7]
-    assert aimed.rewriter_aim == 1.0 and aimed.english_glosses == 2
+    assert aimed.rewriter_aim == 1.0 and aimed.gloss_rate_cap == budget.gloss_rate_cap

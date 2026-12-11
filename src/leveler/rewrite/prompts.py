@@ -5,9 +5,11 @@ the quiz filters answer the quiz without the text (closed book) and with the sou
 book); the rewriter writes the section and repairs it; the checker answers the fact checks
 from the rewrite alone; the final answerer answers the quiz from the final rewrite.
 
-Prompt order serves caching: the system prompt is fixed per role, and in the rewriter's
-messages the material that stays the same across a section's attempts (context and source)
-comes before what changes (the current rewrite and its check results).
+Prompt order serves caching (loop.py): the system prompt is fixed per role for a run, and in
+the rewriter's messages what is shared by every section of a chapter (the book and its names)
+comes first, then the section (context and source), then what changes with each attempt (the
+current rewrite and its check results). Every rewriter call uses the same reply schema, because
+the schema is part of the cached prefix.
 
 PROMPT_VERSION hashes every template here; it is logged with every run.
 """
@@ -50,23 +52,32 @@ does not say or clearly imply, and reveal nothing earlier than the source does.
 </how_the_rewrite_is_judged>
 
 <how_to_write_it>
-For each hard word, use the first of these moves that works:
-1. Keep it, if the budget allows. A word gets cheaper each time it comes back in the section \
-(its tap chance roughly halves by the second use and is small by the fourth), so a word the \
-story keeps using, like a key object, place or event, is usually better kept than replaced \
-every time.
-2. For such a recurring word, if a short Korean explanation fits naturally, explain it at its \
-first use and use the plain word afterwards. Mark the explained word with braces at that one \
-use: "{{잠옷}} 차림, 잘 때 입던 옷 그대로". The explanation must make the meaning \
-clear to this reader in common words; if no natural one exists, use another move.
-3. Replace it with a precise common word.
-4. Restructure the sentence, or the paragraph, so that the word is not needed.
-5. Rarely, for a word that must stay, is hard to explain and is not worth learning, write a \
-one- or two-word English gloss in brackets right after it: "가운(gown)". At most \
-{english_glosses} in the section.
-Never replace a word by a vague description of it, at every use: "직접 와서 질문에 대답하는 \
-시험" for 면접 loses the meaning, and "바람 빠지는 소리" for 한숨 is harder than the word. A \
-description longer than the word it replaces is a warning sign; restructuring is usually better.
+For each word this reader would likely have to look up, choose the move by the kind of word:
+1. A word the story keeps using (a key object, place, event or idea): keep it. It gets cheaper \
+each time it comes back in the section (its tap chance roughly halves by the second use and is \
+small by the fourth), and the reader learns it by meeting it again. If a short Korean \
+explanation fits naturally, explain it at its first use and use the plain word afterwards; \
+mark the explained word with braces at that one use: "{{작업복}} 차림, 일할 때 입는 옷 그대로". \
+The explanation must make the meaning clear in common words; if none fits, keep the word plain.
+2. A word that does not come back and whose exact identity carries the image: a concrete noun \
+(an object, a garment, a food, an animal, a plant, a tool), a mimetic or onomatopoeic word \
+(의성어, 의태어), or any other word a paraphrase would blur. Keep the source's word and write \
+a short English gloss in brackets right after it, before any particle: "갈퀴(rake)를 들고", \
+"살금살금(on tiptoe) 다가갔다". This is the preferred move for such a word: the picture stays \
+exact, the sentence keeps its shape, and the reader reads on without looking anything up, \
+whereas a Korean explanation is wasted on a word they will not meet again. About \
+{gloss_target:g} glossed words per 100 eojeol is right, at most {gloss_cap:g}, and never two \
+within {gloss_spacing} eojeol of each other. A glossed word counts as {gloss_tap_cost:g} of an \
+expected tap.
+3. Any other hard word: keep it where the budget allows and the context makes it guessable; \
+otherwise use a precise common word that means the same, or restructure the sentence or \
+paragraph so that the word is not needed.
+4. Last resort: a description in place of the word. A native speaker who read earlier rewrites \
+found this is what made them harder to read than the original: descriptive clauses stacked \
+before one noun ("마당의 낙엽을 긁어모을 때 쓰는, 끝이 여러 갈래로 갈라진 긴 도구를 들고" where \
+"갈퀴(rake)를 들고" says it), a definition longer and vaguer than the word it replaces, and a \
+mimetic word's sound or motion lost ("빗방울이 창문을 톡톡 두드렸다" turned into "빗방울이 \
+창문에 가볍게 여러 번 부딪쳤다"). Use it only when no move above works, and keep it short.
 
 Simplify within Korean. The rewrite must read as if a Korean author had written it for \
 this reader, not as a translation or a textbook:
@@ -75,12 +86,10 @@ and keep the grammar about as complex as the source's, if anything a little easi
 sentence, reorder clauses or rephrase freely; say outright what the source implies when that \
 is easier than a hard word. Purely atmospheric description may be condensed into simpler terms \
 when its detail is not plot.
-- Avoid what a native speaker found wrong in earlier rewrites: several relative clauses \
-stacked before one noun to fit an explanation in; a precise word replaced by its dictionary \
-definition; mimetic words (의성어, 의태어) dropped, though they carry the tone and are often \
-easy; explaining what the reader can already infer, or restating it in a teacher's voice \
-(그러니까…, 즉…); a vague idiom where the source was concrete; English-shaped Korean (번역투), \
-such as needless 그녀/그것, ~에 의해, ~을/를 가지다.
+- Avoid the native speaker's other complaints too: explaining what the reader can \
+already infer, or restating it in a teacher's voice (그러니까…, 즉…); a vague idiom where the \
+source was concrete; English-shaped Korean (번역투), such as needless 그녀/그것, ~에 의해, \
+~을/를 가지다. Mimetic words carry the tone and are often easy: keep them.
 - Keep the voice: point of view, tense, the narrator's tone, the dialogue and each speaker's \
 speech level (반말, 해요체, 합쇼체 and so on). Write natural modern literary Korean.
 - Keep the names and invented terms of the story exactly as written; they are not counted as \
@@ -89,9 +98,11 @@ unknown words.
 </how_to_write_it>"""
 
 DRAFT_FORMAT = """\
-Rewrite the source section for the reader. Reply with the rewritten section only: plain \
-Korean prose with the marks above where you use them, paragraphs separated by one blank line, \
-dialogue in quotation marks as in the source. No title, numbering, notes or comments."""
+Rewrite the source section for the reader: plain Korean prose with the marks above where you \
+use them, dialogue in quotation marks as in the source. Reply in JSON: `changes` holds the \
+whole rewritten section, one item per paragraph in order, numbered from 1, each with its \
+complete text (no title, numbering or comments in the text); `note` says in a sentence or two \
+how you handled the hardest words."""
 
 REPAIR_TASK = """\
 An automatic check of your rewrite found the problems above. Fix them by changing only the \
@@ -99,13 +110,13 @@ paragraphs that need it; leave the others as they are. Keep everything else the 
 do: the story's facts, the voice and the difficulty target. Fixing a dense spot or a hard word \
 usually means rephrasing its sentence with common words, not deleting what it says; a missing \
 or wrong fact is fixed by telling it as the source does. Use the same marks as in the \
-draft: braces around an explained word, brackets for an English gloss.
+draft: braces around an explained word, an English gloss in brackets right after a word.
 
 Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
 its complete new text (a text may contain a blank line to split the paragraph in two; an \
 empty text deletes the paragraph). `note` says in a sentence what you changed."""
 
-REPAIR_SCHEMA = {
+CHANGES_SCHEMA = {
     "type": "object",
     "properties": {
         "changes": {
@@ -131,10 +142,10 @@ one reader:
 {reader}
 </reader>
 
-The rewrite keeps the story but uses easier words. It was written against a vocabulary \
-target, and in places it reads like a simplification rather than like Korean prose. You make \
-one editing pass so that it reads as if a Korean author had written it for this reader: \
-natural to a native speaker, and neither harder nor easier for this reader than it is now.
+The rewrite keeps the story in easier words, and in places it reads like a simplification \
+rather than like Korean prose. You make one light editing pass so that it sounds natural to a \
+native ear, without making it harder or easier for this reader: no word rarer than the words \
+around it, no harder grammar, and nothing made simpler than it is now.
 
 <what_to_fix>
 - Stacked structure: several relative clauses or a long chain of modifiers before one noun; a \
@@ -143,27 +154,27 @@ sentence (reorder, rephrase); split a sentence only when nothing else makes it r
 - English-shaped Korean (번역투): needless 그/그녀/그것, ~에 의해, ~을/를 가지다, nominalised \
 endings piled up, English word order.
 - A dictionary-definition paraphrase where a natural turn of phrase says it as easily.
+- A concrete word of the source turned vague, or a mimetic word (의성어, 의태어) of the source \
+dropped: you may bring the source's word back. If this reader might not know it, write a short \
+English gloss in brackets right after it, before any particle, as the rewrite does: \
+"갈퀴(rake)를".
 - Over-explanation and a teacher's voice: restating what the reader already understood, \
 그러니까… or 즉… used to explain.
-- Flat or vague wording where the source was concrete, and mimetic words (의성어, 의태어) of the \
-source that the rewrite dropped: bring them back when they are common.
 - Awkward joins left by earlier repairs.
 </what_to_fix>
 
 <what_to_keep>
-- The difficulty. Don't introduce a word harder than the words around it. The words of the \
-rewrite this reader is likely to tap are listed: don't add new ones like them, and keep those \
-already there unless you are only moving them. A word from the source that is not on the \
-source's list is safe to bring back.
-- The marks: braces around an explained word ({{word}}) and English glosses in brackets after \
-a word, exactly as they are.
+- The marks: braces around an explained word ({{word}}) and English glosses in brackets right \
+after a word, exactly as they are.
 - Every fact, its order, who says what, each speaker's speech level, the names, the \
 paragraphing, and the grammar level (about the same; a little easier is fine).
 </what_to_keep>
 
-Change only what needs it; many paragraphs may already be fine. Reply in JSON: `changes` \
-lists each paragraph you change by its number in <rewrite>, with its complete new text; \
-`note` says in a sentence or two what kind of thing you changed."""
+Make small edits: a phrase or a sentence, not a whole paragraph rewritten, and leave alone the \
+paragraphs that already read well. Each paragraph you change is checked on its own and may be \
+put back as it was, so make every change complete within its paragraph. Reply in JSON: \
+`changes` lists each paragraph you change by its number in <rewrite>, with its complete new \
+text; `note` says in a sentence or two what kind of thing you changed."""
 
 FACTS_SYSTEM = """\
 You write checkable questions about one section of a Korean novel. They test whether a \
@@ -227,7 +238,9 @@ question's own words point to the answer, and never make the wrong options absur
 off-topic.
 
 Use Korean names as written in the text. Spread the correct answers over A to E. `paragraphs` \
-lists the numbers of the source paragraphs the answer rests on."""
+lists the numbers of the source paragraphs the answer rests on. `names` lists every name, \
+invented word and title of the story exactly as you spelled them in the questions and options \
+(the closed-book test replaces them with placeholders)."""
 
 QUIZ_SCHEMA = {
     "type": "object",
@@ -245,9 +258,10 @@ QUIZ_SCHEMA = {
                 "required": ["question", "options", "answer", "paragraphs"],
                 "additionalProperties": False,
             },
-        }
+        },
+        "names": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["questions"],
+    "required": ["questions", "names"],
     "additionalProperties": False,
 }
 
@@ -258,8 +272,9 @@ Answer each question with yes or no, or with an option letter; answer not_stated
 passage does not let you answer it."""
 
 ANSWER_BLIND_SYSTEM = """\
-Answer multiple-choice questions about a Korean novel you have not read. Give your best guess \
-for each, from general knowledge and the wording of the question and options."""
+Answer multiple-choice questions about a story that has never been published, so you cannot \
+have read it; its names and invented words are placeholders. Give your best guess for each, \
+from general knowledge and the wording of the question and options."""
 
 ANSWERS_SCHEMA = {
     "type": "object",
@@ -291,7 +306,7 @@ PROMPT_VERSION = hashlib.sha256(
             REWRITER_SYSTEM,
             DRAFT_FORMAT,
             REPAIR_TASK,
-            REPAIR_SCHEMA,
+            CHANGES_SCHEMA,
             EDITOR_SYSTEM,
             FACTS_SYSTEM,
             FACTS_SCHEMA,

@@ -3,7 +3,9 @@
 The log records what a page showed (the whole paragraphs it was cut from, its window in them and
 the word spans). Which lemma each occurrence is evidence about is derived here by re-resolving
 that context with the current analysis. Only occurrences that are content words in the current
-analysis are vocabulary evidence; taps on grammar, titles and names stay in the raw log.
+analysis are vocabulary evidence; taps on grammar, titles and names stay in the raw log. A word
+shown with an inline English gloss (가운(gown), in rewritten books) is no evidence either way:
+not tapping it says nothing about knowing it.
 """
 
 import logging
@@ -14,6 +16,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import NamedTuple
 
+from leveler.books.rewritten import glossed_word_spans
 from leveler.learner.reading_events import ReadingEvent
 from leveler.text.lexicon.table import Resolved
 from leveler.text.tags import KIND_CONTENT
@@ -100,6 +103,7 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
 TAP = "tap"
 CHECK = "check"  # tapped to confirm a guess, then marked "just checking": the reader knew it
 NO_TAP = "no_tap"
+GLOSSED = "glossed"  # shown with an inline English gloss: no evidence, whatever the reader did
 MARK_KINDS = frozenset({"tap", "undo", "check"})
 
 
@@ -144,7 +148,7 @@ class UnitOutcome(NamedTuple):
 
     word_ids: tuple[str, ...]  # the stored occurrences that lie in it, in page order
     unit: ResolvedSpan
-    outcome: str  # tap | check | no_tap
+    outcome: str  # tap | check | no_tap | glossed
     at: datetime  # the first tap or check, or the page's completion when neither
 
     @property
@@ -157,15 +161,20 @@ def unit_outcomes(view: PageView, alignment: Alignment) -> list[UnitOutcome]:
 
     Several stored occurrences can lie in one current unit (an older analysis split 이병 into
     이 and 병): together they are one sighting of it. It was tapped if any of them was, else
-    checked if any was; an attachment tap on any of them leaves it without evidence."""
+    checked if any was; an attachment tap on any of them leaves it without evidence. A unit in
+    a glossed word is `GLOSSED` (callers count its appearance but take no evidence from it)."""
     groups: dict[tuple[int, int], list[str]] = {}
     for word_id, unit in alignment.units.items():
         groups.setdefault((unit.start, unit.end), []).append(word_id)
     marks = view.marks()
+    glossed = glossed_word_spans(view.shown.context_text)
     result = []
     for word_ids in groups.values():
         outcomes = [view.outcome(word_id) for word_id in word_ids]
         unit = alignment.units[word_ids[0]]
+        if any(start <= unit.start < end for start, end in glossed):
+            result.append(UnitOutcome(tuple(word_ids), unit, GLOSSED, view.advance.time))
+            continue
         for kind in (TAP, CHECK):
             if kind in outcomes:
                 pairs = zip(word_ids, outcomes, strict=True)
@@ -301,6 +310,9 @@ def _page_evidence(
     available = max([view.advance.time, *(event.time for event in view.marks_events)])
     for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
         lemma = outcome.unit.lemma
+        appearance = window.next_appearance(lemma)  # a glossed use is still an appearance
+        if outcome.outcome == GLOSSED:
+            continue
         yield ReadingEvidence(
             lemma,
             shown.book,
@@ -310,7 +322,7 @@ def _page_evidence(
             outcome.outcome,
             shown.time,
             window.start,
-            window.next_appearance(lemma),
+            appearance,
         )
 
 

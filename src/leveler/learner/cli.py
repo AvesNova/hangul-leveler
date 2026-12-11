@@ -91,12 +91,39 @@ def _page_forecast(args: argparse.Namespace) -> None:
     print(f"report written to {args.report}")
 
 
+def _chapter_eojeol(books_dir: Path, books: set[str]) -> dict[tuple[str, int], int]:
+    """(book, chapter) -> eojeol of the chapter's scored text, as the reader splits the book."""
+    from leveler.books.blocks import split_blocks, split_chapters
+
+    lengths = {}
+    for book in books:
+        path = books_dir / book / "book.md"
+        if not path.is_file():
+            continue
+        chapters = split_chapters(path.read_text(encoding="utf-8"), book)
+        for index, (title, body) in enumerate(chapters):
+            blocks = split_blocks(body, title)
+            text = " ".join(b.text for b in blocks if b.scored and not b.image)
+            lengths[(book, index)] = len(text.split())
+    return lengths
+
+
 def _reading_summary(args: argparse.Namespace) -> None:
     from leveler.learner.reading_events import read_reading_events
-    from leveler.learner.reading_tap_summary import format_tap_summary, reading_tap_summary
+    from leveler.learner.reading_tap_summary import (
+        format_interruptions,
+        format_tap_summary,
+        interruptions,
+        reading_tap_summary,
+    )
 
     events = read_reading_events(args.private_repo / "reader" / "events.jsonl")
-    print(format_tap_summary(reading_tap_summary(e for e in events if args.book in (None, e.book))))
+    events = [e for e in events if args.book in (None, e.book)]
+    print(format_tap_summary(reading_tap_summary(events)))
+    print()
+    print("Interruptions per chapter (per 100 eojeol of the chapter's current text):")
+    lengths = _chapter_eojeol(args.private_repo / "books", {e.book for e in events})
+    print(format_interruptions(interruptions(events, lengths)))
 
 
 def model_arguments(p: argparse.ArgumentParser) -> None:
@@ -158,7 +185,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     pages.set_defaults(handler=_page_forecast)
 
     summary = learner_sub.add_parser(
-        "reading-summary", help="Taps, tap rate and undo rate of the reading log by kind"
+        "reading-summary", help="Taps, tap rate and undo rate by kind; interruptions per chapter"
     )
     summary.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
     summary.add_argument("--book", help="Restrict to this book")

@@ -1,10 +1,16 @@
-"""Per-kind tap counts, undo rate and the separate row for converted attachment taps."""
+"""Per-kind tap counts, undo rate and the separate row for converted attachment taps; every
+interruption of a chapter, by what it turned out to be."""
 
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_tap_summary import format_tap_summary, reading_tap_summary
+from leveler.learner.reading_tap_summary import (
+    format_interruptions,
+    format_tap_summary,
+    interruptions,
+    reading_tap_summary,
+)
 
 
 def events(taps):
@@ -70,3 +76,32 @@ def test_taps_on_a_page_view_never_shown_are_skipped():
     """A view whose shown event was refused: its tapped kinds are unknown."""
     rows = events([("tap", "0:0", {})])[1:]
     assert all(row.taps == 0 for row in reading_tap_summary(rows))
+
+
+def test_interruptions_split_every_tap_event_of_a_chapter():
+    rows = interruptions(
+        events(
+            [
+                ("tap", "0:0", {}),  # content, left tapped: a counted tap
+                ("tap", "0:0", {}),  # opened again: a repeat
+                ("tap", "0:2", {}),  # grammar
+                ("tap", "0:6", {}),  # name
+                ("undo", "0:6", {}),
+                ("tap", "0:6", {}),  # opened again after the undo: a repeat
+            ]
+        ),
+        {("dallergut-dream-department-store", 0): 50},
+    )
+    (row,) = rows
+    assert (row.counted_taps, row.checks, row.undone) == (1, 0, 0)
+    assert (row.grammar_taps, row.name_taps, row.repeat_taps, row.total) == (1, 1, 2, 5)
+    assert row.per_100_eojeol(row.total) == 10.0
+    assert "| 0 | 50 | 1 (2.0) | 0 (0.0) |" in format_interruptions(rows)
+
+
+def test_checked_and_undone_content_words_are_interruptions_but_not_counted_taps():
+    (row,) = interruptions(
+        events([("tap", "0:0", {}), ("check", "0:0", {}), ("tap", "0:0", {"attachment_tap": True})])
+    )
+    assert (row.counted_taps, row.checks, row.grammar_taps, row.repeat_taps) == (0, 1, 1, 0)
+    assert row.eojeol is None and row.per_100_eojeol(row.total) is None
