@@ -5,24 +5,59 @@ from types import SimpleNamespace
 import pytest
 
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
-from leveler.rewrite.sections import chapter_sections, section_breaks
+from leveler.rewrite.sections import SectionSizes, chapter_sections, plan_breaks
 from leveler.text import tags
 
+SIZES = SectionSizes(target=300, low=200, high=400, weight=8.0)
 
-def test_breaks_split_into_near_equal_sections_at_paragraph_breaks():
-    # 10 paragraphs of 100 eojeol, target 300: round(1000 / 300) = 3 sections
-    assert section_breaks([100] * 10, 300) == [3, 7]
-    # shorter than half the target: one section
-    assert section_breaks([50, 50], 300) == []
+
+def test_without_strong_breaks_the_plan_is_near_even():
+    # 10 paragraphs of 100 eojeol, target 300: three or four sections near 300
+    starts = plan_breaks([100] * 10, [0] * 11, SIZES)
+    sizes = [b - a for a, b in zip([0, *starts], [*starts, 10], strict=True)]
+    assert all(2 <= size <= 4 for size in sizes)
+    # shorter than `low`: one section
+    assert plan_breaks([50, 50], [0, 0, 0], SIZES) == []
+
+
+def test_the_plan_moves_a_cut_to_a_strong_break():
+    strengths = [0] * 11
+    strengths[4] = 3  # a scene change after 400 eojeol: one section of 400, then 600
+    assert plan_breaks([100] * 10, strengths, SIZES) == [4, 7]
+    # bounds are hard: a scene change after 100 eojeol is too early to cut at
+    strengths = [0] * 11
+    strengths[1] = 3
+    assert 1 not in plan_breaks([100] * 10, strengths, SIZES)
+
+
+def test_a_paragraph_longer_than_high_is_a_section_of_its_own():
+    assert plan_breaks([300, 900, 300], [0, 0, 0, 0], SIZES) == [1, 2]
+
+
+def test_without_a_split_inside_the_bounds_only_the_penalty_counts():
+    # 3 x 250 = 750: one section is over `high`, any cut leaves one under `low`; two are best
+    assert plan_breaks([250, 250, 250], [0, 0, 0, 0], SectionSizes(400, 300, 600)) in ([1], [2])
 
 
 def test_sections_keep_every_paragraph_in_order():
-    paragraphs = [f"문단 {number} " + "말 " * 99 for number in range(10)]
-    sections = chapter_sections(4, "제목", paragraphs, target=300)
+    paragraphs = [f"문단 {number} " + "말 " * 98 for number in range(9)]
+    sections = chapter_sections(4, "제목", paragraphs, [0] * 10, sizes=SIZES)
     assert [s.number for s in sections] == [1, 2, 3]
     assert [p for s in sections for p in s.paragraphs] == paragraphs
     assert sections[1].title == "제목 (2/3)"
     assert sections[0].id.startswith("ch04-s01-")
+
+
+def test_finished_sections_are_kept_and_only_the_rest_is_planned():
+    paragraphs = [f"문단 {number} " + "말 " * 98 for number in range(12)]
+    strengths = [0] * 13
+    strengths[9] = 3
+    finished = [tuple(paragraphs[:5])]
+    sections = chapter_sections(4, "제목", paragraphs, strengths, finished, SIZES)
+    assert sections[0].paragraphs == finished[0]
+    assert [len(s.paragraphs) for s in sections] == [5, 4, 3]
+    with pytest.raises(SystemExit):
+        chapter_sections(4, "제목", paragraphs, strengths, [tuple(paragraphs[1:3])], SIZES)
 
 
 def _unit(paragraph: str, word: str, kind: str = tags.KIND_CONTENT):

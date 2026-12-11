@@ -33,7 +33,7 @@ from .loop import Context, SectionResult, rewrite_section
 from .marks import published
 from .prompts import PROMPT_VERSION
 from .roles import Calls, RoleSettings
-from .sections import Section
+from .sections import Section, SectionSizes
 
 NEXT_SOURCE_PARAGRAPHS = 2
 
@@ -126,7 +126,7 @@ def start_run(run_dir: Path, config: dict) -> None:
     path = run_dir / "config.json"
     if path.is_file():
         old = json.loads(path.read_text(encoding="utf-8"))
-        keys = ("book", "section_eojeol", "budget", "roles", "rounds", "prompt_version")
+        keys = ("book", "section_sizes", "budget", "roles", "rounds", "prompt_version")
         changed = [key for key in keys if old.get(key) != config.get(key)]
         if changed:
             raise SystemExit(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
@@ -138,7 +138,7 @@ def start_run(run_dir: Path, config: dict) -> None:
 def run_config(
     book: str,
     chapters: list[int],
-    section_eojeol: int,
+    section_sizes: SectionSizes,
     budget: Budget,
     roles: dict[str, RoleSettings],
     rounds: int,
@@ -150,7 +150,7 @@ def run_config(
         "prompt_version": PROMPT_VERSION,
         "book": book,
         "chapters": chapters,
-        "section_eojeol": section_eojeol,
+        "section_sizes": asdict(section_sizes),
         "budget": asdict(budget),
         "roles": {role: asdict(settings) for role, settings in roles.items()},
         "rounds": rounds,
@@ -206,5 +206,11 @@ def rewrite_sections(
             f"quiz {sum(g.correct for g in result.quiz_answers)}/{len(result.quiz_answers)}, "
             f"${record['cost_usd']:.2f} (run ${calls.budget.spent:.2f})"
         )
-        on_finished([done[s.id] for s in sections if s.id in done])
-    return [done[s.id] for s in sections if s.id in done]
+        on_finished(_finished(sections, done))
+    return _finished(sections, done)
+
+
+def _finished(sections: list[Section], done: dict[str, dict]) -> list[dict]:
+    """The finished records in book order, titled by the current plan: a kept section's count
+    of sections in its chapter changes when the rest of the chapter is planned anew."""
+    return [{**done[s.id], "title": s.title, "count": s.count} for s in sections if s.id in done]

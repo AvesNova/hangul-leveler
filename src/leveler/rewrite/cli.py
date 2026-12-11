@@ -1,4 +1,4 @@
-"""`leveler rewrite sections|run`. Registered from leveler.cli via `add_parser`."""
+"""`leveler rewrite breaks|sections|run|meanings`. Registered from leveler.cli via `add_parser`."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from datetime import datetime
 from pathlib import Path
 
 from .roles import DEFAULT_ROLES
-from .sections import DEFAULT_SECTION_EOJEOL
 
 
 def _base():
@@ -29,8 +28,9 @@ def library_settings(args: argparse.Namespace):
     )
 
 
-def _book_sections(args: argparse.Namespace, library):
-    from .sections import book_chapters, chapter_sections
+def _chosen_chapters(args: argparse.Namespace, library):
+    """The book's path, all its chapters (title, paragraphs) and the chosen indices."""
+    from .sections import book_chapters
 
     path = library.book_path(args.book)
     chapters = book_chapters(path)
@@ -38,12 +38,57 @@ def _book_sections(args: argparse.Namespace, library):
     for index in chosen:
         if not 0 <= index < len(chapters):
             raise SystemExit(f"{args.book} has chapters 0 to {len(chapters) - 1}")
-    sections = [
-        section
-        for index in chosen
-        for section in chapter_sections(index, *chapters[index], args.section_eojeol)
-    ]
-    return path, chosen, sections
+    return path, chapters, chosen
+
+
+def _plan_sections(path: Path, chapters, chosen: list[int], finished: dict[str, dict]):
+    """The chosen chapters' sections: finished ones (records of an earlier or this run) kept,
+    the rest planned at the stored break ratings."""
+    from .breaks import break_strengths
+    from .sections import chapter_sections
+
+    sections = []
+    for index in chosen:
+        title, paragraphs = chapters[index]
+        done = sorted(
+            (record for record in finished.values() if record["chapter"] == index),
+            key=lambda record: record["number"],
+        )
+        strengths = break_strengths(path.parent, index, paragraphs)
+        sections += chapter_sections(
+            index, title, paragraphs, strengths, [tuple(r["source"]) for r in done]
+        )
+    return sections
+
+
+# --- breaks ------------------------------------------------------------------
+
+
+def _breaks(args: argparse.Namespace) -> None:
+    from leveler.books.glossary.calls import Budget as SpendCeiling
+
+    from .breaks import DEFAULT_SEGMENTER, SEGMENTER, has_ratings, rate_breaks, save_ratings
+    from .library import Library
+    from .roles import Calls
+
+    library = Library(library_settings(args))
+    path, chapters, chosen = _chosen_chapters(args, library)
+    directory = path.parent / "breaks"
+    directory.mkdir(parents=True, exist_ok=True)
+    calls = Calls({SEGMENTER: DEFAULT_SEGMENTER}, directory, SpendCeiling(args.max_cost))
+    for index in chosen:
+        title, paragraphs = chapters[index]
+        if has_ratings(path.parent, index, paragraphs) and not args.again:
+            print(f"[{index}] {title}: already rated")
+            continue
+        ratings = rate_breaks(calls, paragraphs, f"{args.book}/{index}/breaks")
+        saved = save_ratings(path.parent, index, paragraphs, DEFAULT_SEGMENTER.model, ratings)
+        counts = [sum(r["strength"] == s for r in ratings.values()) for s in range(4)]
+        print(
+            f"[{index}] {title}: {len(ratings)} of {len(paragraphs) - 1} breaks rated, "
+            f"strengths 0-3: {counts} -> {saved}"
+        )
+    print(f"spent ${calls.budget.spent:.3f}")
 
 
 # --- sections ----------------------------------------------------------------
@@ -52,9 +97,12 @@ def _book_sections(args: argparse.Namespace, library):
 def _sections(args: argparse.Namespace) -> None:
     from .difficulty import Budget
     from .library import Library
+    from .run import SECTIONS_FILE, read_records
 
     library = Library(library_settings(args))
-    path, _, sections = _book_sections(args, library)
+    path, chapters, chosen = _chosen_chapters(args, library)
+    finished = read_records(args.continue_from / SECTIONS_FILE) if args.continue_from else {}
+    sections = _plan_sections(path, chapters, chosen, finished)
     scorer = library.scorer(path)
     budget = Budget()
     print(
@@ -112,10 +160,19 @@ def _run(args: argparse.Namespace) -> None:
     from .difficulty import Budget
     from .library import Library
     from .roles import Calls, roles_with
-    from .run import continue_run, rewrite_sections, run_config, start_run, write_book
+    from .run import (
+        SECTIONS_FILE,
+        continue_run,
+        read_records,
+        rewrite_sections,
+        run_config,
+        start_run,
+        write_book,
+    )
+    from .sections import SectionSizes
 
     library = Library(library_settings(args))
-    path, chapters, sections = _book_sections(args, library)
+    path, chapters, chosen = _chosen_chapters(args, library)
     roles = roles_with(_role_overrides(args.role))
     budget = Budget()
     scorer = library.scorer(path)
@@ -127,8 +184,8 @@ def _run(args: argparse.Namespace) -> None:
     )
     config = run_config(
         args.book,
-        chapters,
-        args.section_eojeol,
+        chosen,
+        SectionSizes(),
         budget,
         roles,
         args.rounds,
@@ -139,6 +196,7 @@ def _run(args: argparse.Namespace) -> None:
     if args.continue_from:
         copied = continue_run(run_dir, args.continue_from)
         print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
+    sections = _plan_sections(path, chapters, chosen, read_records(run_dir / SECTIONS_FILE))
     calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
 
     def publish(records: list[dict]) -> None:
@@ -218,16 +276,26 @@ def add_parser(sub) -> None:
     def book_arguments(p: argparse.ArgumentParser) -> None:
         p.add_argument("book", help="Book slug under the private repo's books/")
         p.add_argument("--chapter", type=int, action="append", help="Chapter index (repeatable)")
-        p.add_argument("--section-eojeol", type=int, default=DEFAULT_SECTION_EOJEOL)
         p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
         model_arguments(p)
         p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
+
+    p = rewrite_sub.add_parser(
+        "breaks", help="Rate every paragraph break as a stopping point (model calls)"
+    )
+    book_arguments(p)
+    p.add_argument("--max-cost", type=float, required=True, help="US dollars")
+    p.add_argument("--again", action="store_true", help="Rate chapters already rated again")
+    p.set_defaults(handler=_breaks)
 
     p = rewrite_sub.add_parser(
         "sections", help="Split chapters into sections and score them against the budget"
     )
     book_arguments(p)
     p.add_argument("--top", type=int, default=12, help="Hardest words shown per section")
+    p.add_argument(
+        "--continue-from", type=Path, help="A run whose finished sections are kept as they are"
+    )
     p.set_defaults(handler=_sections)
 
     p = rewrite_sub.add_parser(
