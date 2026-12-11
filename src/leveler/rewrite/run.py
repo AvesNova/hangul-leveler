@@ -215,6 +215,7 @@ def rewrite_sections(
 
 
 def _finished(sections: list[Section], done: dict[str, dict]) -> list[dict]:
-    """The finished records in book order, titled by the current plan: a kept section's count
-    of sections in its chapter changes when the rest of the chapter is planned anew."""
-    return [{**done[s.id], "title": s.title, "count": s.count} for s in sections if s.id in done]
+    """The finished records in book order, as written. A kept section keeps its title even
+    when the rest of its chapter is planned anew: the title is part of the chapter version
+    the owner's bookmarks, marks and popup meanings are stored under."""
+    return [done[s.id] for s in sections if s.id in done]
