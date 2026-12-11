@@ -240,6 +240,8 @@ def test_the_closed_book_filter_sees_names_masked_and_drops_are_counted(tmp_path
         "dropped_closed_book": 0,
         "dropped_open_book": 0,
         "kept": 1,
+        "answer_longest": 0,
+        "answer_longest_kept": 0,
     }
     assert set(result.quiz_written.masks) == {"민지", "Minji"}
 
@@ -296,3 +298,14 @@ def test_a_new_run_continues_an_earlier_one(tmp_path):
         "continued_from": str(earlier),
     }
     assert continue_run(new, earlier) == 0  # never over a run that has sections
+
+
+def test_a_right_option_longer_than_every_wrong_one_is_flagged():
+    from leveler.rewrite.questions import Question, QuizFilter
+
+    def flag(options, answer):
+        return QuizFilter(Question("q?", tuple(options), answer, ()), "A", "B").answer_longest
+
+    assert flag(["a", "a long right answer", "b", "c", "d"], "B")
+    assert not flag(["aaaa", "bbbb", "c", "d", "e"], "B")  # a tie is no tell
+    assert not flag(["a much longer wrong one", "bb", "c", "d", "e"], "B")
