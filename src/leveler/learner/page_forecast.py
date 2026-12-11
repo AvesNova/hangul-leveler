@@ -31,6 +31,7 @@ from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import Observation
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import (
+    GLOSSED,
     PageResolver,
     ResolvedSpan,
     ScoringWindow,
@@ -112,6 +113,8 @@ def forecast_pages(
         for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
             unit = outcome.unit
             appearance = window.next_appearance(unit.lemma)
+            if outcome.outcome == GLOSSED:
+                continue
             logged = [shown.baseline.get(word_id) for word_id in outcome.word_ids]
             occurrences.append(
                 OccurrenceForecast(

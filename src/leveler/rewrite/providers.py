@@ -37,6 +37,7 @@ ANTHROPIC_MODELS = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", 
 
 # US dollars per million tokens: input, output, cache read, 5-minute cache write.
 # Haiku 5.5's rate is for prompts of at most 100K tokens (longer ones cost 5x).
+# A 1-hour cache write costs twice the input price.
 ANTHROPIC_PRICES = {
     "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
     "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.50),
@@ -53,11 +54,13 @@ def cost_usd(model: str, usage: dict[str, float]) -> float | None:
     if prices is None:
         return None
     input_price, output_price, read_price, write_price = prices
+    long_writes = usage.get("cache_creation_1h_input_tokens", 0)
     return (
         usage.get("input_tokens", 0) * input_price
         + usage.get("output_tokens", 0) * output_price
         + usage.get("cache_read_input_tokens", 0) * read_price
-        + usage.get("cache_creation_input_tokens", 0) * write_price
+        + (usage.get("cache_creation_input_tokens", 0) - long_writes) * write_price
+        + long_writes * 2 * input_price
     ) / 1e6
 
 
@@ -71,7 +74,8 @@ class Completion:
     model: str  # the model that answered, as the API reports it
     stop_reason: str | None = None
     # input_tokens, output_tokens; anthropic: cache_read_input_tokens,
-    # cache_creation_input_tokens; openai-compatible when reported: cached_input_tokens,
+    # cache_creation_input_tokens (all writes), cache_creation_1h_input_tokens (the 1-hour
+    # writes among them, when any); openai-compatible when reported: cached_input_tokens,
     # reasoning_tokens, cost_usd (billed US dollars, OpenRouter)
     usage: dict[str, float] = field(default_factory=dict)
     request_id: str | None = None
@@ -103,9 +107,10 @@ class AnthropicProvider:
     """Messages API via the `anthropic` SDK (2.x).
 
     The system prompt is sent as one text block with a cache_control
-    breakpoint, so the fixed instructions are cached across the chunks of a run
+    breakpoint, so the fixed instructions are cached across the calls of a run
     (only if they are longer than the model's minimum cacheable prefix; check
-    `cache_read_input_tokens` in the log). `thinking=True` turns on adaptive
+    `cache_read_input_tokens` in the log); `system_cache_ttl="1h"` keeps that
+    entry an hour instead of five minutes. `thinking=True` turns on adaptive
     thinking (billed as output tokens); `effort` maps to output_config.effort and
     `schema` (a JSON schema) to output_config.format, which guarantees the reply
     is JSON matching it. No temperature: current models reject sampling parameters.
@@ -128,10 +133,13 @@ class AnthropicProvider:
         self.client = client
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
+        cache_control = {"type": "ephemeral"}
+        if ttl := params.get("system_cache_ttl"):
+            cache_control["ttl"] = ttl
         kwargs = {
             "model": self.model,
             "max_tokens": params.get("max_tokens", self.max_tokens),
-            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "system": [{"type": "text", "text": system, "cache_control": cache_control}],
             "messages": messages,
         }
         output_config = {}
@@ -155,6 +163,8 @@ class AnthropicProvider:
             "cache_read_input_tokens": u.cache_read_input_tokens or 0,
             "cache_creation_input_tokens": u.cache_creation_input_tokens or 0,
         }
+        if getattr(u, "cache_creation", None) and u.cache_creation.ephemeral_1h_input_tokens:
+            usage["cache_creation_1h_input_tokens"] = u.cache_creation.ephemeral_1h_input_tokens
         return Completion(
             text=text,
             model=msg.model,
@@ -353,9 +363,11 @@ class FakeProvider:
         self.script = script or []
         self.fn = fn
         self.calls: list[tuple[str, list[dict]]] = []
+        self.params: list[dict] = []  # the parameters of each call
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
         self.calls.append((system, messages))
+        self.params.append(params)
         src = source_of(messages)
         if self.fn:
             text = self.fn(system, messages)

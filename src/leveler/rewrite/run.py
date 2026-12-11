@@ -30,7 +30,7 @@ from leveler.paths import git_commit
 
 from .difficulty import Budget, SectionScorer
 from .loop import Context, SectionResult, rewrite_section
-from .marks import published
+from .marks import CUE_TAP_SHARE, GLOSS_TAP_COST, published
 from .prompts import PROMPT_VERSION
 from .roles import Calls, RoleSettings
 from .sections import Section, SectionSizes
@@ -54,11 +54,14 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
             "rate": round(result.source.rate, 3),
         },
         "facts": [g.to_json() for g in result.facts_written],
-        "quiz_written": [f.to_json() for f in result.quiz_written],
+        "quiz_written": [f.to_json() for f in result.quiz_written.questions],
+        "quiz_names": result.quiz_names,
+        "quiz_filter": {**result.quiz_written.counts(), "masks": result.quiz_written.masks},
         "quiz": [g.question.to_json() for g in result.quiz_answers],
         "quiz_model_answers": [g.answered for g in result.quiz_answers],
         "attempts": [a.summary(budget, result.source) for a in result.attempts],
         "chosen": result.chosen,
+        "edit": result.edit.to_json() if result.edit else None,
         "accepted": result.accepted,
         "marked_paragraphs": result.final.paragraphs,
         "paragraphs": [published(p) for p in result.final.paragraphs],
@@ -126,7 +129,7 @@ def start_run(run_dir: Path, config: dict) -> None:
     path = run_dir / "config.json"
     if path.is_file():
         old = json.loads(path.read_text(encoding="utf-8"))
-        keys = ("book", "section_sizes", "budget", "roles", "rounds", "prompt_version")
+        keys = ("book", "section_sizes", "budget", "scoring", "roles", "rounds", "prompt_version")
         changed = [key for key in keys if old.get(key) != config.get(key)]
         if changed:
             raise SystemExit(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
@@ -152,6 +155,7 @@ def run_config(
         "chapters": chapters,
         "section_sizes": asdict(section_sizes),
         "budget": asdict(budget),
+        "scoring": {"cue_tap_share": CUE_TAP_SHARE, "gloss_tap_cost": GLOSS_TAP_COST},
         "roles": {role: asdict(settings) for role, settings in roles.items()},
         "rounds": rounds,
         "learner_fingerprint": learner_fingerprint,
@@ -164,7 +168,7 @@ def rewrite_sections(
     calls: Calls,
     budget: Budget,
     book_title: str,
-    names: Callable[[str], tuple[str, ...]],
+    names: Callable[[int], tuple[str, ...]],
     rounds: int,
     limit: int | None,
     on_finished: Callable[[list[dict]], None],
@@ -187,7 +191,7 @@ def rewrite_sections(
             if index + 1 < len(sections)
             else ()
         )
-        context = Context(book_title, names(section.text), previous, tuple(following))
+        context = Context(book_title, names(section.chapter), previous, tuple(following))
         spent_before = calls.budget.spent
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
         result = rewrite_section(calls, scorer, budget, section, context, rounds)

@@ -3,7 +3,8 @@
 
 The reader analyses a rewritten book with its source book's names list (all of its terms: the
 glossary's steps belong to the source text), so names stay names in the rewrite. Inline English
-glosses (`가운(gown)`) are shown, never tappable, styled as the reader's settings say.
+glosses (`가운(gown)`) are shown, never tappable, styled as the reader's settings say; the
+glossed word itself stays tappable, but is no reading evidence (`learner/reading_evidence.py`).
 """
 
 from __future__ import annotations
@@ -21,6 +22,18 @@ def english_gloss_spans(text: str) -> list[tuple[int, int]]:
     """Character spans of the inline English glosses in `text`, brackets included. The reader
     offers no tappable unit inside them and can style them."""
     return [match.span() for match in _ENGLISH_GLOSS.finditer(text)]
+
+
+def glossed_word_spans(text: str) -> list[tuple[int, int]]:
+    """Character spans of the words that carry an inline English gloss: from the start of the
+    eojeol to the opening bracket (가운 in 가운(gown)을), one per gloss, in order."""
+    spans = []
+    for bracket, _ in english_gloss_spans(text):
+        word_start = bracket
+        while word_start > 0 and not text[word_start - 1].isspace():
+            word_start -= 1
+        spans.append((word_start, bracket))
+    return spans
 
 
 def rewritten_slug(source_slug: str) -> str:

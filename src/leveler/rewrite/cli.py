@@ -1,4 +1,5 @@
-"""`leveler rewrite breaks|sections|run|meanings`. Registered from leveler.cli via `add_parser`."""
+"""`leveler rewrite breaks|sections|run|quiz-filter|meanings`. Registered from leveler.cli via
+`add_parser`."""
 
 from __future__ import annotations
 
@@ -224,6 +225,44 @@ def _run(args: argparse.Namespace) -> None:
     )
 
 
+def _quiz_filter(args: argparse.Namespace) -> None:
+    """Rerun only the closed-book quiz filter on a run's written questions, without and with
+    the names masked, to see how much of its pass rate came from memory of the novel."""
+    from leveler.books.glossary.calls import Budget as SpendCeiling
+
+    from .masking import capitalised_names
+    from .questions import Question, answer, closed_book_answers
+    from .roles import QUIZ_FILTER, Calls, roles_with
+    from .run import SECTIONS_FILE, read_records
+
+    records = read_records(args.run_dir / SECTIONS_FILE)
+    if not records:
+        raise SystemExit(f"{args.run_dir} has no finished sections")
+    out = args.run_dir / "quiz-filter-recheck"
+    out.mkdir(exist_ok=True)
+    calls = Calls(roles_with({}), out, SpendCeiling(args.max_cost))
+    for record in records.values():
+        if args.section and record["id"] not in args.section:
+            continue
+        questions = [Question.from_json(q) for q in record["quiz_written"]]
+        recorded = sum(q["closed_book"] == q["answer"] for q in record["quiz_written"])
+        names = record.get("quiz_names") or capitalised_names(questions)
+        plain = answer(calls, QUIZ_FILTER, record["id"], questions, None)
+        masked, masks = closed_book_answers(calls, record["id"], questions, names)
+
+        keys = [q.answer for q in questions]
+        unmasked_right = sum(a == k for a, k in zip(plain, keys, strict=True))
+        masked_right = sum(a == k for a, k in zip(masked, keys, strict=True))
+        count = len(questions)
+        print(
+            f"{record['id']}: closed book answered {recorded}/{count} right in the run, "
+            f"{unmasked_right}/{count} now without masking, {masked_right}/{count} with masking "
+            f"(chance: {count / 5:.0f})"
+        )
+        print(f"  masked: {', '.join(f'{name} -> {mask}' for name, mask in masks.items())}")
+    print(f"spent ${calls.budget.spent:.3f}; calls logged in {out}")
+
+
 def _meanings(args: argparse.Namespace) -> None:
     from dataclasses import replace
 
@@ -313,6 +352,16 @@ def add_parser(sub) -> None:
     model_arguments(p)
     p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
     p.set_defaults(handler=_meanings)
+
+    p = rewrite_sub.add_parser(
+        "quiz-filter",
+        help="Rerun the closed-book quiz filter of a run without and with names masked "
+        "(model calls)",
+    )
+    p.add_argument("run_dir", type=Path, help="A run directory with sections.jsonl")
+    p.add_argument("--section", action="append", help="Only this section id (repeatable)")
+    p.add_argument("--max-cost", type=float, required=True, help="US dollars")
+    p.set_defaults(handler=_quiz_filter)
 
     p = rewrite_sub.add_parser("run", help="Rewrite chapters section by section (model calls)")
     book_arguments(p)

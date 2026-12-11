@@ -5,9 +5,11 @@
   가운(gown)    an inline English gloss of the word written just before the brackets; it stays
                 in the published text (the reader can style it).
 
-Scoring (difficulty.py): a cued occurrence counts at `CUE_TAP_SHARE` of its tap chance, a
-provisional guess until taps on cued words can be fitted; a glossed occurrence is not counted,
-and neither is the English inside the brackets.
+Scoring (difficulty.py): a cued occurrence counts at `CUE_TAP_SHARE` of its tap chance; a
+glossed occurrence counts `GLOSS_TAP_COST` of a tap whatever its own tap chance (the eye still
+stops on it, but there is no lookup); the English inside the brackets is not counted. Later
+uses of the word without a mark are scored by the learner model as usual. Both numbers are
+guesses, to be fitted once there are taps on cued and glossed words.
 """
 
 from __future__ import annotations
@@ -15,12 +17,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from leveler.books.rewritten import english_gloss_spans
+from leveler.books.rewritten import english_gloss_spans, glossed_word_spans
 
 CUE = "cue"
 GLOSS = "gloss"
 GLOSS_TEXT = "gloss_text"  # the bracketed English itself
-CUE_TAP_SHARE = 0.5
+CUE_TAP_SHARE = 0.5  # share of the tap chance a cued occurrence counts (a guess)
+GLOSS_TAP_COST = 0.25  # expected taps a glossed occurrence counts (a guess)
 
 _CUE = re.compile(r"\{([^{}\n]+)\}")
 
@@ -50,11 +53,11 @@ def read_marks(paragraph: str) -> tuple[str, list[Support]]:
         cursor = match.end()
     pieces.append(paragraph[cursor:])
     plain = "".join(pieces)
-    for start, end in english_gloss_spans(plain):
-        word_start = start
-        while word_start > 0 and not plain[word_start - 1].isspace():
-            word_start -= 1
-        supports.append(Support(GLOSS, word_start, start, plain[start + 1 : end - 1]))
+    glosses = english_gloss_spans(plain)
+    for (word_start, word_end), (start, end) in zip(
+        glossed_word_spans(plain), glosses, strict=True
+    ):
+        supports.append(Support(GLOSS, word_start, word_end, plain[start + 1 : end - 1]))
         supports.append(Support(GLOSS_TEXT, start, end))
     return plain, sorted(supports, key=lambda support: support.start)
 

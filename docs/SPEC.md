@@ -428,7 +428,7 @@ and the consequences of losing its exact meaning to choose among these moves.
 | Option | Example | When |
 |---|---|---|
 | Keep and cue in Korean | a short clarification worked into the sentence | the word is within reach or worth learning; prefer a cue with vocabulary easier than the target |
-| Keep with a brief English gloss | a specific term with a concise translation | the exact term matters now and is a low teaching priority; usually gloss it once |
+| Keep with a brief English gloss | the source's word with a short English gloss beside it | a likely unknown concrete noun, mimetic word or other word whose exact identity carries the image, that does not recur (the preferred move for these; a Korean cue is for recurring words worth learning) |
 | Replace with an equally precise common word | a true synonym | one exists |
 | Replace with a broader word or a description | 잉꼬 → 새 | background detail whose exact identity doesn't matter |
 | Condense a dense descriptive passage | scenery in simpler, shorter terms | the detail is atmosphere, not plot |
@@ -449,7 +449,7 @@ appearance in the section) are measured at three levels (`rewrite/difficulty.py`
 | Section | 2.5–4.5 expected taps per 100 eojeol (a band, not a cap), centred on 3.5 | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 3.5 per 100 eojeol ≈ 98% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard; the first rewritten Dallergut sections read at 4.6 per 100 ("a touch too hard", moments of flow) and 7.3 ("too hard but passable"). The first band, 3–6 centred on 5, was lowered for that. Below the band the rewrite is easier than it needs to be. |
 | Paragraph | at most 3.5 in any 50 consecutive eojeol | about 96% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
 | Clause | at most 1.2 in any 8 consecutive eojeol | no clusters of unknown words |
-| English glosses | at most 2 per section | not counted as taps; for words that must stay, are hard to explain and are not worth learning |
+| English glosses | about 1.5 glossed words per 100 eojeol, at most 2.5, never two within 8 eojeol (`Budget.gloss_rate_target`, `gloss_rate_cap`, `gloss_spacing_eojeol`) | a glossed occurrence counts 0.25 of a tap, whatever its tap chance (`marks.GLOSS_TAP_COST`, a guess to fit from reading data): the eye stops, but there is no lookup. Later unglossed uses are scored as usual |
 
 These are the **target**, what the rewriter is told. Repairs stop once a section is inside a
 looser **acceptance** band that the rewriter is not told: 2–5.5 per 100, at most 4.5 in any 50
@@ -460,21 +460,26 @@ Dallergut sections score about 17–24 expected taps per 100 eojeol. The number 
 words, Korean cues and English glosses is logged per section, so separate budgets per kind can
 be set later from data.
 
-**The rewriter's toolbox**, preferring earlier moves for each hard word:
+**The rewriter's toolbox**, chosen by the kind of word (revised 2026-12-11: no recorded attempt
+had used a gloss, and one-off concrete nouns became defining clauses):
 
-1. keep it, if the budget allows; a recurring word gets cheaper with each use (the rewriter is
-   shown the tap chance at every use), so key recurring words are usually kept;
-2. for a recurring word with a natural, clear Korean explanation: explain it at its first use,
-   marked `{잠옷}`, then use the plain word;
-3. a precise common synonym;
-4. restructure the sentence or paragraph;
-5. rarely, an inline English gloss, `가운(gown)`.
+1. a word the story keeps using: keep it (it gets cheaper with each use; the rewriter is shown
+   the tap chance at every use), with a natural Korean explanation at its first use where one
+   fits, marked `{작업복}`;
+2. a likely unknown word that does not recur and whose exact identity carries the image (a
+   concrete noun, a mimetic or onomatopoeic word): keep the source's word with a short English
+   gloss right after it, before any particle, `갈퀴(rake)를`; the preferred move for these;
+3. any other hard word: keep it where the context makes it guessable, else a precise common
+   word, else restructure the sentence or paragraph;
+4. last resort: a description in place of the word, with the native speaker's failure modes
+   named in the prompt (stacked clauses before a noun, a definition longer and vaguer than the
+   word, a mimetic word's sound lost; invented examples).
 
-Never a vague description in place of the word at every use (면접 → "직접 와서 질문에 대답하는
-시험"). Scoring: a cued occurrence counts at half its tap chance (a provisional guess, to be
-fitted from taps on cued words), a glossed one not at all. Length (rewrite against source, and
+Scoring: a cued occurrence counts at half its tap chance (a provisional guess, to be fitted
+from taps on cued words), a glossed one at a fixed 0.25. Length (rewrite against source, and
 paragraphs that grew by half) is logged and shown to the rewriter, not a rule. The reader shows
-English glosses inline or small and grey (a reader setting) and never makes them tappable.
+English glosses inline or small and grey (a reader setting) and never makes the English
+tappable; the glossed word stays tappable but is no reading evidence, tapped or not.
 
 ### Unit and context
 
@@ -489,13 +494,20 @@ the chapter is planned. The first two sections, split evenly at 800, ended at br
 models rated 0–1, and read as ending at random. The section is also the scoring window: each becomes one chapter of
 the rewritten book (`books/<slug>-rewrite/`), so the reader and the level scorer score it before
 any of its taps, with repeats counted inside it. Context given with it: the previous section's
-final rewrite, the first two paragraphs of the next section's source, the names and invented
-terms that occur in it (from the book's glossary), and the source's hardest words with their
-tap chances.
+final rewrite, the first two paragraphs of the next section's source, the book's names and
+invented terms first listed up to this chapter (from the glossary), and the source's hardest
+words with their tap chances.
 
-- **Causal context by default:** nothing from later in the book except the short look-ahead.
-- **A fresh conversation per call**, each starting with the same cached block (context and
-  source), so the draft and every repair of a section share the cached prefix.
+- **Causal context by default:** nothing from later in the book except the short look-ahead
+  (and the names of the rest of the current chapter).
+- **A fresh conversation per call**, built for prompt caching from the most to the least shared
+  part: the system prompt and the book with its names (identical for every section of a
+  chapter; cached for an hour, since a section takes several minutes), then the section block
+  (context, source, difficulty; cached for five minutes, its calls start a minute or two
+  apart), then the attempt's request (uncached). The draft and the repairs use one reply schema,
+  because a structured-output schema is part of the cached prefix: in run-01 and run-02 the draft
+  was plain text and the repairs JSON, so the first repair never read the draft's cache entry.
+  The editor's system prompt is cached for an hour too (one call per section).
 
 ### The loop, per section (`rewrite/loop.py`)
 
@@ -503,13 +515,20 @@ tap chances.
    and A–D questions, about one per 40 eojeol while the loop is being checked, each with the source paragraphs it rests on. The
    checker answers them from the *source*; a question it gets wrong there is dropped.
 2. **Held-out quiz** (quiz writer, sees the source): twenty A–E questions in English on causes,
-   motives, sequence and reveals. Kept only if a model guesses it wrong without the text
-   (closed book) and answers it right with the source (open book); the first eight kept are the
-   quiz. The rewriter never sees it. The reader asks it when the owner turns past the section's
+   motives, sequence and reveals, and the names as it spelled them. Kept only if a model guesses
+   it wrong without the text (closed book) and answers it right with the source (open book); the
+   first eight kept are the quiz. In the closed-book test only, every name and invented term
+   (the chapter's names list and the writer's spellings) is replaced by an invented placeholder,
+   the same one throughout, and the model is told the story is unpublished: in run-01 and run-02
+   Haiku got 13 and 16 of 20 right without the text against 4 by chance, most likely from memory
+   of the published novel (`rewrite/masking.py`). The section record counts the questions each
+   filter dropped. `leveler rewrite quiz-filter RUN_DIR` reruns only the closed-book filter on a
+   run's questions, without and with masking. The rewriter never sees it. The reader asks it when the owner turns past the section's
    last page (one question at a time, A–E or "I don't know", right or wrong shown after each,
    a misclick can be changed, "Later" postpones it); answers are graded on the server and
    logged in `reader/section_quizzes.jsonl` in the private repo.
-3. **Draft:** the rewriter writes the whole section as plain prose, free to restructure.
+3. **Draft:** the rewriter writes the whole section, free to restructure, as numbered
+   paragraphs in JSON (the repairs' schema).
 4. **Checks:** code scores the band and the windows; the checker answers the fact checks from
    the rewrite alone (one word per answer: yes, no, a letter or not_stated; code grades).
 5. **Repair** (up to 3 rounds, only while outside the acceptance band): the rewriter sees its numbered rewrite and every problem (the
@@ -518,13 +537,20 @@ tap chances.
 6. **Choice:** the first attempt with no problem, else the one with the least (a lost fact
    weighs as much as 5 taps per 100 eojeol over the band). It is kept and flagged if not
    accepted.
-7. **Edit for naturalness** (editor, sees the source, the chosen attempt and both texts' likely
-   taps): one pass so the text reads as if a Korean author wrote it for this reader, neither
-   harder nor easier (untangle stacked structure, remove 번역투, definition paraphrases, the
-   teacher's voice; bring back the source's common mimetic words). Checked like any attempt;
-   kept only if no worse on any check and its rate moved by at most 1.5 taps per 100 eojeol.
-   Because the edit tends to make the text harder, steps 3-6 aim at 85% of every band and cap
-   (`Budget.rewriter_aim`); the edit and the section's acceptance use the full budget.
+7. **Edit for naturalness** (editor, sees the source and the chosen attempt, no scores or
+   targets): one light pass so the text sounds natural to a native ear without raising or
+   lowering vocabulary or grammar difficulty (untangle stacked structure, remove 번역투,
+   definition paraphrases, the teacher's voice; it may bring back the source's concrete and
+   mimetic words, glossed if needed); small edits. Code then keeps it paragraph by paragraph
+   (`rewrite/editing.py`): if the edited section passes the full acceptance band and the facts,
+   it is kept whole; otherwise each edited paragraph responsible for a failure (inside a failing
+   window and made harder by the edit, holding glosses that break the gloss limits, moving the
+   section rate out of the band most, or stating a fact the edit lost) is put back as before the
+   edit, and the mixed version is checked and kept if it passes; otherwise the pre-edit version
+   stays. The section record lists which paragraphs kept the edit and why the others were put
+   back. (In run-02 section 2 the whole edit was discarded for one broken local cap.) Steps 3-6
+   still aim at 85% of every band and cap (`Budget.rewriter_aim`), so that most edits fit
+   whole; the edit and the section's acceptance use the full budget.
    A model answers the quiz from the final text; the owner answers it after reading.
 
 Everything is logged per run in `rewrites/<book>/<run>/` in the private repo: every call with
@@ -570,9 +596,9 @@ A hybrid of open guidance and specific rules, each where it works best:
 |---|---|---|---|
 | Fact writer | source section | — | Sonnet 5.5, medium effort |
 | Quiz writer | source section | fact checks | Sonnet 5.5, high effort |
-| Quiz filters | quiz (+ source for open book) | — | Haiku 5.5 |
+| Quiz filters | quiz, names masked (closed book); quiz and source (open book) | — | Haiku 5.5 |
 | Rewriter | context, source, hardest words; at repair its rewrite and the check results (lost facts included) | quiz | Opus 5.5, high effort, adaptive thinking; compared with cheaper models later (§7) |
-| Editor | source, the chosen attempt, both texts' likely taps | quiz, fact checks | Opus 5.5, high effort, adaptive thinking |
+| Editor | source, the chosen attempt | quiz, fact checks, scores and targets | Opus 5.5, high effort, adaptive thinking |
 | Code checks | rewrite, learner model | — | no model |
 | Checker | rewrite (or source, to vet the fact checks) and the fact checks | quiz | Haiku 5.5 |
 | Final answerer | final rewrite and quiz | source, fact checks | Haiku 5.5 |
@@ -649,7 +675,10 @@ rewrite from a book the learner wants to read before building the whole chapter 
   used to be logged on the preceding word (`tap_area: "attachment"`) are marked
   `attachment_tap`, which evidence counts as neither a tap nor a no-tap of that word.
   `leveler learner reading-summary` reports taps, tap rate and undo rate (a mis-tap proxy) per
-  kind, titles as their own row. A gloss with a meaning is an exposure even after undo.
+  kind, titles as their own row, and every interruption per chapter (each tap event, as counted
+  taps, checks, undone taps, grammar or attachment taps, name taps and repeat taps on an
+  already-opened occurrence, also per 100 eojeol). A word shown with an inline English gloss
+  (rewritten books) is no evidence, tapped or not; it still counts as an appearance. A gloss with a meaning is an exposure even after undo.
   Keep old ratings in the log and the pre-reading quiz-based baseline with each viewed span.
   Compare predictions with binary reading outcomes after the session. Exclude breaks when
   deriving timing estimates, using visibility changes and a cap on idle gaps. Treat elapsed time

@@ -8,8 +8,9 @@ at fault there, not the rewrite.
 The quiz (A-E) is held out: the rewriter never sees it. A question is kept only if a model
 without the text guesses it wrong (closed book; otherwise it is answerable from general
 knowledge or the options) and a model with the source answers it right (open book; otherwise
-it is ambiguous or wrongly keyed). The quiz is answered once by a model from the final rewrite
-and later by the owner after reading.
+it is ambiguous or wrongly keyed). The closed-book model sees the story's names replaced by
+placeholders (masking.py), so it cannot answer from memory of the published novel. The quiz
+is answered once by a model from the final rewrite and later by the owner after reading.
 
 Answers are one word each, so grading is a string comparison in code.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+from .masking import mask_names
 from .prompts import (
     ANSWER_BLIND_SYSTEM,
     ANSWER_FROM_TEXT_SYSTEM,
@@ -85,7 +87,10 @@ def write_facts(calls: Calls, section: Section) -> list[Question]:
     ]
 
 
-def write_quiz(calls: Calls, section: Section, count: int = QUIZ_WRITTEN) -> list[Question]:
+def write_quiz(
+    calls: Calls, section: Section, count: int = QUIZ_WRITTEN
+) -> tuple[list[Question], list[str]]:
+    """The questions, and the names as the writer spelled them in the questions."""
     reply = calls.json(
         QUIZ_WRITER,
         QUIZ_SYSTEM.format(count=count),
@@ -93,7 +98,8 @@ def write_quiz(calls: Calls, section: Section, count: int = QUIZ_WRITTEN) -> lis
         section.id,
         QUIZ_SCHEMA,
     )
-    return [Question.from_json(question) for question in reply["questions"] if question["options"]]
+    questions = [Question.from_json(q) for q in reply["questions"] if q["options"]]
+    return questions, list(reply["names"])
 
 
 def answer(
@@ -165,10 +171,40 @@ class QuizFilter:
         }
 
 
-def filter_quiz(calls: Calls, section: Section, quiz: list[Question]) -> list[QuizFilter]:
-    closed = answer(calls, QUIZ_FILTER, section.id, quiz, None)
+@dataclass
+class FilteredQuiz:
+    questions: list[QuizFilter]
+    masks: dict[str, str]  # name -> placeholder in the closed-book test
+
+    @property
+    def kept(self) -> list[Question]:
+        return [f.question for f in self.questions if f.kept]
+
+    def counts(self) -> dict:
+        """How many questions each filter dropped (a question can fail both)."""
+        return {
+            "written": len(self.questions),
+            "dropped_closed_book": sum(f.closed_book == f.question.answer for f in self.questions),
+            "dropped_open_book": sum(f.open_book != f.question.answer for f in self.questions),
+            "kept": sum(f.kept for f in self.questions),
+        }
+
+
+def closed_book_answers(
+    calls: Calls, section_id: str, quiz: list[Question], names: list[str]
+) -> tuple[list[str], dict[str, str]]:
+    """Answers without the text, with every name masked; and the masks used."""
+    masked, masks = mask_names(quiz, names)
+    return answer(calls, QUIZ_FILTER, section_id, masked, None), masks
+
+
+def filter_quiz(
+    calls: Calls, section: Section, quiz: list[Question], names: list[str]
+) -> FilteredQuiz:
+    closed, masks = closed_book_answers(calls, section.id, quiz, names)
     opened = answer(calls, QUIZ_FILTER, section.id, quiz, section.paragraphs)
-    return [QuizFilter(q, c, o) for q, c, o in zip(quiz, closed, opened, strict=True)]
+    filters = [QuizFilter(q, c, o) for q, c, o in zip(quiz, closed, opened, strict=True)]
+    return FilteredQuiz(filters, masks)
 
 
 def final_answers(
