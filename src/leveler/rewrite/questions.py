@@ -163,11 +163,20 @@ class QuizFilter:
     def kept(self) -> bool:
         return self.closed_book != self.question.answer and self.open_book == self.question.answer
 
+    @property
+    def answer_longest(self) -> bool:
+        """The right option is longer than every wrong one: a tell a guesser can use (logged,
+        not filtered; in the first two sections it held for 26 of 40 questions, chance 8)."""
+        lengths = [len(option) for option in self.question.options]
+        right = "ABCDE".index(self.question.answer)
+        return all(lengths[right] > length for i, length in enumerate(lengths) if i != right)
+
     def to_json(self) -> dict:
         return {
             **self.question.to_json(),
             "closed_book": self.closed_book,
             "open_book": self.open_book,
+            "answer_longest": self.answer_longest,
         }
 
 
@@ -187,6 +196,8 @@ class FilteredQuiz:
             "dropped_closed_book": sum(f.closed_book == f.question.answer for f in self.questions),
             "dropped_open_book": sum(f.open_book != f.question.answer for f in self.questions),
             "kept": sum(f.kept for f in self.questions),
+            "answer_longest": sum(f.answer_longest for f in self.questions),
+            "answer_longest_kept": sum(f.answer_longest and f.kept for f in self.questions),
         }
 
 

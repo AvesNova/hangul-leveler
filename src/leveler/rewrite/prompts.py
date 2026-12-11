@@ -224,8 +224,11 @@ learner answers it after reading a simplified rewrite of the section, to measure
 understood the story; it also checks that the rewrite kept the story.
 
 Write {count} questions in simple English, each with five options A to E and exactly one \
-correct. Ask about understanding, not single words: causes and motives, the order of events, \
-what a character intends or feels and why, consequences, what was revealed. Wrong options \
+correct. Ask about understanding, not single words. Most questions should ask about \
+specific things in this section that common sense cannot work out: who did or said what, what \
+happened next or in what order, what a character chose, found or learned, which of two similar \
+moments happened. At most a quarter may ask why someone acted or felt as they did, and only \
+where the section gives a reason a sensible guess would miss. Wrong options \
 should tempt a careless reader or one who missed a sentence, and be clearly wrong to one who \
 understood: no trick questions, no "all of the above".
 
