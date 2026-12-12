@@ -194,6 +194,9 @@ def _add_document(
     blocks = [b for b in body.find_all(_BLOCKS) if b.find(_BLOCKS) is None] or [body]
     texts = [(block, text) for block in blocks for text in _block_paragraphs(block)]
     if not any(not is_image_block(text) for _, text in texts):
+        if toc_title:  # a title page (a part's, say): its contents entry starts a chapter
+            chapters.append(Chapter(toc_title, [text for _, text in texts]))
+            return True
         if not chapters:
             return False  # a cover page
         for _, text in texts:
