@@ -78,6 +78,17 @@ def test_converts_chapters_in_spine_order(tmp_path):
     )
 
 
+def test_an_image_only_title_page_in_the_contents_starts_a_chapter(tmp_path):
+    # a part's title page is often only an image; its contents entry is the part's title
+    documents = {
+        "OEBPS/Text/one.xhtml": PAGE.format("<h1>첫째 장</h1><p>철수는 학교에 갔다.</p>"),
+        "OEBPS/Text/two.xhtml": PAGE.format('<img src="part.jpg"/>'),
+    }
+    book = read_epub(make_epub(tmp_path / "book.epub", documents=documents))
+    assert [chapter.title for chapter in book.chapters] == ["첫째 장", "둘째 장"]
+    assert book.chapters[1].paragraphs == ["![image](part.jpg)"]
+
+
 def test_ruby_annotations_are_dropped_not_repeated(tmp_path):
     book = read_epub(make_epub(tmp_path / "book.epub"))
     assert "學교" in to_markdown(book) and "학교" not in to_markdown(book)
