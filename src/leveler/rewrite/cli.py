@@ -30,7 +30,7 @@ def library_settings(args: argparse.Namespace):
 
 
 def _chosen_chapters(args: argparse.Namespace, library):
-    """The book's path, all its chapters (title, paragraphs) and the chosen indices."""
+    """The book's path, all its chapters (`sections.Chapter`) and the chosen indices."""
     from .sections import book_chapters
 
     path = library.book_path(args.book)
@@ -42,22 +42,30 @@ def _chosen_chapters(args: argparse.Namespace, library):
     return path, chapters, chosen
 
 
-def _plan_sections(path: Path, chapters, chosen: list[int], finished: dict[str, dict]):
+def _plan_sections(
+    path: Path, chapters, chosen: list[int], finished: dict[str, dict], sizes
+) -> list:
     """The chosen chapters' sections: finished ones (records of an earlier or this run) kept,
-    the rest planned at the stored break ratings."""
+    the rest planned scene by scene at the stored break ratings."""
     from .breaks import break_strengths
     from .sections import chapter_sections
 
     sections = []
     for index in chosen:
-        title, paragraphs = chapters[index]
+        chapter = chapters[index]
         done = sorted(
             (record for record in finished.values() if record["chapter"] == index),
             key=lambda record: record["number"],
         )
-        strengths = break_strengths(path.parent, index, paragraphs)
+        strengths = break_strengths(path.parent, index, chapter.paragraphs)
         sections += chapter_sections(
-            index, title, paragraphs, strengths, [tuple(r["source"]) for r in done]
+            index,
+            chapter.title,
+            chapter.paragraphs,
+            strengths,
+            [tuple(r["source"]) for r in done],
+            sizes,
+            chapter.scene_starts,
         )
     return sections
 
@@ -78,7 +86,7 @@ def _breaks(args: argparse.Namespace) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     calls = Calls({SEGMENTER: DEFAULT_SEGMENTER}, directory, SpendCeiling(args.max_cost))
     for index in chosen:
-        title, paragraphs = chapters[index]
+        title, paragraphs = chapters[index].title, chapters[index].paragraphs
         if has_ratings(path.parent, index, paragraphs) and not args.again:
             print(f"[{index}] {title}: already rated")
             continue
@@ -95,6 +103,20 @@ def _breaks(args: argparse.Namespace) -> None:
 # --- sections ----------------------------------------------------------------
 
 
+def _section_sizes(args: argparse.Namespace):
+    """--section-sizes TARGET,LOW,HIGH (eojeol), e.g. 430,300,600 for a book's first sections
+    while its difficulty is still unknown; the default otherwise."""
+    from .sections import SectionSizes
+
+    if not args.section_sizes:
+        return SectionSizes()
+    try:
+        target, low, high = (int(value) for value in args.section_sizes.split(","))
+    except ValueError:
+        raise SystemExit("--section-sizes: expected TARGET,LOW,HIGH, e.g. 430,300,600") from None
+    return SectionSizes(target, low, high, SectionSizes().weight)
+
+
 def _sections(args: argparse.Namespace) -> None:
     from .difficulty import Budget
     from .library import Library
@@ -103,7 +125,7 @@ def _sections(args: argparse.Namespace) -> None:
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     finished = read_records(args.continue_from / SECTIONS_FILE) if args.continue_from else {}
-    sections = _plan_sections(path, chapters, chosen, finished)
+    sections = _plan_sections(path, chapters, chosen, finished, _section_sizes(args))
     scorer = library.scorer(path)
     budget = Budget()
     print(
@@ -170,10 +192,10 @@ def _run(args: argparse.Namespace) -> None:
         start_run,
         write_book,
     )
-    from .sections import SectionSizes
 
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
+    sizes = _section_sizes(args)
     roles = roles_with(_role_overrides(args.role))
     budget = Budget()
     scorer = library.scorer(path)
@@ -186,7 +208,7 @@ def _run(args: argparse.Namespace) -> None:
     config = run_config(
         args.book,
         chosen,
-        SectionSizes(),
+        sizes,
         budget,
         roles,
         args.rounds,
@@ -197,7 +219,7 @@ def _run(args: argparse.Namespace) -> None:
     if args.continue_from:
         copied = continue_run(run_dir, args.continue_from)
         print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
-    sections = _plan_sections(path, chapters, chosen, read_records(run_dir / SECTIONS_FILE))
+    sections = _plan_sections(path, chapters, chosen, read_records(run_dir / SECTIONS_FILE), sizes)
     calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
 
     def publish(records: list[dict]) -> None:
@@ -333,6 +355,11 @@ def add_parser(sub) -> None:
     book_arguments(p)
     p.add_argument("--top", type=int, default=12, help="Hardest words shown per section")
     p.add_argument(
+        "--section-sizes",
+        help="TARGET,LOW,HIGH eojeol per section (default 750,500,1000), e.g. 430,300,600 "
+        "for a book's first sections",
+    )
+    p.add_argument(
         "--continue-from", type=Path, help="A run whose finished sections are kept as they are"
     )
     p.set_defaults(handler=_sections)
@@ -369,6 +396,11 @@ def add_parser(sub) -> None:
         "--max-cost", type=float, required=True, help="Stop before spending more (US dollars)"
     )
     p.add_argument("--rounds", type=int, default=3, help="Repairs after the draft")
+    p.add_argument(
+        "--section-sizes",
+        help="TARGET,LOW,HIGH eojeol per section (default 750,500,1000), e.g. 430,300,600 "
+        "for a book's first sections",
+    )
     p.add_argument("--limit", type=int, help="Only rewrite this many not-yet-done sections")
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(

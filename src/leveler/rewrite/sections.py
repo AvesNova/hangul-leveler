@@ -1,22 +1,26 @@
-"""A book chapter -> reading sections of about 500 eojeol, cut at the paragraph breaks that are
-the best places to stop.
+"""A book chapter -> reading sections of 500-1,000 eojeol, cut at the author's scene breaks and,
+inside a scene, at the paragraph breaks that are the best places to stop.
 
 A section is the unit the rewriter writes and the reader scores (one scoring window: one
-reader chapter in the rewritten book). Every paragraph break has a strength from 0 (mid-flow)
-to 3 (scene change), rated by a model (`breaks.py`). `plan_breaks` picks the cuts that maximise
+reader chapter in the rewritten book). A scene break (a paragraph of separators only, such as
+`☆ ☆ ☆` or `*`) always ends a section; the marker itself is left out. Inside each scene every
+paragraph break has a strength from 0 (mid-flow) to 3 (scene change), rated by a model
+(`breaks.py`). A scene becomes about one section per `target` eojeol (`section_count`), and
+`plan_breaks` picks, all at once, where those cuts go to maximise
 
     sum of the chosen breaks' strengths - weight * sum over sections ((eojeol - target) / target)^2
 
-with every section between `low` and `high` eojeol (a paragraph longer than `high`, or a
-remainder shorter than `low`, may fall outside; if no split meets the bounds, only the penalty
-counts). With weight 8, a section 250 eojeol off target costs 2, so the
-planner moves a cut up to about that far to land on a break two levels stronger.
+with every section between `low` and `high` eojeol (a paragraph longer than `high`, or a whole
+scene shorter than `low`, may fall outside; if no split meets the bounds, only the penalty
+counts). Fixing the number of sections first matters: otherwise every extra cut adds its
+strength and the plan drifts to the smallest sections allowed. With weight 2 a section at either
+end of 500-1,000 costs about 0.2, so a stronger break wins over evenness.
 
 Sections already rewritten stay as they are: `chapter_sections` keeps a chapter's finished
 sections as its first sections and plans only the rest.
 
-Paragraphs are the chapter's scored reader blocks (`split_blocks`): headings, contents and
-images are left out, so a section holds only prose the reader shows and scores.
+Paragraphs are the chapter's scored reader blocks (`split_blocks`): headings, contents, images
+and scene-break markers are left out, so a section holds only prose the reader shows and scores.
 
 Section ids are `ch03-s02-1a2b3c4d`: chapter, section (from 1) and a hash of the section's
 text, so a resumed run notices when the book or the sections changed.
@@ -25,12 +29,16 @@ text, so a resumed run notices when the book or the sections changed.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 from leveler.books.blocks import split_blocks, split_chapters
 
 PARAGRAPH_BREAK = "\n\n"
+# A scene-break line: separator characters only (☆ ☆ ☆, * * *, ◇, ───), no quotes or letters.
+SCENE_BREAK = re.compile(r"[\s*☆★◇◆○●□■~\-─━=#]+")
 
 
 def eojeol(text: str) -> int:
@@ -69,52 +77,67 @@ class Section:
 class SectionSizes:
     """Section length bounds (eojeol) and how much evenness counts against strong breaks."""
 
-    target: int = 500
-    low: int = 300
-    high: int = 700
-    weight: float = 8.0
+    target: int = 750
+    low: int = 500
+    high: int = 1000
+    weight: float = 2.0
+
+
+def section_count(total: int, sizes: SectionSizes) -> int:
+    """How many sections a scene of `total` eojeol becomes: about one per `target`, within what
+    the bounds allow (a 1,500-eojeol scene: 2; 2,000: 3; anything up to `high`: 1)."""
+    fewest = max(1, -(-total // sizes.high))
+    most = max(1, total // sizes.low)
+    return min(max(round(total / sizes.target), fewest), max(most, fewest))
 
 
 def plan_breaks(
     lengths: list[int], strengths: list[int], sizes: SectionSizes = SectionSizes()
 ) -> list[int]:
     """Indices where sections start (after the first) for paragraphs of `lengths` eojeol;
-    strengths[i] rates the break before paragraph i (len(lengths) + 1 entries). A dynamic
-    program over section ends: best[end] = max over start of best[start] + gain(start, end)."""
+    strengths[i] rates the break before paragraph i (len(lengths) + 1 entries).
+
+    The number of sections is fixed first (`section_count`), so a strong break can move a cut
+    but never adds one. A dynamic program over (sections so far, section end):
+    best[k][end] = max over start of best[k - 1][start] + gain(start, end)."""
     count = len(lengths)
+    if count == 0:
+        return []
     running = [0]
     for length in lengths:
         running.append(running[-1] + length)
+    wanted = min(section_count(running[-1], sizes), count)
 
     def allowed(start: int, end: int) -> bool:
         size = running[end] - running[start]
         long_paragraph = end == start + 1 and size > sizes.high
-        whole_short_rest = start == 0 and end == count and size < sizes.low
+        whole_short_rest = start == 0 and end == count and size < sizes.low  # a short scene
         return sizes.low <= size <= sizes.high or long_paragraph or whole_short_rest
 
-    def solve(bounded: bool) -> tuple[list[float], list[int]]:
-        best = [float("-inf")] * (count + 1)
-        back = [0] * (count + 1)
-        best[0] = 0.0
-        for end in range(1, count + 1):
-            for start in range(end):
-                if best[start] == float("-inf") or (bounded and not allowed(start, end)):
-                    continue
-                size = running[end] - running[start]
-                cut = strengths[end] if end < count else 0
-                gain = cut - sizes.weight * ((size - sizes.target) / sizes.target) ** 2
-                if best[start] + gain > best[end]:
-                    best[end], back[end] = best[start] + gain, start
-        return best, back
+    def solve(bounded: bool) -> list[list[int]]:
+        minus_infinity = float("-inf")
+        best = [[minus_infinity] * (count + 1) for _ in range(wanted + 1)]
+        back = [[0] * (count + 1) for _ in range(wanted + 1)]
+        best[0][0] = 0.0
+        for sections in range(1, wanted + 1):
+            for end in range(1, count + 1):
+                for start in range(end):
+                    previous = best[sections - 1][start]
+                    if previous == minus_infinity or (bounded and not allowed(start, end)):
+                        continue
+                    size = running[end] - running[start]
+                    cut = strengths[end] if end < count else 0
+                    gain = cut - sizes.weight * ((size - sizes.target) / sizes.target) ** 2
+                    if previous + gain > best[sections][end]:
+                        best[sections][end], back[sections][end] = previous + gain, start
+        return back if best[wanted][count] != minus_infinity else []
 
-    best, back = solve(bounded=True)
-    if best[count] == float("-inf"):  # no split meets the bounds: keep only the penalty
-        best, back = solve(bounded=False)
+    back = solve(bounded=True) or solve(bounded=False)  # no split meets the bounds: penalty only
     starts = []
-    at = back[count]
-    while at:
+    at = back[wanted][count]
+    for sections in range(wanted - 1, 0, -1):
         starts.append(at)
-        at = back[at]
+        at = back[sections][at]
     return sorted(starts)
 
 
@@ -125,19 +148,25 @@ def chapter_sections(
     strengths: list[int],
     finished: list[tuple[str, ...]] = (),
     sizes: SectionSizes = SectionSizes(),
+    scene_starts: tuple[int, ...] = (),
 ) -> list[Section]:
     """The chapter's sections: the `finished` ones (their paragraphs, in order; they must be
-    the chapter's first paragraphs) unchanged, then the rest as planned."""
+    the chapter's first paragraphs) unchanged, then the rest planned scene by scene
+    (`scene_starts`: paragraph indices where a new scene begins)."""
     kept = [len(section) for section in finished]
     done = sum(kept)
     if [p for section in finished for p in section] != paragraphs[:done]:
         raise SystemExit(
             f"chapter {chapter}: the finished sections are not the start of its current text"
         )
-    rest = plan_breaks([eojeol(p) for p in paragraphs[done:]], strengths[done:], sizes)
-    finished_ends = [sum(kept[: number + 1]) for number in range(len(kept))]
-    starts = [end for end in finished_ends if end < len(paragraphs)]
-    starts += [done + start for start in rest]
+    starts = [sum(kept[: number + 1]) for number in range(len(kept))]
+    starts = [start for start in starts if start < len(paragraphs)]
+    scene_bounds = [done, *(s for s in scene_starts if s > done), len(paragraphs)]
+    for begin, end in pairwise(scene_bounds):
+        if begin > done:
+            starts.append(begin)
+        lengths = [eojeol(p) for p in paragraphs[begin:end]]
+        starts += [begin + cut for cut in plan_breaks(lengths, strengths[begin : end + 1], sizes)]
     bounds = list(zip([0, *starts], [*starts, len(paragraphs)], strict=True))
     return [
         Section(chapter, title, number, len(bounds), tuple(paragraphs[start:end]))
@@ -145,11 +174,28 @@ def chapter_sections(
     ]
 
 
-def book_chapters(book_path: Path) -> list[tuple[str, list[str]]]:
-    """(title, scored paragraphs) of every chapter, as the reader splits the book."""
+@dataclass(frozen=True)
+class Chapter:
+    title: str
+    paragraphs: list[str]  # scored prose paragraphs, scene-break markers left out
+    scene_starts: tuple[int, ...]  # indices into paragraphs where a new scene begins
+
+
+def book_chapters(book_path: Path) -> list[Chapter]:
+    """Every chapter as the reader splits the book, with its scene breaks."""
     source = book_path.read_text(encoding="utf-8")
     chapters = []
     for title, body in split_chapters(source, book_path.parent.name):
-        blocks = split_blocks(body, title)
-        chapters.append((title.strip(), [b.text for b in blocks if b.scored and not b.image]))
+        paragraphs: list[str] = []
+        scene_starts: list[int] = []
+        for block in split_blocks(body, title):
+            if not block.scored or block.image:
+                continue
+            if SCENE_BREAK.fullmatch(block.text.strip()):
+                scene_starts.append(len(paragraphs))
+                continue
+            paragraphs.append(block.text)
+        # a marker at the very start or end, or two in a row, starts no new scene
+        starts = sorted({start for start in scene_starts if 0 < start < len(paragraphs)})
+        chapters.append(Chapter(title.strip(), paragraphs, tuple(starts)))
     return chapters
