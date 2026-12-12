@@ -5,15 +5,16 @@ A section is the unit the rewriter writes and the reader scores (one scoring win
 reader chapter in the rewritten book). A scene break (a paragraph of separators only, such as
 `☆ ☆ ☆` or `*`) always ends a section; the marker itself is left out. Inside each scene every
 paragraph break has a strength from 0 (mid-flow) to 3 (scene change), rated by a model
-(`breaks.py`), and `plan_breaks` picks, all at once, the cuts that maximise
+(`breaks.py`). A scene becomes about one section per `target` eojeol (`section_count`), and
+`plan_breaks` picks, all at once, where those cuts go to maximise
 
     sum of the chosen breaks' strengths - weight * sum over sections ((eojeol - target) / target)^2
 
 with every section between `low` and `high` eojeol (a paragraph longer than `high`, or a whole
 scene shorter than `low`, may fall outside; if no split meets the bounds, only the penalty
-counts). The penalty is what makes a scene split into roughly even pieces, about one per
-`target` eojeol; with weight 2 a section at either end of 500-1,000 costs about 0.2, so a
-stronger break wins over evenness.
+counts). Fixing the number of sections first matters: otherwise every extra cut adds its
+strength and the plan drifts to the smallest sections allowed. With weight 2 a section at either
+end of 500-1,000 costs about 0.2, so a stronger break wins over evenness.
 
 Sections already rewritten stay as they are: `chapter_sections` keeps a chapter's finished
 sections as its first sections and plans only the rest.
@@ -82,16 +83,30 @@ class SectionSizes:
     weight: float = 2.0
 
 
+def section_count(total: int, sizes: SectionSizes) -> int:
+    """How many sections a scene of `total` eojeol becomes: about one per `target`, within what
+    the bounds allow (a 1,500-eojeol scene: 2; 2,000: 3; anything up to `high`: 1)."""
+    fewest = max(1, -(-total // sizes.high))
+    most = max(1, total // sizes.low)
+    return min(max(round(total / sizes.target), fewest), max(most, fewest))
+
+
 def plan_breaks(
     lengths: list[int], strengths: list[int], sizes: SectionSizes = SectionSizes()
 ) -> list[int]:
     """Indices where sections start (after the first) for paragraphs of `lengths` eojeol;
-    strengths[i] rates the break before paragraph i (len(lengths) + 1 entries). A dynamic
-    program over section ends: best[end] = max over start of best[start] + gain(start, end)."""
+    strengths[i] rates the break before paragraph i (len(lengths) + 1 entries).
+
+    The number of sections is fixed first (`section_count`), so a strong break can move a cut
+    but never adds one. A dynamic program over (sections so far, section end):
+    best[k][end] = max over start of best[k - 1][start] + gain(start, end)."""
     count = len(lengths)
+    if count == 0:
+        return []
     running = [0]
     for length in lengths:
         running.append(running[-1] + length)
+    wanted = min(section_count(running[-1], sizes), count)
 
     def allowed(start: int, end: int) -> bool:
         size = running[end] - running[start]
@@ -99,29 +114,30 @@ def plan_breaks(
         whole_short_rest = start == 0 and end == count and size < sizes.low  # a short scene
         return sizes.low <= size <= sizes.high or long_paragraph or whole_short_rest
 
-    def solve(bounded: bool) -> tuple[list[float], list[int]]:
-        best = [float("-inf")] * (count + 1)
-        back = [0] * (count + 1)
-        best[0] = 0.0
-        for end in range(1, count + 1):
-            for start in range(end):
-                if best[start] == float("-inf") or (bounded and not allowed(start, end)):
-                    continue
-                size = running[end] - running[start]
-                cut = strengths[end] if end < count else 0
-                gain = cut - sizes.weight * ((size - sizes.target) / sizes.target) ** 2
-                if best[start] + gain > best[end]:
-                    best[end], back[end] = best[start] + gain, start
-        return best, back
+    def solve(bounded: bool) -> list[list[int]]:
+        minus_infinity = float("-inf")
+        best = [[minus_infinity] * (count + 1) for _ in range(wanted + 1)]
+        back = [[0] * (count + 1) for _ in range(wanted + 1)]
+        best[0][0] = 0.0
+        for sections in range(1, wanted + 1):
+            for end in range(1, count + 1):
+                for start in range(end):
+                    previous = best[sections - 1][start]
+                    if previous == minus_infinity or (bounded and not allowed(start, end)):
+                        continue
+                    size = running[end] - running[start]
+                    cut = strengths[end] if end < count else 0
+                    gain = cut - sizes.weight * ((size - sizes.target) / sizes.target) ** 2
+                    if previous + gain > best[sections][end]:
+                        best[sections][end], back[sections][end] = previous + gain, start
+        return back if best[wanted][count] != minus_infinity else []
 
-    best, back = solve(bounded=True)
-    if best[count] == float("-inf"):  # no split meets the bounds: keep only the penalty
-        best, back = solve(bounded=False)
+    back = solve(bounded=True) or solve(bounded=False)  # no split meets the bounds: penalty only
     starts = []
-    at = back[count]
-    while at:
+    at = back[wanted][count]
+    for sections in range(wanted - 1, 0, -1):
         starts.append(at)
-        at = back[at]
+        at = back[sections][at]
     return sorted(starts)
 
 

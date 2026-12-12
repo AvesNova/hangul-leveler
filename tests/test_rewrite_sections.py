@@ -5,7 +5,13 @@ from types import SimpleNamespace
 import pytest
 
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
-from leveler.rewrite.sections import SectionSizes, book_chapters, chapter_sections, plan_breaks
+from leveler.rewrite.sections import (
+    SectionSizes,
+    book_chapters,
+    chapter_sections,
+    plan_breaks,
+    section_count,
+)
 from leveler.text import tags
 
 SIZES = SectionSizes(target=300, low=200, high=400, weight=8.0)
@@ -58,6 +64,22 @@ def test_finished_sections_are_kept_and_only_the_rest_is_planned():
     assert [len(s.paragraphs) for s in sections] == [5, 4, 3]
     with pytest.raises(SystemExit):
         chapter_sections(4, "제목", paragraphs, strengths, [tuple(paragraphs[1:3])], SIZES)
+
+
+def test_breaks_move_cuts_but_never_add_sections():
+    # with a low weight, five sections of 200 would collect more strength than three of ~330;
+    # the number of sections comes from the length alone
+    assert plan_breaks([100] * 10, [1] * 11, SectionSizes(300, 200, 400, 2.0)) in (
+        [3, 6],
+        [3, 7],
+        [4, 7],
+    )
+
+
+def test_section_count_is_about_one_per_target():
+    sizes = SectionSizes()  # 750, 500-1,000
+    counts = [section_count(n, sizes) for n in (327, 859, 1401, 1734, 1941, 5683)]
+    assert counts == [1, 1, 2, 2, 3, 8]
 
 
 def test_scene_breaks_always_cut_and_a_short_scene_stays_whole():
