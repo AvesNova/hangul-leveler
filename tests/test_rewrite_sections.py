@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
-from leveler.rewrite.sections import SectionSizes, chapter_sections, plan_breaks
+from leveler.rewrite.sections import SectionSizes, book_chapters, chapter_sections, plan_breaks
 from leveler.text import tags
 
 SIZES = SectionSizes(target=300, low=200, high=400, weight=8.0)
@@ -58,6 +58,34 @@ def test_finished_sections_are_kept_and_only_the_rest_is_planned():
     assert [len(s.paragraphs) for s in sections] == [5, 4, 3]
     with pytest.raises(SystemExit):
         chapter_sections(4, "제목", paragraphs, strengths, [tuple(paragraphs[1:3])], SIZES)
+
+
+def test_scene_breaks_always_cut_and_a_short_scene_stays_whole():
+    # scenes of 1, 6 and 3 paragraphs of 100 eojeol: the first is too short for a section of
+    # its own but stays whole; the second splits in two near 300; no section spans a scene break
+    paragraphs = [f"문단 {number} " + "말 " * 98 for number in range(10)]
+    sections = chapter_sections(4, "제목", paragraphs, [0] * 11, sizes=SIZES, scene_starts=(1, 7))
+    assert [len(s.paragraphs) for s in sections] == [1, 3, 3, 3]
+
+
+def test_finished_sections_may_end_inside_a_scene():
+    paragraphs = [f"문단 {number} " + "말 " * 98 for number in range(9)]
+    finished = [tuple(paragraphs[:2])]
+    sections = chapter_sections(4, "제목", paragraphs, [0] * 10, finished, SIZES, scene_starts=(6,))
+    assert [len(s.paragraphs) for s in sections] == [2, 4, 3]
+
+
+def test_book_chapters_take_scene_markers_out_and_mark_where_scenes_start(tmp_path):
+    book = tmp_path / "book" / "book.md"
+    book.parent.mkdir()
+    book.write_text(
+        "# 하나\n\n☆ ☆ ☆\n\n첫 문단.\n\n“!”\n\n☆ ☆ ☆\n\n둘째 장면.\n\n*\n\n*\n\n"
+        "셋째 장면.\n\n* * *\n",
+        encoding="utf-8",
+    )
+    [chapter] = book_chapters(book)
+    assert chapter.paragraphs == ["첫 문단.", "“!”", "둘째 장면.", "셋째 장면."]
+    assert chapter.scene_starts == (2, 3)
 
 
 def _unit(paragraph: str, word: str, kind: str = tags.KIND_CONTENT):

@@ -483,14 +483,18 @@ tappable; the glossed word stays tappable but is no reading evidence, tapped or 
 
 ### Unit and context
 
-Rewrite unit = a **section** of about 500 eojeol, 300–700 (≈ 10–20 minutes at the owner's
-measured 24 eojeol/min on unedited text; faster on rewrites; lowered from 800 on 2026-12-11).
-Sections end where a reader would put the book down: Sonnet 5.5 rates every paragraph break of
-a chapter from 0 (mid-flow) to 3 (scene change) once (`rewrite/breaks.py`, `leveler rewrite
-breaks`, ≈ $0.07 a chapter, stored with the book), and a dynamic program picks the cuts that
-maximise Σ cut strengths − 8 · Σ ((section eojeol − 500) / 500)² within the bounds
-(`rewrite/sections.py`). Sections already rewritten are kept as they are and only the rest of
-the chapter is planned. The first two sections, split evenly at 800, ended at breaks both
+Rewrite unit = a **section** of 500–1,000 eojeol, target 750 (≈ 20–40 minutes at the owner's
+measured 24 eojeol/min on unedited text; faster on rewrites; set on 2026-12-12 after 300–700
+proved stricter than needed: logical stopping points matter more than length). The author's
+scene breaks (separator-only lines such as `☆ ☆ ☆`) always end a section, and a scene shorter
+than 500 stays whole. Inside a scene, Sonnet 5.5 rates every paragraph break of a chapter from
+0 (mid-flow) to 3 (scene change) once (`rewrite/breaks.py`, `leveler rewrite breaks`, ≈ $0.07 a
+chapter, stored with the book), and a dynamic program picks all the scene's cuts at once to
+maximise Σ cut strengths − 2 · Σ ((section eojeol − 750) / 750)² within the bounds
+(`rewrite/sections.py`); the penalty makes a scene split into roughly even pieces, and the low
+weight lets a stronger break win over evenness. `--section-sizes` sets smaller sections for a
+book's first sections while its difficulty is unknown. Sections already rewritten are kept as
+they are and only the rest of the chapter is planned. The first two sections, split evenly at 800, ended at breaks both
 models rated 0–1, and read as ending at random. The section is also the scoring window: each becomes one chapter of
 the rewritten book (`books/<slug>-rewrite/`), so the reader and the level scorer score it before
 any of its taps, with repeats counted inside it. Context given with it: the previous section's
