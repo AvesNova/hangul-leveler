@@ -55,6 +55,11 @@ REPLIES = {
 }
 
 
+def never(text: str) -> tuple[str, ...]:
+    """No word of a title is unmatched: a title gives no names."""
+    return ()
+
+
 def reply_for(passage: str) -> str:
     title = next(title for title in REPLIES if title in passage.split("\n")[0])
     return json.dumps({**EMPTY, **REPLIES[title]}, ensure_ascii=False)
@@ -151,7 +156,7 @@ def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
     assert third["listed_before"] == 5
 
     assert active_run(glossary_dir(book)) == outcome.run_id
-    assert book_term_set(book) == set(t.term for t in terms)
+    assert book_term_set(book, never) == set(t.term for t in terms)
     report = format_report(store)
     assert (
         "terms listed: 5" in report and "failed: 0" in report and "per 1,000 characters" in report
@@ -326,13 +331,13 @@ def test_rate_limit_waits_are_recorded_in_the_step_record(book, base):
 
 def test_consumers_read_the_active_run_and_ignore_names_txt(book, tmp_path):
     book.with_name("names.txt").write_text("민지\n", encoding="utf-8")
-    assert book_term_set(book) == frozenset()
+    assert book_term_set(book, never) == frozenset()
     write_active_run(book, ["도윤", "푸른달 서점"])
-    assert book_term_set(book) == {"도윤", "푸른달 서점"}
+    assert book_term_set(book, never) == {"도윤", "푸른달 서점"}
 
     from leveler.books.glossary.reader import GlossaryRun
 
-    assert GlossaryRun.load(book).terms.term_set() == {"도윤", "푸른달 서점"}
+    assert GlossaryRun.load(book).terms.term_set(never) == {"도윤", "푸른달 서점"}
 
 
 def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
@@ -359,7 +364,7 @@ def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_
     run_id = active_run(glossary_dir(book))
     main(["books", "glossary", "activate", str(book), "--run", run_id])
     assert run_id in capsys.readouterr().out
-    assert "루미나크" in book_term_set(book)
+    assert "루미나크" in book_term_set(book, never)
     other = book.parent.parent / "other" / "book.md"
     other.parent.mkdir()
     other.write_text(BOOK, encoding="utf-8")

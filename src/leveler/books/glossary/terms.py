@@ -2,15 +2,16 @@
 
 A term is a name, an invented word, a title (a name made of ordinary words, such as a dream's
 or a book's title), or an alias of a listed term. Titles are kept for the rewriter and the
-descriptions; the reader and scorer read their words as ordinary text. It keeps the step (and
-chapter) it was first listed in, and every description update with the step that made it. The
-list is rebuilt by folding the accepted items of each step's record in order, so it never
-depends on a stored copy.
+descriptions; the reader and scorer read their dictionary words as ordinary text, and treat
+their other words as names (룰러 of 로드 룰러, a transliteration: read by sounding it out).
+It keeps the step (and chapter) it was first listed in, and every description update with the
+step that made it. The list is rebuilt by folding the accepted items of each step's record in
+order, so it never depends on a stored copy.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 KIND_NAME = "name"
@@ -99,14 +100,22 @@ class TermList:
     def __getitem__(self, term: str) -> Term:
         return self.by_term[term]
 
-    def term_set(self, through_step: int | None = None) -> frozenset[str]:
+    def term_set(
+        self, unmatched: Callable[[str], Iterable[str]], through_step: int | None = None
+    ) -> frozenset[str]:
         """The terms the reader treats as names, those listed up to `through_step` (all when
-        None). Titles and aliases of titles are not among them: their words are read as text."""
-        return frozenset(
-            entry.term
-            for entry in self
-            if (through_step is None or entry.step <= through_step) and not self.is_title(entry)
-        )
+        None). Of a title, or an alias of one, only the words `unmatched` finds in it (words
+        that match no dictionary entry, `occurrences.unmatched_words`) are names: its other
+        words are read as text."""
+        names = set()
+        for entry in self:
+            if through_step is not None and entry.step > through_step:
+                continue
+            if self.is_title(entry):
+                names.update(unmatched(entry.term))
+            else:
+                names.add(entry.term)
+        return frozenset(names)
 
     def is_title(self, entry: Term) -> bool:
         """A title, or an alias of one."""

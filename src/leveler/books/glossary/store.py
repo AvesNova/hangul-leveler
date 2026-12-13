@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -226,7 +227,8 @@ def run_stamp(book_path: Path) -> tuple[int | None, ...]:
     return tuple(stamps)
 
 
-def book_term_set(book_path: Path) -> frozenset[str]:
-    """The terms the reader and the intake report treat as names: those of the active run."""
+def book_term_set(book_path: Path, unmatched: Callable[[str], Iterable[str]]) -> frozenset[str]:
+    """The terms the reader and the intake report treat as names: those of the active run
+    (`TermList.term_set`: of a title, the words `unmatched` finds)."""
     terms = active_terms(book_path)
-    return terms.term_set() if terms else frozenset()
+    return terms.term_set(unmatched) if terms else frozenset()

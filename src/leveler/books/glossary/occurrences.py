@@ -12,8 +12,10 @@ frequent: 하늘, 별) may be the ordinary word at an occurrence. Its occurrence
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import cache
 
 from leveler.books.annotation.steps import Step
 from leveler.text import names, tags
@@ -50,6 +52,30 @@ def resolver_with_terms(base: Resolver, terms: Iterable[str]) -> Resolver:
     resolver = Resolver(base.analyser, base.lexicon, frozenset(terms))
     resolver.corrections = base.corrections
     return resolver
+
+
+_HANGUL_WORD = re.compile(r"[\uac00-\ud7a3]+")
+
+
+def unmatched_words(resolver: Resolver) -> Callable[[str], frozenset[str]]:
+    """A cached function: the Hangul content words of a text that `resolver` matches to no
+    dictionary entry (match "none"), as written: 룰러 in 로드 룰러, nothing in 로드 룰러의 금고's
+    금고 or in 믿는 (믿다)."""
+
+    @cache
+    def unmatched(text: str) -> frozenset[str]:
+        text = names.normalise(text)
+        found = set()
+        for resolved in resolver.resolve(text, prefer_longest=True):
+            if resolved.match != "none" or resolved.unit.category != tags.CONTENT:
+                continue
+            morphs = resolved.unit.morphs
+            surface = text[min(m.start for m in morphs) : max(m.end for m in morphs)]
+            if _HANGUL_WORD.fullmatch(surface):
+                found.add(surface)
+        return frozenset(found)
+
+    return unmatched
 
 
 def step_units(step: Step, resolver: Resolver) -> list[StepUnit]:

@@ -163,8 +163,10 @@ Passage:
 - aliases: `of` is on the list or in the same answer.
 - updates: the term is on the list.
 - titles (and aliases of titles) stay on the list, so the model knows them, but are not terms:
-  `term_set()` leaves them out, so the analyser reads their ordinary words and the scorer counts
-  them. Names inside a title are listed as names.
+  `term_set(unmatched)` leaves them out, so the analyser reads their dictionary words and the
+  scorer counts them. A title's words that the resolver matches to no dictionary entry are
+  names (룰러 of 로드 룰러: a transliteration is read by sounding it out; added 2026-12-13). Names inside a title are
+  listed as names.
 - gloss and description: English, within length (kept and counted when over).
 - A reply that is cut off, fails to parse or errors is retried once. Then the step is marked
   failed and the run goes on.

@@ -39,7 +39,7 @@ from leveler.books.glossary.decisions import (
     WordFix,
     sentence_key,
 )
-from leveler.books.glossary.occurrences import resolver_with_terms
+from leveler.books.glossary.occurrences import resolver_with_terms, unmatched_words
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir
 from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, TermList
 from leveler.text import tags
@@ -79,6 +79,13 @@ class GlossaryRun:
     decisions: Decisions = field(default_factory=Decisions)
     step_of_block: dict[tuple[int, int], int] = field(default_factory=dict)  # (chapter, block)
     step_of_text: dict[str, int] = field(default_factory=dict)  # block text, first step with it
+    _unmatched: dict = field(default_factory=dict)  # lexicon id -> unmatched_words function
+
+    def names(self, base: Resolver, step: int | None) -> frozenset[str]:
+        """The terms read as names up to `step` (`TermList.term_set`), a title's unmatched words
+        found with `base`'s lexicon (cached: titles are resolved once per lexicon)."""
+        unmatched = self._unmatched.setdefault(id(base.lexicon), unmatched_words(base))
+        return self.terms.term_set(unmatched, step)
 
     @classmethod
     def load(cls, book_path: Path) -> GlossaryRun | None:
@@ -123,7 +130,7 @@ def shown_units(
     text = normalise(text)
     if glossary is None:
         return [_shown(r, base, None) for r in base.resolve(text, prefer_longest=True)]
-    resolver = resolver_with_terms(base, glossary.terms.term_set(step))
+    resolver = resolver_with_terms(base, glossary.names(base, step))
     units = [
         _shown(r, resolver, glossary.terms) for r in resolver.resolve(text, prefer_longest=True)
     ]

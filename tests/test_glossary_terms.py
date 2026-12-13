@@ -184,11 +184,14 @@ def test_fold_keeps_first_step_and_description_updates():
     assert (entry.step, entry.chapter, entry.description) == (1, 0, "head baker")
     assert entry.updates == [(3, "head baker")]
     assert TermList.from_json(json.loads(json.dumps(terms.to_json())))["도윤"] == entry
-    assert terms.term_set(through_step=0) == frozenset() and terms.term_set(1) == {"도윤"}
+    none = lambda text: ()  # noqa: E731
+    assert terms.term_set(none, through_step=0) == frozenset()
+    assert terms.term_set(none, 1) == {"도윤"}
 
 
-def test_titles_and_their_aliases_are_listed_but_not_terms():
-    # A title is ordinary Korean read word by word, so the analyser must see its words.
+def test_a_titles_dictionary_words_are_read_as_text_and_its_other_words_are_names():
+    # A title is read word by word, so the analyser must see its dictionary words; a word the
+    # dictionary lacks (a transliteration, 룰러 of 로드 룰러) is read by sounding it out: a name.
     terms = TermList()
     terms.fold(
         [
@@ -196,12 +199,18 @@ def test_titles_and_their_aliases_are_listed_but_not_terms():
             Proposal(KIND_TITLE, "푸른 달 서점", "bookshop"),
             Proposal(KIND_ALIAS, "푸른 달", alias_of="푸른 달 서점"),
             Proposal(KIND_ALIAS, "윤", alias_of="도윤"),
+            Proposal(KIND_TITLE, "로드 룰러의 금고", "vault"),
+            Proposal(KIND_ALIAS, "룰러", alias_of="로드 룰러의 금고"),
         ],
         1,
         0,
     )
     assert "푸른 달 서점" in terms.by_term
-    assert terms.term_set() == {"도윤", "윤"}
+
+    def unmatched(text):  # as the analyser would find them: only 룰러 is in no dictionary
+        return [word for word in text.replace("의", " ").split() if word == "룰러"]
+
+    assert terms.term_set(unmatched) == {"도윤", "윤", "룰러"}
 
 
 # --- occurrences -------------------------------------------------------------------------

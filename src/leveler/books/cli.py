@@ -37,6 +37,7 @@ def _slug(args: argparse.Namespace, books_dir: Path) -> str:
 def _report(args: argparse.Namespace, markdown_path: Path) -> None:
     """Print the intake report of `markdown_path`; exit non-zero if it fails the thresholds."""
     from leveler.app.settings import AppSettings
+    from leveler.books.glossary.occurrences import resolver_with_terms, unmatched_words
     from leveler.books.glossary.store import book_term_set
     from leveler.books.intake_report import build_report
     from leveler.cli import load_lexicon
@@ -46,7 +47,8 @@ def _report(args: argparse.Namespace, markdown_path: Path) -> None:
 
     settings = AppSettings()
     lexicon = load_lexicon(args.lexicon or settings.lexicon, args.data_dir or settings.data_dir)
-    resolver = Resolver(Analyser(), lexicon, book_term_set(markdown_path))
+    plain = Resolver(Analyser(), lexicon, frozenset())
+    resolver = resolver_with_terms(plain, book_term_set(markdown_path, unmatched_words(plain)))
     markdown = names_mod.normalise(markdown_path.read_text(encoding="utf-8"))
     report = build_report(markdown_path.parent.name, markdown, resolver)
     print(report.format())
