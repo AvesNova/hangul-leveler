@@ -583,10 +583,13 @@ def reading_log_of(request: Request) -> ReadingLog:
 def library(request: Request):
     reader = request.app.state.reader
     log = reading_log_of(request)
+    dev = log is reader.dev_log
     books = {}
     with log.lock:
         last_views = log.history.last_views.copy()
     for book, path in reader.books().items():
+        if not dev and rewrite_source(path) is None:
+            continue  # the reading view lists rewritten books only; the dev view lists all
         titles = [title for title, _ in reader.chapters(path)]
         if not titles:
             continue
@@ -605,7 +608,7 @@ def library(request: Request):
         "reader.html",
         {
             "data": {"books": books, "active": active, "legacy": BOOK},
-            "dev": log is reader.dev_log,
+            "dev": dev,
         },
         headers=PRIVATE,
     )

@@ -11,7 +11,14 @@ from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.reader import BOOK
 from leveler.app.settings import AppSettings
+from leveler.books.rewritten import REWRITE_FILE
 from reading_snapshots import page_snapshot_fields
+
+
+def listed_in_reading_view(book):
+    """Make a test book count as rewritten (its own source); the reading view lists only those."""
+    info = {"source_book": book.parent.name, "sections": []}
+    (book.parent / REWRITE_FILE).write_text(json.dumps(info), encoding="utf-8")
 
 
 def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
@@ -33,6 +40,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     book.parent.mkdir(parents=True)
     book.write_text("# 첫 장\n\n민지가 학교에 갔다.\n\n민지가 학교에 갔다.", encoding="utf-8")
     write_active_run(book, ["민지"])
+    listed_in_reading_view(book)
     collection = private / "books" / "story-collection" / "book.md"
     collection.parent.mkdir(parents=True)
     collection.write_text(
@@ -49,6 +57,10 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
         encoding="utf-8",
     )
 
+    # raw books are listed in the dev view only; the reading view lists rewritten books
+    assert "Story Collection" in client.get("/dev/reader").text
+    assert "Story Collection" not in client.get("/reader").text
+    listed_in_reading_view(collection)
     assert "Story Collection" in client.get("/reader").text
     chapter = client.get(chapter_url)
     assert chapter.headers["cache-control"] == "no-store"
@@ -314,6 +326,8 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     }
     write_book(private / "books", "story", tmp_path / "run", [record])
 
+    listed = client.get("/reader").text.split('id="reader-data">', 1)[1].split("</script>")[0]
+    assert list(json.loads(listed)["books"]) == ["story-rewrite"]
     url = "/reader/books/story-rewrite/chapters/0"
     data = client.get(url).json()
     kinds = {word["lemma"]: word["kind"] for word in data["words"].values()}
