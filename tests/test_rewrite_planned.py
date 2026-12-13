@@ -25,8 +25,8 @@ from leveler.text import tags
 TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "낯선": 0.6}
 SOURCE = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 LATER = " ".join(["자주 쉬운 쉬운 쉬운 쉬운"] * 4)
-# the draft drops the keep word and puts an unknown word for the replace word
-DRAFT = "쉬운 쉬운 낯선 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+# the draft drops the keep word and brings in two uses of an unknown word: over the budget
+DRAFT = "쉬운 쉬운 낯선 쉬운 낯선 드문 쉬운 쉬운 쉬운 쉬운"
 REPAIRED = "쉬운 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 # a target of 10 expected taps per 100 eojeol: one tap for a section of ten eojeol
 BUDGET = Budget(target=Band(10.0, 10.0, ()), accept=Band(0.0, 10.0, ()), rewriter_aim=1.0)
@@ -107,8 +107,8 @@ def test_the_rewriter_gets_the_plan_and_no_tap_chances(tmp_path):
     system = (tmp_path / "prompts" / f"{draft['system']}.txt").read_text()
     assert system.startswith(PLAN_REWRITER_SYSTEM[:40]) and "the reader" in system
     section_block = draft["messages"][0]["content"][1]["text"]
-    assert "Keep (1 words; each stays, as the source uses it): 자주" in section_block
-    assert "[1] 드문" in section_block
+    assert "Words to keep (1): 자주" in section_block
+    assert "Words the reader probably does not know (1): 드문" in section_block
     assert "%" not in section_block and "chance of a tap" not in section_block
 
 
@@ -116,15 +116,19 @@ def test_one_repair_for_a_dropped_keep_word_and_a_risky_substitute(tmp_path):
     result, (_, repair) = _rewrite(tmp_path)
     request = repair["messages"][0]["content"][2]["text"]
     assert "Words of the keep list missing from your rewrite" in request and "자주" in request
-    assert "Substitutes you chose that this reader probably does not know" in request
-    assert "낯선 (paragraph 1)" in request
+    # 낯선 came from the rewriter, not the source: listed like any other word, costliest first
+    assert "Too hard overall" in request and "낯선 (paragraph 1)" in request
     assert [attempt.kind for attempt in result.attempts] == ["draft", "repair"]
     assert result.final.paragraphs == [REPAIRED]
     actions = {word["lemma"]: word["action"] for word in result.plan["words"]}
     assert actions == {"자주": "kept as told", "드문": "replaced"}
     draft_check, repair_check = result.plan["attempt_checks"]
-    assert draft_check["dropped"] == ["자주"] and draft_check["risky"][0]["lemma"] == "낯선"
-    assert not repair_check["dropped"] and not repair_check["risky"]
+    assert draft_check["dropped"] == ["자주"]
+    assert [(word["lemma"], word["new"]) for word in draft_check["hard_words"]] == [
+        ("낯선", True),
+        ("드문", False),
+    ]
+    assert not repair_check["dropped"] and not repair_check["hard_words"]
 
 
 def test_reader_level_gives_bands_and_examples():

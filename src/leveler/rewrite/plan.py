@@ -11,8 +11,8 @@ dictionary word (lemma) of a section falls into one group:
               Chosen greedily by keep value per expected tap (the usual rule for a knapsack:
               most value per unit of budget first) until the introduction budget is spent
               (or, with `most_new_words`, that many are chosen)
-  replace     everything else: the rewriter replaces it where a precise common word exists and
-              keeps it otherwise
+  replace     everything else: the rewriter is told the reader does not know it and tells the
+              story without it, but for a few it has no other way to say
 
 Numbers per lemma:
 
@@ -57,6 +57,9 @@ class PlanSettings:
     far_weight: float = 0.2  # an appearance later than that counts this much
     least_keep_value: float = 3.0  # a word must recur at least this much to be introduced
     most_new_words: int | None = None  # at most this many introduced per section; None: no cap
+    # True: the words that recur most are introduced first, whatever they cost; False: the
+    # most recurrence per expected tap first, which favours words the reader nearly knows
+    most_recurring_first: bool = False
 
 
 @dataclass(frozen=True)
@@ -92,19 +95,6 @@ class SectionPlan:
     def planned_taps(self) -> float:
         """Expected taps if every replace word is replaced by free words at no cost."""
         return self.taps(FREE) + self.taps(KEPT) + self.taps(INTRODUCED)
-
-    def room_to_stay(self) -> int:
-        """About how many replace words can stay inside the budget. A substitute is not free:
-        each replaced use is costed at the mean expected tap of a free word's use here, and
-        what the budget then has left is divided by the mean keep cost of a replace word."""
-        replace_words = self.group(REPLACE)
-        if not replace_words:
-            return 0
-        free_uses = sum(word.in_section for word in self.group(FREE))
-        substitute_tap = self.taps(FREE) / free_uses if free_uses else 0.0
-        substitutes = substitute_tap * sum(word.in_section for word in replace_words)
-        left = self.budget_taps - self.planned_taps - substitutes
-        return max(int(left / (self.taps(REPLACE) / len(replace_words))), 0)
 
 
 class BookWords:
@@ -191,7 +181,12 @@ def plan_sections(
         to_spend = settings.introduction_share * max(left, 0.0)
         # most keep value per expected tap first; the more common word wins a tie
         candidates.sort(
-            key=lambda w: (-w.keep_value / w.keep_cost, w.rank is None, w.rank or 0, w.lemma)
+            key=lambda w: (
+                -(w.keep_value if settings.most_recurring_first else w.keep_value / w.keep_cost),
+                w.rank is None,
+                w.rank or 0,
+                w.lemma,
+            )
         )
         new_words_left = settings.most_new_words
         for word in candidates:

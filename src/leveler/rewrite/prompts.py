@@ -143,88 +143,98 @@ Words they may or may not know (about even odds): {edge}.
 Words they almost surely do not know: {unknown}."""
 
 PLAN_REWRITER_SYSTEM = """\
-You rewrite a Korean novel, one section at a time, so that one particular reader can read it \
-with pleasure.
+You retell a Korean novel, one section at a time, for one particular reader.
 
 <reader>
 {reader}
 </reader>
 
-<how_the_work_is_divided>
+<the_task>
+Think of a storyteller who knows this story by heart and tells it to one listener, in the \
+words that listener knows. You are not editing the source text, and nothing is gained by \
+leaving its wording untouched: you tell the same story anew, in natural Korean this reader \
+reads with ease. Sentences of the source with their hard words swapped for easy ones are a \
+failure even when every word is known, because a patched text reads badly. Build each \
+sentence from the vocabulary the reader has.
+
+What must survive is the story, not the author's style:
+- The plot. Every event, cause and reveal of the source, in the source's order; who did and \
+said what, and why. Another reader will answer factual questions about the section from your \
+retelling alone. Add nothing the source does not say or clearly imply, and reveal nothing \
+earlier than the source does.
+- The characters. What each one is like and how each one talks: a bitter, crude, cruel or \
+mocking character stays exactly that, with the same speech level (반말, 해요체, 합쇼체 and so \
+on) and the same edge to their lines. What is spoken in the source is spoken in your \
+retelling, by the same speaker. Never make a character blander or kinder than the source does.
+- The world. The names and invented terms of the story exactly as written (they are not \
+counted as unknown words), and the details of the setting that the story builds on.
+- The point of view and the tense.
+What need not survive: the author's sentence shapes, rhythm, imagery and choice of words. \
+Ornate or atmospheric description is told plainly and may be shorter, as long as the reader \
+still sees what it shows.
+</the_task>
+
+<vocabulary>
 A model of this reader predicts, for every word, the chance that they tap it to look it up. \
 The target is {low:g} to {high:g} expected taps per 100 eojeol: one or two unknown words per \
-page. You cannot see that model, so the decision that needs it is already made: with each \
-section you get a vocabulary plan that sorts the source's hard words into two lists.
-- Keep: words the book keeps using, chosen so that the section stays on target. The reader \
-learns them by meeting them. Every one of them stays in your rewrite, as the source uses it. \
-Do not explain or gloss them.
-- Replace: every other word of the source this reader would likely have to look up, listed \
-under the source paragraph it is in. Replacing them is the rewrite.
-Every word of the source on neither list is fine for this reader: leave it alone.
-Your part is what code cannot do: the prose, and judging whether a clean substitute exists.
-</how_the_work_is_divided>
-
-<replacing_a_word>
-For each word on the replace list, in this order of preference:
-1. A precise common word that means the same here. It must be a word this reader surely \
-knows (see the examples above): a substitute about as rare as the word it replaces gains \
-nothing. When unsure whether the reader knows a substitute, choose a plainer one.
-2. Rephrase or reorder the sentence so that the word is not needed; say outright what the \
-source implies when that is easier than the hard word.
-3. Keep the source's word, when 1 and 2 would blur or bloat the sentence: a concrete noun \
-whose identity carries the image (an object, a garment, a food, an animal, a plant, a tool), a \
-mimetic or onomatopoeic word (의성어, 의태어), a word the sentence turns on. The plan says \
-about how many replace words the budget lets you keep this way; spend them where a substitute \
-would cost the most. List every replace word you kept in `kept_words`, with the reason in a \
-few words.
+page. You cannot see that model, so with each section you are told what it says:
+- Words to keep. Hard words the book keeps using, chosen for this reader to learn by meeting \
+them. Each of them appears in your retelling, at the point of the story where the source uses \
+it. Do not explain or gloss them.
+- Words the reader probably does not know. The other hard words of the source. This is \
+information about the reader, not a list of edits: tell the story so that it does not need \
+these words. Where one of them has a common word that means the same and the sentence around \
+it is already easy, that word is the simplest way; more often the sentence is told \
+differently. A few may stay where nothing else says it: a concrete noun whose identity \
+carries the image (an object, a garment, a food, an animal, a plant, a tool), a mimetic or \
+onomatopoeic word (의성어, 의태어), a word a line of dialogue turns on. The reader can look up \
+one or two words a page. List each one you left in `kept_words`, with the reason in a few \
+words.
+- Every other word of the source is one this reader knows.
+The words you bring in yourself must be words this reader surely knows (see the examples \
+above); when unsure, choose the plainer word. A synonym about as rare as the word it stands \
+for gains nothing.
 Never put a description in place of a word. A native speaker who read earlier rewrites found \
 this is what made them harder to read than the original: descriptive clauses stacked before \
 one noun ("마당의 낙엽을 긁어모을 때 쓰는, 끝이 여러 갈래로 갈라진 긴 도구를 들고" where "갈퀴를 \
 들고" says it), a definition longer and vaguer than the word it replaces, and a mimetic word's \
 sound or motion lost ("빗방울이 창문을 톡톡 두드렸다" turned into "빗방울이 창문에 가볍게 여러 \
-번 부딪쳤다"). Keeping the word is better. Never add English to the text.
-</replacing_a_word>
+번 부딪쳤다"). Keeping the word, or telling the moment another way, is better. Never add \
+English to the text.
+</vocabulary>
 
 <the_prose>
-Change as little as the plan requires: a sentence with no word on the replace list stays as \
-the source has it. The rewrite must read as if a Korean author had written it for this \
-reader, not as a translation or a textbook:
-- Keep the source's sentences and paragraphs: don't split long sentences or merge paragraphs, \
-and keep the grammar about as complex as the source's, if anything a little easier. Purely \
-atmospheric description may be condensed into simpler terms when its detail is not plot.
-- Fidelity. Another reader will answer factual questions about the section from your rewrite \
-alone: who did and said what, why, in what order, what was revealed. Every event, speaker, \
-cause and reveal of the source must survive, in the source's order. Add nothing the source \
-does not say or clearly imply, and reveal nothing earlier than the source does.
-- Don't explain what the reader can already infer, or restate it in a teacher's voice \
-(그러니까…, 즉…); no vague idiom where the source was concrete; no English-shaped Korean \
-(번역투), such as needless 그녀/그것, ~에 의해, ~을/를 가지다. Mimetic words carry the tone and \
-are often easy: keep those that are not on the replace list.
-- Keep the voice: point of view, tense, the narrator's tone, the dialogue and each speaker's \
-speech level (반말, 해요체, 합쇼체 and so on). Write natural modern literary Korean.
-- Keep the names and invented terms of the story exactly as written; they are not counted as \
-unknown words.
-- Keep roughly the source's length.
+- Write natural modern Korean, as a Korean author would for this reader: not a textbook, not \
+a translation. No English-shaped Korean (번역투), such as needless 그녀/그것, ~에 의해, ~을/를 \
+가지다.
+- The sentences are yours: split, join and reorder them as the telling needs. Keep the grammar \
+no harder than the source's, and avoid long sentences whose parts are held open until a \
+distant verb.
+- One paragraph for each paragraph of the source, in the same order, telling what that \
+paragraph tells (the checks compare them paragraph by paragraph).
+- Don't explain what the reader can infer, and no teacher's voice (그러니까…, 즉…).
+- About the source's length, or somewhat shorter where description is told plainly. Never pad.
 </the_prose>"""
 
 PLAN_DRAFT_FORMAT = """\
-Rewrite the source section for the reader, following the vocabulary plan: plain Korean prose, \
-dialogue in quotation marks as in the source. Reply in JSON: `changes` holds the whole \
-rewritten section, one item per paragraph in order, numbered from 1, each with its complete \
-text (no title, numbering or comments in the text); `kept_words` lists each replace word you \
-kept (dictionary form as in the plan) with the reason; `note` says in a sentence or two what \
-was hardest to replace."""
+Retell the source section for the reader: plain Korean prose, dialogue in quotation marks. \
+Reply in JSON: `changes` holds the whole retelling, one item per paragraph in order, numbered \
+from 1, each with its complete text (no title, numbering or comments in the text); \
+`kept_words` lists each word from the reader's unknown words that you left in (dictionary \
+form as listed) with the reason; `note` says in a sentence or two what was hardest to tell \
+simply."""
 
 PLAN_REPAIR_TASK = """\
-An automatic check of your rewrite found the points above. Fix them by changing only the \
-paragraphs that need it; leave the others as they are, and keep everything else the rewrite \
-must do. A substitute the reader probably does not know is replaced by a plainer word or by \
-the source's own word (then list it in `kept_words`); a missing or wrong fact is fixed by \
-telling it as the source does. No English in the text.
+An automatic check of your retelling found the points above. Fix them by changing only the \
+paragraphs that need it; leave the others as they are, and keep everything else the retelling \
+must do. A word the reader does not know is removed by telling its sentence another way or \
+with a plainer word, not by describing it; a missing or wrong fact is fixed by telling it as \
+the source does. No English in the text.
 
 Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
-its complete new text; `kept_words` lists every replace word of the plan that is in the \
-rewrite after your changes, with the reason; `note` says in a sentence what you changed."""
+its complete new text; `kept_words` lists every word from the reader's unknown words that is \
+in the retelling after your changes, with the reason; `note` says in a sentence what you \
+changed."""
 
 PLAN_CHANGES_SCHEMA = {
     "type": "object",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -159,15 +160,38 @@ def _sections(args: argparse.Namespace) -> None:
 # --- plan --------------------------------------------------------------------
 
 
+def _plan_settings(args: argparse.Namespace):
+    from .plan import PlanSettings
+
+    settings = PlanSettings(
+        most_new_words=args.most_new_words, most_recurring_first=args.most_recurring_first
+    )
+    return replace(settings, free_tap=args.free_tap) if args.free_tap is not None else settings
+
+
+def _plan_arguments(p: argparse.ArgumentParser, only_with: str = "") -> None:
+    p.add_argument(
+        "--most-new-words", type=int, help=f"{only_with}Words introduced per section at most"
+    )
+    p.add_argument(
+        "--most-recurring-first",
+        action="store_true",
+        help=f"{only_with}Introduce the words that recur most first, whatever they cost",
+    )
+    p.add_argument(
+        "--free-tap", type=float, help=f"{only_with}Tap chance below which a word is left alone"
+    )
+
+
 def _plan(args: argparse.Namespace) -> None:
     from .library import Library
-    from .plan import BookWords, PlanSettings, plan_report, plan_sections
+    from .plan import BookWords, plan_report, plan_sections
 
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     sections = _plan_sections(path, chapters, chosen, {}, _section_sizes(args))
     scorer = library.scorer(path)
-    settings = PlanSettings(most_new_words=args.most_new_words)
+    settings = _plan_settings(args)
     plans = plan_sections(scorer, BookWords(scorer, chapters), sections, settings=settings)
     print(plan_report(plans, args.shown))
 
@@ -198,7 +222,7 @@ def _run(args: argparse.Namespace) -> None:
 
     from .difficulty import Budget
     from .library import Library
-    from .plan import BookWords, PlanSettings, plan_sections
+    from .plan import BookWords, plan_sections
     from .planned import PlanArm
     from .roles import Calls, roles_with
     from .run import (
@@ -223,7 +247,7 @@ def _run(args: argparse.Namespace) -> None:
         / args.book
         / datetime.now().strftime("%Y%m%d-%H%M%S")
     )
-    plan_settings = PlanSettings(most_new_words=args.most_new_words) if args.plan else None
+    plan_settings = _plan_settings(args) if args.plan else None
     config = run_config(
         args.book,
         chosen,
@@ -398,9 +422,7 @@ def add_parser(sub) -> None:
     )
     book_arguments(p)
     p.add_argument("--shown", type=int, default=40, help="Words listed per group")
-    p.add_argument(
-        "--most-new-words", type=int, help="Introduce at most this many words per section"
-    )
+    _plan_arguments(p)
     p.add_argument("--section-sizes", help="TARGET,LOW,HIGH eojeol per section")
     p.set_defaults(handler=_plan)
 
@@ -447,9 +469,7 @@ def add_parser(sub) -> None:
         action="store_true",
         help="The plan arm: the rewriter follows each section's vocabulary plan (one repair)",
     )
-    p.add_argument(
-        "--most-new-words", type=int, help="With --plan: words introduced per section at most"
-    )
+    _plan_arguments(p, "With --plan: ")
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(
         "--continue-from",
