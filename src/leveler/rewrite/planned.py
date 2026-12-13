@@ -5,8 +5,8 @@ the section's vocabulary plan (plan.py) in place of a list of hard words with ta
                probably does not know (information, not a list of edits); no number per word
   the check    one pass of code over the retelling, whatever each word's origin: keep words
                that went missing, and the section's rate against the budget
-  the repair   at most one, listing the missing keep words, when the rate is over the hardest
-               words outside the keep list, and any lost fact
+  the repair   at most two (loop.PLAN_REPAIRS), listing the missing keep words, when the
+               rate is over the hardest words outside the keep list, and any lost fact
   the record   per planned word what happened to it and why, for the learner model later: a
                word left in because the rewriter found no other way is on the page for another
                reason than one the plan introduced
@@ -120,7 +120,7 @@ def _listed(words: list[WordTap]) -> str:
 def plan_check_report(
     check: PlanCheck, source: Difficulty, budget: Budget, facts: list[Graded]
 ) -> str:
-    """The check's points, as the rewriter sees them in the one repair request."""
+    """The check's points, as the rewriter sees them in a repair request."""
     difficulty = check.difficulty
     lines = [
         f"Difficulty: {difficulty.expected_taps:.1f} expected taps in {difficulty.eojeol} "

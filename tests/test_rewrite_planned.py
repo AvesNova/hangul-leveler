@@ -11,10 +11,10 @@ from leveler.rewrite.plan import BookWords, PlanSettings, plan_sections
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
-    EDITOR_SYSTEM,
     FACTS_SYSTEM,
     PLAN_REWRITER_SYSTEM,
     QUIZ_SYSTEM,
+    RETELLING_EDITOR_SYSTEM,
 )
 from leveler.rewrite.providers import FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
@@ -65,7 +65,8 @@ def _scorer() -> SectionScorer:
 
 def _model(system: str, messages: list[dict]) -> str:
     text = content_text(messages[-1]["content"])
-    if system.startswith(EDITOR_SYSTEM[:40]):
+    if system.startswith(RETELLING_EDITOR_SYSTEM[:40]):
+        assert "<source_section>" not in text and "<words_to_keep>\n자주" in text
         return json.dumps({"changes": [], "note": "nothing"})
     if system.startswith(FACTS_SYSTEM[:40]):
         fact = {"question": "Is it easy?", "kind": "yes_no", "options": [], "answer": "yes"}

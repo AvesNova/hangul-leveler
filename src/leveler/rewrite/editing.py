@@ -1,6 +1,9 @@
 """The editor's pass for naturalness, and how much of it is kept (docs/SPEC.md, the loop, step 7).
 
 The editor sees the source and the chosen attempt, no scores, and replaces whole paragraphs.
+The retelling's editor (`RetellingEditor`, the plan arm) sees no source, so that an awkward
+phrase is fixed inside the reader's vocabulary and not by the author's word: it gets the
+reader's level, the names and the words to keep instead.
 Code then decides, paragraph by paragraph:
 
   1. the edited section is checked on the full budget; if it passes, it is kept whole;
@@ -21,7 +24,7 @@ from dataclasses import dataclass, field, replace
 
 from .attempt import Attempt, checked_attempt, paragraphs_of
 from .difficulty import Budget, SectionScorer
-from .prompts import CHANGES_SCHEMA, EDITOR_SYSTEM, READER, numbered
+from .prompts import CHANGES_SCHEMA, EDITOR_SYSTEM, READER, RETELLING_EDITOR_SYSTEM, numbered
 from .questions import Question
 from .roles import EDITOR, Calls
 from .sections import Section
@@ -155,6 +158,24 @@ def responsible(
     return reasons
 
 
+@dataclass(frozen=True)
+class RetellingEditor:
+    reader: str  # the reader's description with their level (level.py)
+    names: tuple[str, ...]
+    keep: tuple[str, ...]  # the section's words to keep, in dictionary form
+
+
+def retelling_edit_request(before: Attempt, editor: RetellingEditor) -> list[dict]:
+    """The retelling editor's message: the names, the words to keep and the retelling."""
+    parts = []
+    if editor.names:
+        parts.append(f"<names>\n{', '.join(editor.names)}\n</names>")
+    if editor.keep:
+        parts.append(f"<words_to_keep>\n{', '.join(editor.keep)}\n</words_to_keep>")
+    parts.append(f"<rewrite>\n{numbered(before.paragraphs)}\n</rewrite>")
+    return [{"role": "user", "content": "\n\n".join(parts)}]
+
+
 def edit_request(section: Section, before: Attempt) -> list[dict]:
     """The editor's message: the source and the rewrite, nothing about difficulty."""
     content = (
@@ -171,13 +192,19 @@ def edit_pass(
     section: Section,
     before: Attempt,
     facts: list[Question],
+    retelling: RetellingEditor | None = None,
 ) -> EditResult:
     """The editor's pass over `before` (the chosen attempt), kept whole, in part or not at all
-    on the full `budget`."""
+    on the full `budget`. `retelling`: the editor that works without the source."""
+    if retelling:
+        system = RETELLING_EDITOR_SYSTEM.format(reader=retelling.reader)
+        request = retelling_edit_request(before, retelling)
+    else:
+        system, request = EDITOR_SYSTEM.format(reader=READER), edit_request(section, before)
     reply = calls.json(
         EDITOR,
-        EDITOR_SYSTEM.format(reader=READER),
-        edit_request(section, before),
+        system,
+        request,
         section.id,
         CHANGES_SCHEMA,
         system_cache_ttl=EDITOR_CACHE_TTL,

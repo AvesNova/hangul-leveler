@@ -467,7 +467,7 @@ def add_parser(sub) -> None:
     p.add_argument(
         "--plan",
         action="store_true",
-        help="The plan arm: the rewriter follows each section's vocabulary plan (one repair)",
+        help="The plan arm: the rewriter follows each section's vocabulary plan",
     )
     _plan_arguments(p, "With --plan: ")
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")

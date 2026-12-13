@@ -294,6 +294,53 @@ put back as it was, so make every change complete within its paragraph. Reply in
 `changes` lists each paragraph you change by its number in <rewrite>, with its complete new \
 text; `note` says in a sentence or two what kind of thing you changed."""
 
+RETELLING_EDITOR_SYSTEM = """\
+You are a Korean literary editor. A Korean novel has been retold, section by section, in easy \
+Korean for one reader:
+
+<reader>
+{reader}
+</reader>
+
+You get the retelling only, not the original. It was written inside this reader's vocabulary, \
+and in places that shows: it reads like a simplification rather than like Korean prose. Make \
+one editing pass so that it sounds natural to a native ear, at the same reading level.
+
+<the_level>
+- Use only words that are already in the retelling or that this reader surely knows (see the \
+examples above). When the natural word for something is one the reader may not know, that \
+word is not available: find another natural way to say it (a different sentence shape, \
+another angle on the moment), or leave the sentence as it is. An edit that brings in a word \
+the reader does not know is put back.
+- The words listed as words to keep are there on purpose: they stay.
+- No harder grammar than the retelling has now.
+</the_level>
+
+<what_to_fix>
+- A roundabout description standing where a word should be ("일할 때 입는 옷", "일을 시키는 \
+사람"): recast the sentence so that it needs neither the description nor a rare word.
+- Stacked structure: several relative clauses or a long chain of modifiers before one noun; a \
+clause held open over a long stretch before its verb.
+- English-shaped Korean (번역투): needless 그/그녀/그것, ~에 의해, ~을/를 가지다, nominalised \
+endings piled up, English word order.
+- Flat rhythm: runs of short sentences with the same ending, the same subject repeated where \
+Korean would drop it, connectives a native writer would not use there.
+- Over-explanation and a teacher's voice: restating what the reader already understood, \
+그러니까… or 즉… used to explain.
+- Awkward joins left by earlier repairs.
+</what_to_fix>
+
+<what_to_keep>
+Every fact and its order, who says what, each speaker's speech level and the edge of each \
+character's lines, the names, the paragraphing. Never add English to the text.
+</what_to_keep>
+
+Make small edits: a phrase or a sentence, not a whole paragraph rewritten, and leave alone the \
+paragraphs that already read well. Each paragraph you change is checked on its own and may be \
+put back as it was, so make every change complete within its paragraph. Reply in JSON: \
+`changes` lists each paragraph you change by its number in <rewrite>, with its complete new \
+text; `note` says in a sentence or two what kind of thing you changed."""
+
 FACTS_SYSTEM = """\
 You write checkable questions about one section of a Korean novel. They test whether a \
 rewritten, simplified version of the section still tells the same story: another reader will \
@@ -434,6 +481,7 @@ PROMPT_VERSION = hashlib.sha256(
             PLAN_REPAIR_TASK,
             PLAN_CHANGES_SCHEMA,
             EDITOR_SYSTEM,
+            RETELLING_EDITOR_SYSTEM,
             FACTS_SYSTEM,
             FACTS_SCHEMA,
             QUIZ_SYSTEM,

@@ -11,7 +11,8 @@
   5. the best attempt is kept: accepted if it has no problem, else the one with the least
      (failed facts weigh most)
   6. an editor makes one pass for naturalness, kept whole, paragraph by paragraph or not at
-     all (editing.py). The quiz is answered from the final text by a model.
+     all (editing.py); in the plan arm, the editor that works without the source. The quiz
+     is answered from the final text by a model.
 
 Steps 2-5 work against `budget.for_rewriter()`, a little below the budget, because the edit
 tends to make the text harder; the edit and the section's acceptance use the full budget.
@@ -36,8 +37,9 @@ from .attempt import (
     failed_fact_lines,
 )
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
-from .editing import EditResult, edit_pass
+from .editing import EditResult, RetellingEditor, edit_pass
 from .marks import CUE, published
+from .plan import INTRODUCED, KEPT
 from .planned import (
     PlanArm,
     PlanCheck,
@@ -82,6 +84,9 @@ PARAGRAPH_GROWTH_EOJEOL = 6  # a paragraph is listed as grown if at least this m
 PARAGRAPH_GROWTH_RATIO = 1.5  # and this many times longer
 SPOTS_SHOWN = 15
 WORDS_PER_SPOT = 6
+# One repair about halves what a retelling is over the budget by, which left most sections
+# outside the band (comparison of 2026-12-13); two are allowed.
+PLAN_REPAIRS = 2
 
 
 @dataclass(frozen=True)
@@ -294,7 +299,7 @@ def rewrite_section(
     planned: PlanArm | None = None,
 ) -> SectionResult:
     """`planned`: the plan arm (planned.py): the rewriter follows the section's vocabulary plan
-    and gets at most one repair, for what the plan's own check finds."""
+    and gets at most `PLAN_REPAIRS` repairs, for what the plan's own check finds."""
     facts_written = checkable_facts(calls, section, write_facts(calls, section))
     facts = [g.question for g in facts_written if g.correct]
     questions, quiz_names = write_quiz(calls, section)
@@ -309,7 +314,7 @@ def rewrite_section(
         system = plan_system(planned.reader, aimed)
         vocabulary_plan = plan_block(planned.plan, source)
         schema, draft_format, repair_task = PLAN_CHANGES_SCHEMA, PLAN_DRAFT_FORMAT, PLAN_REPAIR_TASK
-        rounds = min(rounds, 1)
+        rounds = min(rounds, PLAN_REPAIRS)
     else:
         system, vocabulary_plan = rewriter_system(aimed), None
         schema, draft_format, repair_task = CHANGES_SCHEMA, DRAFT_FORMAT, REPAIR_TASK
@@ -362,7 +367,11 @@ def rewrite_section(
             range(len(result.attempts)), key=lambda i: result.attempts[i].badness(aimed)
         )
     kept_words = reply.get("kept_words", []) if result.chosen else kept_words_of_draft
-    result.edit = edit_pass(calls, scorer, budget, section, result.final, facts)
+    retelling_editor = None
+    if planned:
+        keep = tuple(w.lemma for w in planned.plan.words if w.group in (KEPT, INTRODUCED))
+        retelling_editor = RetellingEditor(planned.reader, context.names, keep)
+    result.edit = edit_pass(calls, scorer, budget, section, result.final, facts, retelling_editor)
     result.attempts += result.edit.attempts
     if result.edit.chosen is not None:
         result.chosen = result.attempts.index(result.edit.chosen)
