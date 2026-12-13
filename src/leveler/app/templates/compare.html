@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}문단 비교{% endblock %}
+{% block content %}
+<h1>문단 비교 <small>Paragraph comparison</small></h1>
+{% if total == 0 %}
+<p>아직 비교할 문단이 없습니다. (No pairs yet: write them with <code>leveler rewrite pairs</code>.)</p>
+{% elif not shown %}
+<p>모두 끝났습니다. 감사합니다! ({{ done }} / {{ total }})</p>
+{% else %}
+<p class="prompt">한국어를 배우는 사람이 읽기 쉽도록 같은 문단을 두 가지로 고쳐 쓴 글입니다.
+  <strong>어느 쪽이 더 자연스럽게 읽히나요?</strong>
+  쉬운 단어 위주로 썼기 때문에 두 글 모두 문장이 단순할 수 있습니다. 중간에 언제든지 그만하셔도 됩니다.</p>
+<p class="progress">{{ done + 1 }} / {{ total }}</p>
+<div id="comparison" class="comparison" data-pair="{{ shown.pair }}" data-shown-first="{{ shown.shown_first }}" data-judge="{{ judge }}">
+  <section class="version"><h2>가</h2><p lang="ko">{{ shown.texts[0] }}</p></section>
+  <section class="version"><h2>나</h2><p lang="ko">{{ shown.texts[1] }}</p></section>
+</div>
+<div class="button-row">
+  <button type="button" class="button" data-choice="first">가</button>
+  <button type="button" class="button quiet" data-choice="same">비슷해요</button>
+  <button type="button" class="button" data-choice="second">나</button>
+</div>
+<p><label for="comment">이유 (안 쓰셔도 됩니다)</label><br>
+  <textarea id="comment" rows="2" lang="ko"></textarea></p>
+<p id="comparison-status" class="prompt" role="status"></p>
+<script type="module" src="/static/compare.js"></script>
+{% endif %}
+{% endblock %}

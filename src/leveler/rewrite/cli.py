@@ -1,5 +1,5 @@
-"""`leveler rewrite breaks|sections|plan|run|quiz-filter|meanings`. Registered from leveler.cli via
-`add_parser`."""
+"""`leveler rewrite breaks|sections|plan|run|pairs|quiz-filter|meanings`. Registered from
+leveler.cli via `add_parser`."""
 
 from __future__ import annotations
 
@@ -195,6 +195,30 @@ def _plan(args: argparse.Namespace) -> None:
     settings = _plan_settings(args)
     plans = plan_sections(scorer, BookWords(scorer, chapters), sections, settings=settings)
     print(plan_report(plans, args.shown))
+
+
+# --- pairs -------------------------------------------------------------------
+
+
+def _pairs(args: argparse.Namespace) -> None:
+    from .pairs import add_pairs, paragraph_pairs
+    from .run import SECTIONS_FILE, read_records
+
+    comparisons = []
+    for first, second, count in args.compare:
+        labelled = []
+        for item in (first, second):
+            label, _, directory = item.partition("=")
+            records = read_records(Path(directory) / SECTIONS_FILE)
+            if not label or not records:
+                raise SystemExit(f"--compare {item!r}: expected LABEL=RUN_DIR with sections")
+            labelled.append((label, records))
+        (label_a, records_a), (label_b, records_b) = labelled
+        comparisons.append((paragraph_pairs(records_a, records_b, (label_a, label_b)), int(count)))
+    path = args.private_repo / "reader" / "comparisons" / "pairs.jsonl"
+    added = add_pairs(path, comparisons, args.seed)
+    available = ", ".join(str(len(pairs)) for pairs, _ in comparisons)
+    print(f"{added} pairs added to {path} (usable per comparison: {available})")
 
 
 # --- run ---------------------------------------------------------------------
@@ -452,6 +476,22 @@ def add_parser(sub) -> None:
     p.add_argument("--section", action="append", help="Only this section id (repeatable)")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.set_defaults(handler=_quiz_filter)
+
+    p = rewrite_sub.add_parser(
+        "pairs",
+        help="Add paragraph pairs of two runs to the native speaker's blind comparison page",
+    )
+    p.add_argument(
+        "--compare",
+        nargs=3,
+        action="append",
+        required=True,
+        metavar=("LABEL=RUN_DIR", "LABEL=RUN_DIR", "COUNT"),
+        help="Two runs that retold the same sections, and how many of their pairs to add",
+    )
+    p.add_argument("--seed", type=int, default=0, help="For the random choice and order")
+    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
+    p.set_defaults(handler=_pairs)
 
     p = rewrite_sub.add_parser("run", help="Rewrite chapters section by section (model calls)")
     book_arguments(p)

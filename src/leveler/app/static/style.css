@@ -86,3 +86,9 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .word-small { font-size: 1.4rem; } .reason { color: var(--muted); font-size: 0.85rem; }
 .button-row.two { margin: 1rem 0; }
 /* Short screens: slightly tighter options so a five-option question fits without scrolling. */
+
+/* paragraph comparison: two versions side by side on a wide screen, stacked on a phone */
+.comparison { display: grid; gap: var(--gap); grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); margin: 1rem 0; }
+.comparison .version { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.25rem 1rem; }
+.comparison .version p { font-size: 1.1rem; line-height: 1.9; }
+#comment { width: 100%; }

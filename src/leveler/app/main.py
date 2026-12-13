@@ -14,6 +14,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
 from leveler.app.backup_scheduler import BackgroundBackup
+from leveler.app.comparisons import Comparisons
+from leveler.app.comparisons import router as comparisons_router
 from leveler.app.computing import ResultsCache
 from leveler.app.quiz import QuizService, default_bank_loader
 from leveler.app.quiz_routes import router as quiz_router
@@ -57,6 +59,7 @@ def create_app(
     app.state.settings = settings
     app.state.results = ResultsCache(settings.observations, lambda: compute_results(settings))
     app.state.reader = Reader(settings)
+    app.state.comparisons = Comparisons(settings.private_repo / "reader")
     app.state.backup = BackgroundBackup(
         settings.private_repo,
         (
@@ -67,6 +70,7 @@ def create_app(
             app.state.reader.dev_log.path,
             app.state.reader.dev_log.quizzes.log,
             app.state.reader.dev_log.ratings.log,
+            app.state.comparisons.log,
         ),
         settings.backup_interval_seconds,
     )
@@ -107,6 +111,7 @@ def create_app(
 
     app.include_router(router)
     app.include_router(quiz_router)
+    app.include_router(comparisons_router)
     app.include_router(reader_router)
     app.include_router(reader_router, prefix="/dev")  # the dev view: same reader, own log
     return app
