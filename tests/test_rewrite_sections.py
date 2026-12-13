@@ -50,8 +50,18 @@ def test_sections_keep_every_paragraph_in_order():
     sections = chapter_sections(4, "제목", paragraphs, [0] * 10, sizes=SIZES)
     assert [s.number for s in sections] == [1, 2, 3]
     assert [p for s in sections for p in s.paragraphs] == paragraphs
-    assert sections[1].title == "제목 (2/3)"
+    assert sections[1].title == "4-2"
     assert sections[0].id.startswith("ch04-s01-")
+
+
+def test_sections_carry_the_scene_breaks_inside_them():
+    paragraphs = [f"문단 {number} " + "말 " * 98 for number in range(9)]
+    plain = chapter_sections(4, "제목", paragraphs, [0] * 10, sizes=SIZES)
+    # markers before paragraphs 1 (inside the first section) and 3 (the second section's start)
+    sections = chapter_sections(4, "제목", paragraphs, [0] * 10, sizes=SIZES, breaks=(1, 3))
+    assert [len(s.paragraphs) for s in sections] == [3, 3, 3]
+    assert [s.breaks for s in sections] == [(1,), (), ()]
+    assert [s.id for s in sections] == [s.id for s in plain]  # a break is not identity
 
 
 def test_finished_sections_are_kept_and_only_the_rest_is_planned():

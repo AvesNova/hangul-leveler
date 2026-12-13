@@ -363,3 +363,13 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     assert [json.loads(line)["id"] for line in log.read_text().splitlines()] == ["a1", "a2"]
     answered = client.get(url).json()["quiz"]["answered"]
     assert answered == {"0": {"choice": "C", "key": "C", "id": "a2"}}
+
+    # the section's rating: asked once, the latest counts, a retry is logged once
+    assert client.get(url).json()["quiz"]["rating"] is None
+    rating = {"id": "r1", "rating": "ok", "time": "2026-12-13T12:00:00Z"}
+    assert client.post(f"{url}/rating", json=rating).json() == {"rating": "ok"}
+    client.post(f"{url}/rating", json=rating)
+    assert client.post(f"{url}/rating", json={**rating, "rating": "fine"}).status_code == 422
+    ratings = private / "reader" / "section_ratings.jsonl"
+    assert [json.loads(line)["id"] for line in ratings.read_text().splitlines()] == ["r1"]
+    assert client.get(url).json()["quiz"]["rating"] == "ok"

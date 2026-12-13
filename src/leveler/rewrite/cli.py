@@ -67,6 +67,7 @@ def _plan_sections(
             [tuple(r["source"]) for r in done],
             sizes,
             chapter.scene_starts,
+            chapter.breaks,
         )
     return sections
 

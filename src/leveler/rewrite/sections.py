@@ -55,6 +55,9 @@ class Section:
     number: int  # from 1
     count: int  # sections in this chapter
     paragraphs: tuple[str, ...]
+    # indices into paragraphs before which the source has a scene-break marker (never 0: a
+    # section's start needs none); not part of the section's identity
+    breaks: tuple[int, ...] = ()
 
     @property
     def text(self) -> str:
@@ -71,8 +74,9 @@ class Section:
 
     @property
     def title(self) -> str:
-        """The reader chapter title of this section in the rewritten book."""
-        return f"{self.chapter_title} ({self.number}/{self.count})"
+        """The reader chapter title of this section in the rewritten book: the chapter's index
+        in the source book and the section's number in it, e.g. 1-3."""
+        return f"{self.chapter}-{self.number}"
 
 
 @dataclass(frozen=True)
@@ -151,10 +155,12 @@ def chapter_sections(
     finished: list[tuple[str, ...]] = (),
     sizes: SectionSizes = SectionSizes(),
     scene_starts: tuple[int, ...] = (),
+    breaks: tuple[int, ...] = (),
 ) -> list[Section]:
     """The chapter's sections: the `finished` ones (their paragraphs, in order; they must be
     the chapter's first paragraphs) unchanged, then the rest planned scene by scene
-    (`scene_starts`: paragraph indices where a new scene begins)."""
+    (`scene_starts`: paragraph indices where a new scene begins). `breaks`: every paragraph
+    index with a scene-break marker before it, carried into the sections for display."""
     kept = [len(section) for section in finished]
     done = sum(kept)
     if [p for section in finished for p in section] != paragraphs[:done]:
@@ -171,7 +177,14 @@ def chapter_sections(
         starts += [begin + cut for cut in plan_breaks(lengths, strengths[begin : end + 1], sizes)]
     bounds = list(zip([0, *starts], [*starts, len(paragraphs)], strict=True))
     return [
-        Section(chapter, title, number, len(bounds), tuple(paragraphs[start:end]))
+        Section(
+            chapter,
+            title,
+            number,
+            len(bounds),
+            tuple(paragraphs[start:end]),
+            tuple(position - start for position in breaks if start < position < end),
+        )
         for number, (start, end) in enumerate(bounds, 1)
     ]
 
@@ -181,6 +194,8 @@ class Chapter:
     title: str
     paragraphs: list[str]  # scored prose paragraphs, scene-break markers left out
     scene_starts: tuple[int, ...]  # indices into paragraphs where a new scene begins
+    # every index with a scene-break marker before it, short scenes (an epigraph) included
+    breaks: tuple[int, ...] = ()
 
 
 def book_chapters(book_path: Path) -> list[Chapter]:
@@ -200,7 +215,9 @@ def book_chapters(book_path: Path) -> list[Chapter]:
         # a marker at the very start or end, or two in a row, starts no new scene
         starts = sorted({start for start in scene_starts if 0 < start < len(paragraphs)})
         chapters.append(
-            Chapter(title.strip(), paragraphs, _without_short_scenes(paragraphs, starts))
+            Chapter(
+                title.strip(), paragraphs, _without_short_scenes(paragraphs, starts), tuple(starts)
+            )
         )
     return chapters
 

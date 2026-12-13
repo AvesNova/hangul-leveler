@@ -189,7 +189,8 @@ def section_message(
             f"for the reader (for continuity of voice and story):\n\n{previous}\n"
             "</previous_section_rewritten>"
         )
-    parts.append(f"<source_section>\n{numbered(section.paragraphs)}\n</source_section>")
+    source_text = numbered(section.paragraphs, section.breaks)
+    parts.append(f"<source_section>\n{source_text}\n</source_section>")
     if context.next_source:
         parts.append(
             "<next_section_start>\nHow the source continues after this section (do not "

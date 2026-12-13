@@ -33,7 +33,7 @@ from .loop import Context, SectionResult, rewrite_section
 from .marks import CUE_TAP_SHARE, published
 from .plan import PlanSettings
 from .planned import PlanArm
-from .prompts import PROMPT_VERSION
+from .prompts import PROMPT_VERSION, SCENE_BREAK_LINE
 from .roles import Calls, RoleSettings
 from .sections import Section, SectionSizes
 
@@ -50,6 +50,7 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "count": section.count,
         "title": section.title,
         "source": list(section.paragraphs),
+        "scene_breaks": list(section.breaks),
         "source_difficulty": {
             "eojeol": result.source.eojeol,
             "expected_taps": round(result.source.expected_taps, 2),
@@ -105,7 +106,7 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
     directory = books_dir / rewritten_slug(source_slug)
     directory.mkdir(parents=True, exist_ok=True)
     chapters = [
-        f"# {record['title']}\n\n" + "\n\n".join(record["paragraphs"]) for record in records
+        f"# {record['title']}\n\n" + "\n\n".join(_with_scene_breaks(record)) for record in records
     ]
     (directory / "book.md").write_text("\n\n".join(chapters) + "\n", encoding="utf-8")
     info = {
@@ -125,6 +126,21 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
         json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return directory / "book.md"
+
+
+def _with_scene_breaks(record: dict) -> list[str]:
+    """The section's published paragraphs with the source's scene-break markers put back, when
+    the rewrite has one paragraph per source paragraph (otherwise their places are unknown)."""
+    paragraphs = list(record["paragraphs"])
+    breaks = record.get("scene_breaks") or []
+    if not breaks or len(paragraphs) != len(record["source"]):
+        return paragraphs
+    shown = []
+    for index, paragraph in enumerate(paragraphs):
+        if index in breaks:
+            shown.append(SCENE_BREAK_LINE)
+        shown.append(paragraph)
+    return shown
 
 
 def start_run(run_dir: Path, config: dict) -> None:

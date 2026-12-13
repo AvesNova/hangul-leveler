@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+SCENE_BREAK_LINE = "* * *"  # as book files mark a scene break
+
 READER = """\
 The reader is an adult learner of Korean who reads novels for enjoyment. Their grammar is \
 good: particles, connective endings, speech levels and common auxiliary constructions are no \
@@ -208,8 +210,7 @@ English to the text.
 a translation. No English-shaped Korean (번역투), such as needless 그녀/그것, ~에 의해, ~을/를 \
 가지다.
 - The sentences are yours: split, join and reorder them as the telling needs. Keep the grammar \
-no harder than the source's, and avoid long sentences whose parts are held open until a \
-distant verb.
+no harder than the source's.
 - One paragraph for each paragraph of the source, in the same order, telling what that \
 paragraph tells (the checks compare them paragraph by paragraph).
 - Don't explain what the reader can infer, and no teacher's voice (그러니까…, 즉…).
@@ -495,6 +496,13 @@ PROMPT_VERSION = hashlib.sha256(
 ).hexdigest()[:12]
 
 
-def numbered(paragraphs: list[str] | tuple[str, ...]) -> str:
-    """Paragraphs as `[1] text`, one blank line apart: how sources and rewrites are shown."""
-    return "\n\n".join(f"[{number}] {text}" for number, text in enumerate(paragraphs, 1))
+def numbered(paragraphs: list[str] | tuple[str, ...], breaks: tuple[int, ...] = ()) -> str:
+    """Paragraphs as `[1] text`, one blank line apart: how sources and rewrites are shown.
+    `breaks`: indices (from 0) of paragraphs with a scene break before them, shown as a line
+    of its own (`* * *`) without a number."""
+    shown = []
+    for index, text in enumerate(paragraphs):
+        if index in breaks:
+            shown.append(SCENE_BREAK_LINE)
+        shown.append(f"[{index + 1}] {text}")
+    return "\n\n".join(shown)

@@ -16,7 +16,14 @@ from typing import NamedTuple
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from leveler.app.section_quiz import LETTERS, QuizAnswer, SectionQuizzes, shown_quiz
+from leveler.app.section_quiz import (
+    LETTERS,
+    QuizAnswer,
+    SectionQuizzes,
+    SectionRating,
+    SectionRatings,
+    shown_quiz,
+)
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.app.unit_popups import UnitPopups
@@ -207,7 +214,12 @@ class Reader:
         with log.lock:
             position, marks, checks = log.history.chapter(book, chapter, data["version"])
         quiz = section_quiz(path, chapter)
-        shown = shown_quiz(quiz, log.quizzes.answers(book, quiz["section"])) if quiz else None
+        shown = None
+        if quiz:
+            section = quiz["section"]
+            shown = shown_quiz(
+                quiz, log.quizzes.answers(book, section), log.ratings.latest(book, section)
+            )
         return {
             **data,
             **_context(path, chapter, data["version"]),
@@ -485,6 +497,7 @@ class ReadingLog:
         self.path = directory / "events.jsonl"
         self.refused_path = directory / "refused_events.jsonl"
         self.quizzes = SectionQuizzes(directory / "section_quizzes.jsonl")
+        self.ratings = SectionRatings(directory / "section_ratings.jsonl")
         self.lock = Lock()
 
     @cached_property
@@ -640,6 +653,18 @@ def answer_quiz(request: Request, book: BookId, chapter: int, answer: QuizAnswer
     return JSONResponse(
         {"key": record["key"], "correct": record["correct"], "id": record["id"]}, headers=PRIVATE
     )
+
+
+@router.post("/books/{book}/chapters/{chapter}/rating")
+def rate_section(request: Request, book: BookId, chapter: int, rating: SectionRating):
+    """Log how a section read (easy, ok or hard), asked once at its end."""
+    reader = request.app.state.reader
+    path = reader.books().get(book)
+    quiz = section_quiz(path, chapter) if path else None
+    if quiz is None:
+        raise HTTPException(status_code=404, detail="Section unavailable")
+    reading_log_of(request).ratings.record(book, chapter, quiz["section"], rating)
+    return JSONResponse({"rating": rating.rating}, headers=PRIVATE)
 
 
 @router.post("/events")

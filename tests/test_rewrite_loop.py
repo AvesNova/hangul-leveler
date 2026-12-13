@@ -273,7 +273,7 @@ def test_run_resumes_and_writes_the_rewritten_book(tmp_path):
     records = run(limit=None)
     assert [r["number"] for r in records] == [1, 2]
     book = books / "story-rewrite" / "book.md"
-    assert book.read_text().startswith("# 장 (1/2)\n\n민지는 시장에 갔다 그리고 사과를 샀다")
+    assert book.read_text().startswith("# 0-1\n\n민지는 시장에 갔다 그리고 사과를 샀다")
     assert rewrite_source(book) == books / "story" / "book.md"
     # the second section was told the first one's final rewrite
     calls = [json.loads(line) for line in (run_dir / "calls.jsonl").read_text().splitlines()]
@@ -284,6 +284,23 @@ def test_run_resumes_and_writes_the_rewritten_book(tmp_path):
         "사과를 샀다\n\n민지는 집에 돌아왔다\n</previous_section_rewritten>"
         in second_draft["messages"][0]["content"][1]["text"]
     )
+
+
+def test_published_book_shows_scene_breaks_when_paragraphs_pair_up(tmp_path):
+    record = {
+        "id": "s",
+        "title": "0-1",
+        "accepted": True,
+        "quiz": [],
+        "source": ["가", "나", "다"],
+        "scene_breaks": [2],
+        "paragraphs": ["하나", "둘", "셋"],
+    }
+    book = write_book(tmp_path, "story", tmp_path / "run", [record])
+    assert book.read_text() == "# 0-1\n\n하나\n\n둘\n\n* * *\n\n셋\n"
+    merged = {**record, "paragraphs": ["하나", "둘셋"]}
+    book = write_book(tmp_path, "story", tmp_path / "run", [merged])
+    assert "* * *" not in book.read_text()
 
 
 def test_a_new_run_continues_an_earlier_one(tmp_path):

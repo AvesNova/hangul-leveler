@@ -63,8 +63,10 @@ def create_app(
             settings.observations,
             app.state.reader.reading_log.path,
             app.state.reader.reading_log.quizzes.log,
+            app.state.reader.reading_log.ratings.log,
             app.state.reader.dev_log.path,
             app.state.reader.dev_log.quizzes.log,
+            app.state.reader.dev_log.ratings.log,
         ),
         settings.backup_interval_seconds,
     )

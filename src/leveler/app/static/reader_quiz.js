@@ -2,6 +2,7 @@
 // options and "I don't know". Each answer is posted at once; the server grades and logs it and
 // returns the key, so right and wrong are shown before the next question. A misclick can be
 // changed (the new answer replaces the old one in the log). Nothing is graded here.
+// Before the first question the reader is asked once how the section read (easy, ok, hard).
 "use strict";
 
 import { base } from "/static/reader_mode.js";
@@ -139,6 +140,43 @@ export function openQuiz(content, finished) {
     choices.replaceChildren(...buttons);
   };
 
+  // How the section read, asked once, before the questions (so the score cannot colour it).
+  const askRating = () => {
+    setText("quiz-position", "Before the questions");
+    element("quiz-bar").style.width = "0%";
+    setText("quiz-question", "How did this section read?");
+    setText("quiz-outcome", "");
+    next.hidden = true;
+    misclick.hidden = true;
+    const buttons = [["easy", "Easy"], ["ok", "OK"], ["hard", "Hard"]].map(([rating, label]) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "choice";
+      button.textContent = label;
+      button.onclick = async () => {
+        for (const other of buttons) other.disabled = true;
+        setText("quiz-outcome", "Saving…");
+        try {
+          const response = await fetch(url.replace(/quiz$/, "rating"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: crypto.randomUUID(), rating, time: new Date().toISOString() }),
+          });
+          if (!response.ok) throw new Error(String(response.status));
+        } catch {
+          setText("quiz-outcome", "Could not save the rating. Tap it again.");
+          for (const other of buttons) other.disabled = false;
+          return;
+        }
+        quiz.rating = rating;
+        ask();
+      };
+      return button;
+    });
+    choices.replaceChildren(...buttons);
+  };
+
   element("quiz-later").onclick = close;
-  ask();
+  if (quiz.rating) ask();
+  else askRating();
 }
