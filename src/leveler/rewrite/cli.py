@@ -1,4 +1,4 @@
-"""`leveler rewrite breaks|sections|run|quiz-filter|meanings`. Registered from leveler.cli via
+"""`leveler rewrite breaks|sections|plan|run|quiz-filter|meanings`. Registered from leveler.cli via
 `add_parser`."""
 
 from __future__ import annotations
@@ -154,6 +154,22 @@ def _sections(args: argparse.Namespace) -> None:
             for lemma, taps, n in difficulty.hardest(args.top)
         )
         print(f"    hardest: {hardest}")
+
+
+# --- plan --------------------------------------------------------------------
+
+
+def _plan(args: argparse.Namespace) -> None:
+    from .library import Library
+    from .plan import BookWords, PlanSettings, plan_report, plan_sections
+
+    library = Library(library_settings(args))
+    path, chapters, chosen = _chosen_chapters(args, library)
+    sections = _plan_sections(path, chapters, chosen, {}, _section_sizes(args))
+    scorer = library.scorer(path)
+    settings = PlanSettings(most_new_words=args.most_new_words)
+    plans = plan_sections(scorer, BookWords(scorer, chapters), sections, settings=settings)
+    print(plan_report(plans, args.shown))
 
 
 # --- run ---------------------------------------------------------------------
@@ -363,6 +379,17 @@ def add_parser(sub) -> None:
         "--continue-from", type=Path, help="A run whose finished sections are kept as they are"
     )
     p.set_defaults(handler=_sections)
+
+    p = rewrite_sub.add_parser(
+        "plan", help="Choose each section's words to keep, introduce and replace (no model calls)"
+    )
+    book_arguments(p)
+    p.add_argument("--shown", type=int, default=40, help="Words listed per group")
+    p.add_argument(
+        "--most-new-words", type=int, help="Introduce at most this many words per section"
+    )
+    p.add_argument("--section-sizes", help="TARGET,LOW,HIGH eojeol per section")
+    p.set_defaults(handler=_plan)
 
     p = rewrite_sub.add_parser(
         "meanings", help="Write the popup meanings of a chapter's words and grammar (model calls)"

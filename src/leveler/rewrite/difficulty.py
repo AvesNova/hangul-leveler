@@ -245,9 +245,20 @@ class SectionScorer:
         self.analyse = analyse
         self.window_reading = window_reading
 
-    def difficulty(self, paragraphs: Sequence[str]) -> Difficulty:
+    def content_units(self, paragraphs: Sequence[str]) -> list[list[Resolved]]:
+        """The content units of each paragraph (plain text, no support marks), in order."""
+        return [
+            [unit.resolved for unit in units if unit.kind == tags.KIND_CONTENT]
+            for units in self.analyse(list(paragraphs))
+        ]
+
+    def difficulty(
+        self, paragraphs: Sequence[str], met_before: Sequence[Resolved] = ()
+    ) -> Difficulty:
         """Difficulty of paragraphs that may hold support marks (marks.py); the returned
-        paragraphs and word positions are those of the published text."""
+        paragraphs and word positions are those of the published text. `met_before` are content
+        units the reader meets before this text in the same scoring window (plan.py: the kept
+        words of earlier sections), so a word here counts as a later appearance of its lemma."""
         marked = [read_marks(paragraph) for paragraph in paragraphs]
         paragraphs = [plain for plain, _ in marked]
         analysed = self.analyse(paragraphs)
@@ -276,7 +287,8 @@ class SectionScorer:
                 placed.append(
                     (number, starts[number] + local, unit, support.kind if support else "")
                 )
-        no_tap = self.window_reading([unit.resolved for _, _, unit, _ in placed])
+        window = [*met_before, *(unit.resolved for _, _, unit, _ in placed)]
+        no_tap = self.window_reading(window)[len(met_before) :]
         taps = np.zeros(count)
         words = []
         for (number, position, unit, support), probability in zip(placed, no_tap, strict=True):

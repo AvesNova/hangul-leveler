@@ -1,0 +1,234 @@
+"""The vocabulary plan of a section: which of its hard words code decides to keep, before any
+model writes.
+
+The rewriter cannot see the learner model, so the decision that needs it is made here. Every
+dictionary word (lemma) of a section falls into one group:
+
+  free        the reader very likely knows it (first-meeting tap chance below `free_tap`);
+              never mentioned to the rewriter
+  kept        introduced by the plan of an earlier section; it stays in the text
+  introduced  new in this section and worth meeting: it recurs soon or often in the book.
+              Chosen greedily by keep value per expected tap (the usual rule for a knapsack:
+              most value per unit of budget first) until the introduction budget is spent
+              (or, with `most_new_words`, that many are chosen)
+  replace     everything else: the rewriter replaces it where a precise common word exists and
+              keeps it otherwise
+
+Numbers per lemma:
+
+  tap chance  the learner model's chance of a tap at the word's first appearance here
+  keep cost   expected taps over all its appearances in the section if it is kept
+  keep value  appearances in this section and the next `near_eojeol` of the book, plus
+              `far_weight` times the appearances in the rest of the book; ties go to the more
+              common word in general (lower frequency rank)
+
+Budget of a section: its target tap rate times its length. The free words' own expected taps
+and the kept words' cost come off first; `introduction_share` of what is left pays for new
+words, the rest is slack for replace words the rewriter has to keep.
+
+Assumption (plans made ahead of reading): a kept word's earlier appearances in planned sections
+count as met, so its tap chance falls along the model's repeat curve across sections, with no
+forgetting. Once a section has been read, the reader's real taps replace this in the fit.
+All thresholds are starting values, to be tuned on the owner's reading.
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_left
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from leveler.text.lexicon.table import Resolved
+
+from .difficulty import Budget, SectionScorer
+from .sections import Chapter, Section, eojeol
+
+FREE = "free"
+KEPT = "kept"
+INTRODUCED = "introduced"
+REPLACE = "replace"
+
+
+@dataclass(frozen=True)
+class PlanSettings:
+    free_tap: float = 0.10  # below this first-meeting tap chance a word is free
+    introduction_share: float = 0.6  # of the budget left after free and kept words
+    near_eojeol: int = 20_000  # "soon": about the next 25 sections
+    far_weight: float = 0.2  # an appearance later than that counts this much
+    least_keep_value: float = 3.0  # a word must recur at least this much to be introduced
+    most_new_words: int | None = None  # at most this many introduced per section; None: no cap
+
+
+@dataclass(frozen=True)
+class PlannedWord:
+    lemma: str
+    surface: str  # as first written in the section
+    group: str
+    tap_chance: float  # at its first appearance in the section
+    keep_cost: float  # expected taps over its appearances in the section
+    keep_value: float
+    in_section: int  # appearances
+    near: int  # appearances in the next `near_eojeol`, this section included
+    in_book: int  # appearances from this section to the end of the book
+    rank: int | None  # general frequency rank
+
+
+@dataclass
+class SectionPlan:
+    section: Section
+    budget_taps: float  # the target tap rate times the section's length
+    source_taps: float  # expected taps of the source as it is
+    words: list[PlannedWord] = field(default_factory=list)
+
+    def group(self, name: str) -> list[PlannedWord]:
+        return [word for word in self.words if word.group == name]
+
+    def taps(self, name: str) -> float:
+        return sum(word.keep_cost for word in self.group(name))
+
+    @property
+    def planned_taps(self) -> float:
+        """Expected taps if every replace word is replaced by free words at no cost."""
+        return self.taps(FREE) + self.taps(KEPT) + self.taps(INTRODUCED)
+
+
+class BookWords:
+    """Where every lemma appears in a book, in eojeol from the book's start (each appearance
+    placed at the start of its paragraph, which is exact enough for counting ahead)."""
+
+    def __init__(self, scorer: SectionScorer, chapters: Sequence[Chapter]):
+        self.positions: dict[str, list[int]] = {}
+        self.chapter_starts: list[int] = []
+        position = 0
+        for chapter in chapters:
+            self.chapter_starts.append(position)
+            for paragraph, units in zip(
+                chapter.paragraphs, scorer.content_units(chapter.paragraphs), strict=True
+            ):
+                for resolved in units:
+                    self.positions.setdefault(resolved.lemma, []).append(position)
+                position += eojeol(paragraph)
+        self.eojeol = position
+
+    def count(self, lemma: str, start: int, end: int | None = None) -> int:
+        """Appearances of `lemma` in paragraphs starting at eojeol [start, end) of the book."""
+        positions = self.positions.get(lemma, [])
+        last = len(positions) if end is None else bisect_left(positions, end)
+        return last - bisect_left(positions, start)
+
+
+def plan_sections(
+    scorer: SectionScorer,
+    book: BookWords,
+    sections: Sequence[Section],
+    budget: Budget | None = None,
+    settings: PlanSettings | None = None,
+) -> list[SectionPlan]:
+    """The plan of each section, in reading order: a word introduced in one section is kept in
+    the following ones. `sections` are consecutive sections of whole chapters."""
+    budget = budget or Budget()
+    settings = settings or PlanSettings()
+    target_rate = (budget.target.low + budget.target.high) / 2
+    kept: set[str] = set()
+    met: list[Resolved] = []  # the kept words' appearances in the sections planned so far
+    within_chapter: dict[int, int] = {}
+    plans = []
+    for section in sections:
+        start = book.chapter_starts[section.chapter] + within_chapter.get(section.chapter, 0)
+        within_chapter[section.chapter] = within_chapter.get(section.chapter, 0) + section.eojeol
+        units = [
+            unit for paragraph in scorer.content_units(section.paragraphs) for unit in paragraph
+        ]
+        ranks = {unit.lemma: unit.rank for unit in units}
+        difficulty = scorer.difficulty(section.paragraphs, met)
+        plan = SectionPlan(
+            section,
+            target_rate * section.eojeol / 100,
+            scorer.difficulty(section.paragraphs).expected_taps,
+        )
+        by_lemma: dict[str, list] = {}
+        for word in difficulty.words:
+            by_lemma.setdefault(word.lemma, []).append(word)
+        candidates = []
+        for lemma, uses in by_lemma.items():
+            near = book.count(lemma, start, start + settings.near_eojeol)
+            in_book = book.count(lemma, start)
+            word = PlannedWord(
+                lemma,
+                uses[0].surface,
+                REPLACE,
+                uses[0].tap,
+                sum(use.tap for use in uses),
+                near + settings.far_weight * (in_book - near),
+                len(uses),
+                near,
+                in_book,
+                ranks.get(lemma),
+            )
+            if lemma in kept:
+                plan.words.append(_grouped(word, KEPT))
+            elif word.tap_chance < settings.free_tap:
+                plan.words.append(_grouped(word, FREE))
+            else:
+                candidates.append(word)
+        left = plan.budget_taps - plan.taps(FREE) - plan.taps(KEPT)
+        to_spend = settings.introduction_share * max(left, 0.0)
+        # most keep value per expected tap first; the more common word wins a tie
+        candidates.sort(
+            key=lambda w: (-w.keep_value / w.keep_cost, w.rank is None, w.rank or 0, w.lemma)
+        )
+        new_words_left = settings.most_new_words
+        for word in candidates:
+            worth_it = word.keep_value >= settings.least_keep_value
+            room = new_words_left is None or new_words_left > 0
+            if worth_it and room and word.keep_cost <= to_spend:
+                to_spend -= word.keep_cost
+                new_words_left = None if new_words_left is None else new_words_left - 1
+                kept.add(word.lemma)
+                plan.words.append(_grouped(word, INTRODUCED))
+            else:
+                plan.words.append(word)
+        met += [unit for unit in units if unit.lemma in kept]
+        plans.append(plan)
+    return plans
+
+
+def _grouped(word: PlannedWord, group: str) -> PlannedWord:
+    return PlannedWord(group=group, **{k: v for k, v in vars(word).items() if k != "group"})
+
+
+def _word_line(word: PlannedWord) -> str:
+    rank = f"rank {word.rank}" if word.rank else "no rank"
+    return (
+        f"    {word.lemma} ({word.surface}): tap {word.tap_chance:.0%}, cost {word.keep_cost:.2f}, "
+        f"here {word.in_section}, soon {word.near}, book {word.in_book}, {rank}"
+    )
+
+
+def plan_report(plans: Sequence[SectionPlan], shown: int = 40) -> str:
+    """The plans as text: per section its budget, each group's expected taps and words (at
+    most `shown` per group, the costliest first)."""
+    lines = []
+    for plan in plans:
+        section = plan.section
+        lines.append(
+            f"\n{section.id}  {section.title}: {section.eojeol} eojeol; source "
+            f"{plan.source_taps:.1f} expected taps ({100 * plan.source_taps / section.eojeol:.1f}"
+            f"/100); budget {plan.budget_taps:.1f}"
+        )
+        lines.append(
+            f"  if every replace word goes: {plan.planned_taps:.1f} expected taps "
+            f"({100 * plan.planned_taps / section.eojeol:.1f}/100) = free "
+            f"{plan.taps(FREE):.1f} + kept {plan.taps(KEPT):.1f} + introduced "
+            f"{plan.taps(INTRODUCED):.1f}; slack for replace words that stay "
+            f"{plan.budget_taps - plan.planned_taps:.1f}"
+        )
+        for name in (INTRODUCED, KEPT, REPLACE):
+            words = sorted(plan.group(name), key=lambda w: -w.keep_cost)
+            total = sum(w.keep_cost for w in words)
+            uses = sum(w.in_section for w in words)
+            lines.append(f"  {name}: {len(words)} words, {uses} uses, {total:.1f} expected taps")
+            lines += [_word_line(word) for word in words[:shown]]
+            if len(words) > shown:
+                lines.append(f"    ... and {len(words) - shown} more")
+    return "\n".join(lines)
