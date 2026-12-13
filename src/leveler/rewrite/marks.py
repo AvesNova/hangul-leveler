@@ -2,14 +2,14 @@
 
   {잠옷}        a Korean cue at this use of the word: the sentence explains it ("{잠옷}, 그러니까
                 잘 때 입는 옷을 입은 채로"). The braces are removed before the text is published.
-  가운(gown)    an inline English gloss of the word written just before the brackets; it stays
-                in the published text (the reader can style it).
+  가운(gown)    an inline English gloss of the word just before the brackets. Rewrites no longer
+                use them (they drew the eye and were spent on words that came back); one in a
+                rewrite is a problem to repair (difficulty.py). Earlier rewrites keep theirs.
 
-Scoring (difficulty.py): a cued occurrence counts at `CUE_TAP_SHARE` of its tap chance; a
-glossed occurrence counts `GLOSS_TAP_COST` of a tap whatever its own tap chance (the eye still
-stops on it, but there is no lookup); the English inside the brackets is not counted. Later
-uses of the word without a mark are scored by the learner model as usual. Both numbers are
-guesses, to be fitted once there are taps on cued and glossed words.
+Scoring (difficulty.py): a cued occurrence counts at `CUE_TAP_SHARE` of its tap chance (a
+guess, to be fitted once there are taps on cued words); a glossed word counts its full tap
+chance and the English inside the brackets is not counted. Later uses of the word without a
+mark are scored by the learner model as usual.
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ CUE = "cue"
 GLOSS = "gloss"
 GLOSS_TEXT = "gloss_text"  # the bracketed English itself
 CUE_TAP_SHARE = 0.5  # share of the tap chance a cued occurrence counts (a guess)
-GLOSS_TAP_COST = 0.25  # expected taps a glossed occurrence counts (a guess)
 
 _CUE = re.compile(r"\{([^{}\n]+)\}")
 

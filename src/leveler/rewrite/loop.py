@@ -4,7 +4,7 @@
      a held-out quiz, kept if a model without the text (names masked) gets it wrong and one
      with it right
   2. a draft of the whole section (the rewriter is free to restructure)
-  3. checks: the section's difficulty against the budget (band, dense windows, glosses) and
+  3. checks: the section's difficulty against the budget (band, dense windows, no glosses) and
      the fact checks answered from the draft alone
   4. repairs: the rewriter sees the numbered draft and every problem, and replaces only the
      paragraphs it needs to; the whole section is checked again. Up to `rounds` repairs.
@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
 from .editing import EditResult, edit_pass
-from .marks import CUE, GLOSS, GLOSS_TAP_COST, published
+from .marks import CUE, published
 from .prompts import (
     CHANGES_SCHEMA,
     DRAFT_FORMAT,
@@ -84,10 +84,6 @@ def rewriter_system(budget: Budget) -> str:
         wide_taps=wide.taps,
         narrow_eojeol=narrow.eojeol,
         narrow_taps=narrow.taps,
-        gloss_target=budget.gloss_rate_target,
-        gloss_cap=budget.gloss_rate_cap,
-        gloss_spacing=budget.gloss_spacing_eojeol,
-        gloss_tap_cost=GLOSS_TAP_COST,
     )
 
 
@@ -160,13 +156,10 @@ def section_message(section: Section, context: Context, source: Difficulty, budg
         )
     low_taps = budget.target.low * source.eojeol / 100
     high_taps = budget.target.high * source.eojeol / 100
-    glosses = budget.gloss_rate_target * source.eojeol / 100
-    most_glosses = int(budget.gloss_rate_cap * source.eojeol / 100)
     parts.append(
         f"<difficulty>\nThe source has {source.expected_taps:.0f} expected taps in "
         f"{source.eojeol} eojeol ({source.rate:.1f} per 100). For a rewrite of about this "
-        f"length the target is {low_taps:.0f} to {high_taps:.0f}, with about {glosses:.0f} "
-        f"English glosses (at most {most_glosses}).\n\n"
+        f"length the target is {low_taps:.0f} to {high_taps:.0f}.\n\n"
         "The source's words this reader is most likely to tap (dictionary form, as written, "
         f"chance of a tap per occurrence):\n{hard_words(source)}\n</difficulty>"
     )
@@ -202,7 +195,7 @@ def check_report(
     lines = [
         f"Difficulty: {difficulty.expected_taps:.1f} expected taps in {difficulty.eojeol} "
         f"eojeol, {difficulty.rate:.2f} per 100 ({len(difficulty.supported(CUE))} explained "
-        f"words, {len(difficulty.supported(GLOSS))} English glosses).",
+        "words).",
         length_report(source, difficulty),
     ]
     for problem in problems:
@@ -217,10 +210,7 @@ def check_report(
             if listed:
                 lines.append(f"The hardest words left: {listed}")
         elif problem.kind == "glosses":
-            lines.append(f"Too many English glosses: {problem.message}.")
-        elif problem.kind == "gloss_spacing":
-            where = ", ".join(str(p + 1) for p in problem.paragraphs)
-            lines.append(f"English glosses too close (paragraph {where}): {problem.message}.")
+            lines.append(f"English glosses: {problem.message}.")
         elif problem.kind == "too_easy":
             lines.append(
                 f"Easier than needed: {problem.message}. You may bring back some of the "

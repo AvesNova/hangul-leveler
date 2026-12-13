@@ -8,7 +8,7 @@ Code then decides, paragraph by paragraph:
      the edit, and the mixed version is checked; it is kept if it passes;
   3. otherwise the pre-edit version stays.
 
-Responsible: the edited paragraphs a dense window or two close glosses lie in; for a section
+Responsible: the edited paragraphs a dense window or a gloss lies in; for a section
 rate outside the band, the edits that moved the rate most, until the estimate is back inside;
 for a fact the edit lost, the paragraphs that state it in the source (rewrite and source
 paragraphs pair up one to one when their counts are equal; otherwise every edit is blamed).
@@ -21,7 +21,6 @@ from dataclasses import dataclass, field, replace
 
 from .attempt import Attempt, checked_attempt, paragraphs_of
 from .difficulty import Budget, SectionScorer
-from .marks import GLOSS
 from .prompts import CHANGES_SCHEMA, EDITOR_SYSTEM, READER, numbered
 from .questions import Question
 from .roles import EDITOR, Calls
@@ -142,16 +141,12 @@ def responsible(
         if problem.kind in ("too_hard", "too_easy"):
             blame(rate_culprits(edited, tap_change, eojeol_change, budget), problem.message)
         elif problem.kind == "glosses":
-            blame(
-                {origins[w.paragraph] for w in edited.difficulty.supported(GLOSS)}, problem.message
-            )
-        elif problem.kind == "dense":
+            blame({origins[p] for p in problem.paragraphs}, problem.message)
+        else:  # dense
             # a window can reach into a paragraph whose edit added nothing to it
             inside = {origins[p] for p in problem.paragraphs} & changed
             harder = {n for n in inside if tap_change[n] > 0}
             blame(harder or inside, problem.message)
-        else:  # two glosses too close
-            blame({origins[p] for p in problem.paragraphs}, problem.message)
     for after, earlier in zip(edited.facts, before.facts, strict=True):
         if earlier.correct and not after.correct:
             stated = after.question.paragraphs

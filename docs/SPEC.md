@@ -428,7 +428,7 @@ and the consequences of losing its exact meaning to choose among these moves.
 | Option | Example | When |
 |---|---|---|
 | Keep and cue in Korean | a short clarification worked into the sentence | the word is within reach or worth learning; prefer a cue with vocabulary easier than the target |
-| Keep with a brief English gloss | the source's word with a short English gloss beside it | a likely unknown concrete noun, mimetic word or other word whose exact identity carries the image, that does not recur (the preferred move for these; a Korean cue is for recurring words worth learning) |
+| Keep as is | the source's word, looked up with a tap if needed | a word whose exact identity carries the image, where the budget allows |
 | Replace with an equally precise common word | a true synonym | one exists |
 | Replace with a broader word or a description | 잉꼬 → 새 | background detail whose exact identity doesn't matter |
 | Condense a dense descriptive passage | scenery in simpler, shorter terms | the detail is atmosphere, not plot |
@@ -449,7 +449,7 @@ appearance in the section) are measured at three levels (`rewrite/difficulty.py`
 | Section | 2.5–4.5 expected taps per 100 eojeol (a band, not a cap), centred on 3.5 | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 3.5 per 100 eojeol ≈ 98% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard; the first rewritten Dallergut sections read at 4.6 per 100 ("a touch too hard", moments of flow) and 7.3 ("too hard but passable"). The first band, 3–6 centred on 5, was lowered for that. Below the band the rewrite is easier than it needs to be. |
 | Paragraph | at most 3.5 in any 50 consecutive eojeol | about 96% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
 | Clause | at most 1.2 in any 8 consecutive eojeol | no clusters of unknown words |
-| English glosses | about 1.5 glossed words per 100 eojeol, at most 2.5, never two within 8 eojeol (`Budget.gloss_rate_target`, `gloss_rate_cap`, `gloss_spacing_eojeol`) | a glossed occurrence counts 0.25 of a tap, whatever its tap chance (`marks.GLOSS_TAP_COST`, a guess to fit from reading data): the eye stops, but there is no lookup. Later unglossed uses are scored as usual |
+| English glosses | none: any inline English gloss is a problem to repair (dropped 2026-12-13) | the first reading of a section with glosses: the eye jumps ahead to the English, the easiest part to read, and several glossed "one-off" words came back later in the text; 4 of the 10 glossed words were tapped anyway. A tap does the same job and is evidence |
 
 These are the **target**, what the rewriter is told. Repairs stop once a section is inside a
 looser **acceptance** band that the rewriter is not told: 2–5.5 per 100, at most 4.5 in any 50
@@ -457,18 +457,18 @@ eojeol, at most 1.6 in any 8. Early on there is little evidence for the exact nu
 misses are not worth paying to repair; the bands tighten once the owner's taps on rewrites
 show where they should be. Windows slide across paragraph breaks. No teach words in V0. Unedited
 Dallergut sections score about 17–24 expected taps per 100 eojeol. The number of plain hard
-words, Korean cues and English glosses is logged per section, so separate budgets per kind can
+words and Korean cues is logged per section, so separate budgets per kind can
 be set later from data.
 
-**The rewriter's toolbox**, chosen by the kind of word (revised 2026-12-11: no recorded attempt
-had used a gloss, and one-off concrete nouns became defining clauses):
+**The rewriter's toolbox**, chosen by the kind of word (revised 2026-12-11: one-off concrete
+nouns had become defining clauses; English glosses dropped 2026-12-13):
 
 1. a word the story keeps using: keep it (it gets cheaper with each use; the rewriter is shown
    the tap chance at every use), with a natural Korean explanation at its first use where one
    fits, marked `{작업복}`;
 2. a likely unknown word that does not recur and whose exact identity carries the image (a
-   concrete noun, a mimetic or onomatopoeic word): keep the source's word with a short English
-   gloss right after it, before any particle, `갈퀴(rake)를`; the preferred move for these;
+   concrete noun, a mimetic or onomatopoeic word): keep the source's word where the budget
+   allows (one tap), else the closest common word; never English in the text;
 3. any other hard word: keep it where the context makes it guessable, else a precise common
    word, else restructure the sentence or paragraph;
 4. last resort: a description in place of the word, with the native speaker's failure modes
@@ -476,10 +476,10 @@ had used a gloss, and one-off concrete nouns became defining clauses):
    word, a mimetic word's sound lost; invented examples).
 
 Scoring: a cued occurrence counts at half its tap chance (a provisional guess, to be fitted
-from taps on cued words), a glossed one at a fixed 0.25. Length (rewrite against source, and
-paragraphs that grew by half) is logged and shown to the rewriter, not a rule. The reader shows
-English glosses inline or small and grey (a reader setting) and never makes the English
-tappable; the glossed word stays tappable but is no reading evidence, tapped or not.
+from taps on cued words). Length (rewrite against source, and paragraphs that grew by half) is
+logged and shown to the rewriter, not a rule. Rewrites made before 2026-12-13 keep their
+glosses: the reader shows them inline or small and grey (a reader setting) and never makes the
+English tappable; the glossed word stays tappable but is no reading evidence, tapped or not.
 
 ### Unit and context
 
@@ -545,10 +545,10 @@ words with their tap chances.
    targets): one light pass so the text sounds natural to a native ear without raising or
    lowering vocabulary or grammar difficulty (untangle stacked structure, remove 번역투,
    definition paraphrases, the teacher's voice; it may bring back the source's concrete and
-   mimetic words, glossed if needed); small edits. Code then keeps it paragraph by paragraph
+   mimetic words, never with English); small edits. Code then keeps it paragraph by paragraph
    (`rewrite/editing.py`): if the edited section passes the full acceptance band and the facts,
    it is kept whole; otherwise each edited paragraph responsible for a failure (inside a failing
-   window and made harder by the edit, holding glosses that break the gloss limits, moving the
+   window and made harder by the edit, holding an English gloss, moving the
    section rate out of the band most, or stating a fact the edit lost) is put back as before the
    edit, and the mixed version is checked and kept if it passes; otherwise the pre-edit version
    stays. The section record lists which paragraphs kept the edit and why the others were put
@@ -700,7 +700,7 @@ finished. The following features come after the developer-reading baseline.
 - Chapter delivered once with every word's in-context gloss (sense chosen at planning time);
   taps are local and instant; taps and progress sync later.
 - Teach words can get a short cue at first use and be reused without it. A story-essential
-  one-off can get a brief English gloss. Names can get a short explanation on tap.
+  one-off is kept as is or replaced (no English glosses). Names can get a short explanation on tap.
 - Before the chapter: "Words for this chapter" page (teach words with a phrase example), optional.
 - After the chapter: the held-out comprehension questions (multiple choice, in simple English),
   then the short quiz for the next chapter.

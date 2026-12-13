@@ -61,21 +61,17 @@ mark the explained word with braces at that one use: "{{작업복}} 차림, 일�
 The explanation must make the meaning clear in common words; if none fits, keep the word plain.
 2. A word that does not come back and whose exact identity carries the image: a concrete noun \
 (an object, a garment, a food, an animal, a plant, a tool), a mimetic or onomatopoeic word \
-(의성어, 의태어), or any other word a paraphrase would blur. Keep the source's word and write \
-a short English gloss in brackets right after it, before any particle: "갈퀴(rake)를 들고", \
-"살금살금(on tiptoe) 다가갔다". This is the preferred move for such a word: the picture stays \
-exact, the sentence keeps its shape, and the reader reads on without looking anything up, \
-whereas a Korean explanation is wasted on a word they will not meet again. About \
-{gloss_target:g} glossed words per 100 eojeol is right, at most {gloss_cap:g}, and never two \
-within {gloss_spacing} eojeol of each other. A glossed word counts as {gloss_tap_cost:g} of an \
-expected tap.
+(의성어, 의태어), or any other word a paraphrase would blur. Keep the source's word where the \
+budget allows: the picture stays exact, and the reader can look it up with one tap. Otherwise \
+use the closest common word. Never add English to the text: it draws the reader's eye away \
+from the Korean.
 3. Any other hard word: keep it where the budget allows and the context makes it guessable; \
 otherwise use a precise common word that means the same, or restructure the sentence or \
 paragraph so that the word is not needed.
 4. Last resort: a description in place of the word. A native speaker who read earlier rewrites \
 found this is what made them harder to read than the original: descriptive clauses stacked \
 before one noun ("마당의 낙엽을 긁어모을 때 쓰는, 끝이 여러 갈래로 갈라진 긴 도구를 들고" where \
-"갈퀴(rake)를 들고" says it), a definition longer and vaguer than the word it replaces, and a \
+"갈퀴를 들고" says it), a definition longer and vaguer than the word it replaces, and a \
 mimetic word's sound or motion lost ("빗방울이 창문을 톡톡 두드렸다" turned into "빗방울이 \
 창문에 가볍게 여러 번 부딪쳤다"). Use it only when no move above works, and keep it short.
 
@@ -109,8 +105,8 @@ An automatic check of your rewrite found the problems above. Fix them by changin
 paragraphs that need it; leave the others as they are. Keep everything else the rewrite must \
 do: the story's facts, the voice and the difficulty target. Fixing a dense spot or a hard word \
 usually means rephrasing its sentence with common words, not deleting what it says; a missing \
-or wrong fact is fixed by telling it as the source does. Use the same marks as in the \
-draft: braces around an explained word, an English gloss in brackets right after a word.
+or wrong fact is fixed by telling it as the source does. Use the same mark as in the \
+draft, braces around an explained word, and no English in the text.
 
 Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
 its complete new text (a text may contain a blank line to split the paragraph in two; an \
@@ -155,17 +151,14 @@ sentence (reorder, rephrase); split a sentence only when nothing else makes it r
 endings piled up, English word order.
 - A dictionary-definition paraphrase where a natural turn of phrase says it as easily.
 - A concrete word of the source turned vague, or a mimetic word (의성어, 의태어) of the source \
-dropped: you may bring the source's word back. If this reader might not know it, write a short \
-English gloss in brackets right after it, before any particle, as the rewrite does: \
-"갈퀴(rake)를".
+dropped: you may bring the source's word back. Never add English to the text.
 - Over-explanation and a teacher's voice: restating what the reader already understood, \
 그러니까… or 즉… used to explain.
 - Awkward joins left by earlier repairs.
 </what_to_fix>
 
 <what_to_keep>
-- The marks: braces around an explained word ({{word}}) and English glosses in brackets right \
-after a word, exactly as they are.
+- The marks: braces around an explained word ({{word}}), exactly as they are.
 - Every fact, its order, who says what, each speaker's speech level, the names, the \
 paragraphing, and the grammar level (about the same; a little easier is fine).
 </what_to_keep>

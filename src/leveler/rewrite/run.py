@@ -30,7 +30,7 @@ from leveler.paths import git_commit
 
 from .difficulty import Budget, SectionScorer
 from .loop import Context, SectionResult, rewrite_section
-from .marks import CUE_TAP_SHARE, GLOSS_TAP_COST, published
+from .marks import CUE_TAP_SHARE, published
 from .prompts import PROMPT_VERSION
 from .roles import Calls, RoleSettings
 from .sections import Section, SectionSizes
@@ -155,7 +155,7 @@ def run_config(
         "chapters": chapters,
         "section_sizes": asdict(section_sizes),
         "budget": asdict(budget),
-        "scoring": {"cue_tap_share": CUE_TAP_SHARE, "gloss_tap_cost": GLOSS_TAP_COST},
+        "scoring": {"cue_tap_share": CUE_TAP_SHARE},
         "roles": {role: asdict(settings) for role, settings in roles.items()},
         "rounds": rounds,
         "learner_fingerprint": learner_fingerprint,

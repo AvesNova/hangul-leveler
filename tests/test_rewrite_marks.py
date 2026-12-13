@@ -1,5 +1,5 @@
-"""Support marks in rewritten text, how glossed words are scored and limited, and how the
-reader shows English glosses."""
+"""Support marks in rewritten text, how glossed words are scored and refused, and how the
+reader shows the English glosses of earlier rewrites."""
 
 from leveler.app.reader import flag_glosses
 from leveler.books.rewritten import english_gloss_spans
@@ -63,15 +63,12 @@ def _scorer(analysed_as_two=()):
     return SectionScorer(analyse, lambda units: [0.4] * len(units))
 
 
-def test_a_glossed_word_counts_a_fixed_share_of_a_tap_and_later_uses_count_fully():
-    from leveler.rewrite.marks import GLOSS_TAP_COST
-
+def test_a_glossed_word_counts_its_full_tap_chance_and_the_english_none():
     difficulty = _scorer().difficulty(["갈퀴(rake)를 들고 갈퀴를 썼다"])
     glossed, *others = difficulty.words
-    assert glossed.support == GLOSS and glossed.tap == GLOSS_TAP_COST
-    assert glossed.model_tap == 0.6  # its own tap chance plays no part
+    assert glossed.support == GLOSS and glossed.tap == glossed.model_tap == 0.6
     assert [w.tap for w in others] == [0.6, 0.6, 0.6]
-    assert difficulty.expected_taps == GLOSS_TAP_COST + 3 * 0.6
+    assert difficulty.expected_taps == 4 * 0.6
 
 
 def test_a_glossed_word_of_two_units_is_one_glossed_word():
@@ -79,22 +76,15 @@ def test_a_glossed_word_of_two_units_is_one_glossed_word():
         ["수면양말(sleep socks)을 신었다"]
     )
     assert len(difficulty.supported(GLOSS)) == 1
-    assert difficulty.expected_taps == 0.25 + 0.6
 
 
-def test_gloss_rate_cap_and_spacing_are_problems():
+def test_any_gloss_is_a_problem_naming_its_words_and_paragraphs():
     from leveler.rewrite.difficulty import Band, Budget, WindowCap
 
     loose = Band(0.0, 100.0, (WindowCap(50, 100.0), WindowCap(8, 100.0)))
     budget = Budget(target=loose, accept=loose)
     filler = " ".join(["말"] * 50)
-    spaced = f"갈퀴(rake) {filler} 국자(ladle) {filler}"
-    assert budget.gloss_rate_cap == 2.5 and budget.gloss_spacing_eojeol == 8
-    assert _scorer().difficulty([spaced]).problems(budget) == []
-    close = _scorer().difficulty([f"갈퀴(rake) 말 말 국자(ladle) {filler} {filler}"])
-    (spacing,) = close.problems(budget)
-    assert spacing.kind == "gloss_spacing" and spacing.paragraphs == (0,)
-    assert "3 eojeol apart" in spacing.message
-    many = " ".join(["갈퀴(rake) " + " ".join(["말"] * 9)] * 4)  # 4 in 40 eojeol: 10 per 100
-    kinds = [p.kind for p in _scorer().difficulty([many]).problems(budget)]
-    assert kinds == ["glosses"]
+    assert _scorer().difficulty([filler, filler]).problems(budget) == []
+    (problem,) = _scorer().difficulty([filler, f"갈퀴(rake) {filler}"]).problems(budget)
+    assert problem.kind == "glosses" and problem.paragraphs == (1,)
+    assert "갈퀴" in problem.message and "paragraph 2" in problem.message

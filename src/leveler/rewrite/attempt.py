@@ -36,7 +36,7 @@ class Attempt:
         rate = self.difficulty.rate
         outside = max(rate - budget.accept.high, budget.accept.low - rate, 0.0)
         dense = sum(p.spot.peak - p.spot.cap.taps for p in self.problems if p.spot)
-        glosses = sum(p.kind in ("glosses", "gloss_spacing") for p in self.problems)
+        glosses = sum(p.kind == "glosses" for p in self.problems)
         return (
             FAILED_FACT_WEIGHT * self.failed_facts
             + outside

@@ -14,8 +14,7 @@ The budget (docs/SPEC.md, Rewriter, Budgets) has three levels:
             hard but passable" (2026-12-11).
   paragraph any 50 consecutive eojeol: at most 3.5 expected taps
   clause    any 8 consecutive eojeol: at most 1.2 expected taps (no clusters of unknown words)
-  glosses   inline English glosses: about 1.5 glossed words per 100 eojeol, at most 2.5, and
-            no two within 8 eojeol; each glossed occurrence counts as GLOSS_TAP_COST of a tap
+  glosses   none: an inline English gloss (marks.py) is a problem
 
 Windows slide across paragraph breaks, so a dense spot is caught wherever it falls. All numbers
 are starting values, to be tuned against the owner's taps.
@@ -32,7 +31,7 @@ import numpy as np
 from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 
-from .marks import CUE, CUE_TAP_SHARE, GLOSS, GLOSS_TAP_COST, GLOSS_TEXT, read_marks, support_at
+from .marks import CUE, CUE_TAP_SHARE, GLOSS, GLOSS_TEXT, read_marks, support_at
 
 
 class AnalysedUnit(Protocol):
@@ -66,12 +65,6 @@ class Budget:
 
     target: Band = Band(2.5, 4.5, (WindowCap(50, 3.5), WindowCap(8, 1.2)))
     accept: Band = Band(2.0, 5.5, (WindowCap(50, 4.5), WindowCap(8, 1.6)))
-    # Inline English glosses, in glossed words per 100 eojeol: the rewriter is told the target
-    # and the cap; above the cap, or two glossed words closer than `gloss_spacing_eojeol`, is a
-    # problem.
-    gloss_rate_target: float = 1.5
-    gloss_rate_cap: float = 2.5
-    gloss_spacing_eojeol: int = 8
     # The editor's pass for naturalness tends to make a section harder (it brings back the
     # source's wording), so the rewriter aims this fraction of every band and cap, and only the
     # edit is judged against the full bands.
@@ -79,7 +72,7 @@ class Budget:
 
     def for_rewriter(self) -> Budget:
         """The budget the rewriter writes and repairs against: every band and cap scaled by
-        `rewriter_aim` (the gloss limits stay as they are)."""
+        `rewriter_aim`."""
         return replace(
             self,
             target=_scaled(self.target, self.rewriter_aim),
@@ -99,7 +92,7 @@ class WordTap:
     eojeol: int  # index of the eojeol it starts in, counted over the whole section
     surface: str
     lemma: str
-    tap: float  # expected tap as counted: 1 - P(no tap), reduced for a cue, fixed for a gloss
+    tap: float  # expected tap as counted: 1 - P(no tap), reduced for a cue
     model_tap: float  # 1 - P(no tap) from the learner model, before any support mark
     support: str = ""  # cue | gloss (marks.py) | empty
 
@@ -118,10 +111,10 @@ class DenseSpot:
 
 @dataclass(frozen=True)
 class Problem:
-    kind: str  # too_hard | too_easy | dense | glosses | gloss_spacing
+    kind: str  # too_hard | too_easy | dense | glosses
     message: str
     spot: DenseSpot | None = None
-    paragraphs: tuple[int, ...] = ()  # where it is (from 0), for a dense spot or close glosses
+    paragraphs: tuple[int, ...] = ()  # where it is (from 0), for a dense spot or glosses
 
 
 @dataclass
@@ -192,7 +185,7 @@ class Difficulty:
             found.append(
                 Problem("too_easy", f"{self.rate:.2f} expected taps per 100 eojeol; {band}")
             )
-        found += self.gloss_problems(budget)
+        found += self.gloss_problems()
         for accepted, aimed in zip(accept.caps, target.caps, strict=True):
             for spot in self.dense_spots(accepted):
                 found.append(
@@ -206,32 +199,20 @@ class Difficulty:
                 )
         return found
 
-    def gloss_problems(self, budget: Budget) -> list[Problem]:
-        """Too many glossed words for the section's length, and glossed words too close."""
+    def gloss_problems(self) -> list[Problem]:
+        """Any inline English gloss: rewrites use none."""
         glossed = self.supported(GLOSS)
-        found = []
-        rate = 100 * len(glossed) / self.eojeol if self.eojeol else 0.0
-        if rate > budget.gloss_rate_cap + 1e-9:
-            found.append(
-                Problem(
-                    "glosses",
-                    f"{len(glossed)} English glosses, {rate:.1f} per 100 eojeol; at most "
-                    f"{budget.gloss_rate_cap:g} per 100 (about {budget.gloss_rate_target:g} is "
-                    "right)",
-                )
+        if not glossed:
+            return []
+        words = ", ".join(f"{w.surface} (paragraph {w.paragraph + 1})" for w in glossed)
+        return [
+            Problem(
+                "glosses",
+                f"English in brackets after {words}; write Korean only: keep the word where "
+                "the context makes it guessable, or use a common word",
+                paragraphs=tuple(sorted({w.paragraph for w in glossed})),
             )
-        for first, second in zip(glossed, glossed[1:], strict=False):
-            if second.eojeol - first.eojeol < budget.gloss_spacing_eojeol:
-                found.append(
-                    Problem(
-                        "gloss_spacing",
-                        f"the English glosses of {first.surface} and {second.surface} are "
-                        f"{second.eojeol - first.eojeol} eojeol apart; keep glossed words at "
-                        f"least {budget.gloss_spacing_eojeol} apart",
-                        paragraphs=tuple(sorted({first.paragraph, second.paragraph})),
-                    )
-                )
-        return found
+        ]
 
     def paragraph_taps(self) -> list[float]:
         """Expected taps in each paragraph."""
@@ -300,9 +281,7 @@ class SectionScorer:
         words = []
         for (number, position, unit, support), probability in zip(placed, no_tap, strict=True):
             model_tap = 1 - probability
-            counted = {CUE: model_tap * CUE_TAP_SHARE, GLOSS: GLOSS_TAP_COST}.get(
-                support, model_tap
-            )
+            counted = model_tap * CUE_TAP_SHARE if support == CUE else model_tap
             taps[position] += counted
             paragraph = paragraphs[number]
             end = max((m.end for m in unit.resolved.unit.morphs), default=unit.start)
