@@ -90,6 +90,8 @@ class Context:
     names: tuple[str, ...]  # names and invented terms of the book up to this chapter
     previous_rewrite: tuple[str, ...] = ()  # the previous section's final paragraphs
     next_source: tuple[str, ...] = ()  # the first paragraphs of the next section's source
+    # the whole chapter's source, for a rewriter that retells (the plan arm); empty: not shown
+    chapter_source: tuple[str, ...] = ()
 
 
 def rewriter_system(budget: Budget) -> str:
@@ -147,10 +149,19 @@ def length_report(source: Difficulty, rewrite: Difficulty) -> str:
 
 
 def book_message(context: Context) -> str:
-    """What every rewriter call of a chapter starts with: the book and its names."""
+    """What every rewriter call of a chapter starts with: the book, its names and, for the
+    plan arm, the chapter's source."""
     parts = [f"<book>{context.book_title}</book>"]
     if context.names:
         parts.append(f"<names>\n{', '.join(context.names)}\n</names>")
+    if context.chapter_source:
+        chapter = "\n\n".join(context.chapter_source)
+        parts.append(
+            "<chapter_source>\nThe whole chapter in the source, so that you know where the "
+            "story is going. You retell only the section you are given below, and reveal "
+            f"nothing from later in the chapter before the source does.\n\n{chapter}\n"
+            "</chapter_source>"
+        )
     return "\n\n".join(parts)
 
 

@@ -208,10 +208,22 @@ def rewrite_sections(
             if index + 1 < len(sections)
             else ()
         )
-        context = Context(book_title, names(section.chapter), previous, tuple(following))
+        planned = plan_arms[section.id] if plan_arms is not None else None
+        chapter_source = (
+            tuple(
+                p
+                for other in sections
+                if other.chapter == section.chapter
+                for p in other.paragraphs
+            )
+            if planned
+            else ()
+        )
+        context = Context(
+            book_title, names(section.chapter), previous, tuple(following), chapter_source
+        )
         spent_before = calls.budget.spent
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
-        planned = plan_arms[section.id] if plan_arms is not None else None
         result = rewrite_section(calls, scorer, budget, section, context, rounds, planned)
         record = section_record(result, budget, calls.budget.spent - spent_before)
         with open(path, "a", encoding="utf-8") as file:
