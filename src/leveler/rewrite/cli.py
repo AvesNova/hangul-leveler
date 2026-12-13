@@ -198,6 +198,8 @@ def _run(args: argparse.Namespace) -> None:
 
     from .difficulty import Budget
     from .library import Library
+    from .plan import BookWords, PlanSettings, plan_sections
+    from .planned import PlanArm
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -221,6 +223,7 @@ def _run(args: argparse.Namespace) -> None:
         / args.book
         / datetime.now().strftime("%Y%m%d-%H%M%S")
     )
+    plan_settings = PlanSettings(most_new_words=args.most_new_words) if args.plan else None
     config = run_config(
         args.book,
         chosen,
@@ -229,6 +232,7 @@ def _run(args: argparse.Namespace) -> None:
         roles,
         args.rounds,
         library.learner_fingerprint(),
+        plan_settings,
     )
     start_run(run_dir, config)
     print(f"run directory: {run_dir}", file=sys.stderr)
@@ -237,6 +241,14 @@ def _run(args: argparse.Namespace) -> None:
         print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
     sections = _plan_sections(path, chapters, chosen, read_records(run_dir / SECTIONS_FILE), sizes)
     calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
+    plan_arms = None
+    if plan_settings:
+        # planned against what the rewriter aims at, as its drafts are checked
+        plans = plan_sections(
+            scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
+        )
+        reader = library.reader_level(path)
+        plan_arms = {plan.section.id: PlanArm(plan, reader) for plan in plans}
 
     def publish(records: list[dict]) -> None:
         book = write_book(library.reader.books_dir, args.book, run_dir, records)
@@ -253,6 +265,7 @@ def _run(args: argparse.Namespace) -> None:
             args.rounds,
             args.limit,
             publish,
+            plan_arms=plan_arms,
         )
     except CostCeilingReached as error:
         raise SystemExit(f"stopped: {error}") from None
@@ -429,6 +442,14 @@ def add_parser(sub) -> None:
         "for a book's first sections",
     )
     p.add_argument("--limit", type=int, help="Only rewrite this many not-yet-done sections")
+    p.add_argument(
+        "--plan",
+        action="store_true",
+        help="The plan arm: the rewriter follows each section's vocabulary plan (one repair)",
+    )
+    p.add_argument(
+        "--most-new-words", type=int, help="With --plan: words introduced per section at most"
+    )
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(
         "--continue-from",

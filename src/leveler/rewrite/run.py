@@ -31,6 +31,8 @@ from leveler.paths import git_commit
 from .difficulty import Budget, SectionScorer
 from .loop import Context, SectionResult, rewrite_section
 from .marks import CUE_TAP_SHARE, published
+from .plan import PlanSettings
+from .planned import PlanArm
 from .prompts import PROMPT_VERSION
 from .roles import Calls, RoleSettings
 from .sections import Section, SectionSizes
@@ -63,6 +65,7 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "chosen": result.chosen,
         "edit": result.edit.to_json() if result.edit else None,
         "accepted": result.accepted,
+        "plan": result.plan,
         "marked_paragraphs": result.final.paragraphs,
         "paragraphs": [published(p) for p in result.final.paragraphs],
         "cost_usd": round(cost, 4),
@@ -129,7 +132,16 @@ def start_run(run_dir: Path, config: dict) -> None:
     path = run_dir / "config.json"
     if path.is_file():
         old = json.loads(path.read_text(encoding="utf-8"))
-        keys = ("book", "section_sizes", "budget", "scoring", "roles", "rounds", "prompt_version")
+        keys = (
+            "book",
+            "section_sizes",
+            "budget",
+            "scoring",
+            "roles",
+            "rounds",
+            "prompt_version",
+            "plan",
+        )
         changed = [key for key in keys if old.get(key) != config.get(key)]
         if changed:
             raise SystemExit(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
@@ -146,7 +158,9 @@ def run_config(
     roles: dict[str, RoleSettings],
     rounds: int,
     learner_fingerprint: str,
+    plan_settings: PlanSettings | None = None,
 ) -> dict:
+    """`plan_settings`: the plan arm's settings; None for the loop without a plan."""
     return {
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "git_commit": git_commit(),
@@ -158,6 +172,7 @@ def run_config(
         "scoring": {"cue_tap_share": CUE_TAP_SHARE},
         "roles": {role: asdict(settings) for role, settings in roles.items()},
         "rounds": rounds,
+        "plan": asdict(plan_settings) if plan_settings else None,
         "learner_fingerprint": learner_fingerprint,
     }
 
@@ -173,8 +188,10 @@ def rewrite_sections(
     limit: int | None,
     on_finished: Callable[[list[dict]], None],
     progress: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
+    plan_arms: dict[str, PlanArm] | None = None,
 ) -> list[dict]:
-    """Rewrite the sections not yet in the run, in order; returns every finished record."""
+    """Rewrite the sections not yet in the run, in order; returns every finished record.
+    `plan_arms`: each section's plan by section id, for a run of the plan arm."""
     path = calls.directory / SECTIONS_FILE
     done = read_records(path)
     previous: tuple[str, ...] = ()
@@ -194,7 +211,8 @@ def rewrite_sections(
         context = Context(book_title, names(section.chapter), previous, tuple(following))
         spent_before = calls.budget.spent
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
-        result = rewrite_section(calls, scorer, budget, section, context, rounds)
+        planned = plan_arms[section.id] if plan_arms is not None else None
+        result = rewrite_section(calls, scorer, budget, section, context, rounds, planned)
         record = section_record(result, budget, calls.budget.spent - spent_before)
         with open(path, "a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")

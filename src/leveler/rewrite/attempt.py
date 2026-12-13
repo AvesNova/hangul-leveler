@@ -110,3 +110,24 @@ def all_paragraphs(changes: list[dict]) -> list[str]:
     """A whole section given as changes (a draft): every text in paragraph-number order."""
     ordered = sorted(changes, key=lambda change: change["paragraph"])
     return [paragraph for change in ordered for paragraph in paragraphs_of(change["text"])]
+
+
+def failed_fact_lines(facts: list[Graded]) -> list[str]:
+    """The facts a reader of the rewrite got wrong, as the rewriter sees them in a repair
+    request (none failed: no lines)."""
+    failed = [graded for graded in facts if not graded.correct]
+    if not failed:
+        return []
+    lines = ["Facts of the source that a reader of your rewrite got wrong or could not find:"]
+    for graded in failed:
+        question = graded.question
+        options = "".join(
+            f" {letter}. {option}" for letter, option in zip("ABCD", question.options, strict=False)
+        )
+        source = ", ".join(f"[{p}]" for p in question.paragraphs)
+        answered = "not stated" if graded.answered == "not_stated" else graded.answered
+        lines.append(
+            f"- {question.question}{options} Correct: {question.answer}; the reader "
+            f"answered: {answered}. Source paragraphs {source}."
+        )
+    return lines

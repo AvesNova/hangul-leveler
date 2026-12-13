@@ -11,6 +11,7 @@ from leveler.books.blocks import Block
 from leveler.books.rewritten import rewritten_slug
 
 from .difficulty import SectionScorer
+from .level import reader_level
 
 
 class Library:
@@ -41,6 +42,18 @@ class Library:
 
         reading_book = rewritten_slug(glossary_book.parent.name)
         return SectionScorer(analyse, lambda units: learner.window_reading(units, reading_book))
+
+    def reader_level(self, glossary_book: Path) -> str:
+        """The reader's description with their level (level.py), from the learner model's
+        first-meeting tap chances in `glossary_book`'s rewrite."""
+        learner = self.reader.learner()
+        if learner is None:
+            raise SystemExit("the learner model has no observations to fit")
+        reading_book = rewritten_slug(glossary_book.parent.name)
+        return reader_level(
+            self.reader.lexicon(revision(self.settings.lexicon)),
+            lambda lemmas: (1 - learner.reading(list(lemmas), None, reading_book)).tolist(),
+        )
 
     def names(self, glossary_book: Path):
         """A function giving the names and invented terms of `glossary_book` (the terms the

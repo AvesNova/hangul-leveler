@@ -28,13 +28,31 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt
+from .attempt import (
+    Attempt,
+    all_paragraphs,
+    apply_changes,
+    checked_attempt,
+    failed_fact_lines,
+)
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
 from .editing import EditResult, edit_pass
 from .marks import CUE, published
+from .planned import (
+    PlanArm,
+    PlanCheck,
+    check_plan,
+    plan_block,
+    plan_check_report,
+    plan_record,
+    plan_system,
+)
 from .prompts import (
     CHANGES_SCHEMA,
     DRAFT_FORMAT,
+    PLAN_CHANGES_SCHEMA,
+    PLAN_DRAFT_FORMAT,
+    PLAN_REPAIR_TASK,
     READER,
     REPAIR_TASK,
     REWRITER_SYSTEM,
@@ -136,8 +154,15 @@ def book_message(context: Context) -> str:
     return "\n\n".join(parts)
 
 
-def section_message(section: Section, context: Context, source: Difficulty, budget: Budget) -> str:
-    """What every rewriter call of the section continues with: context, source, difficulty."""
+def section_message(
+    section: Section,
+    context: Context,
+    source: Difficulty,
+    budget: Budget,
+    vocabulary_plan: str | None = None,
+) -> str:
+    """What every rewriter call of the section continues with: context, source, and either the
+    source's hard words with their tap chances or, in the plan arm, the vocabulary plan."""
     parts = [
         f"<section>{section.chapter_title}: section {section.number} of {section.count}</section>"
     ]
@@ -154,6 +179,9 @@ def section_message(section: Section, context: Context, source: Difficulty, budg
             "<next_section_start>\nHow the source continues after this section (do not "
             f"rewrite it):\n\n{chr(10).join(context.next_source)}\n</next_section_start>"
         )
+    if vocabulary_plan is not None:
+        parts.append(vocabulary_plan)
+        return "\n\n".join(parts)
     low_taps = budget.target.low * source.eojeol / 100
     high_taps = budget.target.high * source.eojeol / 100
     parts.append(
@@ -222,23 +250,7 @@ def check_report(
         lines += [_spot_line(p) for p in spots[:SPOTS_SHOWN]]
         if len(spots) > SPOTS_SHOWN:
             lines.append(f"- and {len(spots) - SPOTS_SHOWN} more")
-    failed = [g for g in facts if not g.correct]
-    if failed:
-        lines.append(
-            "Facts of the source that a reader of your rewrite got wrong or could not find:"
-        )
-        for graded in failed:
-            question = graded.question
-            options = "".join(
-                f" {letter}. {option}"
-                for letter, option in zip("ABCD", question.options, strict=False)
-            )
-            source = ", ".join(f"[{p}]" for p in question.paragraphs)
-            answered = "not stated" if graded.answered == "not_stated" else graded.answered
-            lines.append(
-                f"- {question.question}{options} Correct: {question.answer}; the reader "
-                f"answered: {answered}. Source paragraphs {source}."
-            )
+    lines += failed_fact_lines(facts)
     return "\n".join(lines)
 
 
@@ -254,6 +266,7 @@ class SectionResult:
     edit: EditResult | None = None
     quiz_answers: list[Graded] = field(default_factory=list)
     accepted: bool = False  # the final text, on the full budget, with no lost fact
+    plan: dict | None = None  # the plan arm's record (planned.plan_record)
 
     @property
     def final(self) -> Attempt:
@@ -267,7 +280,10 @@ def rewrite_section(
     section: Section,
     context: Context,
     rounds: int = 3,
+    planned: PlanArm | None = None,
 ) -> SectionResult:
+    """`planned`: the plan arm (planned.py): the rewriter follows the section's vocabulary plan
+    and gets at most one repair, for what the plan's own check finds."""
     facts_written = checkable_facts(calls, section, write_facts(calls, section))
     facts = [g.question for g in facts_written if g.correct]
     questions, quiz_names = write_quiz(calls, section)
@@ -277,9 +293,16 @@ def rewrite_section(
     result = SectionResult(section, facts_written, quiz_written, quiz_names, source)
 
     aimed = budget.for_rewriter()
-    system = rewriter_system(aimed)
     book = book_message(context)
-    section_text = section_message(section, context, source, aimed)
+    if planned:
+        system = plan_system(planned.reader, aimed)
+        vocabulary_plan = plan_block(planned.plan, source)
+        schema, draft_format, repair_task = PLAN_CHANGES_SCHEMA, PLAN_DRAFT_FORMAT, PLAN_REPAIR_TASK
+        rounds = min(rounds, 1)
+    else:
+        system, vocabulary_plan = rewriter_system(aimed), None
+        schema, draft_format, repair_task = CHANGES_SCHEMA, DRAFT_FORMAT, REPAIR_TASK
+    section_text = section_message(section, context, source, aimed, vocabulary_plan)
 
     def rewriter_call(request: str) -> dict:
         return calls.json(
@@ -287,36 +310,57 @@ def rewrite_section(
             system,
             rewriter_messages(book, section_text, request),
             section.id,
-            CHANGES_SCHEMA,
+            schema,
             system_cache_ttl=SYSTEM_CACHE_TTL,
         )
 
-    reply = rewriter_call(DRAFT_FORMAT)
+    def plan_check(paragraphs: list[str]) -> PlanCheck:
+        return check_plan(scorer, planned.plan, source, paragraphs, aimed)
+
+    reply = rewriter_call(draft_format)
+    kept_words_of_draft = reply.get("kept_words", [])
     paragraphs, kind = all_paragraphs(reply["changes"]), "draft"
+    plan_checks: list[PlanCheck] = []
     for round_number in range(rounds + 1):
         attempt = checked_attempt(
             calls, scorer, aimed, section.id, facts, paragraphs, kind, reply["note"]
         )
         result.attempts.append(attempt)
-        if attempt.accepted or round_number == rounds:
+        if planned:
+            plan_checks.append(plan_check(paragraphs))
+            finished = not plan_checks[-1].needs_repair(attempt.failed_facts)
+            report = plan_check_report(plan_checks[-1], source, aimed, attempt.facts)
+        else:
+            finished = attempt.accepted
+            report = check_report(source, attempt.difficulty, attempt.problems, attempt.facts)
+        if finished or round_number == rounds:
             break
         request = (
             f"<your_rewrite>\n{numbered(paragraphs)}\n</your_rewrite>\n\n"
-            f"<check_results>\n"
-            f"{check_report(source, attempt.difficulty, attempt.problems, attempt.facts)}\n"
-            f"</check_results>\n\n{REPAIR_TASK}"
+            f"<check_results>\n{report}\n</check_results>\n\n{repair_task}"
         )
         reply = rewriter_call(request)
         paragraphs, kind = apply_changes(paragraphs, reply["changes"]), "repair"
-    result.chosen = min(
-        range(len(result.attempts)), key=lambda i: result.attempts[i].badness(aimed)
-    )
+    if planned:
+        # the repair answers the plan's check, which the budget's ranking does not see: it
+        # stands unless it lost a fact the draft had
+        draft, last = result.attempts[0], result.attempts[-1]
+        result.chosen = len(result.attempts) - 1 if last.failed_facts <= draft.failed_facts else 0
+    else:
+        result.chosen = min(
+            range(len(result.attempts)), key=lambda i: result.attempts[i].badness(aimed)
+        )
+    kept_words = reply.get("kept_words", []) if result.chosen else kept_words_of_draft
     result.edit = edit_pass(calls, scorer, budget, section, result.final, facts)
     result.attempts += result.edit.attempts
     if result.edit.chosen is not None:
         result.chosen = result.attempts.index(result.edit.chosen)
     final = result.final
     result.accepted = not final.failed_facts and not final.difficulty.problems(budget)
+    if planned:
+        result.plan = plan_record(
+            planned.plan, plan_check(final.paragraphs), kept_words, plan_checks
+        )
     result.quiz_answers = final_answers(
         calls, section.id, quiz, [published(p) for p in final.paragraphs]
     )

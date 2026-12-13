@@ -1,0 +1,142 @@
+"""The plan arm of the rewrite loop, with a made-up learner model and a scripted fake model."""
+
+import json
+from types import SimpleNamespace
+
+from leveler.books.glossary.calls import Budget as SpendCeiling
+from leveler.rewrite.difficulty import Band, Budget, SectionScorer
+from leveler.rewrite.level import reader_level
+from leveler.rewrite.loop import Context, rewrite_section
+from leveler.rewrite.plan import BookWords, PlanSettings, plan_sections
+from leveler.rewrite.planned import PlanArm
+from leveler.rewrite.prompts import (
+    ANSWER_BLIND_SYSTEM,
+    EDITOR_SYSTEM,
+    FACTS_SYSTEM,
+    PLAN_REWRITER_SYSTEM,
+    QUIZ_SYSTEM,
+)
+from leveler.rewrite.providers import FakeProvider, content_text
+from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.sections import Chapter, Section
+from leveler.text import tags
+
+# First-meeting tap chance per word; every later appearance in a window halves it.
+TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "낯선": 0.6}
+SOURCE = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+LATER = " ".join(["자주 쉬운 쉬운 쉬운 쉬운"] * 4)
+# the draft drops the keep word and puts an unknown word for the replace word
+DRAFT = "쉬운 쉬운 낯선 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+REPAIRED = "쉬운 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+# a target of 10 expected taps per 100 eojeol: one tap for a section of ten eojeol
+BUDGET = Budget(target=Band(10.0, 10.0, ()), accept=Band(0.0, 10.0, ()), rewriter_aim=1.0)
+
+
+def _scorer() -> SectionScorer:
+    """Every eojeol is one content unit whose lemma is the eojeol itself."""
+
+    def analyse(paragraphs):
+        analysed = []
+        for paragraph in paragraphs:
+            units, start = [], 0
+            for word in paragraph.split():
+                start = paragraph.index(word, start)
+                morph = SimpleNamespace(end=start + len(word))
+                resolved = SimpleNamespace(
+                    lemma=word, rank=100, unit=SimpleNamespace(morphs=(morph,))
+                )
+                units.append(
+                    SimpleNamespace(start=start, kind=tags.KIND_CONTENT, resolved=resolved)
+                )
+                start += len(word)
+            analysed.append(units)
+        return analysed
+
+    def window_reading(units):
+        seen: dict[str, int] = {}
+        no_tap = []
+        for unit in units:
+            no_tap.append(1 - TAP[unit.lemma] / 2 ** seen.get(unit.lemma, 0))
+            seen[unit.lemma] = seen.get(unit.lemma, 0) + 1
+        return no_tap
+
+    return SectionScorer(analyse, window_reading)
+
+
+def _model(system: str, messages: list[dict]) -> str:
+    text = content_text(messages[-1]["content"])
+    if system.startswith(EDITOR_SYSTEM[:40]):
+        return json.dumps({"changes": [], "note": "nothing"})
+    if system.startswith(FACTS_SYSTEM[:40]):
+        fact = {"question": "Is it easy?", "kind": "yes_no", "options": [], "answer": "yes"}
+        return json.dumps({"facts": [{**fact, "paragraphs": [1]}]})
+    if system.startswith(QUIZ_SYSTEM[:40]):
+        return json.dumps({"questions": [], "names": []})
+    if system == ANSWER_BLIND_SYSTEM:
+        return json.dumps({"answers": []})
+    if "<passage>" in text:
+        return json.dumps({"answers": [{"number": 1, "answer": "yes"}]})
+    if "<your_rewrite>" in text:
+        change = {"paragraph": 1, "text": REPAIRED}
+        return json.dumps({"changes": [change], "kept_words": [], "note": "repaired"})
+    change = {"paragraph": 1, "text": DRAFT}
+    return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
+
+
+def _rewrite(tmp_path):
+    scorer = _scorer()
+    section = Section(0, "장", 1, 1, (SOURCE,))
+    chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
+    (plan,) = plan_sections(
+        scorer, BookWords(scorer, chapters), [section], BUDGET, PlanSettings(introduction_share=1.0)
+    )
+    calls = Calls(
+        roles_with({}),
+        tmp_path,
+        SpendCeiling(None),
+        provider_factory=lambda settings: FakeProvider(settings.model, fn=_model),
+    )
+    planned = PlanArm(plan, "the reader")
+    result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), 3, planned)
+    records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    return result, [record for record in records if record["role"] == "rewriter"]
+
+
+def test_the_rewriter_gets_the_plan_and_no_tap_chances(tmp_path):
+    _, (draft, _) = _rewrite(tmp_path)
+    system = (tmp_path / "prompts" / f"{draft['system']}.txt").read_text()
+    assert system.startswith(PLAN_REWRITER_SYSTEM[:40]) and "the reader" in system
+    section_block = draft["messages"][0]["content"][1]["text"]
+    assert "Keep (1 words; each stays, as the source uses it): 자주" in section_block
+    assert "[1] 드문" in section_block
+    assert "%" not in section_block and "chance of a tap" not in section_block
+
+
+def test_one_repair_for_a_dropped_keep_word_and_a_risky_substitute(tmp_path):
+    result, (_, repair) = _rewrite(tmp_path)
+    request = repair["messages"][0]["content"][2]["text"]
+    assert "Words of the keep list missing from your rewrite" in request and "자주" in request
+    assert "Substitutes you chose that this reader probably does not know" in request
+    assert "낯선 (paragraph 1)" in request
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair"]
+    assert result.final.paragraphs == [REPAIRED]
+    actions = {word["lemma"]: word["action"] for word in result.plan["words"]}
+    assert actions == {"자주": "kept as told", "드문": "replaced"}
+    draft_check, repair_check = result.plan["attempt_checks"]
+    assert draft_check["dropped"] == ["자주"] and draft_check["risky"][0]["lemma"] == "낯선"
+    assert not repair_check["dropped"] and not repair_check["risky"]
+
+
+def test_reader_level_gives_bands_and_examples():
+    entries = {
+        (f"낱말{rank}", "NNG"): SimpleNamespace(lemma=f"낱말{rank}", rank=rank)
+        for rank in range(1, 201)
+    }
+    lexicon = SimpleNamespace(entries=entries)
+    # the 100 most common words are known, the rest unknown
+    level = reader_level(
+        lexicon, lambda lemmas: [0.01 if int(lemma[2:]) <= 100 else 0.95 for lemma in lemmas]
+    )
+    assert "52% of the words ranked 1-1,000" in level
+    known = level.split("almost surely know: ")[1].split(".\n")[0].split(", ")
+    assert len(known) == 30 and all(int(word[2:]) <= 100 for word in known)

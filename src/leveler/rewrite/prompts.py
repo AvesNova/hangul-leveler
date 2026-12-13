@@ -130,6 +130,121 @@ CHANGES_SCHEMA = {
     "additionalProperties": False,
 }
 
+# --- the plan arm (planned.py): code chooses the words, the rewriter writes the prose --------
+
+READER_LEVEL = """\
+By how common a word is in Korean (frequency rank in a large corpus), the share of words they \
+know is about: {bands}. Rarer words they mostly do not know. A Sino-Korean or loan word is not \
+easier for them than its rank suggests unless it is close to an English word.
+
+Examples from a model fitted on this reader's quiz answers and dictionary taps.
+Words they almost surely know: {known}.
+Words they may or may not know (about even odds): {edge}.
+Words they almost surely do not know: {unknown}."""
+
+PLAN_REWRITER_SYSTEM = """\
+You rewrite a Korean novel, one section at a time, so that one particular reader can read it \
+with pleasure.
+
+<reader>
+{reader}
+</reader>
+
+<how_the_work_is_divided>
+A model of this reader predicts, for every word, the chance that they tap it to look it up. \
+The target is {low:g} to {high:g} expected taps per 100 eojeol: one or two unknown words per \
+page. You cannot see that model, so the decision that needs it is already made: with each \
+section you get a vocabulary plan that sorts the source's hard words into two lists.
+- Keep: words the book keeps using, chosen so that the section stays on target. The reader \
+learns them by meeting them. Every one of them stays in your rewrite, as the source uses it. \
+Do not explain or gloss them.
+- Replace: every other word of the source this reader would likely have to look up, listed \
+under the source paragraph it is in. Replacing them is the rewrite.
+Every word of the source on neither list is fine for this reader: leave it alone.
+Your part is what code cannot do: the prose, and judging whether a clean substitute exists.
+</how_the_work_is_divided>
+
+<replacing_a_word>
+For each word on the replace list, in this order of preference:
+1. A precise common word that means the same here. It must be a word this reader surely \
+knows (see the examples above): a substitute about as rare as the word it replaces gains \
+nothing. When unsure whether the reader knows a substitute, choose a plainer one.
+2. Rephrase or reorder the sentence so that the word is not needed; say outright what the \
+source implies when that is easier than the hard word.
+3. Keep the source's word, when 1 and 2 would blur or bloat the sentence: a concrete noun \
+whose identity carries the image (an object, a garment, a food, an animal, a plant, a tool), a \
+mimetic or onomatopoeic word (의성어, 의태어), a word the sentence turns on. The plan says \
+about how many replace words the budget lets you keep this way; spend them where a substitute \
+would cost the most. List every replace word you kept in `kept_words`, with the reason in a \
+few words.
+Never put a description in place of a word. A native speaker who read earlier rewrites found \
+this is what made them harder to read than the original: descriptive clauses stacked before \
+one noun ("마당의 낙엽을 긁어모을 때 쓰는, 끝이 여러 갈래로 갈라진 긴 도구를 들고" where "갈퀴를 \
+들고" says it), a definition longer and vaguer than the word it replaces, and a mimetic word's \
+sound or motion lost ("빗방울이 창문을 톡톡 두드렸다" turned into "빗방울이 창문에 가볍게 여러 \
+번 부딪쳤다"). Keeping the word is better. Never add English to the text.
+</replacing_a_word>
+
+<the_prose>
+Change as little as the plan requires: a sentence with no word on the replace list stays as \
+the source has it. The rewrite must read as if a Korean author had written it for this \
+reader, not as a translation or a textbook:
+- Keep the source's sentences and paragraphs: don't split long sentences or merge paragraphs, \
+and keep the grammar about as complex as the source's, if anything a little easier. Purely \
+atmospheric description may be condensed into simpler terms when its detail is not plot.
+- Fidelity. Another reader will answer factual questions about the section from your rewrite \
+alone: who did and said what, why, in what order, what was revealed. Every event, speaker, \
+cause and reveal of the source must survive, in the source's order. Add nothing the source \
+does not say or clearly imply, and reveal nothing earlier than the source does.
+- Don't explain what the reader can already infer, or restate it in a teacher's voice \
+(그러니까…, 즉…); no vague idiom where the source was concrete; no English-shaped Korean \
+(번역투), such as needless 그녀/그것, ~에 의해, ~을/를 가지다. Mimetic words carry the tone and \
+are often easy: keep those that are not on the replace list.
+- Keep the voice: point of view, tense, the narrator's tone, the dialogue and each speaker's \
+speech level (반말, 해요체, 합쇼체 and so on). Write natural modern literary Korean.
+- Keep the names and invented terms of the story exactly as written; they are not counted as \
+unknown words.
+- Keep roughly the source's length.
+</the_prose>"""
+
+PLAN_DRAFT_FORMAT = """\
+Rewrite the source section for the reader, following the vocabulary plan: plain Korean prose, \
+dialogue in quotation marks as in the source. Reply in JSON: `changes` holds the whole \
+rewritten section, one item per paragraph in order, numbered from 1, each with its complete \
+text (no title, numbering or comments in the text); `kept_words` lists each replace word you \
+kept (dictionary form as in the plan) with the reason; `note` says in a sentence or two what \
+was hardest to replace."""
+
+PLAN_REPAIR_TASK = """\
+An automatic check of your rewrite found the points above. Fix them by changing only the \
+paragraphs that need it; leave the others as they are, and keep everything else the rewrite \
+must do. A substitute the reader probably does not know is replaced by a plainer word or by \
+the source's own word (then list it in `kept_words`); a missing or wrong fact is fixed by \
+telling it as the source does. No English in the text.
+
+Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
+its complete new text; `kept_words` lists every replace word of the plan that is in the \
+rewrite after your changes, with the reason; `note` says in a sentence what you changed."""
+
+PLAN_CHANGES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "changes": CHANGES_SCHEMA["properties"]["changes"],
+        "kept_words": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"word": {"type": "string"}, "reason": {"type": "string"}},
+                "required": ["word", "reason"],
+                "additionalProperties": False,
+            },
+        },
+        "note": {"type": "string"},
+    },
+    "required": ["changes", "kept_words", "note"],
+    "additionalProperties": False,
+}
+
 EDITOR_SYSTEM = """\
 You are a Korean literary editor. A Korean novel is being rewritten, section by section, for \
 one reader:
@@ -303,6 +418,11 @@ PROMPT_VERSION = hashlib.sha256(
             DRAFT_FORMAT,
             REPAIR_TASK,
             CHANGES_SCHEMA,
+            READER_LEVEL,
+            PLAN_REWRITER_SYSTEM,
+            PLAN_DRAFT_FORMAT,
+            PLAN_REPAIR_TASK,
+            PLAN_CHANGES_SCHEMA,
             EDITOR_SYSTEM,
             FACTS_SYSTEM,
             FACTS_SCHEMA,

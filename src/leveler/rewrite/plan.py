@@ -79,6 +79,8 @@ class SectionPlan:
     budget_taps: float  # the target tap rate times the section's length
     source_taps: float  # expected taps of the source as it is
     words: list[PlannedWord] = field(default_factory=list)
+    # the kept words' appearances in the sections planned before this one (the assumption above)
+    met_before: tuple[Resolved, ...] = ()
 
     def group(self, name: str) -> list[PlannedWord]:
         return [word for word in self.words if word.group == name]
@@ -90,6 +92,19 @@ class SectionPlan:
     def planned_taps(self) -> float:
         """Expected taps if every replace word is replaced by free words at no cost."""
         return self.taps(FREE) + self.taps(KEPT) + self.taps(INTRODUCED)
+
+    def room_to_stay(self) -> int:
+        """About how many replace words can stay inside the budget. A substitute is not free:
+        each replaced use is costed at the mean expected tap of a free word's use here, and
+        what the budget then has left is divided by the mean keep cost of a replace word."""
+        replace_words = self.group(REPLACE)
+        if not replace_words:
+            return 0
+        free_uses = sum(word.in_section for word in self.group(FREE))
+        substitute_tap = self.taps(FREE) / free_uses if free_uses else 0.0
+        substitutes = substitute_tap * sum(word.in_section for word in replace_words)
+        left = self.budget_taps - self.planned_taps - substitutes
+        return max(int(left / (self.taps(REPLACE) / len(replace_words))), 0)
 
 
 class BookWords:
@@ -145,6 +160,7 @@ def plan_sections(
             section,
             target_rate * section.eojeol / 100,
             scorer.difficulty(section.paragraphs).expected_taps,
+            met_before=tuple(met),
         )
         by_lemma: dict[str, list] = {}
         for word in difficulty.words:
