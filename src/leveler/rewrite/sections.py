@@ -3,9 +3,10 @@ inside a scene, at the paragraph breaks that are the best places to stop.
 
 A section is the unit the rewriter writes and the reader scores (one scoring window: one
 reader chapter in the rewritten book). A scene break (a paragraph of separators only, such as
-`☆ ☆ ☆` or `*`) always ends a section; the marker itself is left out. Inside each scene every
-paragraph break has a strength from 0 (mid-flow) to 3 (scene change), rated by a model
-(`breaks.py`). A scene becomes about one section per `target` eojeol (`section_count`), and
+`☆ ☆ ☆` or `*`) always ends a section, unless it would leave a stretch shorter than
+`SHORT_SCENE` (an epigraph): that joins its neighbour. The marker itself is left out. Inside
+each scene every paragraph break has a strength from 0 (mid-flow) to 3 (scene change), rated by
+a model (`breaks.py`). A scene becomes about one section per `target` eojeol (`section_count`), and
 `plan_breaks` picks, all at once, where those cuts go to maximise
 
     sum of the chosen breaks' strengths - weight * sum over sections ((eojeol - target) / target)^2
@@ -39,6 +40,7 @@ from leveler.books.blocks import split_blocks, split_chapters
 PARAGRAPH_BREAK = "\n\n"
 # A scene-break line: separator characters only (☆ ☆ ☆, * * *, ◇, ───), no quotes or letters.
 SCENE_BREAK = re.compile(r"[\s*☆★◇◆○●□■~\-─━=#]+")
+SHORT_SCENE = 150  # eojeol: a shorter stretch between scene breaks is no scene of its own
 
 
 def eojeol(text: str) -> int:
@@ -197,5 +199,25 @@ def book_chapters(book_path: Path) -> list[Chapter]:
             paragraphs.append(block.text)
         # a marker at the very start or end, or two in a row, starts no new scene
         starts = sorted({start for start in scene_starts if 0 < start < len(paragraphs)})
-        chapters.append(Chapter(title.strip(), paragraphs, tuple(starts)))
+        chapters.append(
+            Chapter(title.strip(), paragraphs, _without_short_scenes(paragraphs, starts))
+        )
     return chapters
+
+
+def _without_short_scenes(paragraphs: list[str], starts: list[int]) -> tuple[int, ...]:
+    """Scene starts, leaving out any that would make a scene shorter than `SHORT_SCENE` eojeol
+    (an epigraph before the first break, a closing line after the last): it joins its
+    neighbour, where the planner may still cut at the rated break."""
+    kept = list(starts)
+    changed = True
+    while changed:
+        changed = False
+        bounds = [0, *kept, len(paragraphs)]
+        for index, (begin, end) in enumerate(pairwise(bounds)):
+            if sum(eojeol(p) for p in paragraphs[begin:end]) < SHORT_SCENE and kept:
+                # join the next scene, or the previous one for the last scene
+                del kept[min(index, len(kept) - 1)]
+                changed = True
+                break
+    return tuple(kept)

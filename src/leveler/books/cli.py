@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 
 from leveler.books.blocks import clean_markdown, is_image_block, split_chapters
-from leveler.books.epub import EpubError, read_epub, to_markdown
+from leveler.books.epub import EpubError, notes_markdown, read_epub, to_markdown
 from leveler.books.slug import is_valid_slug
 
 _LISTED_CHAPTERS = 40
@@ -89,6 +89,14 @@ def _import(args: argparse.Namespace) -> None:
 
     target.mkdir(parents=True, exist_ok=True)
     markdown_path.write_text(to_markdown(book), encoding="utf-8")
+    notes = notes_markdown(book)
+    notes_path = target / "notes.md"
+    if notes:
+        notes_path.write_text(notes, encoding="utf-8")
+        count = sum(len(chapter.notes) for chapter in book.chapters)
+        print(f"{count} footnotes taken out of the text -> {notes_path}")
+    else:
+        notes_path.unlink(missing_ok=True)
     epub_copy = target / "book.epub"
     if not epub_copy.exists() or not epub_copy.samefile(args.source):
         shutil.copy2(args.source, epub_copy)  # keep the original: the conversion rules may change

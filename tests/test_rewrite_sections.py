@@ -98,16 +98,31 @@ def test_finished_sections_may_end_inside_a_scene():
 
 
 def test_book_chapters_take_scene_markers_out_and_mark_where_scenes_start(tmp_path):
+    long = "말 " * 160  # a scene needs SHORT_SCENE (150) eojeol to stand alone
     book = tmp_path / "book" / "book.md"
     book.parent.mkdir()
     book.write_text(
-        "# 하나\n\n☆ ☆ ☆\n\n첫 문단.\n\n“!”\n\n☆ ☆ ☆\n\n둘째 장면.\n\n*\n\n*\n\n"
-        "셋째 장면.\n\n* * *\n",
+        f"# 하나\n\n☆ ☆ ☆\n\n첫 {long}\n\n“!”\n\n☆ ☆ ☆\n\n둘째 {long}\n\n*\n\n*\n\n"
+        f"셋째 {long}\n\n* * *\n",
         encoding="utf-8",
     )
     [chapter] = book_chapters(book)
-    assert chapter.paragraphs == ["첫 문단.", "“!”", "둘째 장면.", "셋째 장면."]
+    assert [p.split()[0] for p in chapter.paragraphs] == ["첫", "“!”", "둘째", "셋째"]
     assert chapter.scene_starts == (2, 3)
+
+
+def test_a_short_stretch_between_breaks_joins_its_neighbour(tmp_path):
+    long = "말 " * 160
+    book = tmp_path / "book" / "book.md"
+    book.parent.mkdir()
+    # an epigraph, a break, two scenes, a break, a closing line
+    book.write_text(
+        f"# 하나\n\n짧은 제사.\n\n* * *\n\n첫 {long}\n\n* * *\n\n둘째 {long}\n\n* * *\n\n끝.\n",
+        encoding="utf-8",
+    )
+    [chapter] = book_chapters(book)
+    assert len(chapter.paragraphs) == 4
+    assert chapter.scene_starts == (2,)  # epigraph with the first scene, closing line with the last
 
 
 def _unit(paragraph: str, word: str, kind: str = tags.KIND_CONTENT):

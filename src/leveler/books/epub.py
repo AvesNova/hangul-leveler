@@ -9,6 +9,13 @@ Each image stays as an image block, a paragraph `![image](file name)` at its pos
 files are not extracted). Ruby annotations, scripts, styles and leftover inline markup are
 dropped; fonts and other resources are never read. Assumes the chapters are text: image-only
 (scanned) books have nothing to convert.
+
+Scene breaks: an empty paragraph between two text paragraphs becomes `* * *` (the reader and the
+section planner treat a line of separators as a scene break), unless the document puts empty
+paragraphs between more than `_SPACING_SHARE` of its paragraphs (then they are layout spacing).
+Footnotes: a link to an element of the same document that links back is a note reference; the
+reference (its number) is removed from the text and the block holding the note is taken out
+of the chapter into `Chapter.notes` (written beside the book as `notes.md`).
 """
 
 from __future__ import annotations
@@ -31,6 +38,8 @@ _HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _BLOCKS = [*_HEADINGS, "p", "div", "li", "blockquote", "tr"]
 _LINE_BREAK = "\ue000"  # private-use marker: only <br> breaks a line, not source formatting
 _MAX_DOCUMENT_BYTES = 20 * 1024 * 1024  # guards against zip bombs; real chapters are far smaller
+SCENE_BREAK = "* * *"
+_SPACING_SHARE = 1 / 3  # empty paragraphs between more of a document's paragraphs: spacing
 
 
 class EpubError(Exception):
@@ -41,6 +50,7 @@ class EpubError(Exception):
 class Chapter:
     title: str
     paragraphs: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # footnotes taken out of the text
 
     @property
     def characters(self) -> int:
@@ -102,6 +112,16 @@ def to_markdown(book: EpubBook) -> str:
         parts.append(f"# {chapter.title}")
         parts.extend(chapter.paragraphs)
     return "\n\n".join(parts) + "\n"
+
+
+def notes_markdown(book: EpubBook) -> str | None:
+    """The footnotes taken out of the text, under their chapters' headings; None if none."""
+    parts = []
+    for chapter in book.chapters:
+        if chapter.notes:
+            parts.append(f"# {chapter.title}")
+            parts.extend(chapter.notes)
+    return "\n\n".join(parts) + "\n" if parts else None
 
 
 def _parse(archive: zipfile.ZipFile, name: str, parser: str) -> BeautifulSoup:
@@ -188,11 +208,22 @@ def _add_document(
     body = document.body or document
     for tag in body.find_all(["rt", "rp", "script", "style", "pagebreak"]):
         tag.decompose()
+    notes = _take_notes(body)
     _mark_images(body)
     for line_break in body.find_all("br"):
         line_break.replace_with(_LINE_BREAK)
     blocks = [b for b in body.find_all(_BLOCKS) if b.find(_BLOCKS) is None] or [body]
-    texts = [(block, text) for block in blocks for text in _block_paragraphs(block)]
+    texts = _with_scene_breaks([(block, _block_paragraphs(block) or [None]) for block in blocks])
+    added = _add_texts(chapters, texts, toc_title, book_title)
+    if notes:
+        _current(chapters, book_title).notes.extend(notes)
+    return added
+
+
+def _add_texts(
+    chapters: list[Chapter], texts: list[tuple[Tag, str]], toc_title: str | None, book_title: str
+) -> bool:
+    """Append one document's (block, paragraph) pairs to `chapters`; False if it has no text."""
     if not any(not is_image_block(text) for _, text in texts):
         if toc_title:  # a title page (a part's, say): its contents entry starts a chapter
             chapters.append(Chapter(toc_title, [text for _, text in texts]))
@@ -219,6 +250,54 @@ def _add_document(
         else:
             _current(chapters, book_title).paragraphs.append(text)
     return True
+
+
+def _take_notes(body: Tag) -> list[str]:
+    """Remove the footnotes of one document: each reference link and the block holding its
+    note (a link back to the reference). Returns the notes' texts, in document order."""
+    by_id = {tag["id"]: tag for tag in body.find_all(id=True)}
+    notes = []
+    for reference in body.find_all("a", href=True):
+        if reference.decomposed:
+            continue  # the link back inside a note already taken out
+        target = by_id.get(reference["href"][1:]) if reference["href"].startswith("#") else None
+        back = target.get("href", "") if target is not None and target.name == "a" else ""
+        if not reference.get("id") or back != f"#{reference['id']}":
+            continue
+        holder = target.find_parent(_BLOCKS)
+        if holder is None or holder.find(id=reference["id"]) is not None:
+            continue  # this is the note's own link back: its reference comes first
+        notes.append(_collapse(holder.get_text(" ")))
+        holder.decompose()
+        reference.decompose()
+    return notes
+
+
+def _with_scene_breaks(blocks: list[tuple[Tag, list[str | None]]]) -> list[tuple[Tag, str]]:
+    """(block, paragraph) pairs; an empty block (paragraphs [None]) between two text paragraphs
+    becomes one scene break, others are dropped; none count when they are layout spacing."""
+    flat = [(block, text) for block, texts in blocks for text in texts]
+
+    def is_text(index: int) -> bool:
+        block, text = flat[index]
+        return text is not None and not is_image_block(text) and _heading_level(block) is None
+
+    texts = [i for i in range(len(flat)) if flat[i][1] is not None]
+    between = [
+        (before, after)
+        for before, after in zip(texts, texts[1:], strict=False)
+        if after - before > 1 and is_text(before) and is_text(after)
+    ]
+    text_pairs = sum(is_text(a) and is_text(b) for a, b in zip(texts, texts[1:], strict=False))
+    if text_pairs and len(between) > _SPACING_SHARE * text_pairs:
+        between = []
+    breaks = {before for before, _ in between}
+    result = []
+    for index in texts:
+        result.append(flat[index])
+        if index in breaks:
+            result.append((flat[index][0], SCENE_BREAK))
+    return result
 
 
 def _current(chapters: list[Chapter], book_title: str) -> Chapter:

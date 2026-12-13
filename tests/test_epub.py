@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from leveler.books.blocks import split_blocks
-from leveler.books.epub import EpubError, read_epub, to_markdown
+from leveler.books.epub import EpubError, notes_markdown, read_epub, to_markdown
 from leveler.books.slug import is_valid_slug
 from leveler.cli import main
 
@@ -87,6 +87,43 @@ def test_an_image_only_title_page_in_the_contents_starts_a_chapter(tmp_path):
     book = read_epub(make_epub(tmp_path / "book.epub", documents=documents))
     assert [chapter.title for chapter in book.chapters] == ["첫째 장", "둘째 장"]
     assert book.chapters[1].paragraphs == ["![image](part.jpg)"]
+
+
+def test_an_empty_paragraph_between_text_paragraphs_is_a_scene_break(tmp_path):
+    documents = {
+        "OEBPS/Text/one.xhtml": PAGE.format(
+            "<h1>첫째 장</h1><p>제사.</p><p><br/></p><p>가.</p><p>나.</p><p>다.</p>"
+            "<p><br/></p><p>&#160;</p><p>라.</p><p>마.</p><p>바.</p><p><br/></p>"
+        ),
+        "OEBPS/Text/two.xhtml": PAGE.format("<p>사.</p>"),
+    }
+    book = read_epub(make_epub(tmp_path / "book.epub", documents=documents))
+    # a run of empty paragraphs is one break; one after the last paragraph is none
+    assert book.chapters[0].paragraphs == [
+        "제사.", "* * *", "가.", "나.", "다.", "* * *", "라.", "마.", "바."
+    ]  # fmt: skip
+
+
+def test_empty_paragraphs_used_as_spacing_are_no_scene_breaks(tmp_path):
+    spaced = "<p><br/></p>".join(f"<p>{word}.</p>" for word in "가나다라")
+    documents = {"OEBPS/Text/one.xhtml": PAGE.format(f"<h1>첫째 장</h1>{spaced}")}
+    book = read_epub(make_epub(tmp_path / "book.epub", documents=documents))
+    assert book.chapters[0].paragraphs == ["가.", "나.", "다.", "라."]
+
+
+def test_footnotes_leave_the_text_for_the_notes(tmp_path):
+    documents = {
+        "OEBPS/Text/one.xhtml": PAGE.format(
+            '<h1>첫째 장</h1><p>루서델<a href="#f1" id="n1">1</a>에 갔다.</p>'
+            '<p>다른 <a href="#elsewhere">고리</a>.</p>'
+            '<p class="note"><a href="#n1" id="f1">1</a> 루서델: 수도.</p>'
+        ),
+        "OEBPS/Text/two.xhtml": PAGE.format("<p>라.</p>"),
+    }
+    book = read_epub(make_epub(tmp_path / "book.epub", documents=documents))
+    assert book.chapters[0].paragraphs == ["루서델에 갔다.", "다른 고리."]
+    assert book.chapters[0].notes == ["1 루서델: 수도."]
+    assert notes_markdown(book) == "# 첫째 장\n\n1 루서델: 수도.\n"
 
 
 def test_ruby_annotations_are_dropped_not_repeated(tmp_path):
