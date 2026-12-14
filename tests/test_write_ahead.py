@@ -19,10 +19,12 @@ def test_next_chapter_is_the_unfinished_one_then_the_one_after():
 
 
 def test_a_reading_run_keeps_going_when_its_settings_change(tmp_path):
-    start_run(tmp_path, {"book": "story", "rounds": 3})
+    start_run(tmp_path, {"book": "story", "rounds": 3, "budget": {"caps": (1, 2)}})
+    start_run(tmp_path, {"book": "story", "rounds": 3, "budget": {"caps": (1, 2)}})  # resumed
     with pytest.raises(SystemExit, match="different rounds"):
-        start_run(tmp_path, {"book": "story", "rounds": 2})
-    start_run(tmp_path, {"book": "story", "rounds": 2}, settings_may_change=True)
+        start_run(tmp_path, {"book": "story", "rounds": 2, "budget": {"caps": (1, 2)}})
+    changed = {"book": "story", "rounds": 2, "budget": {"caps": (1, 2)}}
+    start_run(tmp_path, changed, settings_may_change=True)
     assert json.loads((tmp_path / "config.json").read_text())["rounds"] == 2
     assert json.loads((tmp_path / "config-history.jsonl").read_text())["rounds"] == 3
 

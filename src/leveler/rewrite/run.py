@@ -148,6 +148,7 @@ def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) ->
     `settings_may_change`: for a book's reading run, which lasts the whole book while methods
     change under it: the earlier settings go to `config-history.jsonl` and the run carries on."""
     path = run_dir / "config.json"
+    config = json.loads(json.dumps(config))  # as it reads back: tuples are lists in the file
     if path.is_file():
         old = json.loads(path.read_text(encoding="utf-8"))
         keys = (
