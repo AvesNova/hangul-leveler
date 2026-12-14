@@ -170,3 +170,16 @@ def test_openai_compatible_provider_roundtrip():
     assert seen["body"]["temperature"] == 0.7
     assert comp.usage == {"input_tokens": 30, "output_tokens": 5}
     assert comp.text == "<think>…</think>안녕."
+
+
+def test_openai_compatible_request_takes_a_role_s_schema_and_reasoning_settings():
+    from leveler.rewrite.providers import OpenAICompatibleProvider
+
+    provider = OpenAICompatibleProvider("some/model")
+    schema = {"type": "object", "properties": {}}
+    plain = provider.request_body("system", [])
+    assert "response_format" not in plain and "reasoning" not in plain
+    body = provider.request_body("system", [], schema=schema, effort="high", thinking=True)
+    assert body["response_format"]["json_schema"]["schema"] == schema
+    assert body["reasoning"] == {"effort": "high"}
+    assert provider.request_body("system", [], thinking=True)["reasoning"] == {"enabled": True}

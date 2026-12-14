@@ -220,6 +220,13 @@ class OpenAICompatibleProvider:
         temperature = params.get("temperature", self.temperature)
         if temperature is not None:
             body["temperature"] = temperature
+        # Per-call settings of a role (roles.Calls), as the Anthropic provider takes them.
+        if schema := params.get("schema"):
+            body["response_format"] = json_schema_format("reply", schema)
+        if effort := params.get("effort"):
+            body["reasoning"] = {"effort": effort}
+        elif params.get("thinking"):
+            body["reasoning"] = {"enabled": True}
         return body
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
