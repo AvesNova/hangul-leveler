@@ -359,10 +359,14 @@ def rewrite_section(
         reply = rewriter_call(request)
         paragraphs, kind = apply_changes(paragraphs, reply["changes"]), "repair"
     if planned:
-        # the repair answers the plan's check, which the budget's ranking does not see: it
-        # stands unless it lost a fact the draft had
-        draft, last = result.attempts[0], result.attempts[-1]
-        result.chosen = len(result.attempts) - 1 if last.failed_facts <= draft.failed_facts else 0
+        # the repairs answer the plan's check, which the budget's ranking does not see: the
+        # latest one stands that lost no fact the draft had
+        draft = result.attempts[0]
+        result.chosen = max(
+            index
+            for index, attempt in enumerate(result.attempts)
+            if attempt.failed_facts <= draft.failed_facts
+        )
     else:
         result.chosen = min(
             range(len(result.attempts)), key=lambda i: result.attempts[i].badness(aimed)
