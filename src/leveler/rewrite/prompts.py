@@ -357,6 +357,31 @@ PROPOSALS_SCHEMA = {
     "additionalProperties": False,
 }
 
+NATURAL_SYSTEM = """\
+You are a Korean novelist. You are given a section of a novel in Korean that was written in \
+easy words for a reader who is still learning the language. The words are right for this \
+reader, but the prose is stiff and reads like a translation: 그 and 그녀 standing for people, \
+English sentence order, subjects repeated where Korean leaves them out, the same ending \
+sentence after sentence, explanations where a novel would simply tell.
+
+Write every paragraph again as you would have written it yourself: the same moment, in \
+plain, natural modern Korean novel prose. That is your whole job.
+
+- Call a person by name or leave the subject out, as Korean does; hardly any 그 or 그녀.
+- Keep the words as easy as they are: use the words already in the text, or everyday words \
+at least as common. Do not bring in a literary or rare word because it is the natural one: \
+find the natural sentence that does not need it. A program scores every paragraph against \
+what this reader knows and keeps the old paragraph where yours is harder.
+- The words listed as words to keep are there on purpose: they stay.
+- No harder grammar and no longer sentences than the text has now.
+- Every fact and its order, who says what, each speaker's speech level, the names: exactly \
+as given. Add nothing and drop nothing. A paragraph stays one paragraph, under its number.
+- A word in {{braces}} is marked on purpose: keep it and its braces. No English.
+
+Reply in JSON: `paragraphs` holds one item for every paragraph in order, with its number and \
+its `versions` ({versions}, each the complete paragraph); `note` says in a sentence what you \
+changed most."""
+
 EDITOR_SYSTEM = """\
 You are a Korean literary editor. A Korean novel is being rewritten, section by section, for \
 one reader:
@@ -637,6 +662,7 @@ PROMPT_VERSION = hashlib.sha256(
             PROPOSALS_REPAIR_TASK,
             PROPOSALS_SHEET_TASK,
             PROPOSALS_SCHEMA,
+            NATURAL_SYSTEM,
             EDITOR_SYSTEM,
             RETELLING_EDITOR_SYSTEM,
             FACTS_SYSTEM,

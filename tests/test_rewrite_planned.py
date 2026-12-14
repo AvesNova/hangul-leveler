@@ -12,6 +12,7 @@ from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
     FACTS_SYSTEM,
+    NATURAL_SYSTEM,
     PLAN_REWRITER_SYSTEM,
     QUIZ_SYSTEM,
     RETELLING_EDITOR_SYSTEM,
@@ -178,6 +179,34 @@ def test_a_repair_lists_tap_chances_and_cannot_make_a_paragraph_worse(tmp_path):
     assert result.final.paragraphs == [better]
     assert [choice["kind"] for choice in result.plan["choices"]] == ["draft", "repair"]
     assert result.plan["choices"][1]["paragraphs"][0]["chosen"] == 0
+
+
+def _naturalising(version: str):
+    """A model whose pass for naturalness answers with `version` of the one paragraph."""
+
+    def model(system: str, messages: list[dict]) -> str:
+        if not system.startswith(NATURAL_SYSTEM[:40]):
+            return _model(system, messages)
+        text = content_text(messages[-1]["content"])
+        assert "<source_section>" not in text and SOURCE not in text and "the reader" not in system
+        return json.dumps({"paragraphs": [{"paragraph": 1, "versions": [version]}], "note": "n"})
+
+    return model
+
+
+def test_a_paragraph_written_again_for_naturalness_is_taken_when_it_costs_no_more(tmp_path):
+    reordered = "자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+    result, _ = _rewrite(tmp_path, _naturalising(reordered), ("draft", "repair", "natural"))
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair", "natural"]
+    assert result.final.paragraphs == [reordered]
+
+
+def test_a_harder_paragraph_written_for_naturalness_is_not_taken(tmp_path):
+    harder = "쉬운 자주 낯선 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+    result, _ = _rewrite(tmp_path, _naturalising(harder), ("draft", "repair", "natural"))
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair"]
+    assert result.final.paragraphs == [REPAIRED]
+    assert result.plan["choices"][-1]["paragraphs"][0]["chosen"] == 0
 
 
 def test_reader_level_gives_bands_and_examples():

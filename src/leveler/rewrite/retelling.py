@@ -10,6 +10,10 @@ reader's model to choose from; proposals.py):
   sheet:N    every paragraph told again, given how the reader's model rates every word of
              the versions written so far
   edit       the editor's pass for naturalness, kept whole, in part or not at all
+  natural    every paragraph written again as Korean prose by a model (the editor's role)
+             that sees the retelling only: not the source, not the reader's level. A new
+             paragraph is taken when it costs the reader no more than `NATURAL_MARGIN`
+             expected taps above the old one (natural:N: the cheapest of N that does)
 
 To try an idea, write its pass and add it to `PASSES`; a run's recipe is recorded in its
 config (`--passes`).
@@ -17,7 +21,9 @@ config (`--passes`).
 Which text stands: a `repair` stands when it lost no fact the first attempt had (the latest
 such one; a repair that lost one is still what the next repair starts from). The passes with
 versions never put a worse paragraph in a better one's place, and put back a paragraph whose
-new version lost a fact, so their result always stands.
+new version lost a fact, so their result always stands. `natural` puts back a paragraph that
+lost a fact too, so it and `repair` can be alternated: one pass lowers the difficulty, the
+next mends the prose within the margin.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from .editing import EditResult, RetellingEditor, edit_pass
 from .plan import INTRODUCED, KEPT
 from .planned import PlanArm, PlanCheck, check_plan, plan_check_report
 from .prompts import (
+    NATURAL_SYSTEM,
     PLAN_CHANGES_SCHEMA,
     PROPOSALS_DRAFT_FORMAT,
     PROPOSALS_SCHEMA,
@@ -38,6 +45,7 @@ from .prompts import (
     writer_texts,
 )
 from .proposals import (
+    KEEP_MISSING_COST,
     ScoredVersions,
     lost_since,
     paragraphs_to_redo,
@@ -47,13 +55,16 @@ from .proposals import (
     versions_in,
 )
 from .questions import Question
-from .roles import Calls
+from .roles import EDITOR, Calls
 from .sections import Section
 from .style import style_lines
 
 # One repair about halves what a retelling is over the budget by, which left most sections
 # outside the band (comparison of 2026-12-13); two are made.
 DEFAULT_PASSES = ("draft", "repair", "repair", "edit")
+# Expected taps a paragraph written again for naturalness may cost above the one it replaces
+# (a guess: 40 paragraphs at the whole margin are 2 taps, 0.4 per 100 eojeol of a section).
+NATURAL_MARGIN = 0.05
 
 
 @dataclass
@@ -186,7 +197,60 @@ def edit(shop: Workshop, telling: Telling, versions: int) -> None:
             telling.standing = telling.working = index
 
 
+def natural(shop: Workshop, telling: Telling, versions: int) -> None:
+    before = telling.attempts[telling.standing]
+    paragraphs = before.paragraphs
+    keep = [word.lemma for word in shop.arm.plan.words if word.group in (KEPT, INTRODUCED)]
+    parts = [f"<names>\n{', '.join(shop.names)}\n</names>"] if shop.names else []
+    if keep:
+        parts.append(f"<words_to_keep>\n{', '.join(keep)}\n</words_to_keep>")
+    parts.append(f"<text>\n{numbered(paragraphs)}\n</text>")
+    wanted = "one version" if versions == 1 else f"{versions} versions, built differently"
+    reply = shop.calls.json(
+        EDITOR,
+        NATURAL_SYSTEM.format(versions=wanted),
+        [{"role": "user", "content": "\n\n".join(parts)}],
+        shop.section.id,
+        PROPOSALS_SCHEMA,
+    )
+    proposed = versions_in(reply, len(paragraphs))
+    scored = shop.scored([[old, *proposed.get(index, [])] for index, old in enumerate(paragraphs)])
+    chosen = [
+        _natural_choice(costs, missing)
+        for costs, missing in zip(scored.costs, scored.missing, strict=True)
+    ]
+    telling.choices.append({"kind": "natural", "paragraphs": scored.record(chosen)})
+    rewritten = [texts[index] for texts, index in zip(scored.texts, chosen, strict=True)]
+    if rewritten == paragraphs:
+        return
+    index = telling.add(shop, shop.attempt(rewritten, "natural", reply["note"]))
+    lost = lost_since(before, telling.attempts[index])
+    restored = [
+        old if number in lost else new
+        for number, (old, new) in enumerate(zip(paragraphs, rewritten, strict=True))
+    ]
+    if restored != rewritten:
+        note = "paragraphs that lost a fact put back"
+        index = telling.add(shop, shop.attempt(restored, "natural", note))
+    telling.standing = telling.working = index
+    telling.scored = None  # the versions of an earlier choice are not this text's
+
+
+def _natural_choice(costs: list[float], missing: list[int]) -> int:
+    """The new version (index 1 on) with the fewest expected taps, when that is within the
+    margin of the old paragraph's (index 0) and it lacks no keep word the old one has; else
+    the old paragraph. Taps are compared without the charge for missing keep words: a new
+    version that brings a keep word back must not spend that charge on unknown words."""
+    taps = [cost - KEEP_MISSING_COST * lacks for cost, lacks in zip(costs, missing, strict=True)]
+    allowed = [index for index in range(1, len(taps)) if missing[index] <= missing[0]]
+    if not allowed:
+        return 0
+    best = min(allowed, key=taps.__getitem__)
+    return best if taps[best] <= taps[0] + NATURAL_MARGIN else 0
+
+
 PASSES: dict[str, Callable[[Workshop, Telling, int], None]] = {
+    "natural": natural,
     "draft": draft,
     "repair": repair,
     "sheet": sheet,

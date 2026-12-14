@@ -17,7 +17,7 @@ GLOSS_PROBLEM_WEIGHT = 1.0  # ... and a gloss problem ~ 1
 
 @dataclass
 class Attempt:
-    kind: str  # draft | repair | edit | edit_mixed
+    kind: str  # draft | repair | edit | edit_mixed | natural
     paragraphs: list[str]  # with support marks
     difficulty: Difficulty
     problems: list[Problem]

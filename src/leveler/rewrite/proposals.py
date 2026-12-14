@@ -63,6 +63,7 @@ class ScoredVersions:
     costs: list[list[float]]  # expected taps outside the keep words, plus missing keep words
     # per version: the first use of each of its words outside the keep words
     words: list[list[list[WordTap]]]
+    missing: list[list[int]]  # per version: the paragraph's keep words it lacks
 
     def hard_words(self, paragraph: int) -> list[WordTap]:
         """The words in any version of the paragraph that the reader probably does not know
@@ -136,6 +137,7 @@ def scored_versions(
     wanted = keep_words_wanted(plan, source)
     costs: list[list[float]] = [[] for _ in texts]
     words: list[list[list[WordTap]]] = [[] for _ in texts]
+    lacking: list[list[int]] = [[] for _ in texts]
     for layer in range(max(len(versions) for versions in texts)):
         layout = [versions[min(layer, len(versions) - 1)] for versions in texts]
         difficulty = scorer.difficulty(layout, plan.met_before)
@@ -153,7 +155,8 @@ def scored_versions(
                 missing = wanted[index] - present[index]
                 costs[index].append(taps[index] + KEEP_MISSING_COST * len(missing))
                 words[index].append(list(first_uses[index].values()))
-    return ScoredVersions(texts, costs, words)
+                lacking[index].append(len(missing))
+    return ScoredVersions(texts, costs, words, lacking)
 
 
 def paragraphs_to_redo(
