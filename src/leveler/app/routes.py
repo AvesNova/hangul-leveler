@@ -5,10 +5,43 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from leveler.app.chart_theme import SCHEMES, resolve_colours
+from leveler.app.chart_theme import PALETTES, SCHEMES, resolve_colours
 from leveler.app.templating import templates
 
 router = APIRouter()
+
+# The installable app (Add to Home Screen / Install). No service worker on purpose: new book
+# sections are published while the app is open, and a stale offline cache would hide them.
+# The manifest holds one colour each, so it takes the light palette; the pages' theme-color
+# meta tags switch to the dark paper when the phone is in dark mode.
+WEB_APP_MANIFEST = {
+    "id": "/",
+    "name": "Hangul Leveler",
+    "short_name": "Leveler",
+    "description": "Korean books rewritten to your level, and a measure of your vocabulary.",
+    "lang": "en",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "theme_color": PALETTES["light"]["paper"],
+    "background_color": PALETTES["light"]["paper"],
+    "icons": [
+        {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+        {
+            "src": "/static/icons/icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable",
+        },
+    ],
+}
+
+
+@router.get("/manifest.webmanifest")
+def web_app_manifest() -> JSONResponse:
+    """The web app manifest that makes the app installable."""
+    return JSONResponse(WEB_APP_MANIFEST, media_type="application/manifest+json")
 
 
 @router.get("/", response_class=HTMLResponse)
