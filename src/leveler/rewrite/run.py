@@ -216,9 +216,11 @@ def rewrite_sections(
     on_finished: Callable[[list[dict]], None],
     progress: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
     plan_arms: dict[str, PlanArm] | None = None,
+    voice_example: tuple[str, ...] = (),
 ) -> list[dict]:
     """Rewrite the sections not yet in the run, in order; returns every finished record.
-    `plan_arms`: each section's plan by section id, for a run of the plan arm."""
+    `plan_arms`: each section's plan by section id, for a run of the plan arm.
+    `voice_example`: paragraphs shown to the rewriter as the voice to write in."""
     path = calls.directory / SECTIONS_FILE
     done = read_records(path)
     previous: tuple[str, ...] = ()
@@ -247,7 +249,12 @@ def rewrite_sections(
             else ()
         )
         context = Context(
-            book_title, names(section.chapter), previous, tuple(following), chapter_source
+            book_title,
+            names(section.chapter),
+            previous,
+            tuple(following),
+            chapter_source,
+            voice_example,
         )
         spent_before = calls.budget.spent
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")

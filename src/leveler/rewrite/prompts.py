@@ -16,8 +16,12 @@ PROMPT_VERSION hashes every template here; it is logged with every run.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+from dataclasses import dataclass
+
+from . import prompts_korean as korean
 
 SCENE_BREAK_LINE = "* * *"  # as book files mark a scene break
 
@@ -235,6 +239,16 @@ paragraph tells (the checks compare them paragraph by paragraph).
 - Don't explain what the reader can infer, and no teacher's voice (그러니까…, 즉…).
 - About the source's length, or somewhat shorter where description is told plainly. Never pad.
 </the_prose>"""
+
+TRANSLATED_SOURCE = """\
+
+<the_source_is_a_translation>
+The source is a Korean translation of an English novel, so the source itself is \
+translated-sounding in places: frequent 그 and 그녀, English sentence shapes, English idioms \
+carried over word for word. Do not carry these into the retelling. As in a novel written in \
+Korean, call a character by name or leave the subject out, and say an idiom the way Korean \
+says it.
+</the_source_is_a_translation>"""
 
 PLAN_DRAFT_FORMAT = """\
 Retell the source section for the reader: plain Korean prose, dialogue in quotation marks. \
@@ -555,6 +569,53 @@ ANSWERS_SCHEMA = {
     "additionalProperties": False,
 }
 
+
+@dataclass(frozen=True)
+class WriterTexts:
+    """The retelling's instructions in one language, with the optional parts of a brief."""
+
+    reader: str
+    reader_level: str
+    known_words: str
+    star_words: str
+    system: str
+    draft: str
+    repair: str
+    translated_source: str
+
+
+ENGLISH = WriterTexts(
+    READER,
+    READER_LEVEL,
+    KNOWN_WORDS,
+    STAR_WORDS,
+    PLAN_REWRITER_SYSTEM,
+    PLAN_DRAFT_FORMAT,
+    PLAN_REPAIR_TASK,
+    TRANSLATED_SOURCE,
+)
+KOREAN = WriterTexts(
+    korean.READER_KO,
+    korean.READER_LEVEL_KO,
+    korean.KNOWN_WORDS_KO,
+    korean.STAR_WORDS_KO,
+    korean.PLAN_REWRITER_SYSTEM_KO,
+    korean.PLAN_DRAFT_FORMAT_KO,
+    korean.PLAN_REPAIR_TASK_KO,
+    korean.TRANSLATED_SOURCE_KO,
+)
+
+# What can be changed in the retelling's instructions, by name (`--brief`):
+#   korean             the instructions in Korean, asking for thinking in Korean
+#   translated-source  a note that the source is a translation whose pronouns and sentence
+#                      shapes are not to be carried over
+BRIEF_PARTS = ("korean", "translated-source")
+
+
+def writer_texts(brief: tuple[str, ...]) -> WriterTexts:
+    return KOREAN if "korean" in brief else ENGLISH
+
+
 PROMPT_VERSION = hashlib.sha256(
     json.dumps(
         [
@@ -570,6 +631,8 @@ PROMPT_VERSION = hashlib.sha256(
             PLAN_DRAFT_FORMAT,
             PLAN_REPAIR_TASK,
             PLAN_CHANGES_SCHEMA,
+            TRANSLATED_SOURCE,
+            dataclasses.astuple(KOREAN),
             PROPOSALS_DRAFT_FORMAT,
             PROPOSALS_REPAIR_TASK,
             PROPOSALS_SHEET_TASK,

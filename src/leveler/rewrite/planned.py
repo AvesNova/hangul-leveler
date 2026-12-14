@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from .attempt import failed_fact_lines
 from .difficulty import Budget, Difficulty, SectionScorer, WordTap
 from .plan import FREE, INTRODUCED, KEPT, REPLACE, PlannedWord, SectionPlan
-from .prompts import PLAN_REWRITER_SYSTEM
+from .prompts import writer_texts
 from .questions import Graded
 
 HARD_TAP = 0.3  # a word outside the keep list counts as hard from this tap chance
@@ -36,12 +36,13 @@ class PlanArm:
     reader: str  # the reader's description with their level (level.py)
     # the retelling's passes in order (retelling.PASSES), each `name` or `name:N`
     passes: tuple[str, ...] = ("draft", "repair", "repair", "edit")
+    brief: tuple[str, ...] = ()  # changes to the instructions, by name (prompts.BRIEF_PARTS)
 
 
-def plan_system(reader: str, budget: Budget) -> str:
-    return PLAN_REWRITER_SYSTEM.format(
-        reader=reader, low=budget.target.low, high=budget.target.high
-    )
+def plan_system(reader: str, budget: Budget, brief: tuple[str, ...] = ()) -> str:
+    texts = writer_texts(brief)
+    system = texts.system.format(reader=reader, low=budget.target.low, high=budget.target.high)
+    return system + (texts.translated_source if "translated-source" in brief else "")
 
 
 def plan_block(plan: SectionPlan, source: Difficulty) -> str:

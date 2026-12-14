@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 
 from leveler.text.lexicon.table import Lexicon
 
-from .prompts import KNOWN_WORDS, READER, READER_LEVEL, STAR_WORDS
+from .prompts import ENGLISH, WriterTexts
 
 RANK_BANDS = ((1, 1000), (1001, 2000), (2001, 3000), (3001, 5000), (5001, 10_000), (10_001, 20_000))
 EXAMPLE_RANKS = 10_000  # examples come from the words at least this common
@@ -44,9 +44,11 @@ def reader_level(
     tap_chances: TapChances,
     seed: int = EXAMPLE_SEED,
     parts: Sequence[str] = DEFAULT_PARTS,
+    texts: WriterTexts = ENGLISH,
 ) -> str:
-    """`READER` followed by the named `parts` of the level (`READER_PARTS`). `tap_chances`
-    gives the learner model's first-meeting tap chance of each lemma."""
+    """The reader's description followed by the named `parts` of the level (`READER_PARTS`),
+    in the language of `texts`. `tap_chances` gives the learner model's first-meeting tap
+    chance of each lemma."""
     best_rank: dict[str, int] = {}
     for entry in lexicon.entries.values():
         if entry.rank is not None and entry.rank < best_rank.get(entry.lemma, 10**9):
@@ -74,18 +76,18 @@ def reader_level(
         for group in groups
     )
     written = {
-        "level": lambda: READER_LEVEL.format(
+        "level": lambda: texts.reader_level.format(
             bands="; ".join(bands), known=known, edge=edge, unknown=unknown
         ),
-        "known-list": lambda: known_word_list(ranked, taps),
+        "known-list": lambda: known_word_list(ranked, taps, texts.known_words),
         "star-list": lambda: star_word_list(
-            [lemma for lemma in ranked if best_rank[lemma] <= STAR_RANKS], taps
+            [lemma for lemma in ranked if best_rank[lemma] <= STAR_RANKS], taps, texts.star_words
         ),
     }
-    return "\n\n".join([READER, *(written[part]() for part in parts)])
+    return "\n\n".join([texts.reader, *(written[part]() for part in parts)])
 
 
-def known_word_list(lemmas: Sequence[str], taps: dict[str, float]) -> str:
+def known_word_list(lemmas: Sequence[str], taps: dict[str, float], template: str) -> str:
     """The words among `lemmas` the reader probably knows, in bands of how sure the learner
     model is, the surest first within each band."""
     bands = []
@@ -95,7 +97,7 @@ def known_word_list(lemmas: Sequence[str], taps: dict[str, float]) -> str:
             f"Known with a chance of {1 - high:.0%} to {1 - low:.0%} ({len(inside):,} words): "
             + ", ".join(inside)
         )
-    return KNOWN_WORDS.format(bound=1 - KNOWN_WORD_BANDS[-1][1], bands="\n\n".join(bands))
+    return template.format(bound=1 - KNOWN_WORD_BANDS[-1][1], bands="\n\n".join(bands))
 
 
 def stars(known_chance: float) -> int:
@@ -104,10 +106,10 @@ def stars(known_chance: float) -> int:
     return 5 - sum(known_chance < bound for bound in STAR_BOUNDS)
 
 
-def star_word_list(lemmas: Sequence[str], taps: dict[str, float]) -> str:
+def star_word_list(lemmas: Sequence[str], taps: dict[str, float], template: str) -> str:
     """Every one of `lemmas` on a line with its stars, the surest first."""
     lines = [f"{lemma} {stars(1 - taps[lemma])}" for lemma in sorted(lemmas, key=taps.get)]
     five, four, three, two = (f"{bound:.0%}" for bound in STAR_BOUNDS)
-    return STAR_WORDS.format(
+    return template.format(
         count=len(lines), five=five, four=four, three=three, two=two, words="\n".join(lines)
     )

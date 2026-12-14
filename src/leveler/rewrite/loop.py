@@ -88,6 +88,8 @@ class Context:
     next_source: tuple[str, ...] = ()  # the first paragraphs of the next section's source
     # the whole chapter's source, for a rewriter that retells (the plan arm); empty: not shown
     chapter_source: tuple[str, ...] = ()
+    # paragraphs of a retelling in the voice wanted, shown as an example; empty: not shown
+    voice_example: tuple[str, ...] = ()
 
 
 def rewriter_system(budget: Budget) -> str:
@@ -150,6 +152,14 @@ def book_message(context: Context) -> str:
     parts = [f"<book>{context.book_title}</book>"]
     if context.names:
         parts.append(f"<names>\n{', '.join(context.names)}\n</names>")
+    if context.voice_example:
+        example = "\n\n".join(context.voice_example)
+        parts.append(
+            "<voice_example>\nAn earlier part of this book as already retold for this reader, "
+            "by a writer whose Korean reads as a novel written in Korean. Write in this voice: "
+            f"its plainness, its sentence rhythm, how it names people.\n\n{example}\n"
+            "</voice_example>"
+        )
     if context.chapter_source:
         chapter = "\n\n".join(context.chapter_source)
         parts.append(
@@ -303,7 +313,7 @@ def rewrite_section(
     aimed = budget.for_rewriter()
     book = book_message(context)
     if planned:
-        system = plan_system(planned.reader, aimed)
+        system = plan_system(planned.reader, aimed, planned.brief)
         vocabulary_plan = plan_block(planned.plan, source)
     else:
         system, vocabulary_plan = rewriter_system(aimed), None

@@ -242,10 +242,21 @@ def _role_overrides(items: list[str]) -> dict[str, dict]:
     return overrides
 
 
-def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The retelling's passes and the parts of the reader's level, as asked for or the
-    defaults, checked."""
+def _voice_example(path: Path | None) -> tuple[str, ...]:
+    """The paragraphs of a voice example file (blank-line separated); none without a file."""
+    if path is None:
+        return ()
+    text = path.read_text(encoding="utf-8")
+    return tuple(part.strip() for part in text.split("\n\n") if part.strip())
+
+
+def _recipe(
+    args: argparse.Namespace,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """The retelling's passes, the parts of the reader's level and the changes to the
+    instructions, as asked for or the defaults, checked."""
     from .level import DEFAULT_PARTS, READER_PARTS
+    from .prompts import BRIEF_PARTS
     from .retelling import DEFAULT_PASSES, parsed_pass
 
     passes = tuple(args.passes.split(",")) if args.passes else DEFAULT_PASSES
@@ -258,7 +269,11 @@ def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...]]
     unknown = [part for part in parts if part not in READER_PARTS]
     if unknown:
         raise SystemExit(f"unknown --reader parts {unknown}; parts: {', '.join(READER_PARTS)}")
-    return passes, parts
+    brief = tuple(args.brief.split(",")) if args.brief else ()
+    unknown = [part for part in brief if part not in BRIEF_PARTS]
+    if unknown:
+        raise SystemExit(f"unknown --brief parts {unknown}; parts: {', '.join(BRIEF_PARTS)}")
+    return passes, parts, brief
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -269,6 +284,7 @@ def _run(args: argparse.Namespace) -> None:
     from .library import Library
     from .plan import BookWords, plan_sections
     from .planned import PlanArm
+    from .prompts import writer_texts
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -293,7 +309,7 @@ def _run(args: argparse.Namespace) -> None:
         / datetime.now().strftime("%Y%m%d-%H%M%S")
     )
     plan_settings = _plan_settings(args) if args.plan else None
-    passes, reader_parts = _recipe(args)
+    passes, reader_parts, brief = _recipe(args)
     config = run_config(
         args.book,
         chosen,
@@ -303,7 +319,12 @@ def _run(args: argparse.Namespace) -> None:
         args.rounds,
         library.learner_fingerprint(),
         plan_settings,
-        {"passes": passes, "reader": reader_parts},
+        {
+            "passes": passes,
+            "reader": reader_parts,
+            "brief": brief,
+            "voice_example": str(args.voice_example) if args.voice_example else None,
+        },
     )
     start_run(run_dir, config, args.settings_may_change)
     print(f"run directory: {run_dir}", file=sys.stderr)
@@ -318,8 +339,8 @@ def _run(args: argparse.Namespace) -> None:
         plans = plan_sections(
             scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
         )
-        reader = library.reader_level(path, reader_parts)
-        plan_arms = {plan.section.id: PlanArm(plan, reader, passes) for plan in plans}
+        reader = library.reader_level(path, reader_parts, writer_texts(brief))
+        plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief) for plan in plans}
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -340,6 +361,7 @@ def _run(args: argparse.Namespace) -> None:
             args.limit,
             publish,
             plan_arms=plan_arms,
+            voice_example=_voice_example(args.voice_example),
         )
     except CostCeilingReached as error:
         raise SystemExit(f"stopped: {error}") from None
@@ -612,6 +634,17 @@ def add_parser(sub) -> None:
         "--reader",
         help="With --plan: what the rewriter is told of the reader's level, comma separated "
         "(level, known-list, star-list; default level)",
+    )
+    p.add_argument(
+        "--brief",
+        help="With --plan: changes to the rewriter's instructions, comma separated "
+        "(korean, translated-source)",
+    )
+    p.add_argument(
+        "--voice-example",
+        type=Path,
+        help="With --plan: a text file of paragraphs shown to the rewriter as the voice to "
+        "write in",
     )
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(

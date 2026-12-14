@@ -32,11 +32,10 @@ from .plan import INTRODUCED, KEPT
 from .planned import PlanArm, PlanCheck, check_plan, plan_check_report
 from .prompts import (
     PLAN_CHANGES_SCHEMA,
-    PLAN_DRAFT_FORMAT,
-    PLAN_REPAIR_TASK,
     PROPOSALS_DRAFT_FORMAT,
     PROPOSALS_SCHEMA,
     numbered,
+    writer_texts,
 )
 from .proposals import (
     ScoredVersions,
@@ -115,7 +114,7 @@ class Telling:
 
 def draft(shop: Workshop, telling: Telling, versions: int) -> None:
     if versions == 1:
-        reply = shop.rewriter(PLAN_DRAFT_FORMAT, PLAN_CHANGES_SCHEMA)
+        reply = shop.rewriter(writer_texts(shop.arm.brief).draft, PLAN_CHANGES_SCHEMA)
         paragraphs = all_paragraphs(reply["changes"])
         index = telling.add(shop, shop.attempt(paragraphs, "draft", reply["note"]))
         telling.kept_words[index] = reply.get("kept_words", [])
@@ -141,7 +140,7 @@ def repair(shop: Workshop, telling: Telling, versions: int) -> None:
     report = plan_check_report(check, shop.source, shop.aimed, before.facts)
     reply = shop.rewriter(
         f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
-        f"<check_results>\n{report}\n</check_results>\n\n{PLAN_REPAIR_TASK}",
+        f"<check_results>\n{report}\n</check_results>\n\n{writer_texts(shop.arm.brief).repair}",
         PLAN_CHANGES_SCHEMA,
     )
     paragraphs = apply_changes(before.paragraphs, reply["changes"])
