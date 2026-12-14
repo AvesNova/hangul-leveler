@@ -49,6 +49,7 @@ from .proposals import (
 from .questions import Question
 from .roles import Calls
 from .sections import Section
+from .style import style_lines
 
 # One repair about halves what a retelling is over the budget by, which left most sections
 # outside the band (comparison of 2026-12-13); two are made.
@@ -103,8 +104,11 @@ class Telling:
         self.checks.append(shop.check(attempt.paragraphs))
         return len(self.attempts) - 1
 
-    def needs_repair(self) -> bool:
-        return self.checks[self.working].needs_repair(self.attempts[self.working].failed_facts)
+    def needs_repair(self, shop: Workshop) -> bool:
+        attempt = self.attempts[self.working]
+        return self.checks[self.working].needs_repair(attempt.failed_facts) or bool(
+            style_lines(shop.arm.checks, attempt.paragraphs)
+        )
 
     def kept_words_standing(self) -> list[dict]:
         """The rewriter's latest list of kept words at or before the standing attempt."""
@@ -131,13 +135,18 @@ def draft(shop: Workshop, telling: Telling, versions: int) -> None:
 
 
 def repair(shop: Workshop, telling: Telling, versions: int) -> None:
-    if not telling.needs_repair():
+    if not telling.needs_repair(shop):
         return
     if versions > 1:
         _new_versions(shop, telling, versions, whole_section=False)
         return
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    report = plan_check_report(check, shop.source, shop.aimed, before.facts)
+    report = "\n".join(
+        [
+            plan_check_report(check, shop.source, shop.aimed, before.facts),
+            *style_lines(shop.arm.checks, before.paragraphs),
+        ]
+    )
     reply = shop.rewriter(
         f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
         f"<check_results>\n{report}\n</check_results>\n\n{writer_texts(shop.arm.brief).repair}",
@@ -154,7 +163,7 @@ def repair(shop: Workshop, telling: Telling, versions: int) -> None:
 
 
 def sheet(shop: Workshop, telling: Telling, versions: int) -> None:
-    if telling.needs_repair():
+    if telling.needs_repair(shop):
         _new_versions(shop, telling, versions, whole_section=True)
 
 

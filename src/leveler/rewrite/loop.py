@@ -66,6 +66,7 @@ from .questions import (
 from .retelling import Workshop, retell
 from .roles import REWRITER, Calls
 from .sections import Section
+from .style import pronoun_rate
 
 # Cache lifetimes of the rewriter's blocks (see the module docstring).
 CHAPTER_CACHE = {"type": "ephemeral", "ttl": "1h"}
@@ -347,6 +348,9 @@ def rewrite_section(
             telling.checks,
         )
         result.plan["passes"] = list(planned.passes)
+        result.plan["pronouns_per_100_eojeol"] = [
+            round(pronoun_rate(attempt.paragraphs), 2) for attempt in telling.attempts
+        ]
         result.plan["choices"] = telling.choices
     else:
         reply = rewriter_call(DRAFT_FORMAT, CHANGES_SCHEMA)

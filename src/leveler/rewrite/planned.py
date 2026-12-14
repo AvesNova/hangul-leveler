@@ -37,6 +37,7 @@ class PlanArm:
     # the retelling's passes in order (retelling.PASSES), each `name` or `name:N`
     passes: tuple[str, ...] = ("draft", "repair", "repair", "edit")
     brief: tuple[str, ...] = ()  # changes to the instructions, by name (prompts.BRIEF_PARTS)
+    checks: tuple[str, ...] = ()  # checks of style, by name (style.STYLE_CHECKS)
 
 
 def plan_system(reader: str, budget: Budget, brief: tuple[str, ...] = ()) -> str:

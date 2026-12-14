@@ -19,6 +19,7 @@ from leveler.rewrite.prompts import (
 from leveler.rewrite.providers import FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.sections import Chapter, Section
+from leveler.rewrite.style import pronoun_counts, style_lines
 from leveler.text import tags
 
 # First-meeting tap chance per word; every later appearance in a window halves it.
@@ -211,3 +212,14 @@ def test_the_reader_parts_list_known_words_and_stars():
     assert "almost surely know" not in level  # the part named `level` was not asked for
     # the surest first: 98% known is 5 stars, 75% 4, 55% 3, 35% 2, 5% 1
     assert level.endswith("낱말1 5\n낱말2 4\n낱말3 3\n낱말4 2\n낱말5 1")
+
+
+def test_pronouns_are_counted_with_a_particle_and_reported_over_the_limit():
+    paragraphs = [
+        "그는 그 사람을 봤다. 그녀의 눈이 차가웠다.",
+        "빈은 고개를 들었다. 그렇게 말했다.",
+    ]
+    assert pronoun_counts(paragraphs) == [2, 0]  # not the determiner 그, not 그렇게
+    (line,) = style_lines(("pronouns",), paragraphs)
+    assert "2 times" in line and line.endswith("[1] 2")
+    assert style_lines((), paragraphs) == [] and style_lines(("pronouns",), paragraphs[1:]) == []

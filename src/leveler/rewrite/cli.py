@@ -252,12 +252,13 @@ def _voice_example(path: Path | None) -> tuple[str, ...]:
 
 def _recipe(
     args: argparse.Namespace,
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """The retelling's passes, the parts of the reader's level and the changes to the
-    instructions, as asked for or the defaults, checked."""
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """The retelling's passes, the parts of the reader's level, the changes to the
+    instructions and the checks of style, as asked for or the defaults, checked."""
     from .level import DEFAULT_PARTS, READER_PARTS
     from .prompts import BRIEF_PARTS
     from .retelling import DEFAULT_PASSES, parsed_pass
+    from .style import STYLE_CHECKS
 
     passes = tuple(args.passes.split(",")) if args.passes else DEFAULT_PASSES
     parts = tuple(args.reader.split(",")) if args.reader else DEFAULT_PARTS
@@ -273,7 +274,11 @@ def _recipe(
     unknown = [part for part in brief if part not in BRIEF_PARTS]
     if unknown:
         raise SystemExit(f"unknown --brief parts {unknown}; parts: {', '.join(BRIEF_PARTS)}")
-    return passes, parts, brief
+    checks = tuple(args.checks.split(",")) if args.checks else ()
+    unknown = [check for check in checks if check not in STYLE_CHECKS]
+    if unknown:
+        raise SystemExit(f"unknown --checks {unknown}; checks: {', '.join(STYLE_CHECKS)}")
+    return passes, parts, brief, checks
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -309,7 +314,7 @@ def _run(args: argparse.Namespace) -> None:
         / datetime.now().strftime("%Y%m%d-%H%M%S")
     )
     plan_settings = _plan_settings(args) if args.plan else None
-    passes, reader_parts, brief = _recipe(args)
+    passes, reader_parts, brief, checks = _recipe(args)
     config = run_config(
         args.book,
         chosen,
@@ -323,6 +328,7 @@ def _run(args: argparse.Namespace) -> None:
             "passes": passes,
             "reader": reader_parts,
             "brief": brief,
+            "checks": checks,
             "voice_example": str(args.voice_example) if args.voice_example else None,
         },
     )
@@ -340,7 +346,9 @@ def _run(args: argparse.Namespace) -> None:
             scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
         )
         reader = library.reader_level(path, reader_parts, writer_texts(brief))
-        plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief) for plan in plans}
+        plan_arms = {
+            plan.section.id: PlanArm(plan, reader, passes, brief, checks) for plan in plans
+        }
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -639,6 +647,11 @@ def add_parser(sub) -> None:
         "--brief",
         help="With --plan: changes to the rewriter's instructions, comma separated "
         "(korean, translated-source)",
+    )
+    p.add_argument(
+        "--checks",
+        help="With --plan: checks of style reported to the rewriter in a repair, comma "
+        "separated (pronouns)",
     )
     p.add_argument(
         "--voice-example",
