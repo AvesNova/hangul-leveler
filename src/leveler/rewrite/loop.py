@@ -37,31 +37,22 @@ from .attempt import (
     failed_fact_lines,
 )
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
-from .editing import EditResult, RetellingEditor, edit_pass
+from .editing import EditResult, edit_pass
 from .marks import CUE, published
-from .plan import INTRODUCED, KEPT
 from .planned import (
     PlanArm,
-    PlanCheck,
-    check_plan,
     plan_block,
-    plan_check_report,
     plan_record,
     plan_system,
 )
 from .prompts import (
     CHANGES_SCHEMA,
     DRAFT_FORMAT,
-    PLAN_CHANGES_SCHEMA,
-    PLAN_DRAFT_FORMAT,
-    PLAN_REPAIR_TASK,
-    PROPOSALS_SCHEMA,
     READER,
     REPAIR_TASK,
     REWRITER_SYSTEM,
     numbered,
 )
-from .proposals import propose_and_choose
 from .questions import (
     QUIZ_KEPT,
     FilteredQuiz,
@@ -72,6 +63,7 @@ from .questions import (
     write_facts,
     write_quiz,
 )
+from .retelling import Workshop, retell
 from .roles import REWRITER, Calls
 from .sections import Section
 
@@ -86,9 +78,6 @@ PARAGRAPH_GROWTH_EOJEOL = 6  # a paragraph is listed as grown if at least this m
 PARAGRAPH_GROWTH_RATIO = 1.5  # and this many times longer
 SPOTS_SHOWN = 15
 WORDS_PER_SPOT = 6
-# One repair about halves what a retelling is over the budget by, which left most sections
-# outside the band (comparison of 2026-12-13); two are allowed.
-PLAN_REPAIRS = 2
 
 
 @dataclass(frozen=True)
@@ -301,8 +290,8 @@ def rewrite_section(
     rounds: int = 3,
     planned: PlanArm | None = None,
 ) -> SectionResult:
-    """`planned`: the plan arm (planned.py): the rewriter follows the section's vocabulary plan
-    and gets at most `PLAN_REPAIRS` repairs, for what the plan's own check finds."""
+    """`planned`: the retelling (retelling.py): the rewriter follows the section's vocabulary
+    plan through the arm's passes; `rounds` is the other loop's number of repairs."""
     facts_written = checkable_facts(calls, section, write_facts(calls, section))
     facts = [g.question for g in facts_written if g.correct]
     questions, quiz_names = write_quiz(calls, section)
@@ -316,16 +305,11 @@ def rewrite_section(
     if planned:
         system = plan_system(planned.reader, aimed)
         vocabulary_plan = plan_block(planned.plan, source)
-        schema, draft_format, repair_task = PLAN_CHANGES_SCHEMA, PLAN_DRAFT_FORMAT, PLAN_REPAIR_TASK
-        rounds = min(rounds, PLAN_REPAIRS)
-        if planned.versions > 1:
-            schema = PROPOSALS_SCHEMA
     else:
         system, vocabulary_plan = rewriter_system(aimed), None
-        schema, draft_format, repair_task = CHANGES_SCHEMA, DRAFT_FORMAT, REPAIR_TASK
     section_text = section_message(section, context, source, aimed, vocabulary_plan)
 
-    def rewriter_call(request: str) -> dict:
+    def rewriter_call(request: str, schema: dict) -> dict:
         return calls.json(
             REWRITER,
             system,
@@ -335,82 +319,51 @@ def rewrite_section(
             system_cache_ttl=SYSTEM_CACHE_TTL,
         )
 
-    def plan_check(paragraphs: list[str]) -> PlanCheck:
-        return check_plan(scorer, planned.plan, source, paragraphs, aimed)
-
-    plan_checks: list[PlanCheck] = []
-    kept_words_of_draft: list[dict] = []
-    reply: dict = {}
-    choices: list[dict] | None = None
-    if planned and planned.versions > 1:
-        result.attempts, plan_checks, choices = propose_and_choose(
+    if planned:
+        shop = Workshop(
+            calls, scorer, budget, aimed, section, context.names, facts, source, planned,
             rewriter_call,
-            lambda paragraphs, kind, note: checked_attempt(
-                calls, scorer, aimed, section.id, facts, paragraphs, kind, note
-            ),
-            plan_check,
-            scorer,
-            planned.plan,
-            source,
-            aimed,
-            planned.versions,
-            rounds,
-            planned.word_sheet,
+        )  # fmt: skip
+        telling = retell(shop)
+        result.attempts, result.chosen, result.edit = (
+            telling.attempts,
+            telling.standing,
+            telling.edit,
         )
+        result.plan = plan_record(
+            planned.plan,
+            telling.checks[telling.standing],
+            telling.kept_words_standing(),
+            telling.checks,
+        )
+        result.plan["passes"] = list(planned.passes)
+        result.plan["choices"] = telling.choices
     else:
-        reply = rewriter_call(draft_format)
-        kept_words_of_draft = reply.get("kept_words", [])
+        reply = rewriter_call(DRAFT_FORMAT, CHANGES_SCHEMA)
         paragraphs, kind = all_paragraphs(reply["changes"]), "draft"
         for round_number in range(rounds + 1):
             attempt = checked_attempt(
                 calls, scorer, aimed, section.id, facts, paragraphs, kind, reply["note"]
             )
             result.attempts.append(attempt)
-            if planned:
-                plan_checks.append(plan_check(paragraphs))
-                finished = not plan_checks[-1].needs_repair(attempt.failed_facts)
-                report = plan_check_report(plan_checks[-1], source, aimed, attempt.facts)
-            else:
-                finished = attempt.accepted
-                report = check_report(source, attempt.difficulty, attempt.problems, attempt.facts)
-            if finished or round_number == rounds:
+            if attempt.accepted or round_number == rounds:
                 break
+            report = check_report(source, attempt.difficulty, attempt.problems, attempt.facts)
             request = (
                 f"<your_rewrite>\n{numbered(paragraphs)}\n</your_rewrite>\n\n"
-                f"<check_results>\n{report}\n</check_results>\n\n{repair_task}"
+                f"<check_results>\n{report}\n</check_results>\n\n{REPAIR_TASK}"
             )
-            reply = rewriter_call(request)
+            reply = rewriter_call(request, CHANGES_SCHEMA)
             paragraphs, kind = apply_changes(paragraphs, reply["changes"]), "repair"
-    if planned:
-        # the repairs answer the plan's check, which the budget's ranking does not see: the
-        # latest one stands that lost no fact the draft had
-        draft = result.attempts[0]
-        result.chosen = max(
-            index
-            for index, attempt in enumerate(result.attempts)
-            if attempt.failed_facts <= draft.failed_facts
-        )
-    else:
         result.chosen = min(
             range(len(result.attempts)), key=lambda i: result.attempts[i].badness(aimed)
         )
-    kept_words = reply.get("kept_words", []) if result.chosen else kept_words_of_draft
-    retelling_editor = None
-    if planned:
-        keep = tuple(w.lemma for w in planned.plan.words if w.group in (KEPT, INTRODUCED))
-        retelling_editor = RetellingEditor(planned.reader, context.names, keep)
-    result.edit = edit_pass(calls, scorer, budget, section, result.final, facts, retelling_editor)
-    result.attempts += result.edit.attempts
-    if result.edit.chosen is not None:
-        result.chosen = result.attempts.index(result.edit.chosen)
+        result.edit = edit_pass(calls, scorer, budget, section, result.final, facts)
+        result.attempts += result.edit.attempts
+        if result.edit.chosen is not None:
+            result.chosen = result.attempts.index(result.edit.chosen)
     final = result.final
     result.accepted = not final.failed_facts and not final.difficulty.problems(budget)
-    if planned:
-        result.plan = plan_record(
-            planned.plan, plan_check(final.paragraphs), kept_words, plan_checks
-        )
-        if choices is not None:
-            result.plan["choices"] = choices
     result.quiz_answers = final_answers(
         calls, section.id, quiz, [published(p) for p in final.paragraphs]
     )

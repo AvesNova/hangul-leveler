@@ -1,0 +1,257 @@
+"""A retelling as a list of passes over one section.
+
+Each pass is a function `(workshop, telling, versions)`: it reads the text as it stands, asks
+a model for something, and leaves the telling with a new standing text or as it was. A recipe
+is the passes in order, each named `pass` or `pass:N` (N versions of a paragraph for the
+reader's model to choose from; proposals.py):
+
+  draft      the whole section retold once               draft:N   N versions a paragraph
+  repair     the paragraphs the check faults, rewritten  repair:N  N new versions of each
+  sheet:N    every paragraph told again, given how the reader's model rates every word of
+             the versions written so far
+  edit       the editor's pass for naturalness, kept whole, in part or not at all
+
+To try an idea, write its pass and add it to `PASSES`; a run's recipe is recorded in its
+config (`--passes`).
+
+Which text stands: a `repair` stands when it lost no fact the first attempt had (the latest
+such one; a repair that lost one is still what the next repair starts from). The passes with
+versions never put a worse paragraph in a better one's place, and put back a paragraph whose
+new version lost a fact, so their result always stands.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt
+from .difficulty import Budget, Difficulty, SectionScorer
+from .editing import EditResult, RetellingEditor, edit_pass
+from .plan import INTRODUCED, KEPT
+from .planned import PlanArm, PlanCheck, check_plan, plan_check_report
+from .prompts import (
+    PLAN_CHANGES_SCHEMA,
+    PLAN_DRAFT_FORMAT,
+    PLAN_REPAIR_TASK,
+    PROPOSALS_DRAFT_FORMAT,
+    PROPOSALS_SCHEMA,
+    numbered,
+)
+from .proposals import (
+    ScoredVersions,
+    lost_since,
+    paragraphs_to_redo,
+    repair_request,
+    scored_versions,
+    sheet_request,
+    versions_in,
+)
+from .questions import Question
+from .roles import Calls
+from .sections import Section
+
+# One repair about halves what a retelling is over the budget by, which left most sections
+# outside the band (comparison of 2026-12-13); two are made.
+DEFAULT_PASSES = ("draft", "repair", "repair", "edit")
+
+
+@dataclass
+class Workshop:
+    """What every pass of one section works with."""
+
+    calls: Calls
+    scorer: SectionScorer
+    budget: Budget  # the section's; the editor's pass is judged on it
+    aimed: Budget  # what the rewriter aims at, a little below (Budget.for_rewriter)
+    section: Section
+    names: tuple[str, ...]
+    facts: list[Question]
+    source: Difficulty
+    arm: PlanArm
+    # one rewriter call: the request (after the cached book and section) and the reply schema
+    rewriter: Callable[[str, dict], dict]
+
+    def attempt(self, paragraphs: list[str], kind: str, note: str) -> Attempt:
+        """`paragraphs` scored on what the rewriter aims at, its facts answered by a model."""
+        return checked_attempt(
+            self.calls, self.scorer, self.aimed, self.section.id, self.facts, paragraphs, kind, note
+        )
+
+    def check(self, paragraphs: list[str]) -> PlanCheck:
+        return check_plan(self.scorer, self.arm.plan, self.source, paragraphs, self.aimed)
+
+    def scored(self, texts: list[list[str]]) -> ScoredVersions:
+        return scored_versions(self.scorer, self.arm.plan, self.source, texts)
+
+
+@dataclass
+class Telling:
+    """The section's retelling so far: every attempt with its plan check, and which one stands."""
+
+    attempts: list[Attempt] = field(default_factory=list)
+    checks: list[PlanCheck] = field(default_factory=list)
+    standing: int = 0  # the attempt that is the retelling
+    working: int = 0  # the attempt the next rewriter pass starts from
+    # the rewriter's own list of unknown words it left in, by the attempt it came with
+    kept_words: dict[int, list[dict]] = field(default_factory=dict)
+    scored: ScoredVersions | None = None  # the versions of the last choice
+    choices: list[dict] = field(default_factory=list)  # every choice among versions
+    edit: EditResult | None = None
+
+    def add(self, shop: Workshop, attempt: Attempt) -> int:
+        self.attempts.append(attempt)
+        self.checks.append(shop.check(attempt.paragraphs))
+        return len(self.attempts) - 1
+
+    def needs_repair(self) -> bool:
+        return self.checks[self.working].needs_repair(self.attempts[self.working].failed_facts)
+
+    def kept_words_standing(self) -> list[dict]:
+        """The rewriter's latest list of kept words at or before the standing attempt."""
+        earlier = [index for index in self.kept_words if index <= self.standing]
+        return self.kept_words[max(earlier)] if earlier else []
+
+
+def draft(shop: Workshop, telling: Telling, versions: int) -> None:
+    if versions == 1:
+        reply = shop.rewriter(PLAN_DRAFT_FORMAT, PLAN_CHANGES_SCHEMA)
+        paragraphs = all_paragraphs(reply["changes"])
+        index = telling.add(shop, shop.attempt(paragraphs, "draft", reply["note"]))
+        telling.kept_words[index] = reply.get("kept_words", [])
+    else:
+        count = len(shop.source.paragraphs)
+        reply = shop.rewriter(PROPOSALS_DRAFT_FORMAT.format(versions=versions), PROPOSALS_SCHEMA)
+        proposed = versions_in(reply, count)
+        missing = [number + 1 for number in range(count) if number not in proposed]
+        if missing:
+            raise ValueError(f"the draft has no version of paragraphs {missing}")
+        paragraphs = _choose(shop, telling, "draft", [proposed[n] for n in range(count)])
+        index = telling.add(shop, shop.attempt(paragraphs, "draft", reply["note"]))
+    telling.standing = telling.working = index
+
+
+def repair(shop: Workshop, telling: Telling, versions: int) -> None:
+    if not telling.needs_repair():
+        return
+    if versions > 1:
+        _new_versions(shop, telling, versions, whole_section=False)
+        return
+    before, check = telling.attempts[telling.working], telling.checks[telling.working]
+    report = plan_check_report(check, shop.source, shop.aimed, before.facts)
+    reply = shop.rewriter(
+        f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
+        f"<check_results>\n{report}\n</check_results>\n\n{PLAN_REPAIR_TASK}",
+        PLAN_CHANGES_SCHEMA,
+    )
+    paragraphs = apply_changes(before.paragraphs, reply["changes"])
+    index = telling.add(shop, shop.attempt(paragraphs, "repair", reply["note"]))
+    telling.kept_words[index] = reply.get("kept_words", [])
+    telling.working = index
+    # the repairs answer the plan's check, which the budget's ranking does not see: the
+    # latest one stands that lost no fact the first attempt had
+    if telling.attempts[index].failed_facts <= telling.attempts[0].failed_facts:
+        telling.standing = index
+
+
+def sheet(shop: Workshop, telling: Telling, versions: int) -> None:
+    if telling.needs_repair():
+        _new_versions(shop, telling, versions, whole_section=True)
+
+
+def edit(shop: Workshop, telling: Telling, versions: int) -> None:
+    keep = tuple(w.lemma for w in shop.arm.plan.words if w.group in (KEPT, INTRODUCED))
+    editor = RetellingEditor(shop.arm.reader, shop.names, keep)
+    result = edit_pass(
+        shop.calls,
+        shop.scorer,
+        shop.budget,
+        shop.section,
+        telling.attempts[telling.standing],
+        shop.facts,
+        editor,
+    )
+    telling.edit = result
+    for attempt in result.attempts:
+        index = telling.add(shop, attempt)
+        if attempt is result.chosen:
+            telling.standing = telling.working = index
+
+
+PASSES: dict[str, Callable[[Workshop, Telling, int], None]] = {
+    "draft": draft,
+    "repair": repair,
+    "sheet": sheet,
+    "edit": edit,
+}
+
+
+def parsed_pass(spec: str) -> tuple[str, int]:
+    """`name` or `name:N` -> the pass's name and its number of versions (1 when not given)."""
+    name, _, versions = spec.partition(":")
+    if name not in PASSES or (versions and not versions.isdigit()) or versions == "0":
+        raise ValueError(f"unknown pass {spec!r}; passes: {', '.join(PASSES)}, each as name:N")
+    return name, int(versions or 1)
+
+
+def retell(shop: Workshop) -> Telling:
+    """Run the arm's passes in order over the section."""
+    telling = Telling()
+    for spec in shop.arm.passes:
+        name, versions = parsed_pass(spec)
+        if not telling.attempts and name != "draft":
+            raise ValueError(f"a recipe starts with a draft, not {spec!r}")
+        PASSES[name](shop, telling, versions)
+    return telling
+
+
+def _choose(shop: Workshop, telling: Telling, kind: str, texts: list[list[str]]) -> list[str]:
+    """Score the candidate versions of every paragraph, record the choice, return the text."""
+    telling.scored = shop.scored(texts)
+    chosen = telling.scored.cheapest()
+    telling.choices.append({"kind": kind, "paragraphs": telling.scored.record(chosen)})
+    return [versions[index] for versions, index in zip(texts, chosen, strict=True)]
+
+
+def _new_versions(shop: Workshop, telling: Telling, versions: int, whole_section: bool) -> None:
+    """New versions of the paragraphs the check faults (`whole_section`: of every paragraph,
+    given the word sheet), chosen among together with the standing ones."""
+    before, check = telling.attempts[telling.working], telling.checks[telling.working]
+    paragraphs = before.paragraphs
+    count = len(paragraphs)
+    scored = telling.scored or shop.scored([[paragraph] for paragraph in paragraphs])
+    redo, must_change = paragraphs_to_redo(check, before, count)
+    if whole_section:
+        redo = list(range(count))
+        request = sheet_request(
+            paragraphs, scored, check, before, shop.source, shop.aimed, versions
+        )
+    elif redo:
+        request = repair_request(
+            paragraphs, scored, check, before, shop.source, shop.aimed, redo, versions
+        )
+    else:
+        return
+    reply = shop.rewriter(request, PROPOSALS_SCHEMA)
+    proposed = versions_in(reply, count)
+    candidates = [
+        ([] if index in must_change and index in proposed else [standing])
+        + (proposed.get(index, []) if index in redo else [])
+        for index, standing in enumerate(paragraphs)
+    ]
+    kind = "sheet" if whole_section else "repair"
+    repaired = _choose(shop, telling, kind, candidates)
+    if repaired == paragraphs:
+        return
+    index = telling.add(shop, shop.attempt(repaired, "repair", reply["note"]))
+    lost = lost_since(before, telling.attempts[index])
+    restored = [
+        old if number in lost else new
+        for number, (old, new) in enumerate(zip(paragraphs, repaired, strict=True))
+    ]
+    if restored != repaired:
+        note = "paragraphs that lost a fact put back"
+        index = telling.add(shop, shop.attempt(restored, "repair", note))
+        # the next request lists the words of the text that stands
+        telling.scored = shop.scored([[paragraph] for paragraph in restored])
+    telling.standing = telling.working = index

@@ -84,7 +84,7 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, versions=1):
+def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair", "edit")):
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
@@ -97,7 +97,7 @@ def _rewrite(tmp_path, model=_model, versions=1):
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
-    planned = PlanArm(plan, "the reader", versions)
+    planned = PlanArm(plan, "the reader", passes)
     result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), 3, planned)
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
@@ -147,7 +147,9 @@ def _proposing(draft_versions: list[str], repair_versions: list[str]):
 
 def test_the_version_the_readers_model_scores_best_is_taken(tmp_path):
     # the second version keeps the keep word and has no unknown word: nothing to repair
-    result, requests = _rewrite(tmp_path, _proposing([DRAFT, REPAIRED], []), versions=2)
+    result, requests = _rewrite(
+        tmp_path, _proposing([DRAFT, REPAIRED], []), ("draft:2", "repair:2", "edit")
+    )
     assert (
         len(requests) == 1
         and "Write 2 versions" in requests[0]["messages"][0]["content"][2]["text"]
@@ -166,7 +168,9 @@ def test_a_repair_lists_tap_chances_and_cannot_make_a_paragraph_worse(tmp_path):
     worse = "쉬운 자주 낯선 드문 낯선 드문 쉬운 쉬운 쉬운 쉬운"
     better = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
     # both versions of the repair are worse than the standing text (`better`), which stays
-    result, requests = _rewrite(tmp_path, _proposing([worse, better], [worse, DRAFT]), versions=2)
+    result, requests = _rewrite(
+        tmp_path, _proposing([worse, better], [worse, DRAFT]), ("draft:2", "repair:2")
+    )
     repair = requests[1]["messages"][0]["content"][2]["text"]
     assert "- [1] " in repair and "낯선 60%" in repair and "드문 60%" in repair
     assert [attempt.kind for attempt in result.attempts] == ["draft"]
@@ -188,3 +192,22 @@ def test_reader_level_gives_bands_and_examples():
     assert "52% of the words ranked 1-1,000" in level
     known = level.split("almost surely know: ")[1].split(".\n")[0].split(", ")
     assert len(known) == 30 and all(int(word[2:]) <= 100 for word in known)
+
+
+def test_the_reader_parts_list_known_words_and_stars():
+    entries = {
+        (f"낱말{rank}", "NNG"): SimpleNamespace(lemma=f"낱말{rank}", rank=rank)
+        for rank in range(1, 6)
+    }
+    lexicon = SimpleNamespace(entries=entries)
+    chance = {"낱말1": 0.02, "낱말2": 0.25, "낱말3": 0.45, "낱말4": 0.65, "낱말5": 0.95}
+    level = reader_level(
+        lexicon,
+        lambda lemmas: [chance[lemma] for lemma in lemmas],
+        parts=("known-list", "star-list"),
+    )
+    assert "Known with a chance of 95% to 100% (1 words): 낱말1" in level
+    assert "Known with a chance of 70% to 80% (1 words): 낱말2" in level
+    assert "almost surely know" not in level  # the part named `level` was not asked for
+    # the surest first: 98% known is 5 stars, 75% 4, 55% 3, 35% 2, 5% 1
+    assert level.endswith("낱말1 5\n낱말2 4\n낱말3 3\n낱말4 2\n낱말5 1")

@@ -17,6 +17,9 @@ target). The scorer is exact and free, so the rewriter proposes and the scorer c
   the facts    checked on the chosen text; a paragraph whose new version loses a fact the
                text before had goes back to what it was
 
+The passes that do this are in retelling.py (`draft:N`, `repair:N`, `sheet:N`); here is what
+they share: scoring the versions, the choice, and the requests.
+
 One retold paragraph per source paragraph, always: a version written as several paragraphs is
 joined into one.
 
@@ -28,7 +31,6 @@ one reply may differ too little to give the choice anything to do (see the recor
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from .attempt import Attempt, failed_fact_lines, paragraphs_of
@@ -36,7 +38,6 @@ from .difficulty import Budget, Difficulty, SectionScorer, WordTap
 from .plan import INTRODUCED, KEPT, SectionPlan
 from .planned import HARD_TAP, PlanCheck, difficulty_line, dropped_line
 from .prompts import (
-    PROPOSALS_DRAFT_FORMAT,
     PROPOSALS_REPAIR_TASK,
     PROPOSALS_SHEET_TASK,
     numbered,
@@ -248,7 +249,7 @@ def sheet_request(
     )
 
 
-def _lost_since(before: Attempt, after: Attempt) -> set[int]:
+def lost_since(before: Attempt, after: Attempt) -> set[int]:
     """Indices of the source paragraphs named by facts `after` loses that `before` had."""
     return {
         number - 1
@@ -256,78 +257,3 @@ def _lost_since(before: Attempt, after: Attempt) -> set[int]:
         if was.correct and not now.correct
         for number in now.question.paragraphs
     }
-
-
-def propose_and_choose(
-    rewriter_call: Callable[[str], dict],
-    checked: Callable[[list[str], str, str], Attempt],
-    plan_check: Callable[[list[str]], PlanCheck],
-    scorer: SectionScorer,
-    plan: SectionPlan,
-    source: Difficulty,
-    budget: Budget,
-    versions: int,
-    repairs: int,
-    sheet_first: bool = False,
-) -> tuple[list[Attempt], list[PlanCheck], list[dict]]:
-    """Draft and repairs by proposals. Returns the attempts in order, each one's plan check and
-    a record of every choice made (the versions, their costs, the one taken).
-    `checked(paragraphs, kind, note)` scores a text and has its facts answered; `budget` is
-    what the rewriter aims at. `sheet_first`: the first repair tells every paragraph again,
-    given the word sheet of the draft's versions (how the reader's model rates each word the
-    rewriter reached for), instead of only the paragraphs with hard words."""
-    count = len(source.paragraphs)
-    reply = rewriter_call(PROPOSALS_DRAFT_FORMAT.format(versions=versions))
-    proposed = versions_in(reply, count)
-    missing = [index + 1 for index in range(count) if index not in proposed]
-    if missing:
-        raise ValueError(f"the draft has no version of paragraphs {missing}")
-    scored = scored_versions(scorer, plan, source, [proposed[index] for index in range(count)])
-    chosen = scored.cheapest()
-    paragraphs = [texts[index] for texts, index in zip(scored.texts, chosen, strict=True)]
-    attempts = [checked(paragraphs, "draft", reply["note"])]
-    checks = [plan_check(paragraphs)]
-    choices = [{"kind": "draft", "paragraphs": scored.record(chosen)}]
-    for repair in range(repairs):
-        attempt, check = attempts[-1], checks[-1]
-        if not check.needs_repair(attempt.failed_facts):
-            break
-        redo, must_change = paragraphs_to_redo(check, attempt, count)
-        if sheet_first and repair == 0:
-            redo = list(range(count))
-            request = sheet_request(paragraphs, scored, check, attempt, source, budget, versions)
-        else:
-            request = repair_request(
-                paragraphs, scored, check, attempt, source, budget, redo, versions
-            )
-        if not redo:
-            break
-        reply = rewriter_call(request)
-        proposed = versions_in(reply, count)
-        candidates = [
-            ([] if index in must_change and index in proposed else [standing])
-            + (proposed.get(index, []) if index in redo else [])
-            for index, standing in enumerate(paragraphs)
-        ]
-        scored = scored_versions(scorer, plan, source, candidates)
-        chosen = scored.cheapest()
-        repaired = [texts[index] for texts, index in zip(scored.texts, chosen, strict=True)]
-        choices.append({"kind": "repair", "paragraphs": scored.record(chosen)})
-        if repaired == paragraphs:
-            break
-        attempts.append(checked(repaired, "repair", reply["note"]))
-        checks.append(plan_check(repaired))
-        lost = _lost_since(attempt, attempts[-1])
-        if lost:
-            restored = [
-                before if index in lost else after
-                for index, (before, after) in enumerate(zip(paragraphs, repaired, strict=True))
-            ]
-            if restored != repaired:
-                repaired = restored
-                attempts.append(checked(repaired, "repair", "paragraphs that lost a fact put back"))
-                checks.append(plan_check(repaired))
-                # the versions' costs are kept for the next request; the texts follow the choice
-                scored = scored_versions(scorer, plan, source, [[text] for text in repaired])
-        paragraphs = repaired
-    return attempts, checks, choices

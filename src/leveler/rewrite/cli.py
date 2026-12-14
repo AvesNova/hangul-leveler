@@ -242,6 +242,25 @@ def _role_overrides(items: list[str]) -> dict[str, dict]:
     return overrides
 
 
+def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The retelling's passes and the parts of the reader's level, as asked for or the
+    defaults, checked."""
+    from .level import DEFAULT_PARTS, READER_PARTS
+    from .retelling import DEFAULT_PASSES, parsed_pass
+
+    passes = tuple(args.passes.split(",")) if args.passes else DEFAULT_PASSES
+    parts = tuple(args.reader.split(",")) if args.reader else DEFAULT_PARTS
+    try:
+        for spec in passes:
+            parsed_pass(spec)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    unknown = [part for part in parts if part not in READER_PARTS]
+    if unknown:
+        raise SystemExit(f"unknown --reader parts {unknown}; parts: {', '.join(READER_PARTS)}")
+    return passes, parts
+
+
 def _run(args: argparse.Namespace) -> None:
     from leveler.books.glossary.calls import Budget as SpendCeiling
     from leveler.books.glossary.calls import CostCeilingReached
@@ -274,6 +293,7 @@ def _run(args: argparse.Namespace) -> None:
         / datetime.now().strftime("%Y%m%d-%H%M%S")
     )
     plan_settings = _plan_settings(args) if args.plan else None
+    passes, reader_parts = _recipe(args)
     config = run_config(
         args.book,
         chosen,
@@ -283,11 +303,7 @@ def _run(args: argparse.Namespace) -> None:
         args.rounds,
         library.learner_fingerprint(),
         plan_settings,
-        {
-            "versions": args.versions,
-            "word_sheet": args.word_sheet,
-            "known_words": args.known_words,
-        },
+        {"passes": passes, "reader": reader_parts},
     )
     start_run(run_dir, config, args.settings_may_change)
     print(f"run directory: {run_dir}", file=sys.stderr)
@@ -302,10 +318,8 @@ def _run(args: argparse.Namespace) -> None:
         plans = plan_sections(
             scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
         )
-        reader = library.reader_level(path, args.known_words)
-        plan_arms = {
-            plan.section.id: PlanArm(plan, reader, args.versions, args.word_sheet) for plan in plans
-        }
+        reader = library.reader_level(path, reader_parts)
+        plan_arms = {plan.section.id: PlanArm(plan, reader, passes) for plan in plans}
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -589,22 +603,15 @@ def add_parser(sub) -> None:
     )
     _plan_arguments(p, "With --plan: ")
     p.add_argument(
-        "--versions",
-        type=int,
-        default=1,
-        help="With --plan: the rewriter proposes this many versions of each paragraph and "
-        "the reader's model chooses among them",
+        "--passes",
+        help="With --plan: the retelling's passes in order, comma separated, each NAME or "
+        "NAME:N for N versions a paragraph (draft, repair, sheet, edit; default "
+        "draft,repair,repair,edit)",
     )
     p.add_argument(
-        "--word-sheet",
-        action="store_true",
-        help="With --versions: the first repair retells the whole section, given how the "
-        "reader's model rates every word of the draft's versions",
-    )
-    p.add_argument(
-        "--known-words",
-        action="store_true",
-        help="With --plan: the rewriter is given the list of the words the reader knows",
+        "--reader",
+        help="With --plan: what the rewriter is told of the reader's level, comma separated "
+        "(level, known-list, star-list; default level)",
     )
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(

@@ -3,6 +3,7 @@ through the reader, so sections are analysed and scored exactly as the reader sh
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from leveler.app.reader import Reader, revision
@@ -11,7 +12,7 @@ from leveler.books.blocks import Block
 from leveler.books.rewritten import rewritten_slug
 
 from .difficulty import SectionScorer
-from .level import reader_level
+from .level import DEFAULT_PARTS, reader_level
 
 
 class Library:
@@ -43,10 +44,9 @@ class Library:
         reading_book = rewritten_slug(glossary_book.parent.name)
         return SectionScorer(analyse, lambda units: learner.window_reading(units, reading_book))
 
-    def reader_level(self, glossary_book: Path, known_words: bool = False) -> str:
-        """The reader's description with their level (level.py), from the learner model's
-        first-meeting tap chances in `glossary_book`'s rewrite. `known_words`: with the list
-        of every word the model expects the reader to know."""
+    def reader_level(self, glossary_book: Path, parts: Sequence[str] = DEFAULT_PARTS) -> str:
+        """The reader's description with the named parts of their level (level.py), from the
+        learner model's first-meeting tap chances in `glossary_book`'s rewrite."""
         learner = self.reader.learner()
         if learner is None:
             raise SystemExit("the learner model has no observations to fit")
@@ -54,7 +54,7 @@ class Library:
         return reader_level(
             self.reader.lexicon(revision(self.settings.lexicon)),
             lambda lemmas: (1 - learner.reading(list(lemmas), None, reading_book)).tolist(),
-            known_words=known_words,
+            parts=parts,
         )
 
     def names(self, glossary_book: Path):

@@ -5,7 +5,7 @@ the section's vocabulary plan (plan.py) in place of a list of hard words with ta
                probably does not know (information, not a list of edits); no number per word
   the check    one pass of code over the retelling, whatever each word's origin: keep words
                that went missing, and the section's rate against the budget
-  the repair   at most two (loop.PLAN_REPAIRS), listing the missing keep words, when the
+  the repair   (two by default, retelling.DEFAULT_PASSES) listing the missing keep words, when the
                rate is over the hardest words outside the keep list, and any lost fact
   the record   per planned word what happened to it and why, for the learner model later: a
                word left in because the rewriter found no other way is on the page for another
@@ -34,12 +34,8 @@ WORDS_LISTED = 40  # per kind of point in a repair request
 class PlanArm:
     plan: SectionPlan
     reader: str  # the reader's description with their level (level.py)
-    # versions of each paragraph the rewriter proposes for code to choose from
-    # (proposals.py); 1: a single retelling, repaired as a whole
-    versions: int = 1
-    # with versions: the first repair tells the whole section again, given how the reader's
-    # model rates every word of the draft's versions (proposals.word_sheet)
-    word_sheet: bool = False
+    # the retelling's passes in order (retelling.PASSES), each `name` or `name:N`
+    passes: tuple[str, ...] = ("draft", "repair", "repair", "edit")
 
 
 def plan_system(reader: str, budget: Budget) -> str:
