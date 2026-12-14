@@ -27,6 +27,7 @@ of the prefix.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from .attempt import (
@@ -320,15 +321,18 @@ def rewrite_section(
         system, vocabulary_plan = rewriter_system(aimed), None
     section_text = section_message(section, context, source, aimed, vocabulary_plan)
 
-    def rewriter_call(request: str, schema: dict) -> dict:
-        return calls.json(
-            REWRITER,
-            system,
-            rewriter_messages(book, section_text, request),
-            section.id,
-            schema,
-            system_cache_ttl=SYSTEM_CACHE_TTL,
+    def rewriter_call(request: str, schema: dict | None, with_source: bool = True):
+        """One rewriter call. `schema` None: the reply is prose and its text is returned.
+        `with_source` False: the request alone, without the chapter and the section."""
+        messages = (
+            rewriter_messages(book, section_text, request)
+            if with_source
+            else [{"role": "user", "content": request}]
         )
+        reply = calls.text(
+            REWRITER, system, messages, section.id, schema, system_cache_ttl=SYSTEM_CACHE_TTL
+        )
+        return json.loads(reply.text) if schema else reply.text
 
     if planned:
         shop = Workshop(

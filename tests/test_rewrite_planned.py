@@ -86,7 +86,7 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair", "edit")):
+def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair", "edit"), brief=()):
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
@@ -99,7 +99,7 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair", "edit"
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
-    planned = PlanArm(plan, "the reader", passes)
+    planned = PlanArm(plan, "the reader", passes, brief)
     result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), 3, planned)
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
@@ -207,6 +207,48 @@ def test_a_harder_paragraph_written_for_naturalness_is_not_taken(tmp_path):
     assert [attempt.kind for attempt in result.attempts] == ["draft", "repair"]
     assert result.final.paragraphs == [REPAIRED]
     assert result.plan["choices"][-1]["paragraphs"][0]["chosen"] == 0
+
+
+def test_without_the_referee_a_harder_paragraph_is_taken_and_the_prompt_says_nothing_of_it(
+    tmp_path,
+):
+    harder = "쉬운 자주 낯선 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+    seen = []
+
+    def model(system: str, messages: list[dict]) -> str:
+        if not system.startswith(NATURAL_SYSTEM[:40]):
+            return _model(system, messages)
+        seen.append((system, content_text(messages[-1]["content"])))
+        return json.dumps({"paragraphs": [{"paragraph": 1, "versions": [harder]}], "note": "n"})
+
+    brief = ("no-referee", "natural-sees-reader", "natural-sees-source")
+    result, _ = _rewrite(tmp_path, model, ("draft", "repair", "natural"), brief)
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair", "natural"]
+    assert result.final.paragraphs == [harder]
+    assert result.plan["choices"] == []
+    ((system, text),) = seen
+    assert "keeps the old paragraph" not in system and "keeps the old paragraph" in NATURAL_SYSTEM
+    assert "<reader>\nthe reader\n</reader>" in system and "<source_section>" in system
+    assert f"<source_section>\n[1] {SOURCE}\n</source_section>" in text
+
+
+def test_a_prose_draft_with_line_ratings_and_a_repair_that_does_not_see_the_source(tmp_path):
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if system.startswith(PLAN_REWRITER_SYSTEM[:40]) and "<your_rewrite>" not in text:
+            return DRAFT[:8] + "\n\n" + DRAFT[9:]  # two paragraphs for the source's one
+        return _model(system, messages)
+
+    brief = ("prose", "line-ratings", "repair-without-source")
+    result, (draft, repair) = _rewrite(tmp_path, model, ("draft", "repair"), brief)
+    assert result.attempts[0].paragraphs == [DRAFT[:8], DRAFT[9:]]
+    draft_text = content_text(draft["messages"][-1]["content"])
+    assert f"<rated_lines>\nA LITTLE HARD: {SOURCE}\n</rated_lines>" in draft_text
+    assert "Reply with the retelling only" in draft_text and not draft["schema"]
+    repair_text = content_text(repair["messages"][-1]["content"])
+    assert "<source_section>" in draft_text and "<source_section>" not in repair_text
+    assert f": {DRAFT[9:]}\n</rated_lines>" in repair_text
+    assert result.final.paragraphs == [REPAIRED, DRAFT[9:]]
 
 
 def test_reader_level_gives_bands_and_examples():

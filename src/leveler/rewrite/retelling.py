@@ -31,16 +31,23 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt
+from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt, paragraphs_of
+from .cycle import rated_lines, sentences
 from .difficulty import Budget, Difficulty, SectionScorer
 from .editing import EditResult, RetellingEditor, edit_pass
 from .plan import INTRODUCED, KEPT
 from .planned import PlanArm, PlanCheck, check_plan, plan_check_report
 from .prompts import (
+    NATURAL_READER,
+    NATURAL_REFEREE,
+    NATURAL_SOURCE,
     NATURAL_SYSTEM,
     PLAN_CHANGES_SCHEMA,
+    PLAN_DRAFT_PROSE_FORMAT,
     PROPOSALS_DRAFT_FORMAT,
     PROPOSALS_SCHEMA,
+    RATED_RETELLING_NOTE,
+    RATED_SOURCE_NOTE,
     numbered,
     writer_texts,
 )
@@ -80,8 +87,24 @@ class Workshop:
     facts: list[Question]
     source: Difficulty
     arm: PlanArm
-    # one rewriter call: the request (after the cached book and section) and the reply schema
-    rewriter: Callable[[str, dict], dict]
+    # one rewriter call: the request (after the cached book and section, unless `with_source`
+    # is False) and the reply schema (None: prose, returned as text)
+    rewriter: Callable[..., dict | str]
+
+    def has(self, switch: str) -> bool:
+        return switch in self.arm.brief
+
+    def keep_lemmas(self) -> list[str]:
+        return [word.lemma for word in self.arm.plan.words if word.group in (KEPT, INTRODUCED)]
+
+    def rated(self, paragraphs: list[str] | tuple[str, ...], note: str) -> str:
+        """`paragraphs` one sentence to a line with each line's rating, for a request; empty
+        when the arm does not show ratings."""
+        if not self.has("line-ratings"):
+            return ""
+        lines = [sentences(paragraph) for paragraph in paragraphs]
+        view = rated_lines(self.scorer, lines, frozenset(self.keep_lemmas()), numbers=False)
+        return f"{note}\n\n<rated_lines>\n{view}\n</rated_lines>\n\n"
 
     def attempt(self, paragraphs: list[str], kind: str, note: str) -> Attempt:
         """`paragraphs` scored on what the rewriter aims at, its facts answered by a model."""
@@ -128,8 +151,12 @@ class Telling:
 
 
 def draft(shop: Workshop, telling: Telling, versions: int) -> None:
-    if versions == 1:
-        reply = shop.rewriter(writer_texts(shop.arm.brief).draft, PLAN_CHANGES_SCHEMA)
+    ratings = shop.rated(shop.section.paragraphs, RATED_SOURCE_NOTE)
+    if versions == 1 and shop.has("prose"):
+        text = shop.rewriter(ratings + PLAN_DRAFT_PROSE_FORMAT, None)
+        index = telling.add(shop, shop.attempt(paragraphs_of(text), "draft", ""))
+    elif versions == 1:
+        reply = shop.rewriter(ratings + writer_texts(shop.arm.brief).draft, PLAN_CHANGES_SCHEMA)
         paragraphs = all_paragraphs(reply["changes"])
         index = telling.add(shop, shop.attempt(paragraphs, "draft", reply["note"]))
         telling.kept_words[index] = reply.get("kept_words", [])
@@ -160,8 +187,11 @@ def repair(shop: Workshop, telling: Telling, versions: int) -> None:
     )
     reply = shop.rewriter(
         f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
-        f"<check_results>\n{report}\n</check_results>\n\n{writer_texts(shop.arm.brief).repair}",
+        + shop.rated(before.paragraphs, RATED_RETELLING_NOTE)
+        + f"<check_results>\n{report}\n</check_results>\n\n"
+        + writer_texts(shop.arm.brief).repair,
         PLAN_CHANGES_SCHEMA,
+        with_source=not shop.has("repair-without-source"),
     )
     paragraphs = apply_changes(before.paragraphs, reply["changes"])
     index = telling.add(shop, shop.attempt(paragraphs, "repair", reply["note"]))
@@ -200,20 +230,32 @@ def edit(shop: Workshop, telling: Telling, versions: int) -> None:
 def natural(shop: Workshop, telling: Telling, versions: int) -> None:
     before = telling.attempts[telling.standing]
     paragraphs = before.paragraphs
-    keep = [word.lemma for word in shop.arm.plan.words if word.group in (KEPT, INTRODUCED)]
+    keep = shop.keep_lemmas()
     parts = [f"<names>\n{', '.join(shop.names)}\n</names>"] if shop.names else []
     if keep:
         parts.append(f"<words_to_keep>\n{', '.join(keep)}\n</words_to_keep>")
+    if shop.has("natural-sees-source"):
+        source = numbered(shop.section.paragraphs, shop.section.breaks)
+        parts.append(f"<source_section>\n{source}\n</source_section>")
     parts.append(f"<text>\n{numbered(paragraphs)}\n</text>")
     wanted = "one version" if versions == 1 else f"{versions} versions, built differently"
     reply = shop.calls.json(
         EDITOR,
-        NATURAL_SYSTEM.format(versions=wanted),
+        _natural_system(shop, wanted),
         [{"role": "user", "content": "\n\n".join(parts)}],
         shop.section.id,
         PROPOSALS_SCHEMA,
     )
     proposed = versions_in(reply, len(paragraphs))
+    if shop.has("no-referee"):
+        # the model's paragraphs are the text: code neither chooses among them and the old
+        # ones nor puts an old one back
+        rewritten = [proposed.get(index, [old])[0] for index, old in enumerate(paragraphs)]
+        if rewritten != paragraphs:
+            index = telling.add(shop, shop.attempt(rewritten, "natural", reply["note"]))
+            telling.standing = telling.working = index
+            telling.scored = None
+        return
     scored = shop.scored([[old, *proposed.get(index, [])] for index, old in enumerate(paragraphs)])
     chosen = [
         _natural_choice(costs, missing)
@@ -234,6 +276,17 @@ def natural(shop: Workshop, telling: Telling, versions: int) -> None:
         index = telling.add(shop, shop.attempt(restored, "natural", note))
     telling.standing = telling.working = index
     telling.scored = None  # the versions of an earlier choice are not this text's
+
+
+def _natural_system(shop: Workshop, wanted: str) -> str:
+    system = NATURAL_SYSTEM.format(versions=wanted)
+    if shop.has("no-referee"):
+        system = system.replace(NATURAL_REFEREE, "")
+    if shop.has("natural-sees-reader"):
+        system += NATURAL_READER.format(reader=shop.arm.reader)
+    if shop.has("natural-sees-source"):
+        system += NATURAL_SOURCE
+    return system
 
 
 def _natural_choice(costs: list[float], missing: list[int]) -> int:

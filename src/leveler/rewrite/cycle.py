@@ -9,7 +9,9 @@ and decides whether another cycle runs; it never keeps, refuses, restores or cho
   check facts  reads the original and the retelling, labelled only A and B, and lists the
                differences in content with their kind
   fix facts    only after a serious difference: writes the whole section again with those
-               corrected and nothing else changed; the check then runs once more
+               corrected and nothing else changed (`fixer` "replace": quotes each passage
+               to change and gives its replacement, and code puts the replacement in the
+               quoted passage's place); the check then runs once more
 
 A cycle is simplify, naturalise, check (and fix). Cycles run from the original until the
 section's rate is at most `accept_high` with no serious difference open, `max_cycles` at
@@ -18,6 +20,7 @@ most; the last text is the retelling whatever its rate.
 
 from __future__ import annotations
 
+import json
 import random
 import re
 from dataclasses import dataclass, field
@@ -194,11 +197,52 @@ Reply in JSON: `paragraphs` holds every paragraph of the corrected retelling in 
 one complete."""
 
 
+REPLACE_SYSTEM = """\
+You correct a retelling of one section of a Korean novel. It was retold in easy words for \
+this reader:
+
+<reader>
+{reader}
+</reader>
+
+You are given the original section in <original>, the retelling in <retelling>, and in \
+<errors> the places where a checker found that the retelling tells something else than the \
+original, or leaves out or adds something that matters.
+
+Correct each error with a replacement: quote the passage of the retelling that has to change \
+(`old`: copied from the retelling exactly, character for character, as short as the \
+correction allows but long enough to be found only once: a clause, a sentence or a few \
+sentences within one paragraph) and write what stands there instead (`new`). The new passage \
+tells what the original tells there, in words this reader knows, in natural Korean that fits \
+the sentences around it. To add something that is missing, quote the sentence it belongs \
+next to and give that sentence with the addition. Everything you do not quote stays as it \
+is. Names stay as they are. No English.
+
+Reply in JSON: `replacements` holds one item per correction with its `old` and its `new`."""
+REPLACEMENTS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "replacements": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
+                "required": ["old", "new"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["replacements"],
+    "additionalProperties": False,
+}
+
+
 @dataclass(frozen=True)
 class CycleSettings:
     prose: bool  # the simplifier replies in free prose (else one line of JSON per line)
     accept_high: float = 4.5  # expected taps per 100 eojeol at which the cycles stop
     max_cycles: int = 4
+    fixer: str = "whole"  # "whole": the fact fixer writes the section again; "replace"
 
 
 @dataclass
@@ -334,16 +378,65 @@ def check_facts(bench: Bench, paragraphs: list[str]) -> dict:
     return {"original": original, "differences": differences, "note": reply["note"]}
 
 
-def fix_facts(bench: Bench, paragraphs: list[str], errors: list[dict]) -> list[str]:
+def _fix_request(bench: Bench, paragraphs: list[str], errors: list[dict]) -> str:
     listed = "\n".join(
         f"- ({error['retelling']}, paragraph {error['paragraph']}) the original: "
         f"{error['original_says']}; the retelling: {error['retelling_says']}"
         for error in errors
     )
-    content = (
+    return (
         "\n\n".join(_names_part(bench) + [f"<original>\n{numbered(bench.source)}\n</original>"])
         + f"\n\n<retelling>\n{numbered(paragraphs)}\n</retelling>\n\n<errors>\n{listed}\n</errors>"
     )
+
+
+def replace_passages(
+    paragraphs: list[str], replacements: list[dict]
+) -> tuple[list[str], list[dict]]:
+    """`paragraphs` with each replacement's `new` in the place of its `old`, and the
+    replacements that could not be placed: an `old` that no paragraph has, or that is found
+    more than once. Spaces are compared as single spaces."""
+    paragraphs = [" ".join(paragraph.split()) for paragraph in paragraphs]
+    unplaced = []
+    for replacement in replacements:
+        old, new = (" ".join(replacement[key].split()) for key in ("old", "new"))
+        found = [index for index, paragraph in enumerate(paragraphs) if old and old in paragraph]
+        if len(found) != 1 or paragraphs[found[0]].count(old) != 1:
+            unplaced.append(replacement)
+            continue
+        paragraphs[found[0]] = paragraphs[found[0]].replace(old, new)
+    return [paragraph for paragraph in paragraphs if paragraph], unplaced
+
+
+def fix_facts_by_replacement(
+    bench: Bench, paragraphs: list[str], errors: list[dict]
+) -> tuple[list[str], list[dict]]:
+    """The fact fixer as quoted passages and their replacements, placed by code; a passage
+    that cannot be found is asked for once more. Returns the text and what was still not
+    placed."""
+    system = REPLACE_SYSTEM.format(reader=bench.reader)
+    messages = [{"role": "user", "content": _fix_request(bench, paragraphs, errors)}]
+    reply = bench.calls.text(REWRITER, system, messages, bench.section, REPLACEMENTS_SCHEMA)
+    fixed, unplaced = replace_passages(paragraphs, json.loads(reply.text)["replacements"])
+    if unplaced:
+        quoted = "\n".join(f"- {item['old']}" for item in unplaced)
+        again = (
+            "These quoted passages are not in the retelling exactly once, so they could not "
+            f"be replaced:\n{quoted}\n\nThe retelling as it stands now is below. Give those "
+            "replacements again, each `old` copied exactly from it.\n\n"
+            f"<retelling>\n{numbered(fixed)}\n</retelling>"
+        )
+        messages += [
+            {"role": "assistant", "content": reply.text},
+            {"role": "user", "content": again},
+        ]
+        reply = bench.calls.text(REWRITER, system, messages, bench.section, REPLACEMENTS_SCHEMA)
+        fixed, unplaced = replace_passages(fixed, json.loads(reply.text)["replacements"])
+    return fixed, unplaced
+
+
+def fix_facts(bench: Bench, paragraphs: list[str], errors: list[dict]) -> list[str]:
+    content = _fix_request(bench, paragraphs, errors)
     reply = bench.calls.json(
         REWRITER,
         FIX_SYSTEM.format(reader=bench.reader),
@@ -398,7 +491,12 @@ def cycle_retelling(bench: Bench) -> Cycled:
         difficulty = step("naturalise", cycle, naturalise(bench, result.paragraphs))
         serious = check(cycle, "naturalise")
         if serious:
-            difficulty = step("fix", cycle, fix_facts(bench, result.paragraphs, serious))
+            if bench.settings.fixer == "replace":
+                fixed, unplaced = fix_facts_by_replacement(bench, result.paragraphs, serious)
+                result.checks[-1]["replacements_not_placed"] = unplaced
+            else:
+                fixed = fix_facts(bench, result.paragraphs, serious)
+            difficulty = step("fix", cycle, fixed)
             serious = check(cycle, "fix")
         if difficulty.rate <= bench.settings.accept_high and not serious:
             result.stopped = "in range"

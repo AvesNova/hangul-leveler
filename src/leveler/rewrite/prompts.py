@@ -258,6 +258,46 @@ from 1, each with its complete text (no title, numbering or comments in the text
 form as listed) with the reason; `note` says in a sentence or two what was hardest to tell \
 simply."""
 
+PLAN_DRAFT_PROSE_FORMAT = """\
+Retell the source section for the reader: plain Korean prose, dialogue in quotation marks. \
+Reply with the retelling only, its paragraphs a blank line apart: no title, numbering, notes \
+or comments. You may divide the paragraphs as the retelling needs."""
+
+RATED_LINES_KEY = """\
+A program that knows exactly which words this reader knows has rated every line (the words \
+to keep are not counted): EASY: the reader can read it; A LITTLE HARD: one word or so is in \
+the reader's way; HARD: several words the reader does not know; MUCH TOO HARD: the reader \
+would be lost."""
+RATED_SOURCE_NOTE = (
+    "In <rated_lines> the source section is shown once more, one sentence to a line. "
+    + RATED_LINES_KEY
+    + " The ratings show where the telling needs the most care; they are no reason to keep "
+    "the wording of an easy line."
+)
+RATED_RETELLING_NOTE = (
+    "In <rated_lines> your retelling is shown once more, one sentence to a line. "
+    + RATED_LINES_KEY
+    + " Put your work where the ratings say."
+)
+
+# the sentence of NATURAL_SYSTEM that is left out when code keeps no old paragraph
+NATURAL_REFEREE = (
+    " A program scores every paragraph against what this reader knows and keeps the old "
+    "paragraph where yours is harder."
+)
+NATURAL_READER = """
+
+The reader the section was written for:
+
+<reader>
+{reader}
+</reader>"""
+NATURAL_SOURCE = """
+
+The section of the original novel that was retold is given in <source_section>, so that you \
+can see what each moment is and lose or change nothing. Do not take its wording or its \
+harder words: the retelling's words are the ones this reader knows."""
+
 PLAN_REPAIR_TASK = """\
 An automatic check of your retelling found the points above. Fix them by changing only the \
 paragraphs that need it; leave the others as they are, and keep everything else the retelling \
@@ -381,6 +421,8 @@ as given. Add nothing and drop nothing. A paragraph stays one paragraph, under i
 Reply in JSON: `paragraphs` holds one item for every paragraph in order, with its number and \
 its `versions` ({versions}, each the complete paragraph); `note` says in a sentence what you \
 changed most."""
+
+assert NATURAL_REFEREE in NATURAL_SYSTEM
 
 EDITOR_SYSTEM = """\
 You are a Korean literary editor. A Korean novel is being rewritten, section by section, for \
@@ -634,7 +676,24 @@ KOREAN = WriterTexts(
 #   korean             the instructions in Korean, asking for thinking in Korean
 #   translated-source  a note that the source is a translation whose pronouns and sentence
 #                      shapes are not to be carried over
-BRIEF_PARTS = ("korean", "translated-source")
+#   line-ratings       the rewriter also sees the text one sentence to a line, each line rated
+#                      for this reader by code: the source with the draft, its own retelling
+#                      with a repair
+#   prose              the draft is replied as free prose, not as JSON with a paragraph an item
+#   repair-without-source   a repair sees its retelling and the check's report only
+#   natural-sees-source     the naturalness pass is shown the source section too
+#   natural-sees-reader     the naturalness pass is told the reader's level
+#   no-referee         the naturalness pass's paragraphs are all taken: code neither keeps an
+#                      old paragraph that was easier nor puts back one that lost a fact
+SWITCHES = (
+    "line-ratings",
+    "prose",
+    "repair-without-source",
+    "natural-sees-source",
+    "natural-sees-reader",
+    "no-referee",
+)
+BRIEF_PARTS = ("korean", "translated-source", *SWITCHES)
 
 
 def writer_texts(brief: tuple[str, ...]) -> WriterTexts:

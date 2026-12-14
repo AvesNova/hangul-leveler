@@ -10,10 +10,12 @@ from leveler.rewrite.cycle import (
     CHECK_SYSTEM,
     FIX_SYSTEM,
     NATURALISE_SYSTEM,
+    REPLACE_SYSTEM,
     Bench,
     CycleSettings,
     cycle_retelling,
     rated_lines,
+    replace_passages,
     sentences,
     unchanged_share,
 )
@@ -40,14 +42,14 @@ class Scorer:
         return Difficulty(list(paragraphs), starts, np.array(taps), words)
 
 
-def _bench(tmp_path, model, prose=False, max_cycles=4):
+def _bench(tmp_path, model, prose=False, max_cycles=4, fixer="whole"):
     calls = Calls(
         roles_with({}),
         tmp_path,
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
-    settings = CycleSettings(prose=prose, max_cycles=max_cycles)
+    settings = CycleSettings(prose=prose, max_cycles=max_cycles, fixer=fixer)
     return Bench(
         calls,
         Scorer(),
@@ -156,3 +158,37 @@ def test_a_prose_reply_is_read_as_paragraphs_and_a_missing_line_stays(tmp_path):
 def test_unchanged_share_counts_whole_sentences_by_eojeol():
     assert unchanged_share(SOURCE, SOURCE) == 1.0
     assert unchanged_share(SOURCE, EASY) == 0.5
+
+
+def test_a_replacement_is_placed_where_its_quote_is_found_once():
+    text = ["가 나 다. 가 라.", "마 바."]
+    fixed, unplaced = replace_passages(
+        text,
+        [
+            {"old": "나  다", "new": "사"},
+            {"old": "가", "new": "x"},
+            {"old": "없는", "new": "x"},
+            {"old": "마 바.", "new": ""},
+        ],
+    )
+    assert fixed == ["가 사. 가 라."]
+    assert [item["old"] for item in unplaced] == ["가", "없는"]
+
+
+def test_the_replacing_fixer_asks_once_more_for_a_passage_it_could_not_place(tmp_path):
+    wrong = {"kind": "person", "where": "changed", "paragraph": 2, "a": "he", "b": "she"}
+    base, seen = _model([[wrong], []])
+    asked = []
+
+    def model(system: str, messages: list[dict]) -> str:
+        if not system.startswith(REPLACE_SYSTEM[:40]):
+            return base(system, messages)
+        asked.append(messages[-1]["content"])
+        old = "민수가 말했다." if len(asked) == 2 else "민수가  말했 다."
+        return json.dumps({"replacements": [{"old": old, "new": "민수가 물었다."}]})
+
+    result = cycle_retelling(_bench(tmp_path, model, fixer="replace"))
+    assert len(asked) == 2 and "could not be replaced" in asked[1]
+    assert result.paragraphs == [NATURAL[0], "“어려운 말이야.” 민수가 물었다."]
+    assert result.steps[-1]["kind"] == "fix" and result.steps[-1]["unchanged_share"] == 0.8
+    assert result.checks[0]["replacements_not_placed"] == []
