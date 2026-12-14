@@ -143,8 +143,10 @@ def _with_scene_breaks(record: dict) -> list[str]:
     return shown
 
 
-def start_run(run_dir: Path, config: dict) -> None:
-    """Create the run directory, or check that an existing one ran with the same settings."""
+def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) -> None:
+    """Create the run directory, or check that an existing one ran with the same settings.
+    `settings_may_change`: for a book's reading run, which lasts the whole book while methods
+    change under it: the earlier settings go to `config-history.jsonl` and the run carries on."""
     path = run_dir / "config.json"
     if path.is_file():
         old = json.loads(path.read_text(encoding="utf-8"))
@@ -159,9 +161,12 @@ def start_run(run_dir: Path, config: dict) -> None:
             "plan",
         )
         changed = [key for key in keys if old.get(key) != config.get(key)]
-        if changed:
+        if not changed:
+            return
+        if not settings_may_change:
             raise SystemExit(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
-        return
+        with (run_dir / "config-history.jsonl").open("a", encoding="utf-8") as history:
+            history.write(json.dumps(old, ensure_ascii=False) + "\n")
     run_dir.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

@@ -29,6 +29,7 @@ def _run(args: argparse.Namespace) -> None:
         private_repo=args.private_repo,
         bootstrap_repetitions=args.bootstrap,
         backup_on_shutdown=not args.no_backup_on_shutdown,
+        write_ahead_max_cost=args.write_ahead,
     )
     command = " ".join(tailscale_command(args.port))
     if args.tailscale:
@@ -78,6 +79,13 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--tailscale", action="store_true", help="also run `tailscale serve`")
+    p.add_argument(
+        "--write-ahead",
+        type=float,
+        metavar="MAX_COST",
+        help="Retell a book's next section when its last one is opened (model calls; needs the "
+        "model key in the environment), each run stopped at this many US dollars",
+    )
     p.add_argument(
         "--private-repo",
         type=Path,

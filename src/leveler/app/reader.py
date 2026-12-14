@@ -685,4 +685,11 @@ def record(request: Request, batch: ReadingBatch):
     log = reading_log_of(request)
     log.append(accepted)
     log.refuse(refused)
+    opened = {(e.book, e.chapter) for e in accepted if e.kind == "shown"}
+    for book, chapter in opened if log is reader.reading_log else ():  # not from the dev view
+        source = rewrite_source(books[book])
+        if source is not None:
+            request.app.state.write_ahead.reader_opened(
+                source.parent.name, chapter, len(reader.chapters(books[book]))
+            )
     return {"saved": len(accepted), "set_aside": len(refused)}

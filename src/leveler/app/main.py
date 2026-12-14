@@ -24,6 +24,7 @@ from leveler.app.reader import router as reader_router
 from leveler.app.results import compute_results
 from leveler.app.routes import router
 from leveler.app.settings import AppSettings
+from leveler.app.write_ahead import WriteAhead
 from leveler.learner.quiz_session import QuizBank
 
 PACKAGE_DIR = Path(__file__).parent
@@ -60,6 +61,7 @@ def create_app(
     app.state.results = ResultsCache(settings.observations, lambda: compute_results(settings))
     app.state.reader = Reader(settings)
     app.state.comparisons = Comparisons(settings.private_repo / "reader")
+    app.state.write_ahead = WriteAhead(settings)
     app.state.backup = BackgroundBackup(
         settings.private_repo,
         (

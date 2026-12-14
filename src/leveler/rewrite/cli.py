@@ -1,9 +1,10 @@
-"""`leveler rewrite breaks|sections|plan|run|pairs|quiz-filter|meanings`. Registered from
+"""`leveler rewrite breaks|sections|plan|run|next|pairs|quiz-filter|meanings`. Registered from
 leveler.cli via `add_parser`."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from dataclasses import replace
 from datetime import datetime
@@ -283,7 +284,7 @@ def _run(args: argparse.Namespace) -> None:
         library.learner_fingerprint(),
         plan_settings,
     )
-    start_run(run_dir, config)
+    start_run(run_dir, config, args.settings_may_change)
     print(f"run directory: {run_dir}", file=sys.stderr)
     if args.continue_from:
         copied = continue_run(run_dir, args.continue_from)
@@ -322,6 +323,71 @@ def _run(args: argparse.Namespace) -> None:
     print(
         f"{len(records)}/{len(sections)} sections done, {accepted} accepted; "
         f"spent ${calls.budget.spent:.2f} in this invocation"
+    )
+
+
+def _next(args: argparse.Namespace) -> None:
+    """Retell the next section of the book's reading run and publish it with its meanings:
+    the steps `breaks`, `run` and `meanings`, each as its own command would run it."""
+    from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
+
+    from .ahead import READING_RUN, RETELLING_FLAGS, chapter_to_write
+    from .library import Library
+    from .run import SECTIONS_FILE, read_records
+
+    library = Library(library_settings(args))
+    path, chapters, _ = _chosen_chapters(args, library)
+    run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
+    continue_from = []
+    finished = read_records(run_dir / SECTIONS_FILE)
+    published = library.reader.books_dir / rewritten_slug(args.book) / REWRITE_FILE
+    if not finished and published.is_file():
+        # The book was published from another run so far: the reading run starts from it.
+        earlier = Path(json.loads(published.read_text(encoding="utf-8"))["run"])
+        finished = read_records(earlier / SECTIONS_FILE)
+        continue_from = ["--continue-from", str(earlier)]
+    sizes = _section_sizes(args)
+    finished_chapters = {record["chapter"] for record in finished.values()}
+    chapter = chapter_to_write(
+        finished_chapters,
+        len(chapters),
+        lambda index: [s.id for s in _plan_sections(path, chapters, [index], finished, sizes)],
+        set(finished),
+    )
+    if chapter is None:
+        print(f"{args.book}: every section is written")
+        return
+    inputs = [
+        *("--lexicon", str(args.lexicon), "--observations", str(args.observations)),
+        *("--facts", str(args.facts), "--private-repo", str(args.private_repo)),
+    ]
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers())
+
+    def step(*arguments: str) -> None:
+        parsed = parser.parse_args(["rewrite", *arguments, *inputs])
+        parsed.handler(parsed)
+
+    step("breaks", args.book, "--chapter", str(chapter), "--max-cost", "0.5")
+    # Every chapter read so far is part of the run: the book is published from the run's
+    # sections, and the section before the new one is the rewriter's context.
+    chapters_so_far = [
+        argument
+        for index in sorted(finished_chapters | {chapter})
+        for argument in ("--chapter", str(index))
+    ]
+    step(
+        *("run", args.book, *chapters_so_far, "--limit", "1"),
+        *RETELLING_FLAGS,
+        *("--run-dir", str(run_dir), "--settings-may-change", "--max-cost", str(args.max_cost)),
+        *continue_from,
+    )
+    written = len(read_records(run_dir / SECTIONS_FILE))
+    if written == len(finished):
+        raise SystemExit("no section was finished")
+    step(
+        *("meanings", rewritten_slug(args.book), "--chapter", str(written - 1)),
+        *("--kind", "words", "--kind", "grammar", "--max-cost", "0.5"),
     )
 
 
@@ -518,6 +584,11 @@ def add_parser(sub) -> None:
         help="An earlier run whose finished sections a new run starts from, unchanged",
     )
     p.add_argument(
+        "--settings-may-change",
+        action="store_true",
+        help="Carry on in --run-dir even if it ran with other settings (a book's reading run)",
+    )
+    p.add_argument(
         "--role",
         action="append",
         default=[],
@@ -525,3 +596,13 @@ def add_parser(sub) -> None:
         help=f"Change a role's model settings; roles: {', '.join(DEFAULT_ROLES)}",
     )
     p.set_defaults(handler=_run)
+
+    p = rewrite_sub.add_parser(
+        "next",
+        help="Retell and publish the next section of the book's reading run (model calls)",
+    )
+    book_arguments(p)
+    p.add_argument(
+        "--max-cost", type=float, required=True, help="Stop before spending more (US dollars)"
+    )
+    p.set_defaults(handler=_next, section_sizes=None)
