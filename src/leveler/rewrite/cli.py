@@ -301,8 +301,11 @@ def _run(args: argparse.Namespace) -> None:
         plan_arms = {plan.section.id: PlanArm(plan, reader) for plan in plans}
 
     def publish(records: list[dict]) -> None:
-        book = write_book(library.reader.books_dir, args.book, run_dir, records)
-        print(f"  rewritten book: {book} ({len(records)} sections)", file=sys.stderr)
+        # Only the run the reader's book comes from may write it: an experiment's run that
+        # published would replace the book being read.
+        if args.publish:
+            book = write_book(library.reader.books_dir, args.book, run_dir, records)
+            print(f"  rewritten book: {book} ({len(records)} sections)", file=sys.stderr)
 
     try:
         records = rewrite_sections(
@@ -379,7 +382,8 @@ def _next(args: argparse.Namespace) -> None:
     step(
         *("run", args.book, *chapters_so_far, "--limit", "1"),
         *RETELLING_FLAGS,
-        *("--run-dir", str(run_dir), "--settings-may-change", "--max-cost", str(args.max_cost)),
+        *("--run-dir", str(run_dir), "--settings-may-change", "--publish"),
+        *("--max-cost", str(args.max_cost)),
         *continue_from,
     )
     written = len(read_records(run_dir / SECTIONS_FILE))
@@ -582,6 +586,11 @@ def add_parser(sub) -> None:
         "--continue-from",
         type=Path,
         help="An earlier run whose finished sections a new run starts from, unchanged",
+    )
+    p.add_argument(
+        "--publish",
+        action="store_true",
+        help="Write the finished sections as the book the reader reads (replacing it)",
     )
     p.add_argument(
         "--settings-may-change",
