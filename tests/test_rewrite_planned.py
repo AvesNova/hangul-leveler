@@ -84,7 +84,7 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path):
+def _rewrite(tmp_path, model=_model, versions=1):
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
@@ -95,9 +95,9 @@ def _rewrite(tmp_path):
         roles_with({}),
         tmp_path,
         SpendCeiling(None),
-        provider_factory=lambda settings: FakeProvider(settings.model, fn=_model),
+        provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
-    planned = PlanArm(plan, "the reader")
+    planned = PlanArm(plan, "the reader", versions)
     result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), 3, planned)
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
@@ -130,6 +130,49 @@ def test_one_repair_for_a_dropped_keep_word_and_a_risky_substitute(tmp_path):
         ("드문", False),
     ]
     assert not repair_check["dropped"] and not repair_check["hard_words"]
+
+
+def _proposing(draft_versions: list[str], repair_versions: list[str]):
+    """A model whose rewriter answers with versions of the one paragraph."""
+
+    def model(system: str, messages: list[dict]) -> str:
+        if not system.startswith(PLAN_REWRITER_SYSTEM[:40]):
+            return _model(system, messages)
+        repair = "<your_retelling>" in content_text(messages[-1]["content"])
+        versions = repair_versions if repair else draft_versions
+        return json.dumps({"paragraphs": [{"paragraph": 1, "versions": versions}], "note": "n"})
+
+    return model
+
+
+def test_the_version_the_readers_model_scores_best_is_taken(tmp_path):
+    # the second version keeps the keep word and has no unknown word: nothing to repair
+    result, requests = _rewrite(tmp_path, _proposing([DRAFT, REPAIRED], []), versions=2)
+    assert (
+        len(requests) == 1
+        and "Write 2 versions" in requests[0]["messages"][0]["content"][2]["text"]
+    )
+    assert [attempt.kind for attempt in result.attempts] == ["draft"]
+    assert result.final.paragraphs == [REPAIRED]
+    (choice,) = result.plan["choices"]
+    (paragraph,) = choice["paragraphs"]
+    assert paragraph["chosen"] == 1
+    # the draft's cost: two uses of 낯선 (0.6 + 0.3), 드문 (0.6), seven uses of the easy word
+    # (0.02, halved at each repeat) and the missing keep word
+    assert paragraph["versions"][0]["cost"] == round(0.9 + 0.6 + 0.02 * (2 - 1 / 64) + 2.0, 3)
+
+
+def test_a_repair_lists_tap_chances_and_cannot_make_a_paragraph_worse(tmp_path):
+    worse = "쉬운 자주 낯선 드문 낯선 드문 쉬운 쉬운 쉬운 쉬운"
+    better = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+    # both versions of the repair are worse than the standing text (`better`), which stays
+    result, requests = _rewrite(tmp_path, _proposing([worse, better], [worse, DRAFT]), versions=2)
+    repair = requests[1]["messages"][0]["content"][2]["text"]
+    assert "- [1] " in repair and "낯선 60%" in repair and "드문 60%" in repair
+    assert [attempt.kind for attempt in result.attempts] == ["draft"]
+    assert result.final.paragraphs == [better]
+    assert [choice["kind"] for choice in result.plan["choices"]] == ["draft", "repair"]
+    assert result.plan["choices"][1]["paragraphs"][0]["chosen"] == 0
 
 
 def test_reader_level_gives_bands_and_examples():

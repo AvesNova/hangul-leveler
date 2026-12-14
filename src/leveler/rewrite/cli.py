@@ -283,6 +283,11 @@ def _run(args: argparse.Namespace) -> None:
         args.rounds,
         library.learner_fingerprint(),
         plan_settings,
+        {
+            "versions": args.versions,
+            "word_sheet": args.word_sheet,
+            "known_words": args.known_words,
+        },
     )
     start_run(run_dir, config, args.settings_may_change)
     print(f"run directory: {run_dir}", file=sys.stderr)
@@ -297,8 +302,10 @@ def _run(args: argparse.Namespace) -> None:
         plans = plan_sections(
             scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
         )
-        reader = library.reader_level(path)
-        plan_arms = {plan.section.id: PlanArm(plan, reader) for plan in plans}
+        reader = library.reader_level(path, args.known_words)
+        plan_arms = {
+            plan.section.id: PlanArm(plan, reader, args.versions, args.word_sheet) for plan in plans
+        }
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -581,6 +588,24 @@ def add_parser(sub) -> None:
         help="The plan arm: the rewriter follows each section's vocabulary plan",
     )
     _plan_arguments(p, "With --plan: ")
+    p.add_argument(
+        "--versions",
+        type=int,
+        default=1,
+        help="With --plan: the rewriter proposes this many versions of each paragraph and "
+        "the reader's model chooses among them",
+    )
+    p.add_argument(
+        "--word-sheet",
+        action="store_true",
+        help="With --versions: the first repair retells the whole section, given how the "
+        "reader's model rates every word of the draft's versions",
+    )
+    p.add_argument(
+        "--known-words",
+        action="store_true",
+        help="With --plan: the rewriter is given the list of the words the reader knows",
+    )
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(
         "--continue-from",

@@ -55,11 +55,13 @@ from .prompts import (
     PLAN_CHANGES_SCHEMA,
     PLAN_DRAFT_FORMAT,
     PLAN_REPAIR_TASK,
+    PROPOSALS_SCHEMA,
     READER,
     REPAIR_TASK,
     REWRITER_SYSTEM,
     numbered,
 )
+from .proposals import propose_and_choose
 from .questions import (
     QUIZ_KEPT,
     FilteredQuiz,
@@ -316,6 +318,8 @@ def rewrite_section(
         vocabulary_plan = plan_block(planned.plan, source)
         schema, draft_format, repair_task = PLAN_CHANGES_SCHEMA, PLAN_DRAFT_FORMAT, PLAN_REPAIR_TASK
         rounds = min(rounds, PLAN_REPAIRS)
+        if planned.versions > 1:
+            schema = PROPOSALS_SCHEMA
     else:
         system, vocabulary_plan = rewriter_system(aimed), None
         schema, draft_format, repair_task = CHANGES_SCHEMA, DRAFT_FORMAT, REPAIR_TASK
@@ -334,30 +338,49 @@ def rewrite_section(
     def plan_check(paragraphs: list[str]) -> PlanCheck:
         return check_plan(scorer, planned.plan, source, paragraphs, aimed)
 
-    reply = rewriter_call(draft_format)
-    kept_words_of_draft = reply.get("kept_words", [])
-    paragraphs, kind = all_paragraphs(reply["changes"]), "draft"
     plan_checks: list[PlanCheck] = []
-    for round_number in range(rounds + 1):
-        attempt = checked_attempt(
-            calls, scorer, aimed, section.id, facts, paragraphs, kind, reply["note"]
+    kept_words_of_draft: list[dict] = []
+    reply: dict = {}
+    choices: list[dict] | None = None
+    if planned and planned.versions > 1:
+        result.attempts, plan_checks, choices = propose_and_choose(
+            rewriter_call,
+            lambda paragraphs, kind, note: checked_attempt(
+                calls, scorer, aimed, section.id, facts, paragraphs, kind, note
+            ),
+            plan_check,
+            scorer,
+            planned.plan,
+            source,
+            aimed,
+            planned.versions,
+            rounds,
+            planned.word_sheet,
         )
-        result.attempts.append(attempt)
-        if planned:
-            plan_checks.append(plan_check(paragraphs))
-            finished = not plan_checks[-1].needs_repair(attempt.failed_facts)
-            report = plan_check_report(plan_checks[-1], source, aimed, attempt.facts)
-        else:
-            finished = attempt.accepted
-            report = check_report(source, attempt.difficulty, attempt.problems, attempt.facts)
-        if finished or round_number == rounds:
-            break
-        request = (
-            f"<your_rewrite>\n{numbered(paragraphs)}\n</your_rewrite>\n\n"
-            f"<check_results>\n{report}\n</check_results>\n\n{repair_task}"
-        )
-        reply = rewriter_call(request)
-        paragraphs, kind = apply_changes(paragraphs, reply["changes"]), "repair"
+    else:
+        reply = rewriter_call(draft_format)
+        kept_words_of_draft = reply.get("kept_words", [])
+        paragraphs, kind = all_paragraphs(reply["changes"]), "draft"
+        for round_number in range(rounds + 1):
+            attempt = checked_attempt(
+                calls, scorer, aimed, section.id, facts, paragraphs, kind, reply["note"]
+            )
+            result.attempts.append(attempt)
+            if planned:
+                plan_checks.append(plan_check(paragraphs))
+                finished = not plan_checks[-1].needs_repair(attempt.failed_facts)
+                report = plan_check_report(plan_checks[-1], source, aimed, attempt.facts)
+            else:
+                finished = attempt.accepted
+                report = check_report(source, attempt.difficulty, attempt.problems, attempt.facts)
+            if finished or round_number == rounds:
+                break
+            request = (
+                f"<your_rewrite>\n{numbered(paragraphs)}\n</your_rewrite>\n\n"
+                f"<check_results>\n{report}\n</check_results>\n\n{repair_task}"
+            )
+            reply = rewriter_call(request)
+            paragraphs, kind = apply_changes(paragraphs, reply["changes"]), "repair"
     if planned:
         # the repairs answer the plan's check, which the budget's ranking does not see: the
         # latest one stands that lost no fact the draft had
@@ -386,6 +409,8 @@ def rewrite_section(
         result.plan = plan_record(
             planned.plan, plan_check(final.paragraphs), kept_words, plan_checks
         )
+        if choices is not None:
+            result.plan["choices"] = choices
     result.quiz_answers = final_answers(
         calls, section.id, quiz, [published(p) for p in final.paragraphs]
     )

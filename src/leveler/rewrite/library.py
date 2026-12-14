@@ -43,9 +43,10 @@ class Library:
         reading_book = rewritten_slug(glossary_book.parent.name)
         return SectionScorer(analyse, lambda units: learner.window_reading(units, reading_book))
 
-    def reader_level(self, glossary_book: Path) -> str:
+    def reader_level(self, glossary_book: Path, known_words: bool = False) -> str:
         """The reader's description with their level (level.py), from the learner model's
-        first-meeting tap chances in `glossary_book`'s rewrite."""
+        first-meeting tap chances in `glossary_book`'s rewrite. `known_words`: with the list
+        of every word the model expects the reader to know."""
         learner = self.reader.learner()
         if learner is None:
             raise SystemExit("the learner model has no observations to fit")
@@ -53,6 +54,7 @@ class Library:
         return reader_level(
             self.reader.lexicon(revision(self.settings.lexicon)),
             lambda lemmas: (1 - learner.reading(list(lemmas), None, reading_book)).tolist(),
+            known_words=known_words,
         )
 
     def names(self, glossary_book: Path):

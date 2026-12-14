@@ -144,6 +144,14 @@ Words they almost surely know: {known}.
 Words they may or may not know (about even odds): {edge}.
 Words they almost surely do not know: {unknown}."""
 
+KNOWN_WORDS = """\
+The words this reader knows, from the same model: every common Korean word it gives a chance \
+of {bound:.0%} or more of being known, in dictionary form, in bands from the surest to the \
+least sure, the surest first within a band. This list is the reader's vocabulary: a word that \
+is not on it (and is not a name) the reader probably does not know.
+
+{bands}"""
+
 PLAN_REWRITER_SYSTEM = """\
 You retell a Korean novel, one section at a time, for one particular reader.
 
@@ -253,6 +261,74 @@ PLAN_CHANGES_SCHEMA = {
         "note": {"type": "string"},
     },
     "required": ["changes", "kept_words", "note"],
+    "additionalProperties": False,
+}
+
+# --- retelling by proposals (proposals.py): several versions a paragraph, code chooses -------
+
+PROPOSALS_DRAFT_FORMAT = """\
+Retell the source section for the reader: plain Korean prose, dialogue in quotation marks. \
+Write {versions} versions of each paragraph, each a complete telling of that paragraph. A \
+program that holds the model of this reader scores every version and takes, paragraph by \
+paragraph, the one with the fewest words the reader does not know. Whichever it takes, the \
+paragraphs must read as one text, so every version of a paragraph tells the same content, \
+starts from the same point and leaves off at the same point. Versions that differ by a word \
+or two give the program nothing to choose from: build each one differently (other words for \
+the hard moments, another sentence shape, another order of telling), not the first one \
+reworded. A paragraph that is one short line with no hard word may have a single version.
+
+Reply in JSON: `paragraphs` holds one item per source paragraph in order, numbered from 1, \
+each with its `versions` (complete texts, each one paragraph; no title, numbering or comments \
+in them); `note` says in a sentence or two what was hardest to tell simply."""
+
+PROPOSALS_REPAIR_TASK = """\
+<your_retelling> is the text the program chose from your versions, and an automatic check \
+of it found the points above. Write {versions} new versions of each paragraph listed to \
+tell again, and of no other. The words listed with a paragraph are the ones in your earlier \
+versions of it that the reader probably does not know: a new version that swaps them for \
+other words the reader does not know gains nothing, so tell the moment with words the reader \
+surely knows, or tell it another way, not by describing the word. A missing or wrong fact is \
+fixed by telling it as the source does. Each version must fit between the paragraphs before \
+and after it in <your_retelling>. No English in the text.
+
+Reply in JSON: `paragraphs` lists each paragraph you tell again by its number, with its \
+`versions` (complete texts, each one paragraph); `note` says in a sentence what you \
+changed."""
+
+PROPOSALS_SHEET_TASK = """\
+<your_retelling> is the text the program chose from your versions, and <word_sheet> is what \
+the model of this reader says of every word your versions used: the answer to which of the \
+words you reach for this reader knows. Now retell the whole section once more, knowing that: \
+{versions} versions of every paragraph, built from the words the reader surely or probably \
+knows, without the words listed as unknown. A word that is not on the sheet has not been \
+rated: prefer the rated ones, and when you need another, choose the plainest. Where a moment \
+cannot be told without an unknown word, tell it another way, not by describing the word. \
+The program again takes the best version of each paragraph, and keeps the one above where \
+none of the new ones is better. A missing or wrong fact is fixed by telling it as the source \
+does. No English in the text.
+
+Reply in JSON: `paragraphs` holds one item per paragraph in order, numbered from 1, each with \
+its `versions` (complete texts, each one paragraph); `note` says in a sentence what you \
+changed."""
+
+PROPOSALS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "paragraphs": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "paragraph": {"type": "integer"},
+                    "versions": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["paragraph", "versions"],
+                "additionalProperties": False,
+            },
+        },
+        "note": {"type": "string"},
+    },
+    "required": ["paragraphs", "note"],
     "additionalProperties": False,
 }
 
@@ -477,10 +553,15 @@ PROMPT_VERSION = hashlib.sha256(
             REPAIR_TASK,
             CHANGES_SCHEMA,
             READER_LEVEL,
+            KNOWN_WORDS,
             PLAN_REWRITER_SYSTEM,
             PLAN_DRAFT_FORMAT,
             PLAN_REPAIR_TASK,
             PLAN_CHANGES_SCHEMA,
+            PROPOSALS_DRAFT_FORMAT,
+            PROPOSALS_REPAIR_TASK,
+            PROPOSALS_SHEET_TASK,
+            PROPOSALS_SCHEMA,
             EDITOR_SYSTEM,
             RETELLING_EDITOR_SYSTEM,
             FACTS_SYSTEM,

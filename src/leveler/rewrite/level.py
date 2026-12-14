@@ -15,20 +15,29 @@ from collections.abc import Callable, Sequence
 
 from leveler.text.lexicon.table import Lexicon
 
-from .prompts import READER, READER_LEVEL
+from .prompts import KNOWN_WORDS, READER, READER_LEVEL
 
 RANK_BANDS = ((1, 1000), (1001, 2000), (2001, 3000), (3001, 5000), (5001, 10_000), (10_001, 20_000))
 EXAMPLE_RANKS = 10_000  # examples come from the words at least this common
 EXAMPLES_PER_GROUP = 30
 KNOWN_BELOW, EDGE, UNKNOWN_ABOVE = 0.05, (0.35, 0.65), 0.90  # first-meeting tap chance
 EXAMPLE_SEED = 20261213
+# The known-words list: every word at least as common as the last rank band whose
+# first-meeting tap chance is below the last bound, in these bands of tap chance.
+KNOWN_WORD_BANDS = ((0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.30))
 
 TapChances = Callable[[Sequence[str]], Sequence[float]]
 
 
-def reader_level(lexicon: Lexicon, tap_chances: TapChances, seed: int = EXAMPLE_SEED) -> str:
+def reader_level(
+    lexicon: Lexicon,
+    tap_chances: TapChances,
+    seed: int = EXAMPLE_SEED,
+    known_words: bool = False,
+) -> str:
     """`READER` followed by the level in bands and examples. `tap_chances` gives the learner
-    model's first-meeting tap chance of each lemma."""
+    model's first-meeting tap chance of each lemma. `known_words`: also list every word the
+    model expects the reader to know (`KNOWN_WORD_BANDS`), the surest first."""
     best_rank: dict[str, int] = {}
     for entry in lexicon.entries.values():
         if entry.rank is not None and entry.rank < best_rank.get(entry.lemma, 10**9):
@@ -56,4 +65,19 @@ def reader_level(lexicon: Lexicon, tap_chances: TapChances, seed: int = EXAMPLE_
         for group in groups
     )
     level = READER_LEVEL.format(bands="; ".join(bands), known=known, edge=edge, unknown=unknown)
+    if known_words:
+        level += "\n\n" + known_word_list(ranked, taps)
     return f"{READER}\n\n{level}"
+
+
+def known_word_list(lemmas: Sequence[str], taps: dict[str, float]) -> str:
+    """The words among `lemmas` the reader probably knows, in bands of how sure the learner
+    model is, the surest first within each band."""
+    bands = []
+    for low, high in KNOWN_WORD_BANDS:
+        inside = sorted((lemma for lemma in lemmas if low <= taps[lemma] < high), key=taps.get)
+        bands.append(
+            f"Known with a chance of {1 - high:.0%} to {1 - low:.0%} ({len(inside):,} words): "
+            + ", ".join(inside)
+        )
+    return KNOWN_WORDS.format(bound=1 - KNOWN_WORD_BANDS[-1][1], bands="\n\n".join(bands))

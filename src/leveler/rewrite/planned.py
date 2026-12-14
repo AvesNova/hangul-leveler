@@ -34,6 +34,12 @@ WORDS_LISTED = 40  # per kind of point in a repair request
 class PlanArm:
     plan: SectionPlan
     reader: str  # the reader's description with their level (level.py)
+    # versions of each paragraph the rewriter proposes for code to choose from
+    # (proposals.py); 1: a single retelling, repaired as a whole
+    versions: int = 1
+    # with versions: the first repair tells the whole section again, given how the reader's
+    # model rates every word of the draft's versions (proposals.word_sheet)
+    word_sheet: bool = False
 
 
 def plan_system(reader: str, budget: Budget) -> str:
@@ -117,28 +123,37 @@ def _listed(words: list[WordTap]) -> str:
     return shown + (f", and {more} more" if more > 0 else "")
 
 
+def difficulty_line(check: PlanCheck, budget: Budget) -> str:
+    difficulty = check.difficulty
+    return (
+        f"Difficulty: {difficulty.expected_taps:.1f} expected taps in {difficulty.eojeol} "
+        f"eojeol, {difficulty.rate:.2f} per 100; the target is {budget.target.low:g}-"
+        f"{budget.target.high:g}."
+    )
+
+
+def dropped_line(check: PlanCheck, source: Difficulty) -> str:
+    """The keep words missing from the rewrite, with the source paragraph each is used in."""
+    first_paragraph: dict[str, int] = {}
+    for word in source.words:
+        first_paragraph.setdefault(word.lemma, word.paragraph + 1)
+    dropped = ", ".join(
+        f"{_named(w.lemma, w.surface)} (source paragraph {first_paragraph.get(w.lemma, '?')})"
+        for w in check.dropped
+    )
+    return (
+        "Words of the keep list missing from your rewrite; bring each back as the source "
+        f"uses it: {dropped}"
+    )
+
+
 def plan_check_report(
     check: PlanCheck, source: Difficulty, budget: Budget, facts: list[Graded]
 ) -> str:
     """The check's points, as the rewriter sees them in a repair request."""
-    difficulty = check.difficulty
-    lines = [
-        f"Difficulty: {difficulty.expected_taps:.1f} expected taps in {difficulty.eojeol} "
-        f"eojeol, {difficulty.rate:.2f} per 100; the target is {budget.target.low:g}-"
-        f"{budget.target.high:g}."
-    ]
+    lines = [difficulty_line(check, budget)]
     if check.dropped:
-        first_paragraph: dict[str, int] = {}
-        for word in source.words:
-            first_paragraph.setdefault(word.lemma, word.paragraph + 1)
-        dropped = ", ".join(
-            f"{_named(w.lemma, w.surface)} (source paragraph {first_paragraph.get(w.lemma, '?')})"
-            for w in check.dropped
-        )
-        lines.append(
-            f"Words of the keep list missing from your rewrite; bring each back as the source "
-            f"uses it: {dropped}"
-        )
+        lines.append(dropped_line(check, source))
     if check.over:
         lines.append(
             "Too hard overall: the retelling has too many words this reader does not know. "

@@ -160,6 +160,7 @@ def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) ->
             "rounds",
             "prompt_version",
             "plan",
+            "retelling",
         )
         changed = [key for key in keys if old.get(key) != config.get(key)]
         if not changed:
@@ -181,8 +182,11 @@ def run_config(
     rounds: int,
     learner_fingerprint: str,
     plan_settings: PlanSettings | None = None,
+    retelling: dict | None = None,
 ) -> dict:
-    """`plan_settings`: the plan arm's settings; None for the loop without a plan."""
+    """`plan_settings`: the plan arm's settings; None for the loop without a plan.
+    `retelling`: how the plan arm's rewriter works (versions a paragraph, word sheet, the
+    known-words list), as the command line set it."""
     return {
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "git_commit": git_commit(),
@@ -195,6 +199,7 @@ def run_config(
         "roles": {role: asdict(settings) for role, settings in roles.items()},
         "rounds": rounds,
         "plan": asdict(plan_settings) if plan_settings else None,
+        "retelling": retelling,
         "learner_fingerprint": learner_fingerprint,
     }
 
