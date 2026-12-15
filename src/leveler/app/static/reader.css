@@ -188,15 +188,34 @@ main:has(.reader) {
 .reader-chapters button:hover, .reader-chapters button[aria-current] { background: var(--reader-mark); }
 .reader-home { display: inline-block; margin: 1rem 0 0; color: var(--accent); font-size: 0.82rem; }
 
-/* The comprehension quiz after a rewritten section, over the page. */
-.section-quiz { position: absolute; inset: 0; overflow-y: auto; padding: 1rem;
-  background: var(--paper, #fff); display: flex; flex-direction: column; gap: 0.75rem; }
+/* The comprehension quiz after a rewritten section, over the page. The whole step fits one
+   screen without scrolling: progress and question on top, the options in the middle (the only
+   part that scrolls, if the text is unusually long), and a bottom bar that is always there.
+   The Next button and the misclick link are hidden with visibility, so they keep their space
+   and nothing jumps when an answer is given. Heights follow the panel, which is as tall as the
+   reader (svh, see the top of this file). */
+.section-quiz { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden;
+  padding: 0.6rem 0.9rem 0.5rem; background: var(--paper, #fff);
+  display: flex; flex-direction: column; gap: 0.45rem; }
 .section-quiz[hidden] { display: none; }
-.quiz-question { font-size: 1.1rem; font-weight: 600; margin: 0.25rem 0; }
-.choices { display: grid; gap: 0.5rem; }
-.choices .choice { text-align: left; padding: 0.5rem 0.9rem; }
+.section-quiz .progress { padding-top: 0; font-size: 0.8rem; }
+.quiz-question { flex: none; font-size: 1rem; line-height: 1.35; font-weight: 600; margin: 0; }
+.section-quiz .choices { display: grid; grid-auto-rows: max-content; flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start;
+  gap: 0.35rem; overscroll-behavior: contain; }
+.section-quiz .choices .choice { min-height: 2.5rem; padding: 0.3rem 0.7rem; text-align: left;
+  font-size: 0.9rem; line-height: 1.3; }
 .choice.right { border-color: var(--know); background: var(--know); color: var(--on-answer); }
 .choice.wrong { border-color: var(--new); background: var(--new); color: var(--on-answer); }
+.quiz-bar-bottom { flex: none; display: grid; gap: 0.2rem; }
+.quiz-status { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  min-height: 1.6rem; }
+.quiz-outcome { margin: 0; color: var(--muted); font-size: 0.85rem; line-height: 1.3; }
+.quiz-status .link { min-height: 1.6rem; padding: 0 0.3rem; font-size: 0.8rem; flex: none; }
+.quiz-actions { display: flex; align-items: center; gap: 0.5rem; }
+.quiz-actions .link { min-height: 2.5rem; padding: 0.25rem 0.5rem; }
+.quiz-actions .choice { flex: 1; min-height: 2.75rem; font-weight: 600; }
+/* style.css hides [hidden] with !important; here hidden only means invisible. */
+#quiz-next[hidden], #quiz-misclick[hidden] { display: block !important; visibility: hidden; }
 
 /* The dev view (/dev/reader): impossible to mistake for real reading. A fixed badge and frame
    leave the page layout, and so the pagination, unchanged. */

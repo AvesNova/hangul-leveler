@@ -25,6 +25,11 @@ function setText(id, text) {
   element(id).textContent = text;
 }
 
+// Each step starts with its options at the top, not where the last step was scrolled to.
+function scrollOptionsToTop() {
+  element("quiz-choices").scrollTop = 0;
+}
+
 // Shows the quiz of `content` (a chapter's data) over the page; `finished()` runs on Continue.
 export function openQuiz(content, finished) {
   const quiz = content.quiz;
@@ -51,6 +56,7 @@ export function openQuiz(content, finished) {
     element("quiz-bar").style.width = "100%";
     setText("quiz-question", `You answered ${right} of ${quiz.questions.length} right.`);
     choices.replaceChildren();
+    scrollOptionsToTop();
     setText("quiz-outcome", "");
     misclick.hidden = true;
     next.textContent = "Continue reading";
@@ -138,6 +144,7 @@ export function openQuiz(content, finished) {
       buttons.push(button);
     }
     choices.replaceChildren(...buttons);
+    scrollOptionsToTop();
   };
 
   // How the section read, asked once, before the questions (so the score cannot colour it).
@@ -174,6 +181,7 @@ export function openQuiz(content, finished) {
       return button;
     });
     choices.replaceChildren(...buttons);
+    scrollOptionsToTop();
   };
 
   element("quiz-later").onclick = close;
