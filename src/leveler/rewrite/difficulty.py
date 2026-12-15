@@ -65,9 +65,9 @@ class Budget:
 
     target: Band = Band(2.5, 4.5, (WindowCap(50, 3.5), WindowCap(8, 1.2)))
     accept: Band = Band(2.0, 5.5, (WindowCap(50, 4.5), WindowCap(8, 1.6)))
-    # The editor's pass for naturalness tends to make a section harder (it brings back the
-    # source's wording), so the rewriter aims this fraction of every band and cap, and only the
-    # edit is judged against the full bands.
+    # Set for the former editor's pass, which made a section harder (it brought back the
+    # source's wording): the rewriter aims at this fraction of every band and cap, and only
+    # the section's acceptance is judged against the full bands.
     rewriter_aim: float = 0.85
 
     def for_rewriter(self) -> Budget:

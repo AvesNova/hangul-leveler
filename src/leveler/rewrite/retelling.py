@@ -9,7 +9,6 @@ reader's model to choose from; proposals.py):
   repair     the paragraphs the check faults, rewritten  repair:N  N new versions of each
   sheet:N    every paragraph told again, given how the reader's model rates every word of
              the versions written so far
-  edit       the editor's pass for naturalness, kept whole, in part or not at all
   natural    every paragraph written again as Korean prose by a model (the editor's role)
              that sees the retelling only: not the source, not the reader's level. A new
              paragraph is taken when it costs the reader no more than `NATURAL_MARGIN`
@@ -34,7 +33,6 @@ from dataclasses import dataclass, field
 from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt, paragraphs_of
 from .cycle import rated_lines, sentences
 from .difficulty import Budget, Difficulty, SectionScorer
-from .editing import EditResult, RetellingEditor, edit_pass
 from .plan import INTRODUCED, KEPT
 from .planned import PlanArm, PlanCheck, check_plan, plan_check_report
 from .prompts import (
@@ -84,8 +82,7 @@ class Workshop:
 
     calls: Calls
     scorer: SectionScorer
-    budget: Budget  # the section's; the editor's pass is judged on it
-    aimed: Budget  # what the rewriter aims at, a little below (Budget.for_rewriter)
+    aimed: Budget  # what the rewriter aims at, a little below the section's budget
     section: Section
     names: tuple[str, ...]
     facts: list[Question]
@@ -135,7 +132,6 @@ class Telling:
     kept_words: dict[int, list[dict]] = field(default_factory=dict)
     scored: ScoredVersions | None = None  # the versions of the last choice
     choices: list[dict] = field(default_factory=list)  # every choice among versions
-    edit: EditResult | None = None
 
     def add(self, shop: Workshop, attempt: Attempt) -> int:
         self.attempts.append(attempt)
@@ -212,25 +208,6 @@ def repair(shop: Workshop, telling: Telling, versions: int) -> None:
 def sheet(shop: Workshop, telling: Telling, versions: int) -> None:
     if telling.needs_repair(shop):
         _new_versions(shop, telling, versions, whole_section=True)
-
-
-def edit(shop: Workshop, telling: Telling, versions: int) -> None:
-    keep = tuple(w.lemma for w in shop.arm.plan.words if w.group in (KEPT, INTRODUCED))
-    editor = RetellingEditor(shop.arm.reader, shop.names, keep)
-    result = edit_pass(
-        shop.calls,
-        shop.scorer,
-        shop.budget,
-        shop.section,
-        telling.attempts[telling.standing],
-        shop.facts,
-        editor,
-    )
-    telling.edit = result
-    for attempt in result.attempts:
-        index = telling.add(shop, attempt)
-        if attempt is result.chosen:
-            telling.standing = telling.working = index
 
 
 def natural(shop: Workshop, telling: Telling, versions: int) -> None:
@@ -313,7 +290,6 @@ PASSES: dict[str, Callable[[Workshop, Telling, int], None]] = {
     "draft": draft,
     "repair": repair,
     "sheet": sheet,
-    "edit": edit,
 }
 
 

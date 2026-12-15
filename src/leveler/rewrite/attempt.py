@@ -11,13 +11,10 @@ from .marks import CUE, GLOSS, published
 from .questions import Graded, Question, check_facts
 from .roles import Calls
 
-FAILED_FACT_WEIGHT = 5.0  # in the attempt ranking, one lost fact ~ 5 taps per 100 eojeol over
-GLOSS_PROBLEM_WEIGHT = 1.0  # ... and a gloss problem ~ 1
-
 
 @dataclass
 class Attempt:
-    kind: str  # draft | repair | edit | edit_mixed | natural
+    kind: str  # draft | repair | natural
     paragraphs: list[str]  # with support marks
     difficulty: Difficulty
     problems: list[Problem]
@@ -31,18 +28,6 @@ class Attempt:
     @property
     def accepted(self) -> bool:
         return not self.problems and not self.failed_facts
-
-    def badness(self, budget: Budget) -> float:
-        rate = self.difficulty.rate
-        outside = max(rate - budget.accept.high, budget.accept.low - rate, 0.0)
-        dense = sum(p.spot.peak - p.spot.cap.taps for p in self.problems if p.spot)
-        glosses = sum(p.kind == "glosses" for p in self.problems)
-        return (
-            FAILED_FACT_WEIGHT * self.failed_facts
-            + outside
-            + dense
-            + GLOSS_PROBLEM_WEIGHT * glosses
-        )
 
     def summary(self, budget: Budget, source: Difficulty) -> dict:
         d = self.difficulty

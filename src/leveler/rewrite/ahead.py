@@ -9,11 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection
 
+# Written with the retelling's defaults: the passes (retelling.DEFAULT_PASSES), the plan's
+# settings (plan.PlanSettings), what the rewriter is told of the reader (level.DEFAULT_PARTS)
+# and the models (roles.DEFAULT_ROLES).
 READING_RUN = "reading"
-# The retelling with its defaults: the passes (retelling.DEFAULT_PASSES), the plan's settings
-# (plan.PlanSettings), what the rewriter is told of the reader (level.DEFAULT_PARTS) and the
-# models (roles.DEFAULT_ROLES).
-RETELLING_FLAGS = ("--plan",)
 
 
 def chapter_to_write(

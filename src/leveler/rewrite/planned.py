@@ -1,5 +1,5 @@
 """The plan arm of the rewrite loop: the rewriter retells the section for the reader, given
-the section's vocabulary plan (plan.py) in place of a list of hard words with tap chances.
+the section's vocabulary plan (plan.py).
 
   the request  the words to keep (an instruction) and the other words of the source the reader
                probably does not know (information, not a list of edits); no number per word
@@ -13,7 +13,7 @@ the section's vocabulary plan (plan.py) in place of a list of hard words with ta
 
 The check scores the text as the plan did: the kept words' appearances in earlier planned
 sections count as met (`SectionPlan.met_before`). The attempts' own difficulty stays the
-reader's forecast for the section alone, so both arms of a comparison are judged alike.
+reader's forecast for the section alone.
 """
 
 from __future__ import annotations
@@ -34,8 +34,9 @@ WORDS_LISTED = 40  # per kind of point in a repair request
 class PlanArm:
     plan: SectionPlan
     reader: str  # the reader's description with their level (level.py)
-    # the retelling's passes in order (retelling.PASSES), each `name` or `name:N`
-    passes: tuple[str, ...] = ("draft", "repair", "repair", "edit")
+    # the retelling's passes in order (retelling.PASSES), each `name` or `name:N`; the
+    # default recipe is retelling.DEFAULT_PASSES
+    passes: tuple[str, ...]
     brief: tuple[str, ...] = ()  # changes to the instructions, by name (prompts.BRIEF_PARTS)
     checks: tuple[str, ...] = ()  # checks of style, by name (style.STYLE_CHECKS)
 

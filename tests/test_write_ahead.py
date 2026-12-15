@@ -19,14 +19,20 @@ def test_next_chapter_is_the_unfinished_one_then_the_one_after():
 
 
 def test_a_reading_run_keeps_going_when_its_settings_change(tmp_path):
-    start_run(tmp_path, {"book": "story", "rounds": 3, "budget": {"caps": (1, 2)}})
-    start_run(tmp_path, {"book": "story", "rounds": 3, "budget": {"caps": (1, 2)}})  # resumed
-    with pytest.raises(SystemExit, match="different rounds"):
-        start_run(tmp_path, {"book": "story", "rounds": 2, "budget": {"caps": (1, 2)}})
-    changed = {"book": "story", "rounds": 2, "budget": {"caps": (1, 2)}}
+    start_run(tmp_path, {"book": "story", "prompt_version": "a", "budget": {"caps": (1, 2)}})
+    start_run(tmp_path, {"book": "story", "prompt_version": "a", "budget": {"caps": (1, 2)}})
+    with pytest.raises(SystemExit, match="different prompt_version"):
+        start_run(tmp_path, {"book": "story", "prompt_version": "b", "budget": {"caps": (1, 2)}})
+    changed = {"book": "story", "prompt_version": "b", "budget": {"caps": (1, 2)}}
     start_run(tmp_path, changed, settings_may_change=True)
-    assert json.loads((tmp_path / "config.json").read_text())["rounds"] == 2
-    assert json.loads((tmp_path / "config-history.jsonl").read_text())["rounds"] == 3
+    assert json.loads((tmp_path / "config.json").read_text())["prompt_version"] == "b"
+    assert json.loads((tmp_path / "config-history.jsonl").read_text())["prompt_version"] == "a"
+
+
+def test_a_run_resumes_when_its_config_has_a_setting_that_no_longer_exists(tmp_path):
+    start_run(tmp_path, {"book": "story", "rounds": 3})
+    start_run(tmp_path, {"book": "story"})  # no SystemExit: `rounds` is not compared
+    assert not (tmp_path / "config-history.jsonl").exists()
 
 
 class Process:

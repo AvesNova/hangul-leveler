@@ -15,7 +15,6 @@ from leveler.rewrite.prompts import (
     NATURAL_SYSTEM,
     PLAN_REWRITER_SYSTEM,
     QUIZ_SYSTEM,
-    RETELLING_EDITOR_SYSTEM,
 )
 from leveler.rewrite.providers import Completion, FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
@@ -67,9 +66,6 @@ def _scorer() -> SectionScorer:
 
 def _model(system: str, messages: list[dict]) -> str:
     text = content_text(messages[-1]["content"])
-    if system.startswith(RETELLING_EDITOR_SYSTEM[:40]):
-        assert "<source_section>" not in text and "<words_to_keep>\n자주" in text
-        return json.dumps({"changes": [], "note": "nothing"})
     if system.startswith(FACTS_SYSTEM[:40]):
         fact = {"question": "Is it easy?", "kind": "yes_no", "options": [], "answer": "yes"}
         return json.dumps({"facts": [{**fact, "paragraphs": [1]}]})
@@ -86,7 +82,7 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair", "edit"), brief=()):
+def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair"), brief=()):
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
@@ -100,7 +96,7 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair", "edit"
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
     planned = PlanArm(plan, "the reader", passes, brief)
-    result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), 3, planned)
+    result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), planned)
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
 
@@ -150,7 +146,7 @@ def _proposing(draft_versions: list[str], repair_versions: list[str]):
 def test_the_version_the_readers_model_scores_best_is_taken(tmp_path):
     # the second version keeps the keep word and has no unknown word: nothing to repair
     result, requests = _rewrite(
-        tmp_path, _proposing([DRAFT, REPAIRED], []), ("draft:2", "repair:2", "edit")
+        tmp_path, _proposing([DRAFT, REPAIRED], []), ("draft:2", "repair:2")
     )
     assert (
         len(requests) == 1

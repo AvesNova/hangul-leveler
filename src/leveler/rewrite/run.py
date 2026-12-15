@@ -64,7 +64,6 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "quiz_model_answers": [g.answered for g in result.quiz_answers],
         "attempts": [a.summary(budget, result.source) for a in result.attempts],
         "chosen": result.chosen,
-        "edit": result.edit.to_json() if result.edit else None,
         "accepted": result.accepted,
         "plan": result.plan,
         "marked_paragraphs": result.final.paragraphs,
@@ -157,7 +156,6 @@ def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) ->
             "budget",
             "scoring",
             "roles",
-            "rounds",
             "prompt_version",
             "plan",
             "retelling",
@@ -179,14 +177,13 @@ def run_config(
     section_sizes: SectionSizes,
     budget: Budget,
     roles: dict[str, RoleSettings],
-    rounds: int,
     learner_fingerprint: str,
-    plan_settings: PlanSettings | None = None,
-    retelling: dict | None = None,
+    plan_settings: PlanSettings,
+    retelling: dict,
 ) -> dict:
-    """`plan_settings`: the plan arm's settings; None for the loop without a plan.
-    `retelling`: how the plan arm's rewriter works (versions a paragraph, word sheet, the
-    known-words list), as the command line set it."""
+    """`plan_settings`: how the sections' vocabulary plans are made. `retelling`: how the
+    rewriter works (passes, the reader's level, brief, checks, voice example), as the command
+    line set it."""
     return {
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "git_commit": git_commit(),
@@ -197,8 +194,7 @@ def run_config(
         "budget": asdict(budget),
         "scoring": {"cue_tap_share": CUE_TAP_SHARE},
         "roles": {role: asdict(settings) for role, settings in roles.items()},
-        "rounds": rounds,
-        "plan": asdict(plan_settings) if plan_settings else None,
+        "plan": asdict(plan_settings),
         "retelling": retelling,
         "learner_fingerprint": learner_fingerprint,
     }
@@ -211,15 +207,14 @@ def rewrite_sections(
     budget: Budget,
     book_title: str,
     names: Callable[[int], tuple[str, ...]],
-    rounds: int,
+    plan_arms: dict[str, PlanArm],
     limit: int | None,
     on_finished: Callable[[list[dict]], None],
     progress: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
-    plan_arms: dict[str, PlanArm] | None = None,
     voice_example: tuple[str, ...] = (),
 ) -> list[dict]:
     """Rewrite the sections not yet in the run, in order; returns every finished record.
-    `plan_arms`: each section's plan by section id, for a run of the plan arm.
+    `plan_arms`: each section's plan and retelling recipe by section id.
     `voice_example`: paragraphs shown to the rewriter as the voice to write in."""
     path = calls.directory / SECTIONS_FILE
     done = read_records(path)
@@ -237,16 +232,8 @@ def rewrite_sections(
             if index + 1 < len(sections)
             else ()
         )
-        planned = plan_arms[section.id] if plan_arms is not None else None
-        chapter_source = (
-            tuple(
-                p
-                for other in sections
-                if other.chapter == section.chapter
-                for p in other.paragraphs
-            )
-            if planned
-            else ()
+        chapter_source = tuple(
+            p for other in sections if other.chapter == section.chapter for p in other.paragraphs
         )
         context = Context(
             book_title,
@@ -258,7 +245,7 @@ def rewrite_sections(
         )
         spent_before = calls.budget.spent
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
-        result = rewrite_section(calls, scorer, budget, section, context, rounds, planned)
+        result = rewrite_section(calls, scorer, budget, section, context, plan_arms[section.id])
         record = section_record(result, budget, calls.budget.spent - spent_before)
         with open(path, "a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")

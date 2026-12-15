@@ -499,8 +499,9 @@ models rated 0–1, and read as ending at random. The section is also the scorin
 the rewritten book (`books/<slug>-rewrite/`), so the reader and the level scorer score it before
 any of its taps, with repeats counted inside it. Context given with it: the previous section's
 final rewrite, the first two paragraphs of the next section's source, the book's names and
-invented terms first listed up to this chapter (from the glossary), and the source's hardest
-words with their tap chances.
+invented terms first listed up to this chapter (from the glossary), the whole chapter's source,
+and the section's vocabulary plan (`rewrite/plan.py`: the words to keep and the source's other
+words the reader probably does not know).
 
 - **Causal context by default:** nothing from later in the book except the short look-ahead
   (and the names of the rest of the current chapter).
@@ -511,7 +512,6 @@ words with their tap chances.
   apart), then the attempt's request (uncached). The draft and the repairs use one reply schema,
   because a structured-output schema is part of the cached prefix: in run-01 and run-02 the draft
   was plain text and the repairs JSON, so the first repair never read the draft's cache entry.
-  The editor's system prompt is cached for an hour too (one call per section).
 
 ### The loop, per section (`rewrite/loop.py`)
 
@@ -531,30 +531,16 @@ words with their tap chances.
    last page (one question at a time, A–E or "I don't know", right or wrong shown after each,
    a misclick can be changed, "Later" postpones it); answers are graded on the server and
    logged in `reader/section_quizzes.jsonl` in the private repo.
-3. **Draft:** the rewriter writes the whole section, free to restructure, as numbered
-   paragraphs in JSON (the repairs' schema).
-4. **Checks:** code scores the band and the windows; the checker answers the fact checks from
-   the rewrite alone (one word per answer: yes, no, a letter or not_stated; code grades).
-5. **Repair** (up to 3 rounds, only while outside the acceptance band): the rewriter sees its numbered rewrite and every problem (the
-   rate, each dense spot with its paragraphs and hardest words, each lost fact with its source
-   paragraphs) and returns only the paragraphs it changes; the whole section is checked again.
-6. **Choice:** the first attempt with no problem, else the one with the least (a lost fact
-   weighs as much as 5 taps per 100 eojeol over the band). It is kept and flagged if not
-   accepted.
-7. **Edit for naturalness** (editor, sees the source and the chosen attempt, no scores or
-   targets): one light pass so the text sounds natural to a native ear without raising or
-   lowering vocabulary or grammar difficulty (untangle stacked structure, remove 번역투,
-   definition paraphrases, the teacher's voice; it may bring back the source's concrete and
-   mimetic words, never with English); small edits. Code then keeps it paragraph by paragraph
-   (`rewrite/editing.py`): if the edited section passes the full acceptance band and the facts,
-   it is kept whole; otherwise each edited paragraph responsible for a failure (inside a failing
-   window and made harder by the edit, holding an English gloss, moving the
-   section rate out of the band most, or stating a fact the edit lost) is put back as before the
-   edit, and the mixed version is checked and kept if it passes; otherwise the pre-edit version
-   stays. The section record lists which paragraphs kept the edit and why the others were put
-   back. (In run-02 section 2 the whole edit was discarded for one broken local cap.) Steps 3-6
-   still aim at 85% of every band and cap (`Budget.rewriter_aim`), so that most edits fit
-   whole; the edit and the section's acceptance use the full budget.
+3. **Retelling** (`rewrite/retelling.py`, `rewrite/planned.py`): a sequence of passes over the
+   section, by default `draft, repair, repair, natural, repair, natural`
+   (`retelling.DEFAULT_PASSES`, `--passes` to change). `draft` retells the whole section from
+   the vocabulary plan; `repair` rewrites the paragraphs the plan's check faults (missing keep
+   words, a rate over the budget, a lost fact); `natural` writes every paragraph again as Korean
+   prose (the editor's role, without the source or the reader's level) and takes a new
+   paragraph only when it costs the reader no more than a small margin of expected taps. Every
+   attempt is checked by code and its fact checks answered from it alone; the passes aim at
+   85% of every band and cap (`Budget.rewriter_aim`), and the section's acceptance uses the
+   full budget.
    A model answers the quiz from the final text; the owner answers it after reading.
 
 Everything is logged per run in `rewrites/<book>/<run>/` in the private repo: every call with

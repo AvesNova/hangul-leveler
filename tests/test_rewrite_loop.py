@@ -8,11 +8,12 @@ from leveler.books.rewritten import rewrite_source
 from leveler.rewrite.attempt import apply_changes, paragraphs_of
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
 from leveler.rewrite.loop import Context, rewrite_section
+from leveler.rewrite.plan import SectionPlan
+from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
-    DRAFT_FORMAT,
-    EDITOR_SYSTEM,
     FACTS_SYSTEM,
+    PLAN_DRAFT_FORMAT,
     QUIZ_SYSTEM,
 )
 from leveler.rewrite.providers import FakeProvider, content_text
@@ -49,11 +50,8 @@ def _scorer() -> SectionScorer:
     )
 
 
-def _model(system: str, messages: list[dict], edit: dict[int, str] | None = None) -> str:
+def _model(system: str, messages: list[dict]) -> str:
     text = content_text(messages[-1]["content"])
-    if system.startswith(EDITOR_SYSTEM[:40]):
-        changes = [{"paragraph": n, "text": t} for n, t in (edit or {}).items()]
-        return json.dumps({"changes": changes, "note": "smoother"})
     if system.startswith(FACTS_SYSTEM[:40]):
         return json.dumps({"facts": [{**FACT, "paragraphs": [1]}]})
     if system.startswith(QUIZ_SYSTEM[:40]):
@@ -69,7 +67,7 @@ def _model(system: str, messages: list[dict], edit: dict[int, str] | None = None
     if "<your_rewrite>" in text:
         change = {"paragraph": 1, "text": "민지는 시장에 갔다 그리고 사과를 샀다"}
         return json.dumps({"changes": [change], "note": "어려운 removed"})
-    assert text.endswith(DRAFT_FORMAT)
+    assert text.endswith(PLAN_DRAFT_FORMAT)
     changes = [{"paragraph": n, "text": t} for n, t in enumerate(paragraphs_of(DRAFT), 1)]
     return json.dumps({"changes": changes, "note": "draft"})
 
@@ -87,6 +85,11 @@ BAND = Band(0.0, 10.0, (WindowCap(50, 2.5), WindowCap(4, 0.5)))
 BUDGET = Budget(target=BAND, accept=BAND, rewriter_aim=1.0)
 
 
+def _arm(section: Section) -> PlanArm:
+    """A plan with no words to keep or replace, retold by a draft and a repair."""
+    return PlanArm(SectionPlan(section, 0.0, 0.0), "the reader", ("draft", "repair"))
+
+
 def test_paragraph_parsing_and_changes():
     assert paragraphs_of("[1] 가\n\n  \n[2] 나\n다") == ["가", "나\n다"]
     assert apply_changes(["가", "나", "다"], [{"paragraph": 2, "text": "라\n\n마"}]) == [
@@ -100,39 +103,6 @@ def test_paragraph_parsing_and_changes():
     ) == ["나"]
 
 
-def test_section_draft_fails_then_repair_is_accepted(tmp_path):
-    section = Section(0, "장", 1, 1, SOURCE)
-    calls = _calls(tmp_path)
-    result = rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ("민지",)), rounds=3)
-    draft, repair = result.attempts
-    assert not draft.accepted and draft.failed_facts == 1
-    assert [p.kind for p in draft.problems] == ["dense"]
-    assert repair.accepted and repair.kind == "repair" and repair.note == "어려운 removed"
-    assert result.accepted and result.edit.outcome == "unchanged"
-    assert result.chosen == 1 and result.final.paragraphs == [
-        "민지는 시장에 갔다 그리고 사과를 샀다",
-        "민지는 집에 돌아왔다",
-    ]
-    assert [g.correct for g in result.quiz_answers] == [True]
-    records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
-    roles = [r["role"] for r in records]
-    assert roles == [
-        "fact_writer",
-        "checker",
-        "quiz_writer",
-        "quiz_filter",
-        "quiz_filter",
-        "rewriter",
-        "checker",
-        "rewriter",
-        "checker",
-        "editor",
-        "answerer",
-    ]
-    draft_call, repair_call = (r for r in records if r["role"] == "rewriter")
-    assert "<names>\n민지\n</names>" in draft_call["messages"][0]["content"][0]["text"]
-
-
 def _rewriter_requests(calls):
     """(system, messages, params) of every rewriter call, in order."""
     provider = calls.providers["rewriter"]
@@ -142,7 +112,7 @@ def _rewriter_requests(calls):
 def test_a_repair_shares_the_drafts_cached_prefix_through_the_section_source(tmp_path):
     calls = _calls(tmp_path)
     section = Section(0, "장", 1, 1, SOURCE)
-    rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ("민지",)), rounds=3)
+    rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section))
     (draft_system, draft, draft_params), (repair_system, repair, repair_params) = (
         _rewriter_requests(calls)
     )
@@ -162,8 +132,9 @@ def test_a_repair_shares_the_drafts_cached_prefix_through_the_section_source(tmp
 def test_two_sections_of_a_chapter_share_the_cached_book_prefix(tmp_path):
     sections = [Section(0, "장", 1, 2, SOURCE), Section(0, "장", 2, 2, ("민지는 잤다",))]
     calls = _calls(tmp_path)
+    arms = {section.id: _arm(section) for section in sections}
     rewrite_sections(
-        sections, _scorer(), calls, BUDGET, "책", lambda chapter: ("민지",), 3, None,
+        sections, _scorer(), calls, BUDGET, "책", lambda chapter: ("민지",), arms, None,
         lambda records: None, lambda message: None,
     )  # fmt: skip
     requests = _rewriter_requests(calls)
@@ -174,60 +145,12 @@ def test_two_sections_of_a_chapter_share_the_cached_book_prefix(tmp_path):
     assert first[1][0]["content"][1] != second[1][0]["content"][1]  # each its own section
 
 
-def _edited(tmp_path, edit: dict[int, str]):
-    section = Section(0, "장", 1, 1, SOURCE)
-    model = lambda system, messages: _model(system, messages, edit=edit)  # noqa: E731
-    calls = _calls(tmp_path, model)
-    return rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ()), rounds=3)
-
-
-def test_an_edit_that_passes_is_kept_whole(tmp_path):
-    smoother = _edited(tmp_path, {2: "민지는 곧 집에 돌아왔다"})
-    assert [a.kind for a in smoother.attempts] == ["draft", "repair", "edit"]
-    assert smoother.chosen == 2 and smoother.final.paragraphs[1] == "민지는 곧 집에 돌아왔다"
-    assert smoother.final.note == "smoother" and smoother.edit.outcome == "whole"
-    assert smoother.edit.to_json()["paragraphs"] == [{"paragraph": 2, "kept": True, "reasons": []}]
-
-
-def test_only_the_paragraph_that_breaks_a_cap_is_put_back(tmp_path):
-    # paragraph 1 reads better; paragraph 2 brings a hard word back and breaks the 4-eojeol cap
-    result = _edited(
-        tmp_path,
-        {1: "민지는 아침에 시장에 갔다 그리고 사과를 샀다", 2: "민지는 어려운 집에 돌아왔다"},
-    )
-    assert [a.kind for a in result.attempts] == ["draft", "repair", "edit", "edit_mixed"]
-    assert result.edit.outcome == "mixed" and result.final.kind == "edit_mixed"
-    assert result.final.paragraphs == [
-        "민지는 아침에 시장에 갔다 그리고 사과를 샀다",
-        "민지는 집에 돌아왔다",
-    ]
-    kept, reverted = result.edit.paragraphs
-    assert kept.kept and not kept.reasons
-    assert not reverted.kept and "expected taps within 4 eojeol" in reverted.reasons[0]
-
-
-def test_a_paragraph_that_loses_a_fact_is_put_back(tmp_path):
-    result = _edited(
-        tmp_path, {1: "민지는 시장에 갔다 그리고 과일을 샀다", 2: "민지는 곧 집에 돌아왔다"}
-    )
-    assert result.edit.outcome == "mixed"
-    assert result.final.paragraphs == [
-        "민지는 시장에 갔다 그리고 사과를 샀다",
-        "민지는 곧 집에 돌아왔다",
-    ]
-    assert result.edit.paragraphs[0].reasons == ("lost fact: Did 민지 buy apples?",)
-
-
-def test_an_edit_whose_only_change_fails_is_reverted(tmp_path):
-    harder = _edited(tmp_path, {2: "민지는 어려운 집에 돌아왔다"})
-    assert harder.attempts[2].problems and harder.chosen == 1
-    assert harder.edit.outcome == "reverted" and not harder.edit.paragraphs[0].kept
-
-
 def test_the_closed_book_filter_sees_names_masked_and_drops_are_counted(tmp_path):
     calls = _calls(tmp_path)
     section = Section(0, "장", 1, 1, SOURCE)
-    result = rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ("민지",)))
+    result = rewrite_section(
+        calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section)
+    )
     closed, opened = (
         content_text(messages[0]["content"])
         for system, messages in calls.providers["quiz_filter"].calls
@@ -263,7 +186,7 @@ def test_run_resumes_and_writes_the_rewritten_book(tmp_path):
             BUDGET,
             "책",
             lambda chapter: (),
-            3,
+            {section.id: _arm(section) for section in sections},
             limit,
             publish,
             lambda m: None,

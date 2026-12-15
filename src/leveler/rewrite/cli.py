@@ -171,20 +171,18 @@ def _plan_settings(args: argparse.Namespace):
     return replace(settings, free_tap=args.free_tap) if args.free_tap is not None else settings
 
 
-def _plan_arguments(p: argparse.ArgumentParser, only_with: str = "") -> None:
-    p.add_argument(
-        "--most-new-words", type=int, help=f"{only_with}Words introduced per section at most"
-    )
+def _plan_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--most-new-words", type=int, help="Words introduced per section at most")
     p.add_argument(
         "--most-recurring-first",
         action=argparse.BooleanOptionalAction,
-        help=f"{only_with}Introduce the words that recur most first, whatever they cost "
+        help="Introduce the words that recur most first, whatever they cost "
         "(default), or with --no-most-recurring-first the most recurrence per expected tap",
     )
     p.add_argument(
         "--free-tap",
         type=float,
-        help=f"{only_with}Tap chance below which a word is left alone (default 0.3)",
+        help="Tap chance below which a word is left alone (default 0.3)",
     )
 
 
@@ -316,7 +314,7 @@ def _run(args: argparse.Namespace) -> None:
         / args.book
         / datetime.now().strftime("%Y%m%d-%H%M%S")
     )
-    plan_settings = _plan_settings(args) if args.plan else None
+    plan_settings = _plan_settings(args)
     passes, reader_parts, brief, checks = _recipe(args)
     config = run_config(
         args.book,
@@ -324,7 +322,6 @@ def _run(args: argparse.Namespace) -> None:
         sizes,
         budget,
         roles,
-        args.rounds,
         library.learner_fingerprint(),
         plan_settings,
         {
@@ -342,16 +339,12 @@ def _run(args: argparse.Namespace) -> None:
         print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
     sections = _plan_sections(path, chapters, chosen, read_records(run_dir / SECTIONS_FILE), sizes)
     calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
-    plan_arms = None
-    if plan_settings:
-        # planned against what the rewriter aims at, as its drafts are checked
-        plans = plan_sections(
-            scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
-        )
-        reader = library.reader_level(path, reader_parts, writer_texts(brief))
-        plan_arms = {
-            plan.section.id: PlanArm(plan, reader, passes, brief, checks) for plan in plans
-        }
+    # planned against what the rewriter aims at, as its drafts are checked
+    plans = plan_sections(
+        scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
+    )
+    reader = library.reader_level(path, reader_parts, writer_texts(brief))
+    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief, checks) for plan in plans}
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -368,10 +361,9 @@ def _run(args: argparse.Namespace) -> None:
             budget,
             path.parent.name,
             library.names(path),
-            args.rounds,
+            plan_arms,
             args.limit,
             publish,
-            plan_arms=plan_arms,
             voice_example=_voice_example(args.voice_example),
         )
     except CostCeilingReached as error:
@@ -388,7 +380,7 @@ def _next(args: argparse.Namespace) -> None:
     the steps `breaks`, `run` and `meanings`, each as its own command would run it."""
     from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
 
-    from .ahead import READING_RUN, RETELLING_FLAGS, chapter_to_write
+    from .ahead import READING_RUN, chapter_to_write
     from .library import Library
     from .run import SECTIONS_FILE, read_records
 
@@ -435,7 +427,6 @@ def _next(args: argparse.Namespace) -> None:
     ]
     step(
         *("run", args.book, *chapters_so_far, "--limit", "1"),
-        *RETELLING_FLAGS,
         *("--run-dir", str(run_dir), "--settings-may-change", "--publish"),
         *("--max-cost", str(args.max_cost)),
         *continue_from,
@@ -622,45 +613,36 @@ def add_parser(sub) -> None:
     p.add_argument(
         "--max-cost", type=float, required=True, help="Stop before spending more (US dollars)"
     )
-    p.add_argument("--rounds", type=int, default=3, help="Repairs after the draft")
     p.add_argument(
         "--section-sizes",
         help="TARGET,LOW,HIGH eojeol per section (default 750,500,1000), e.g. 430,300,600 "
         "for a book's first sections",
     )
     p.add_argument("--limit", type=int, help="Only rewrite this many not-yet-done sections")
-    p.add_argument(
-        "--plan",
-        action="store_true",
-        help="The plan arm: the rewriter follows each section's vocabulary plan",
-    )
-    _plan_arguments(p, "With --plan: ")
+    _plan_arguments(p)
     p.add_argument(
         "--passes",
-        help="With --plan: the retelling's passes in order, comma separated, each NAME or "
-        "NAME:N for N versions a paragraph (draft, repair, natural, sheet, edit; default "
+        help="The retelling's passes in order, comma separated, each NAME or "
+        "NAME:N for N versions a paragraph (draft, repair, natural, sheet; default "
         "draft,repair,repair,natural,repair,natural)",
     )
     p.add_argument(
         "--reader",
-        help="With --plan: what the rewriter is told of the reader's level, comma separated "
+        help="What the rewriter is told of the reader's level, comma separated "
         "(level, known-list, star-list; default level,known-list)",
     )
     p.add_argument(
         "--brief",
-        help="With --plan: changes to the rewriter's instructions, comma separated "
-        "(korean, translated-source)",
+        help="Changes to the rewriter's instructions, comma separated (korean, translated-source)",
     )
     p.add_argument(
         "--checks",
-        help="With --plan: checks of style reported to the rewriter in a repair, comma "
-        "separated (pronouns)",
+        help="Checks of style reported to the rewriter in a repair, comma separated (pronouns)",
     )
     p.add_argument(
         "--voice-example",
         type=Path,
-        help="With --plan: a text file of paragraphs shown to the rewriter as the voice to "
-        "write in",
+        help="A text file of paragraphs shown to the rewriter as the voice to write in",
     )
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(
