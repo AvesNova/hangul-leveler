@@ -165,9 +165,9 @@ def _sections(args: argparse.Namespace) -> None:
 def _plan_settings(args: argparse.Namespace):
     from .plan import PlanSettings
 
-    settings = PlanSettings(
-        most_new_words=args.most_new_words, most_recurring_first=args.most_recurring_first
-    )
+    settings = PlanSettings(most_new_words=args.most_new_words)
+    if args.most_recurring_first is not None:
+        settings = replace(settings, most_recurring_first=args.most_recurring_first)
     return replace(settings, free_tap=args.free_tap) if args.free_tap is not None else settings
 
 
@@ -177,11 +177,14 @@ def _plan_arguments(p: argparse.ArgumentParser, only_with: str = "") -> None:
     )
     p.add_argument(
         "--most-recurring-first",
-        action="store_true",
-        help=f"{only_with}Introduce the words that recur most first, whatever they cost",
+        action=argparse.BooleanOptionalAction,
+        help=f"{only_with}Introduce the words that recur most first, whatever they cost "
+        "(default), or with --no-most-recurring-first the most recurrence per expected tap",
     )
     p.add_argument(
-        "--free-tap", type=float, help=f"{only_with}Tap chance below which a word is left alone"
+        "--free-tap",
+        type=float,
+        help=f"{only_with}Tap chance below which a word is left alone (default 0.3)",
     )
 
 
@@ -635,13 +638,13 @@ def add_parser(sub) -> None:
     p.add_argument(
         "--passes",
         help="With --plan: the retelling's passes in order, comma separated, each NAME or "
-        "NAME:N for N versions a paragraph (draft, repair, sheet, edit; default "
-        "draft,repair,repair,edit)",
+        "NAME:N for N versions a paragraph (draft, repair, natural, sheet, edit; default "
+        "draft,repair,repair,natural,repair,natural)",
     )
     p.add_argument(
         "--reader",
         help="With --plan: what the rewriter is told of the reader's level, comma separated "
-        "(level, known-list, star-list; default level)",
+        "(level, known-list, star-list; default level,known-list)",
     )
     p.add_argument(
         "--brief",

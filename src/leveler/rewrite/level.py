@@ -28,7 +28,7 @@ EXAMPLE_SEED = 20261213
 #   star-list   every common word, known or not, one a line with 1-5 stars for the chance the
 #               reader knows it, the surest first
 READER_PARTS = ("level", "known-list", "star-list")
-DEFAULT_PARTS = ("level",)
+DEFAULT_PARTS = ("level", "known-list")
 # The known-words list: every word at least as common as the last rank band whose
 # first-meeting tap chance is below the last bound, in these bands of tap chance.
 KNOWN_WORD_BANDS = ((0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.30))

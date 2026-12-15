@@ -10,9 +10,10 @@ from __future__ import annotations
 from collections.abc import Callable, Collection
 
 READING_RUN = "reading"
-# The retelling as chosen so far (notes/plan-arm-2026-12-13): introduce the words that recur
-# most first, and leave alone any word the reader would tap less than three times in ten.
-RETELLING_FLAGS = ("--plan", "--most-recurring-first", "--free-tap", "0.3")
+# The retelling with its defaults: the passes (retelling.DEFAULT_PASSES), the plan's settings
+# (plan.PlanSettings), what the rewriter is told of the reader (level.DEFAULT_PARTS) and the
+# models (roles.DEFAULT_ROLES).
+RETELLING_FLAGS = ("--plan",)
 
 
 def chapter_to_write(

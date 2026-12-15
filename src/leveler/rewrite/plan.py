@@ -51,7 +51,7 @@ REPLACE = "replace"
 
 @dataclass(frozen=True)
 class PlanSettings:
-    free_tap: float = 0.10  # below this first-meeting tap chance a word is free
+    free_tap: float = 0.30  # below this first-meeting tap chance a word is free
     introduction_share: float = 0.6  # of the budget left after free and kept words
     near_eojeol: int = 20_000  # "soon": about the next 25 sections
     far_weight: float = 0.2  # an appearance later than that counts this much
@@ -59,7 +59,7 @@ class PlanSettings:
     most_new_words: int | None = None  # at most this many introduced per section; None: no cap
     # True: the words that recur most are introduced first, whatever they cost; False: the
     # most recurrence per expected tap first, which favours words the reader nearly knows
-    most_recurring_first: bool = False
+    most_recurring_first: bool = True
 
 
 @dataclass(frozen=True)

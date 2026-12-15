@@ -36,12 +36,13 @@ class RoleSettings:
     max_tokens: int = 16000
 
 
-# Starting point: Opus writes, Sonnet writes the questions, Haiku answers them.
+# Haiku in every role (the recipe of 2026-12-15: about 7 cents a section). The writing roles
+# think at high effort; the question writers need room for their thinking.
 DEFAULT_ROLES = {
-    REWRITER: RoleSettings(model="claude-opus-5-5", effort="high", thinking=True, max_tokens=64000),
-    EDITOR: RoleSettings(model="claude-opus-5-5", effort="high", thinking=True, max_tokens=64000),
-    FACT_WRITER: RoleSettings(model="claude-sonnet-5-5", effort="medium", thinking=True),
-    QUIZ_WRITER: RoleSettings(model="claude-sonnet-5-5", effort="high", thinking=True),
+    REWRITER: RoleSettings(effort="high", thinking=True, max_tokens=64000),
+    EDITOR: RoleSettings(effort="high", thinking=True, max_tokens=64000),
+    FACT_WRITER: RoleSettings(effort="medium", thinking=True, max_tokens=48000),
+    QUIZ_WRITER: RoleSettings(effort="high", thinking=True, max_tokens=48000),
     QUIZ_FILTER: RoleSettings(),
     CHECKER: RoleSettings(),
     ANSWERER: RoleSettings(),
