@@ -164,3 +164,19 @@ def joint_learner_args(learner_args, tmp_path_factory) -> list[str]:
         "--cache-dir",
         str(private / "cache"),
     ]
+
+
+@pytest.fixture(autouse=True)
+def reader_pages_stay_out_of_the_real_cache(monkeypatch, tmp_path):
+    """Apps made with the default cache folder would save their built pages among the owner's."""
+    from leveler.app.reader import Reader
+    from leveler.learner.current import DEFAULT_CACHE_DIR
+
+    page_file = Reader.page_file
+
+    def test_page_file(reader, book: str, chapter: int) -> Path:
+        if reader.settings.cache_dir == DEFAULT_CACHE_DIR:
+            return tmp_path / "reader-pages" / f"{book}-{chapter}.json"
+        return page_file(reader, book, chapter)
+
+    monkeypatch.setattr(Reader, "page_file", test_page_file)

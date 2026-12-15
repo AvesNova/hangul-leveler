@@ -12,8 +12,9 @@ router = APIRouter()
 
 # The installable app (Add to Home Screen / Install). No service worker on purpose: new book
 # sections are published while the app is open, and a stale offline cache would hide them.
-# The manifest holds one colour each, so it takes the light palette; the pages' theme-color
-# meta tags switch to the dark paper when the phone is in dark mode.
+# The manifest holds one colour each. The theme colour is the light paper (the pages' theme-color
+# meta tags switch to the dark paper when the phone is in dark mode); the background, which
+# Android also paints its button bar with, is the dark paper: the reader is used in dark mode.
 WEB_APP_MANIFEST = {
     "id": "/",
     "name": "Hangul Leveler",
@@ -24,7 +25,7 @@ WEB_APP_MANIFEST = {
     "scope": "/",
     "display": "standalone",
     "theme_color": PALETTES["light"]["paper"],
-    "background_color": PALETTES["light"]["paper"],
+    "background_color": PALETTES["dark"]["paper"],
     "icons": [
         {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
         {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},

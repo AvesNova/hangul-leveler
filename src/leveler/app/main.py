@@ -52,6 +52,7 @@ def create_app(
         app.state.results.snapshot()  # start computing now, so the page is ready sooner
         if settings.prepare_plans_on_startup:
             app.state.quiz.warm_up()  # bank and plans are ready before the first tap
+            app.state.reader.warm_up()  # model fitted, current section built, before a page opens
         app.state.backup.start_periodic()
         yield
         app.state.backup.stop(final_backup=settings.backup_on_shutdown)

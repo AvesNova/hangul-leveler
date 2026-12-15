@@ -93,8 +93,13 @@ class BuiltPage(NamedTuple):
     """A section's page as last built: from which text and with which learner model."""
 
     text: tuple  # title, body, glossary run and lexicon revision
-    learner: StrengthLearner | None
+    learner: object  # a StrengthLearner, None (no evidence yet) or FROM_DISK
     data: dict
+
+
+# The learner of a page read back from disk: whichever model built it, it is not the current
+# one, so the page is built again in the background.
+FROM_DISK = object()
 
 
 class BackgroundWork:
@@ -252,9 +257,46 @@ class Reader:
         text = (title, body, self.glossary(path), revision(self.settings.lexicon))
         built = self.pages.get((book, chapter))
         if built is None or built.text != text:
-            built = self.build_page(book, chapter, text, self.learner_at_hand())
+            built = self.saved_page(path, chapter, text) or self.build_page(
+                path, chapter, text, self.learner_at_hand()
+            )
         self.prepare_ahead(book, chapter)
         return built.data
+
+    def page_file(self, book: str, chapter: int) -> Path:
+        return self.settings.cache_dir / "reader-pages" / f"{book}-{chapter}.json"
+
+    def text_digest(self, path: Path, text: tuple) -> str:
+        """Identifies the text a page was built from across restarts of the server."""
+        title, body, _glossary, lexicon_revision = text
+        stamp = run_stamp(rewrite_source(path) or path)
+        identity = json.dumps([title, body, stamp, lexicon_revision])
+        return hashlib.sha256(identity.encode()).hexdigest()
+
+    def saved_page(self, path: Path, chapter: int, text: tuple) -> BuiltPage | None:
+        """The page saved by an earlier run of the server, if it was built from this text. It
+        is shown at once after a restart; it may come from older code or an older model, and
+        is built again in the background like every page."""
+        book = path.parent.name
+        try:
+            saved = json.loads(self.page_file(book, chapter).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if saved.get("text") != self.text_digest(path, text):
+            return None
+        built = BuiltPage(text, FROM_DISK, saved["data"])
+        self.pages[book, chapter] = built
+        return built
+
+    def warm_up(self) -> None:
+        """At startup, in the background: fit the learner model and build the section last
+        read and the one after it, so the first page opened does not wait for either."""
+        with self.reading_log.lock:
+            last_views = list(self.reading_log.history.last_views.values())
+        self.background.submit("model", self.learner)
+        for view in sorted(last_views, key=lambda event: event.time)[-1:]:
+            self.prepare_ahead(view.book, view.chapter)
+            self.prepare_ahead(view.book, view.chapter + 1)
 
     def prepare_ahead(self, book: str, chapter: int) -> None:
         """Have the section's page built with the current learner model, in the background."""
@@ -271,15 +313,22 @@ class Reader:
         learner = self.learner()
         built = self.pages.get((book, chapter))
         if built is None or built.text != text or built.learner is not learner:
-            self.build_page(book, chapter, text, learner)
+            self.build_page(path, chapter, text, learner)
 
     def build_page(
-        self, book: str, chapter: int, text: tuple, learner: StrengthLearner | None
+        self, path: Path, chapter: int, text: tuple, learner: StrengthLearner | None
     ) -> BuiltPage:
-        with self.preparation_lock:
+        book = path.parent.name
+        with self.preparation_lock:  # also: one writer of the page's file at a time
             data = self.prepare(book, chapter, *text, learner)
-        built = BuiltPage(text, learner, data)
-        self.pages[book, chapter] = built
+            built = BuiltPage(text, learner, data)
+            self.pages[book, chapter] = built
+            file = self.page_file(book, chapter)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            saved = {"text": self.text_digest(path, text), "data": data}
+            temporary = file.with_name(file.name + ".writing")
+            temporary.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(file)  # a reader of the file never sees half of it
         return built
 
     def _load_model(self, modifications: tuple[int | None, ...]) -> StrengthLearner | None:

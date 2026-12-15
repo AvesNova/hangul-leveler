@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
-from leveler.app.reader import BOOK
+from leveler.app.reader import BOOK, FROM_DISK
 from leveler.app.settings import AppSettings
 from leveler.books.rewritten import REWRITE_FILE
 from reading_snapshots import page_snapshot_fields
@@ -388,6 +388,7 @@ def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path
             private_repo=private,
             data_dir=tmp_path,
             observations=tmp_path / "no-observations.jsonl",
+            cache_dir=tmp_path / "cache",
             prepare_plans_on_startup=False,
         )
     )
@@ -407,6 +408,21 @@ def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path
     assert second["version"] == built.data["version"] and second["position"] == 0
     reader.background.wait()
     assert reader.pages["story", 1] is built  # same text, same model: left as it is
+
+    # After a restart the saved page is served without building; a changed text is built.
+    restarted = create_app(app.state.settings)
+    again = restarted.state.reader
+    again.prepare = None
+    assert TestClient(restarted).get("/dev/reader/books/story/chapters/1").json() == second
+    assert again.pages["story", 1].learner is FROM_DISK
+    again.prepare = lru_cache(maxsize=8)(again._prepare)
+    again.background.wait()
+    assert again.pages["story", 1].learner is None  # built again, with the current model (none)
+    book.write_text(
+        book.read_text(encoding="utf-8").replace("아침이다", "저녁이다"), encoding="utf-8"
+    )
+    changed = TestClient(restarted).get("/dev/reader/books/story/chapters/1").json()
+    assert changed["version"] != second["version"]
 
     # A section written while the book is open is listed, and built when its text changes.
     reader.prepare = lru_cache(maxsize=8)(reader._prepare)
