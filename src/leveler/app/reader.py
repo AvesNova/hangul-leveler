@@ -15,6 +15,7 @@ from functools import cached_property, lru_cache, partial
 from pathlib import Path
 from threading import Lock
 from typing import NamedTuple
+from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -326,7 +327,8 @@ class Reader:
             file = self.page_file(book, chapter)
             file.parent.mkdir(parents=True, exist_ok=True)
             saved = {"text": self.text_digest(path, text), "data": data}
-            temporary = file.with_name(file.name + ".writing")
+            # A name of its own: another server (or test app) may write the same page now.
+            temporary = file.with_name(f"{file.name}.{uuid4().hex}.writing")
             temporary.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
             temporary.replace(file)  # a reader of the file never sees half of it
         return built
