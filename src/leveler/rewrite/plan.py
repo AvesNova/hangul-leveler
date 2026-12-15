@@ -26,19 +26,21 @@ Budget of a section: its target tap rate times its length. The free words' own e
 and the kept words' cost come off first; `introduction_share` of what is left pays for new
 words, the rest is slack for replace words the rewriter has to keep.
 
-Assumption (plans made ahead of reading): a kept word's earlier appearances in planned sections
-count as met, so its tap chance falls along the model's repeat curve across sections, with no
-forgetting. Once a section has been read, the reader's real taps replace this in the fit.
-All thresholds are starting values, to be tuned on the owner's reading.
+Text before: a section is scored after one section's length of the planned sections before
+it (`SectionScorer.units_before`), as the rewrite loop and the reader score it. Of those, one
+already written counts as written; one not written yet counts as planned (assumption, plans
+are made ahead of writing): the kept words' appearances in its source, so a kept word's tap
+chance falls along the model's repeat curve. All thresholds are starting values, to be tuned
+on the owner's reading.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from leveler.text.lexicon.table import Resolved
+from leveler.learner.repeat_curve import PlacedUnit, TextUnits, units_before
 
 from .difficulty import Budget, SectionScorer
 from .sections import Chapter, Section, eojeol
@@ -80,10 +82,11 @@ class PlannedWord:
 class SectionPlan:
     section: Section
     budget_taps: float  # the target tap rate times the section's length
-    source_taps: float  # expected taps of the source as it is
+    source_taps: float  # expected taps of the source as it is, after the text before it
+    # what the plan scored the section after: the text before it within one section's length,
+    # as written or as planned (see the module docstring)
+    units_before: tuple[PlacedUnit, ...]
     words: list[PlannedWord] = field(default_factory=list)
-    # the kept words' appearances in the sections planned before this one (the assumption above)
-    met_before: tuple[Resolved, ...] = ()
 
     def group(self, name: str) -> list[PlannedWord]:
         return [word for word in self.words if word.group == name]
@@ -126,31 +129,31 @@ def plan_sections(
     scorer: SectionScorer,
     book: BookWords,
     sections: Sequence[Section],
+    written: Mapping[str, Sequence[str]],
     budget: Budget | None = None,
     settings: PlanSettings | None = None,
 ) -> list[SectionPlan]:
     """The plan of each section, in reading order: a word introduced in one section is kept in
-    the following ones. `sections` are consecutive sections of whole chapters."""
+    the following ones. `sections` are consecutive sections of whole chapters. `written`:
+    section id -> the paragraphs of each section already written. A section is scored after
+    the sections before it in `sections` (see the module docstring)."""
     budget = budget or Budget()
     settings = settings or PlanSettings()
     target_rate = (budget.target.low + budget.target.high) / 2
     kept: set[str] = set()
-    met: list[Resolved] = []  # the kept words' appearances in the sections planned so far
+    # per section: its content units as written, or its kept words' as planned
+    as_scored: list[TextUnits] = []
     within_chapter: dict[int, int] = {}
     plans = []
     for section in sections:
         start = book.chapter_starts[section.chapter] + within_chapter.get(section.chapter, 0)
         within_chapter[section.chapter] = within_chapter.get(section.chapter, 0) + section.eojeol
-        units = [
-            unit for paragraph in scorer.content_units(section.paragraphs) for unit in paragraph
-        ]
-        ranks = {unit.lemma: unit.rank for unit in units}
-        difficulty = scorer.difficulty(section.paragraphs, met)
+        source = scorer.text_units(section.paragraphs)
+        ranks = {placed.unit.lemma: placed.unit.rank for placed in source.units}
+        before = units_before(as_scored)
+        difficulty = scorer.difficulty(section.paragraphs, before)
         plan = SectionPlan(
-            section,
-            target_rate * section.eojeol / 100,
-            scorer.difficulty(section.paragraphs).expected_taps,
-            met_before=tuple(met),
+            section, target_rate * section.eojeol / 100, difficulty.expected_taps, before
         )
         by_lemma: dict[str, list] = {}
         for word in difficulty.words:
@@ -199,7 +202,10 @@ def plan_sections(
                 plan.words.append(_grouped(word, INTRODUCED))
             else:
                 plan.words.append(word)
-        met += [unit for unit in units if unit.lemma in kept]
+        if section.id in written:
+            as_scored.append(scorer.text_units(written[section.id]))
+        else:
+            as_scored.append(source.only(kept))
         plans.append(plan)
     return plans
 

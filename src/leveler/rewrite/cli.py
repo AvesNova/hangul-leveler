@@ -135,14 +135,16 @@ def _sections(args: argparse.Namespace) -> None:
         f"target: {budget.target.low:g}-{budget.target.high:g} expected taps per 100 eojeol; "
         + ", ".join(f"at most {c.taps:g} in any {c.eojeol} eojeol" for c in budget.target.caps)
     )
-    for section in sections:
+    # the source as it is, read from the start of the chosen chapters
+    for index, section in enumerate(sections):
         if section.number == 1:
             total = sum(s.eojeol for s in sections if s.chapter == section.chapter)
             print(
                 f"\n[{section.chapter}] {section.chapter_title}: {total} eojeol, "
                 f"{section.count} sections"
             )
-        difficulty = scorer.difficulty(section.paragraphs)
+        before = scorer.units_before([earlier.paragraphs for earlier in sections[:index]])
+        difficulty = scorer.difficulty(section.paragraphs, before)
         windows = ", ".join(
             f"max {difficulty.window_max(c.eojeol):.2f}/{c.eojeol} "
             f"({len(difficulty.dense_spots(c))} over)"
@@ -195,7 +197,13 @@ def _plan(args: argparse.Namespace) -> None:
     sections = _plan_sections(path, chapters, chosen, {}, _section_sizes(args))
     scorer = library.scorer(path)
     settings = _plan_settings(args)
-    plans = plan_sections(scorer, BookWords(scorer, chapters), sections, settings=settings)
+    plans = plan_sections(
+        scorer,
+        BookWords(scorer, chapters),
+        sections,
+        {},
+        settings=settings,
+    )
     print(plan_report(plans, args.shown))
 
 
@@ -337,11 +345,17 @@ def _run(args: argparse.Namespace) -> None:
     if args.continue_from:
         copied = continue_run(run_dir, args.continue_from)
         print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
-    sections = _plan_sections(path, chapters, chosen, read_records(run_dir / SECTIONS_FILE), sizes)
+    finished = read_records(run_dir / SECTIONS_FILE)
+    sections = _plan_sections(path, chapters, chosen, finished, sizes)
     calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
     # planned against what the rewriter aims at, as its drafts are checked
     plans = plan_sections(
-        scorer, BookWords(scorer, chapters), sections, budget.for_rewriter(), plan_settings
+        scorer,
+        BookWords(scorer, chapters),
+        sections,
+        {section_id: record["paragraphs"] for section_id, record in finished.items()},
+        budget.for_rewriter(),
+        plan_settings,
     )
     reader = library.reader_level(path, reader_parts, writer_texts(brief))
     plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief, checks) for plan in plans}

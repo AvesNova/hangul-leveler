@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 from leveler.learner.current_strength import fit_strength_learner
-from leveler.learner.event_replay import QUIZ, READING, READING_FIRST, Occasion
+from leveler.learner.event_replay import QUIZ, READING, READING_GROUP, Occasion
 from leveler.learner.features import WordFeatureSource
 
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
@@ -17,7 +17,7 @@ def test_reading_forecasts_use_the_book_offset_and_the_latest_book_for_a_new_one
         for index, word in enumerate(words):
             at = NOW + timedelta(hours=hours)
             outcome = "tap" if index % tap_every == 0 else "no_tap"
-            group = ((READING_FIRST, outcome),)
+            group = ((READING_GROUP, outcome),)
             events.append(Occasion(word, READING, at, at, outcome == "no_tap", group, book=book))
     learner = fit_strength_learner(WordFeatureSource(lexicon, {}), events)
     assert learner.books == ("hard", "easy")

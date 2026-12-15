@@ -18,11 +18,12 @@ from leveler.rewrite.prompts import (
 )
 from leveler.rewrite.providers import Completion, FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.run import rewrite_sections
 from leveler.rewrite.sections import Chapter, Section
 from leveler.rewrite.style import pronoun_counts, style_lines
 from leveler.text import tags
 
-# First-meeting tap chance per word; every later appearance in a window halves it.
+# Tap chance per word at repeat count 0; every repeat ahead of the present halves it.
 TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "낯선": 0.6}
 SOURCE = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 LATER = " ".join(["자주 쉬운 쉬운 쉬운 쉬운"] * 4)
@@ -53,15 +54,18 @@ def _scorer() -> SectionScorer:
             analysed.append(units)
         return analysed
 
-    def window_reading(units):
+    def forecast_reading(before, units):
         seen: dict[str, int] = {}
+        for placed in before:
+            seen[placed.unit.lemma] = seen.get(placed.unit.lemma, 0) + 1
         no_tap = []
-        for unit in units:
-            no_tap.append(1 - TAP[unit.lemma] / 2 ** seen.get(unit.lemma, 0))
-            seen[unit.lemma] = seen.get(unit.lemma, 0) + 1
+        for placed in units:
+            lemma = placed.unit.lemma
+            no_tap.append(1 - TAP[lemma] / 2 ** seen.get(lemma, 0))
+            seen[lemma] = seen.get(lemma, 0) + 1
         return no_tap
 
-    return SectionScorer(analyse, window_reading)
+    return SectionScorer(analyse, forecast_reading)
 
 
 def _model(system: str, messages: list[dict]) -> str:
@@ -87,7 +91,12 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair"), brief
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
     (plan,) = plan_sections(
-        scorer, BookWords(scorer, chapters), [section], BUDGET, PlanSettings(introduction_share=1.0)
+        scorer,
+        BookWords(scorer, chapters),
+        [section],
+        {},
+        BUDGET,
+        PlanSettings(introduction_share=1.0),
     )
     calls = Calls(
         roles_with({}),
@@ -96,7 +105,7 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair"), brief
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
     planned = PlanArm(plan, "the reader", passes, brief)
-    result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), planned)
+    result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), planned, ())
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
 
@@ -338,3 +347,44 @@ def test_a_repair_after_the_naturalness_pass_is_told_of_the_editor_in_the_thread
     assert again["messages"][3]["content"] == [{"type": "text", "text": repair["reply"]}]
     latest = again["messages"][4]["content"][0]["text"]
     assert latest.startswith("Since your last reply an editor") and harder in latest
+
+
+def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_as_written(
+    tmp_path,
+):
+    scorer = _scorer()
+    sections = [Section(0, "장", 1, 2, (SOURCE,)), Section(0, "장", 2, 2, (SOURCE,))]
+    chapters = [Chapter("장", [SOURCE, SOURCE], ()), Chapter("다음", [LATER], ())]
+    # accepted up to 5 expected taps per 100 eojeol: the repaired text alone is over it
+    budget = Budget(target=Band(10.0, 10.0, ()), accept=Band(0.0, 5.0, ()), rewriter_aim=1.0)
+    plans = plan_sections(
+        scorer,
+        BookWords(scorer, chapters),
+        sections,
+        {},
+        budget,
+        PlanSettings(introduction_share=1.0),
+    )
+    calls = Calls(
+        roles_with({}),
+        tmp_path,
+        SpendCeiling(None),
+        provider_factory=lambda settings: FakeProvider(settings.model, fn=_model),
+    )
+    arms = {plan.section.id: PlanArm(plan, "the reader", ("draft", "repair")) for plan in plans}
+    first, second = rewrite_sections(
+        sections, scorer, calls, budget, "책", lambda chapter: (), arms, None,
+        lambda records: None, lambda message: None,
+    )  # fmt: skip
+    assert second["paragraphs"] == [REPAIRED]
+    units_before = scorer.units_before([first["paragraphs"]])
+    assert first["plan"]["units_before"] == 0
+    assert second["plan"]["units_before"] == len(units_before)
+    # the plan's check and the attempt's own difficulty: one number for each attempt
+    checks = second["plan"]["attempt_checks"]
+    assert [check["rate"] for check in checks] == [a["rate"] for a in second["attempts"]]
+    # the first section's 자주 is in the text before it: its repeat costs half
+    after_first = scorer.difficulty([REPAIRED], units_before)
+    assert second["plan"]["final_check"]["rate"] == round(after_first.rate, 3)
+    assert after_first.rate < 5.0 < scorer.difficulty([REPAIRED], ()).rate
+    assert second["accepted"] and second["attempts"][second["chosen"]]["problems"] == []

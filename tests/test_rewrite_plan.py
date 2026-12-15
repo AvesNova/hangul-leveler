@@ -17,7 +17,7 @@ from leveler.rewrite.plan import (
 from leveler.rewrite.sections import Chapter, Section
 from leveler.text import tags
 
-# First-meeting tap chance per word; every later appearance in a window halves it.
+# Tap chance per word at repeat count 0; every use before it halves it.
 TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "흔한": 0.6}
 FIRST = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 SECOND = "쉬운 자주 흔한 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
@@ -44,15 +44,18 @@ def _scorer() -> SectionScorer:
             analysed.append(units)
         return analysed
 
-    def window_reading(units):
+    def forecast_reading(before, units):
         seen: dict[str, int] = {}
+        for placed in before:
+            seen[placed.unit.lemma] = seen.get(placed.unit.lemma, 0) + 1
         no_tap = []
-        for unit in units:
-            no_tap.append(1 - TAP[unit.lemma] / 2 ** seen.get(unit.lemma, 0))
-            seen[unit.lemma] = seen.get(unit.lemma, 0) + 1
+        for placed in units:
+            lemma = placed.unit.lemma
+            no_tap.append(1 - TAP[lemma] / 2 ** seen.get(lemma, 0))
+            seen[lemma] = seen.get(lemma, 0) + 1
         return no_tap
 
-    return SectionScorer(analyse, window_reading)
+    return SectionScorer(analyse, forecast_reading)
 
 
 def _plans(settings: PlanSettings):
@@ -61,7 +64,7 @@ def _plans(settings: PlanSettings):
     scorer = _scorer()
     # a budget of 10 expected taps per 100 eojeol: one tap for a section of ten eojeol
     budget = Budget(target=Band(10.0, 10.0, ()))
-    return plan_sections(scorer, BookWords(scorer, chapters), sections, budget, settings)
+    return plan_sections(scorer, BookWords(scorer, chapters), sections, {}, budget, settings)
 
 
 def _groups(plan) -> dict[str, str]:
@@ -113,3 +116,38 @@ def test_report_lists_each_group():
     report = plan_report(_plans(PlanSettings(introduction_share=1.0)))
     assert "introduced: 1 words" in report
     assert "자주 (자주): tap 60%" in report
+
+
+def test_a_section_is_planned_after_the_text_before_it_as_written_or_planned():
+    scorer = _scorer()
+    chapters = [Chapter("one", [FIRST, SECOND], ()), Chapter("two", [SECOND], ())]
+    sections = [
+        Section(0, "one", 1, 2, (FIRST,)),
+        Section(0, "one", 2, 2, (SECOND,)),
+        Section(1, "two", 1, 1, (SECOND,)),
+    ]
+    budget = Budget(target=Band(10.0, 10.0, ()))
+    # the first section is already written, and its retelling uses 흔한 twice
+    written = {sections[0].id: ["쉬운 흔한 쉬운 흔한"]}
+
+    first, second, next_chapter = plan_sections(
+        scorer,
+        BookWords(scorer, chapters),
+        sections,
+        written,
+        budget,
+        PlanSettings(introduction_share=1.0),
+    )
+
+    def placed(plan):
+        return [(unit.unit.lemma, unit.eojeol) for unit in plan.units_before]
+
+    assert first.units_before == ()
+    # the second section is scored after the first as written, not as planned, placed before it
+    assert placed(second) == [("쉬운", -4), ("흔한", -3), ("쉬운", -2), ("흔한", -1)]
+    assert round({word.lemma: word.tap_chance for word in second.words}["흔한"], 6) == 0.15
+    assert second.source_taps == scorer.difficulty((SECOND,), second.units_before).expected_taps
+    # the next chapter counts both, whatever the chapter: the first as written, the second as
+    # planned (its kept words, where its source has them)
+    assert placed(next_chapter)[:4] == [(lemma, at - 10) for lemma, at in placed(second)]
+    assert len(next_chapter.units_before) > 4

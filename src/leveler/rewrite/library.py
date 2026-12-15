@@ -43,7 +43,11 @@ class Library:
             return reader.analyse_blocks(blocks, glossary, [None] * len(blocks), lexicon_revision)
 
         reading_book = rewritten_slug(glossary_book.parent.name)
-        return SectionScorer(analyse, lambda units: learner.window_reading(units, reading_book))
+
+        def forecast_reading(before, units):
+            return learner.forecast_reading(before, units, reading_book)
+
+        return SectionScorer(analyse, forecast_reading)
 
     def reader_level(
         self,

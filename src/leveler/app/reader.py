@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import sys
 import traceback
 from collections.abc import Callable, Hashable
@@ -31,7 +30,13 @@ from leveler.app.section_quiz import (
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.app.unit_popups import UnitPopups
-from leveler.books.blocks import Block, split_blocks, split_chapters
+from leveler.books.blocks import (
+    PAGE_GROUP,
+    Block,
+    page_group_count,
+    split_blocks,
+    split_chapters,
+)
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.store import run_stamp
 from leveler.books.rewritten import (
@@ -61,6 +66,12 @@ from leveler.learner.reading_pages import (
     ChapterLayout,
     PageGroup,
     WordPlace,
+)
+from leveler.learner.repeat_curve import (
+    REPEAT_WINDOW_EOJEOL,
+    PlacedUnit,
+    TextUnits,
+    units_before,
 )
 from leveler.paths import git_commit
 from leveler.text import tags
@@ -93,7 +104,9 @@ class TappableUnit(NamedTuple):
 class BuiltPage(NamedTuple):
     """A section's page as last built: from which text and with which learner model."""
 
-    text: tuple  # title, body, glossary run and lexicon revision
+    # title, body, the chapters before it its words' repeat counts reach into
+    # (Reader.page_text), glossary run and lexicon revision
+    text: tuple
     learner: object  # a StrengthLearner, None (no evidence yet) or FROM_DISK
     data: dict
 
@@ -154,7 +167,8 @@ class Reader:
         self.lexicon = lru_cache(maxsize=2)(self._load_lexicon)
         self.load_model = lru_cache(maxsize=1)(self._load_model)
         self.prepare = lru_cache(maxsize=8)(self._prepare)
-        self.analyse_chapter = lru_cache(maxsize=8)(self._analyse_chapter)
+        # a section's page analyses the unread sections before it too
+        self.analyse_chapter = lru_cache(maxsize=32)(self._analyse_chapter)
         self.resolver = lru_cache(maxsize=4)(self._resolver)
         self.load_glossary = lru_cache(maxsize=4)(self._load_glossary)
         self.resolve_page = lru_cache(maxsize=512)(self._resolve_page)
@@ -255,7 +269,7 @@ class Reader:
         this text is returned at once, and brought up to the current learner model in the
         background: what the reader sees may be one model behind, never one wait behind."""
         book = path.parent.name
-        text = (title, body, self.glossary(path), revision(self.settings.lexicon))
+        text = self.page_text(path, chapter, title, body)
         built = self.pages.get((book, chapter))
         if built is None or built.text != text:
             built = self.saved_page(path, chapter, text) or self.build_page(
@@ -264,14 +278,30 @@ class Reader:
         self.prepare_ahead(book, chapter)
         return built.data
 
+    def page_text(self, path: Path, chapter: int, title: str, body: str) -> tuple:
+        """Everything a section's page is built from: its title and body, the (index, title,
+        body) of each chapter before it that lies within one section's length of its start
+        (`REPEAT_WINDOW_EOJEOL`; their words count in its repeat counts), the glossary run and
+        the lexicon revision."""
+        chapters = self.chapters(path)
+        before: list[tuple[int, str, str]] = []
+        length = 0
+        for index in range(min(chapter, len(chapters)) - 1, -1, -1):
+            if length >= REPEAT_WINDOW_EOJEOL:
+                break
+            earlier_title, earlier_body = chapters[index]
+            before.insert(0, (index, earlier_title, earlier_body))
+            length += page_group_count(earlier_body, earlier_title)
+        return (title, body, tuple(before), self.glossary(path), revision(self.settings.lexicon))
+
     def page_file(self, book: str, chapter: int) -> Path:
         return self.settings.cache_dir / "reader-pages" / f"{book}-{chapter}.json"
 
     def text_digest(self, path: Path, text: tuple) -> str:
         """Identifies the text a page was built from across restarts of the server."""
-        title, body, _glossary, lexicon_revision = text
+        title, body, before, _glossary, lexicon_revision = text
         stamp = run_stamp(rewrite_source(path) or path)
-        identity = json.dumps([title, body, stamp, lexicon_revision])
+        identity = json.dumps([title, body, before, stamp, lexicon_revision])
         return hashlib.sha256(identity.encode()).hexdigest()
 
     def saved_page(self, path: Path, chapter: int, text: tuple) -> BuiltPage | None:
@@ -310,7 +340,7 @@ class Reader:
         if not 0 <= chapter < len(chapters):
             return
         title, body = chapters[chapter]
-        text = (title, body, self.glossary(path), revision(self.settings.lexicon))
+        text = self.page_text(path, chapter, title, body)
         learner = self.learner()
         built = self.pages.get((book, chapter))
         if built is None or built.text != text or built.learner is not learner:
@@ -336,12 +366,15 @@ class Reader:
     def _load_model(self, modifications: tuple[int | None, ...]) -> StrengthLearner | None:
         settings = self.settings
         try:
+            with self.reading_log.lock:
+                events = read_reading_events(self.reading_log.path)
             return current_strength(
                 self.lexicon(modifications[0]),
                 settings.observations,
                 settings.facts,
                 settings.cache_dir,
-                self.measurements(),
+                events,
+                self.resolve_page_in_book,
             )
         except NoObservations:
             return None
@@ -426,12 +459,53 @@ class Reader:
                 chapter, title, body, self.glossary(path), revision(self.settings.lexicon)
             )
 
+    def chapter_forecasts(
+        self, path: Path, chapter: int, learner: StrengthLearner
+    ) -> dict[str, float] | None:
+        """The no-tap forecast of each content unit (word id -> probability) of a chapter of
+        the current book file, as its page shows it; None when there is no such chapter."""
+        chapters = self.chapters(path)
+        if not 0 <= chapter < len(chapters):
+            return None
+        title, body = chapters[chapter]
+        _, _, before, glossary, lexicon_revision = self.page_text(path, chapter, title, body)
+        with self.preparation_lock:
+            return self.content_forecasts(
+                path.parent.name, chapter, title, body, before, glossary, lexicon_revision, learner
+            )
+
+    def content_forecasts(
+        self,
+        book: str,
+        chapter_index,
+        title,
+        body,
+        before,
+        glossary,
+        lexicon_revision,
+        learner: StrengthLearner,
+    ) -> dict[str, float]:
+        """The no-tap forecast of each content unit of a chapter (word id -> probability): the
+        one scoring of the reader page and the word block. A unit's repeat count counts its
+        lemma's uses within one section's length before it, read or not, in this chapter and
+        the ones before it (`before`, from `page_text`)."""
+        earlier = [
+            self.placed_content(index, earlier_title, earlier_body, glossary, lexicon_revision)
+            for index, earlier_title, earlier_body in before
+        ]
+        chapter = self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision)
+        keys = [key for key, unit in chapter["units"].items() if unit.kind == tags.KIND_CONTENT]
+        own = self.placed_content(chapter_index, title, body, glossary, lexicon_revision)
+        no_tap = learner.forecast_reading(units_before(earlier), own.units, book)
+        return dict(zip(keys, no_tap, strict=True))
+
     def _prepare(
         self,
         book: str,
         chapter_index,
         title,
         body,
+        before,
         glossary,
         lexicon_revision,
         learner: StrengthLearner | None,
@@ -441,12 +515,11 @@ class Reader:
         content = {
             key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
         }
-        # The chapter is the scoring window: a unit's appearance counts its earlier ones in it.
-        baselines = (
-            dict(zip(content, learner.window_reading(list(content.values()), book), strict=True))
-            if learner is not None
-            else {}
-        )
+        baselines = {}
+        if learner is not None:
+            baselines = self.content_forecasts(
+                book, chapter_index, title, body, before, glossary, lexicon_revision, learner
+            )
         words = {}
         for key, unit in units.items():
             popup = self.popups.popup(unit.kind, unit.resolved, unit.gloss)
@@ -502,6 +575,17 @@ class Reader:
             "difficulty": difficulty,
             "baseline_model": "shared_continuous_strength" if learner else None,
         }
+
+    def placed_content(self, chapter_index, title, body, glossary, lexicon_revision) -> TextUnits:
+        """The content units of a chapter in reading order, each on its page group."""
+        chapter = self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision)
+        layout = chapter["layout"]
+        units = tuple(
+            PlacedUnit(unit.resolved, layout.group_of[key])
+            for key, unit in chapter["units"].items()
+            if unit.kind == tags.KIND_CONTENT
+        )
+        return TextUnits(units, len(layout.groups))
 
     def analyse_blocks(
         self, blocks: list[Block], glossary: GlossaryRun | None, steps, lexicon_revision
@@ -566,7 +650,7 @@ class Reader:
             paragraph_groups = []
             content_groups = []
             glosses = english_gloss_spans(paragraph)
-            for match in re.finditer(r"\S+", paragraph):
+            for match in PAGE_GROUP.finditer(paragraph):  # as books.blocks numbers them
                 start, end = match.span()
                 group_words = tuple(
                     spans[offset][1] for offset in range(start, end) if offset in spans

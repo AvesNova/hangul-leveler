@@ -159,5 +159,19 @@ def split_blocks(body: str, title: str) -> list[Block]:
     return blocks
 
 
+PAGE_GROUP = re.compile(r"\S+")
+
+
+def page_group_count(body: str, title: str) -> int:
+    """How many page groups a chapter has: whitespace-separated runs of its blocks that are
+    not images, numbered through the chapter as the reader pages it (a page is groups
+    [start, end)). Its length in eojeol, as the reader counts it."""
+    return sum(
+        len(PAGE_GROUP.findall(block.text))
+        for block in split_blocks(body, title)
+        if not block.image
+    )
+
+
 def _collapse(text: str) -> str:
     return re.sub(r"\s+", "", text)

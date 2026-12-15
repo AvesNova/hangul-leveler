@@ -9,8 +9,7 @@ from leveler.learner.event_replay import (
     EMISSIONS,
     QUIZ,
     READING,
-    READING_FIRST,
-    READING_GROUPS,
+    READING_GROUP,
     Occasion,
     evidence_books,
     occasions,
@@ -72,7 +71,9 @@ def test_reader_replay_keeps_gloss_after_a_misclick_and_waits_for_page_completio
     ]
     events = occasions(evidence, [])
     scored = [event for event in events if event.result is not None]
-    assert all(event.at == shown.time and event.available_at == advance.time for event in scored)
+    # dated when they happened, known once the page was completed
+    assert [event.at for event in scored] == [second_tap.time, advance.time, advance.time]
+    assert all(event.available_at == advance.time for event in scored)
 
 
 def test_repeated_completed_views_of_a_page_count_once_but_glosses_stay():
@@ -113,12 +114,7 @@ def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexic
             at = NOW + timedelta(hours=phase, seconds=index)
             outcome = bool(index % 2)
             evidence = (
-                (
-                    (
-                        READING_FIRST if phase == 0 else READING_GROUPS[1],
-                        "no_tap" if outcome else "tap",
-                    ),
-                )
+                ((READING_GROUP, "no_tap" if outcome else "tap"),)
                 if channel == READING
                 else (("first", "know"), ("after_know", "match" if outcome else "miss"))
             )
@@ -146,7 +142,7 @@ def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexic
 def test_reading_evidence_is_counted_per_book_slot_most_recent_book_last():
     def read(word, book, hours, outcome="tap"):
         at = NOW + timedelta(hours=hours)
-        group = ((READING_FIRST, outcome),)
+        group = ((READING_GROUP, outcome),)
         return Occasion(word, READING, at, at, outcome == "no_tap", group, book=book)
 
     quiz = Occasion("가", QUIZ, NOW, NOW, True, (("first", "know"),))
@@ -156,7 +152,7 @@ def test_reading_evidence_is_counted_per_book_slot_most_recent_book_last():
     counts = word_emission_counts(events, books)["가"]
     assert counts.shape == (3, len(EMISSIONS))
     assert counts[0, EMISSION_INDEX["first", "know"]] == 1
-    assert counts[1, EMISSION_INDEX[READING_FIRST, "tap"]] == 2
-    assert counts[2, EMISSION_INDEX[READING_FIRST, "no_tap"]] == 1
+    assert counts[1, EMISSION_INDEX[READING_GROUP, "tap"]] == 2
+    assert counts[2, EMISSION_INDEX[READING_GROUP, "no_tap"]] == 1
     # Without books, every reading outcome is pooled into slot 0.
-    assert word_emission_counts(events)["가"][0, EMISSION_INDEX[READING_FIRST, "tap"]] == 2
+    assert word_emission_counts(events)["가"][0, EMISSION_INDEX[READING_GROUP, "tap"]] == 2

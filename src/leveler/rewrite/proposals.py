@@ -31,7 +31,10 @@ one reply may differ too little to give the choice anything to do (see the recor
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import Attempt, failed_fact_lines, paragraphs_of
 from .difficulty import Budget, Difficulty, SectionScorer, WordTap
@@ -129,10 +132,15 @@ def keep_words_wanted(plan: SectionPlan, source: Difficulty) -> list[set[str]]:
 
 
 def scored_versions(
-    scorer: SectionScorer, plan: SectionPlan, source: Difficulty, texts: list[list[str]]
+    scorer: SectionScorer,
+    plan: SectionPlan,
+    source: Difficulty,
+    texts: list[list[str]],
+    units_before: Sequence[PlacedUnit],
 ) -> ScoredVersions:
     """Score every version: version k of every paragraph is scored as one text (a paragraph
-    with fewer versions lends its last), so each version is costed among neighbours."""
+    with fewer versions lends its last), so each version is costed among neighbours, after
+    `units_before` (the content units within one section's length before the section)."""
     keep = {word.lemma for word in plan.words if word.group in (KEPT, INTRODUCED)}
     wanted = keep_words_wanted(plan, source)
     costs: list[list[float]] = [[] for _ in texts]
@@ -140,7 +148,7 @@ def scored_versions(
     lacking: list[list[int]] = [[] for _ in texts]
     for layer in range(max(len(versions) for versions in texts)):
         layout = [versions[min(layer, len(versions) - 1)] for versions in texts]
-        difficulty = scorer.difficulty(layout, plan.met_before)
+        difficulty = scorer.difficulty(layout, units_before)
         taps = [0.0] * len(texts)
         present: list[set[str]] = [set() for _ in texts]
         first_uses: list[dict[str, WordTap]] = [{} for _ in texts]

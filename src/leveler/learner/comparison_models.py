@@ -12,7 +12,7 @@ from leveler.learner.event_replay import (
     EMISSION_INDEX,
     EMISSIONS,
     GROUPS,
-    READING_GROUPS,
+    READING_GROUP,
 )
 
 REGULARIZATION = 2.0
@@ -83,7 +83,7 @@ class ClassModel:
         initial = np.zeros((classes, len(EMISSIONS)))
         # Break label symmetry using the expected ordering of the two binary targets.
         for group, response in (
-            *((group, "no_tap") for group in READING_GROUPS),
+            (READING_GROUP, "no_tap"),
             ("first", "know"),
             ("after_know", "match"),
         ):
@@ -126,19 +126,17 @@ class ClassModel:
             _log_probabilities(fit.x[prior_size:].reshape(classes, -1)),
         )
 
-    def predict(
-        self, lexical: np.ndarray, counts: np.ndarray, channel: np.ndarray, group: np.ndarray
-    ) -> np.ndarray:
+    def predict(self, lexical: np.ndarray, counts: np.ndarray, channel: np.ndarray) -> np.ndarray:
         logits = self.coefficients[0] + lexical @ self.coefficients[1:]
         scores = _log_prior(logits) + counts @ self.log_probabilities.T
         posterior = np.exp(scores - logsumexp(scores, axis=1)[:, None])
-        reads = [self.log_probabilities[:, EMISSION_INDEX[g, "no_tap"]] for g in READING_GROUPS]
+        read = self.log_probabilities[:, EMISSION_INDEX[READING_GROUP, "no_tap"]]
         quiz = (
             self.log_probabilities[:, EMISSION_INDEX["first", "know"]]
             + self.log_probabilities[:, EMISSION_INDEX["after_know", "match"]]
         )
-        options = np.exp(np.array([quiz, *reads]))  # rows: quiz, then each reading group
-        return np.einsum("ij,ij->i", posterior, options[np.where(channel == 1, 0, 1 + group)])
+        options = np.exp(np.array([quiz, read]))  # rows: quiz, reading
+        return np.einsum("ij,ij->i", posterior, options[np.where(channel == 1, 0, 1)])
 
 
 def _log_prior(logits: np.ndarray) -> np.ndarray:

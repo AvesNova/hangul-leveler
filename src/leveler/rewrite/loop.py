@@ -8,7 +8,10 @@
   3. the quiz is answered from the final text by a model
 
 The passes work against `budget.for_rewriter()`, a little below the budget, because the later
-passes tend to make the text harder; the section's acceptance uses the full budget.
+passes tend to make the text harder; the section's acceptance uses the full budget. Every score
+of the section (the source's, the plan's check, each attempt's, acceptance) is taken after
+one section's length of the text before it (`units_before`, `SectionScorer.units_before`),
+as the reader scores it.
 
 Caching: every rewriter call is a fresh conversation built from three cached blocks, from the
 most to the least shared: the system prompt and the book with its names (the same for every
@@ -22,6 +25,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+
+from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import Attempt
 from .difficulty import Budget, Difficulty, SectionScorer
@@ -166,15 +171,17 @@ def rewrite_section(
     section: Section,
     context: Context,
     planned: PlanArm,
+    units_before: tuple[PlacedUnit, ...],
 ) -> SectionResult:
     """The section retold (retelling.py): the rewriter follows the section's vocabulary plan
-    through the arm's passes."""
+    through the arm's passes. `units_before`: the content units within one section's length
+    before the section (`SectionScorer.units_before`)."""
     facts_written = checkable_facts(calls, section, write_facts(calls, section))
     facts = [g.question for g in facts_written if g.correct]
     questions, quiz_names = write_quiz(calls, section)
     quiz_written = filter_quiz(calls, section, questions, [*context.names, *quiz_names])
     quiz = quiz_written.kept[:QUIZ_KEPT]
-    source = scorer.difficulty(section.paragraphs)
+    source = scorer.difficulty(section.paragraphs, units_before)
     result = SectionResult(section, facts_written, quiz_written, quiz_names, source)
 
     aimed = budget.for_rewriter()
@@ -207,7 +214,16 @@ def rewrite_section(
         return json.loads(reply.text) if schema else reply.text
 
     shop = Workshop(
-        calls, scorer, aimed, section, context.names, facts, source, planned, rewriter_call
+        calls,
+        scorer,
+        aimed,
+        section,
+        context.names,
+        facts,
+        source,
+        planned,
+        units_before,
+        rewriter_call,
     )
     telling = retell(shop)
     result.attempts, result.chosen = telling.attempts, telling.standing
@@ -216,6 +232,7 @@ def rewrite_section(
         telling.checks[telling.standing],
         telling.kept_words_standing(),
         telling.checks,
+        units_before,
     )
     result.plan["passes"] = list(planned.passes)
     result.plan["pronouns_per_100_eojeol"] = [

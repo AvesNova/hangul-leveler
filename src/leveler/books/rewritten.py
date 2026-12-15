@@ -5,10 +5,13 @@ The reader analyses a rewritten book with its source book's names list (all of i
 glossary's steps belong to the source text), so names stay names in the rewrite. Inline English
 glosses (`가운(gown)`) are shown, never tappable, styled as the reader's settings say; the
 glossed word itself stays tappable, but is no reading evidence (`learner/reading_evidence.py`).
+
+Reader chapter i of a rewritten book is section i of its `rewrite.json`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -38,6 +41,13 @@ def glossed_word_spans(text: str) -> list[tuple[int, int]]:
 
 def rewritten_slug(source_slug: str) -> str:
     return f"{source_slug}-rewrite"
+
+
+def section_id(chapter: int, number: int, text: str) -> str:
+    """The id of section `number` (from 1) of source chapter `chapter` (the source book's
+    chapter index as the reader numbers them), with `text`: `ch03-s02-1a2b3c4d`."""
+    digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+    return f"ch{chapter:02d}-s{number:02d}-{digest}"
 
 
 def rewrite_source(book_path: Path) -> Path | None:

@@ -46,7 +46,8 @@ def _scorer() -> SectionScorer:
         return [[unit(p, w) for w in dict.fromkeys(p.split())] for p in paragraphs]
 
     return SectionScorer(
-        analyse, lambda units: [0.1 if u.lemma == "어려운" else 1.0 for u in units]
+        analyse,
+        lambda before, units: [0.1 if u.unit.lemma == "어려운" else 1.0 for u in units],
     )
 
 
@@ -87,7 +88,7 @@ BUDGET = Budget(target=BAND, accept=BAND, rewriter_aim=1.0)
 
 def _arm(section: Section) -> PlanArm:
     """A plan with no words to keep or replace, retold by a draft and a repair."""
-    return PlanArm(SectionPlan(section, 0.0, 0.0), "the reader", ("draft", "repair"))
+    return PlanArm(SectionPlan(section, 0.0, 0.0, ()), "the reader", ("draft", "repair"))
 
 
 def test_paragraph_parsing_and_changes():
@@ -112,7 +113,7 @@ def _rewriter_requests(calls):
 def test_a_repair_shares_the_drafts_cached_prefix_through_the_section_source(tmp_path):
     calls = _calls(tmp_path)
     section = Section(0, "장", 1, 1, SOURCE)
-    rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section))
+    rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ())
     (draft_system, draft, draft_params), (repair_system, repair, repair_params) = (
         _rewriter_requests(calls)
     )
@@ -149,7 +150,7 @@ def test_the_closed_book_filter_sees_names_masked_and_drops_are_counted(tmp_path
     calls = _calls(tmp_path)
     section = Section(0, "장", 1, 1, SOURCE)
     result = rewrite_section(
-        calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section)
+        calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
     )
     closed, opened = (
         content_text(messages[0]["content"])

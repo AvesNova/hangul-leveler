@@ -3,6 +3,10 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
+from leveler.learner.current_strength import fit_strength_learner
+from leveler.learner.event_replay import occasions
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import FollowUp, Observation
 from leveler.learner.page_forecast import forecast_pages
@@ -14,6 +18,8 @@ from leveler.learner.reading_evidence import (
     reading_evidence,
     unit_outcomes,
 )
+from leveler.learner.repeat_curve import RepeatCurve, fit_repeat_curve
+from leveler.learner.rolling_origin import causal_forecasts, repeat_curve_pairs
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -106,7 +112,7 @@ def quiz(word: str, answer: str, at: datetime) -> Observation:
     )
 
 
-def test_a_chapter_is_forecast_from_evidence_completed_before_it_started(lexicon):
+def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
     words = sorted(lexicon.by_lemma)[:6]
     quizzes = [
         quiz(word, "know" if index % 2 else "new", START - timedelta(days=1))
@@ -123,19 +129,53 @@ def test_a_chapter_is_forecast_from_evidence_completed_before_it_started(lexicon
     pages = forecast_pages(
         events, quizzes, word_per_token_resolver, WordFeatureSource(lexicon, {}), BOOK
     )
-    # Pages 1 and 2 share chapter 0: both are forecast before its first page; chapter 1 knows both.
-    assert [page.book_reading for page in pages] == [0, 0, 6]
+    # Each page is forecast at its own page turn: it knows the pages completed before it.
+    assert [page.book_reading for page in pages] == [0, 3, 6]
     assert [page.training_quiz for page in pages] == [6, 6, 6]
     assert [[o.tapped for o in page.occurrences] for page in pages] == [
         [True, False, False],
         [False, False, False],
         [False, False, False],
     ]
-    evidence = reading_evidence(events, word_per_token_resolver)
-    appearances = {(item.chapter, item.word): item.appearance for item in evidence}
-    assert appearances[0, words[2]] == 1  # second appearance in chapter 0
-    assert appearances[1, words[2]] == 0  # a new chapter starts the count again
-    assert {item.window_start for item in evidence if item.chapter == 0} == {START}
+    # Every occurrence ahead of a page turn, up to SECTIONS_AHEAD sections on, is a pair; its
+    # repeat count counts the lemma's uses within one section's length before it, read or not.
+    all_occasions = occasions(reading_evidence(events, word_per_token_resolver), quizzes)
+    pairs = repeat_curve_pairs(
+        events,
+        word_per_token_resolver,
+        all_occasions,
+        lambda training, warm: fit_strength_learner(WordFeatureSource(lexicon, {}), training),
+    )
+    by_present = {}
+    for row, count in enumerate(pairs.counts):
+        present = pairs.presents[pairs.present_index[row]]
+        by_present.setdefault(present.page, []).append((pairs.occurrence(row).unit.lemma, count))
+    assert (
+        by_present[0]
+        == [
+            *((word, 0) for word in words[:3]),
+            (words[2], 1),  # met on page 0
+            *((word, 0) for word in words[3:5]),
+            (words[2], 2),
+            (words[3], 1),
+            (words[4], 1),
+        ]
+    )
+    assert by_present[1][0] == (words[2], 1)  # page 0 is read: it counts all the same
+    # causal: no outcome is known at the first page turn, so its curve is the penalty's (flat);
+    # a later present's curve is fitted only on pairs whose outcome was known before it
+    forecasts = causal_forecasts(pairs)
+    assert forecasts[0].curve == RepeatCurve()
+    known_at_last = [
+        row
+        for row in range(len(pairs.counts))
+        if pairs.occurrence(row).available_at < pairs.presents[-1].at
+    ]
+    terms, counts, tapped, _, _ = pairs.arrays()
+    expected = fit_repeat_curve(
+        terms.take(known_at_last), counts[known_at_last], tapped[known_at_last]
+    )
+    assert forecasts[-1].curve.shift == pytest.approx(expected.shift, abs=1e-4)
 
 
 def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started():

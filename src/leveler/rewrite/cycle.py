@@ -23,7 +23,10 @@ from __future__ import annotations
 import json
 import random
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+
+from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import paragraphs_of
 from .difficulty import Difficulty, SectionScorer
@@ -258,6 +261,8 @@ class Bench:
     source: list[str]
     settings: CycleSettings
     randomness: random.Random  # which of the two texts the checker sees as text A
+    # the content units within one section's length before the section (units_before)
+    units_before: tuple[PlacedUnit, ...]
 
 
 @dataclass
@@ -276,11 +281,16 @@ def sentences(paragraph: str) -> list[str]:
 
 
 def rated_lines(
-    scorer: SectionScorer, lines: list[list[str]], keep: frozenset[str], numbers: bool
+    scorer: SectionScorer,
+    lines: list[list[str]],
+    keep: frozenset[str],
+    numbers: bool,
+    units_before: Sequence[PlacedUnit],
 ) -> str:
     """The section's lines, paragraph by paragraph, each with the rating of its expected taps
-    per 100 eojeol outside the words to keep (`numbers`: and its number in the section)."""
-    difficulty = scorer.difficulty([" ".join(paragraph) for paragraph in lines])
+    per 100 eojeol outside the words to keep (`numbers`: and its number in the section), scored
+    after `units_before` (the content units within one section's length before the section)."""
+    difficulty = scorer.difficulty([" ".join(paragraph) for paragraph in lines], units_before)
     bounds, position = [], 0
     for paragraph in lines:
         for line in paragraph:
@@ -316,7 +326,7 @@ def simplify(bench: Bench, paragraphs: list[str]) -> list[str]:
     system = SIMPLIFY_SYSTEM.format(
         reader=bench.reader, reply=SIMPLIFY_REPLY_PROSE if prose else SIMPLIFY_REPLY_JSON
     )
-    view = rated_lines(bench.scorer, lines, bench.keep, numbers=not prose)
+    view = rated_lines(bench.scorer, lines, bench.keep, not prose, bench.units_before)
     content = "\n\n".join([*_names_part(bench), f"<rated_lines>\n{view}\n</rated_lines>"])
     messages = [{"role": "user", "content": content}]
     if prose:
@@ -463,7 +473,7 @@ def cycle_retelling(bench: Bench) -> Cycled:
     result = Cycled(list(bench.source))
 
     def step(kind: str, cycle: int, paragraphs: list[str]) -> Difficulty:
-        difficulty = bench.scorer.difficulty(paragraphs)
+        difficulty = bench.scorer.difficulty(paragraphs, bench.units_before)
         result.steps.append(
             {
                 "kind": kind,

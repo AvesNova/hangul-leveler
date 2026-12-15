@@ -1,7 +1,10 @@
 """Cached shared continuous strength for reader, quiz selection and text scoring.
 
-Reading forecasts are for one book: a book with reading evidence uses its own tap-rate offset
-(strength_models), any other book the offset of the book read most recently.
+The learner is the static (constant-learner) model fitted on all quiz and reading evidence, with
+the repeat curve fitted on the reading log's (present, later occurrence) pairs
+(`rolling_origin.py`). Reading forecasts are for one book: a book with reading evidence uses
+its own tap-rate offset (strength_models), any other book the offset of the book read most
+recently.
 """
 
 from __future__ import annotations
@@ -10,7 +13,6 @@ import hashlib
 import json
 import pickle
 import sys
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
@@ -26,7 +28,6 @@ from leveler.learner.event_replay import (
     EMISSIONS,
     QUIZ,
     READING,
-    READING_GROUPS,
     Occasion,
     evidence_books,
     occasions,
@@ -34,12 +35,14 @@ from leveler.learner.event_replay import (
 )
 from leveler.learner.features import LexicalDesign, WordFeatures, WordFeatureSource
 from leveler.learner.observations import read_observations
-from leveler.learner.reading_evidence import ReadingEvidence
+from leveler.learner.reading_events import ReadingEvent
+from leveler.learner.reading_evidence import PageResolver, reading_evidence
+from leveler.learner.repeat_curve import PlacedUnit, ReadingTerms, RepeatCurve, repeat_counts
 from leveler.learner.strength_models import CONTINUOUS_POINTS, StrengthModel
 from leveler.text.lexicon.table import Lexicon, Resolved
 from leveler.text.scorer import unit_reading_probability
 
-MODEL_VERSION = 4
+MODEL_VERSION = 5
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 
@@ -56,6 +59,7 @@ class StrengthLearner:
         reading_count: int,
         quiz_count: int,
         fingerprint: str,
+        curve: RepeatCurve | None = None,
     ) -> None:
         self.lexical = lexical
         self.source = lexical.source
@@ -65,7 +69,21 @@ class StrengthLearner:
         self.reading_count = reading_count
         self.quiz_count = quiz_count
         self.fingerprint = fingerprint
+        self.curve = curve or RepeatCurve()
         self.word_reading = lru_cache(maxsize=16384)(self._word_reading)
+
+    def with_curve(self, curve: RepeatCurve, fingerprint: str | None = None) -> StrengthLearner:
+        """The same static fit with `curve` as its repeat curve."""
+        return StrengthLearner(
+            self.lexical,
+            self.fit,
+            self.counts,
+            self.books,
+            self.reading_count,
+            self.quiz_count,
+            self.fingerprint if fingerprint is None else fingerprint,
+            curve,
+        )
 
     def _input(
         self,
@@ -87,58 +105,82 @@ class StrengthLearner:
     def reading(
         self,
         words: Sequence[str],
-        appearances: Sequence[int] | None = None,
+        repeats: Sequence[int] | None = None,
         book: str | None = None,
     ) -> np.ndarray:
-        """Return averaged-context no-tap probabilities in `book` (see book_slot). `appearances`
-        counts each occurrence's earlier appearances in the text being scored (default: none, a
-        first appearance); their outcomes are unknown, so a repeat uses its own fitted readout."""
+        """Averaged-context no-tap probabilities in `book` (see book_slot). `repeats` is each
+        occurrence's repeat count k (repeat_curve.py; default 0: the static readout)."""
         if not len(words):
             return np.empty(0)
-        groups = np.minimum(
-            np.zeros(len(words), dtype=int) if appearances is None else np.asarray(appearances),
-            len(READING_GROUPS) - 1,
-        )
+        counts = np.zeros(len(words)) if repeats is None else np.asarray(repeats, dtype=float)
         batches = []
         for start in range(0, len(words), BATCH_WORDS):
             batch = words[start : start + BATCH_WORDS]
-            lexical, counts = self._input(batch)
-            channel = np.zeros(len(batch), dtype=int)
-            slot = np.full(len(batch), self.book_slot(book))
+            lexical, evidence = self._input(batch)
             batches.append(
                 self.fit.predict(
-                    lexical, counts, channel, groups[start : start + BATCH_WORDS], slot
+                    lexical,
+                    evidence,
+                    np.zeros(len(batch), dtype=int),
+                    np.full(len(batch), self.book_slot(book)),
+                    counts[start : start + BATCH_WORDS],
+                    self.curve,
                 )
             )
         return np.concatenate(batches)
 
-    def window_reading(self, units: Sequence[Resolved], book: str | None = None) -> list[float]:
-        """The no-tap probability of each content unit of one scoring window of `book`, given in
-        reading order: each at its appearance (the earlier occurrences of its lemma in the window).
-        One batched model call for every (lemma, appearance) needed."""
-        earlier: Counter = Counter()
-        appearances = []
-        for resolved in units:
-            appearances.append(earlier[resolved.lemma])
-            earlier[resolved.lemma] += 1
+    def reading_terms(self, words: Sequence[str], book: str | None) -> ReadingTerms:
+        """The static no-tap readout of each word in `book`, for fitting the repeat curve."""
+        parts = []
+        for start in range(0, len(words), BATCH_WORDS):
+            batch = words[start : start + BATCH_WORDS]
+            lexical, evidence = self._input(batch)
+            slot = np.full(len(batch), self.book_slot(book))
+            parts.append(self.fit.reading_terms(lexical, evidence, slot))
+        return ReadingTerms.stacked(parts)
+
+    def unit_no_tap(
+        self, units: Sequence[Resolved | str], repeats: Sequence[int], book: str | None
+    ) -> list[float]:
+        """The no-tap probability of each content unit at its repeat count, as the level scorer
+        reads it (`unit_reading_probability`; a bare lemma is read as itself). One batched
+        model call for every (lemma, repeat count) needed."""
         needed = sorted(
             {
-                (entry.lemma, appearance)
-                for resolved, appearance in zip(units, appearances, strict=True)
-                for entry in resolved.scored_entries
+                (lemma, count)
+                for unit, count in zip(units, repeats, strict=True)
+                for lemma in _scored_lemmas(unit)
             }
         )
-        values = self.reading([lemma for lemma, _ in needed], [n for _, n in needed], book)
+        values = self.reading([lemma for lemma, _ in needed], [k for _, k in needed], book)
         probabilities = dict(zip(needed, values.tolist(), strict=True))
         return [
-            unit_reading_probability(
-                resolved, lambda lemma, appearance: probabilities.get((lemma, appearance)), n
+            probabilities[unit, count]
+            if isinstance(unit, str)
+            else unit_reading_probability(
+                unit, lambda lemma, repeats: probabilities.get((lemma, repeats)), count
             )
-            for resolved, n in zip(units, appearances, strict=True)
+            for unit, count in zip(units, repeats, strict=True)
         ]
 
-    def _word_reading(self, word: str, appearance: int = 0, book: str | None = None) -> float:
-        return float(self.reading([word], [appearance], book)[0])
+    def forecast_reading(
+        self, before: Sequence[PlacedUnit], units: Sequence[PlacedUnit], book: str | None
+    ) -> list[float]:
+        """The no-tap probability of each content unit of a text in `book`, given in reading
+        order and placed from the text's start: `before` are the content units of the text
+        before it within one section's length (`repeat_curve.units_before`, placed before 0).
+        Each unit's repeat count is `repeat_counts` of those and of the text's earlier units.
+        The one scorer of the reader, the rewrite plan, its check and each attempt."""
+        every = [*before, *units]
+        counts = repeat_counts(
+            [placed.unit.lemma for placed in every],
+            [placed.eojeol for placed in every],
+            len(before),
+        )
+        return self.unit_no_tap([placed.unit for placed in units], counts, book)
+
+    def _word_reading(self, word: str, repeats: int = 0, book: str | None = None) -> float:
+        return float(self.reading([word], [repeats], book)[0])
 
     def readout(
         self,
@@ -163,6 +205,12 @@ class StrengthLearner:
         return self.readout(words, features).recall
 
 
+def _scored_lemmas(unit: Resolved | str) -> list[str]:
+    if isinstance(unit, str):
+        return [unit]
+    return [entry.lemma for entry in unit.scored_entries]
+
+
 @dataclass(frozen=True)
 class _Design:
     """The evidence a fit is made on: per-word slot counts and the lexical design, words sorted."""
@@ -182,6 +230,12 @@ class _Design:
             self.lexical, fit, self.counts, self.books, reading_count, quiz_count, fingerprint
         )
 
+    def warm_start(self, earlier: StrengthLearner | None) -> np.ndarray | None:
+        """`earlier`'s parameters as the starting point of this design's fit."""
+        if earlier is None:
+            return None
+        return earlier.fit.parameters(self.books, earlier.books, self.features.shape[1])
+
 
 def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
     books = evidence_books(events)
@@ -196,10 +250,67 @@ def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
     return _Design(events, books, counts, lexical, lexical.transform(words), matrix)
 
 
-def fit_strength_learner(source: WordFeatureSource, events: Sequence[Occasion]) -> StrengthLearner:
-    """Fit the shared continuous model on `events`, uncached (for replaying earlier states)."""
+def fit_strength_learner(
+    source: WordFeatureSource,
+    events: Sequence[Occasion],
+    warm_start: StrengthLearner | None = None,
+) -> StrengthLearner:
+    """Fit the static model on `events`, uncached (for replaying earlier states), from
+    `warm_start`'s parameters if given (a fit on fewer events: same optimum, fewer steps)."""
     design = _design(source, events)
-    return design.learner(StrengthModel.fit(design.features, design.matrix, CONTINUOUS_POINTS), "")
+    fit = StrengthModel.fit(
+        design.features, design.matrix, CONTINUOUS_POINTS, initial=design.warm_start(warm_start)
+    )
+    return design.learner(fit, "")
+
+
+class CachedStaticFits:
+    """Static fits kept on disk across runs, by a digest of everything a fit depends on: the
+    model version, the word facts, the lexicon and the design (words, books, counts)."""
+
+    def __init__(self, source: WordFeatureSource, identity: bytes, path: Path):
+        self.source = source
+        self.identity = identity
+        self.path = path
+        self.fits: dict[str, StrengthModel] = (
+            pickle.loads(path.read_bytes()) if path.is_file() else {}
+        )
+        self.used: set[str] = set()
+
+    def key(self, design: _Design) -> str:
+        digest = hashlib.sha256(self.identity)
+        words_and_books = [sorted(design.counts), design.books]
+        digest.update(json.dumps(words_and_books, ensure_ascii=False).encode())
+        digest.update(design.features.tobytes())
+        digest.update(design.matrix.tobytes())
+        return digest.hexdigest()
+
+    def fit(
+        self, events: Sequence[Occasion], warm_start: StrengthLearner | None = None
+    ) -> StrengthLearner:
+        design = _design(self.source, events)
+        key = self.key(design)
+        if key not in self.fits:
+            self.fits[key] = StrengthModel.fit(
+                design.features,
+                design.matrix,
+                CONTINUOUS_POINTS,
+                initial=design.warm_start(warm_start),
+            )
+        self.used.add(key)
+        return design.learner(self.fits[key], key)
+
+    def save(self) -> None:
+        """Keep the fits used by this run only, so the file does not grow without end."""
+        kept = {key: fit for key, fit in self.fits.items() if key in self.used}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=self.path.parent, delete=False) as temporary:
+            try:
+                pickle.dump(kept, temporary)
+                temporary.close()
+                Path(temporary.name).replace(self.path)
+            finally:
+                Path(temporary.name).unlink(missing_ok=True)
 
 
 def current_strength(
@@ -207,35 +318,35 @@ def current_strength(
     quiz_log: Path,
     facts_path: Path,
     cache_dir: Path,
-    reading: Sequence[ReadingEvidence],
+    events: Sequence[ReadingEvent],
+    resolve_page: PageResolver | None,
 ) -> StrengthLearner:
-    """Fit or reuse the shared model on all quiz and reading evidence (as fit_strength_learner)."""
+    """Fit or reuse the static model on all quiz and reading evidence and the repeat curve on
+    every (present, occurrence) pair of the reading log `events` (`rolling_origin.py`), whose
+    pages `resolve_page` analyses (None only without events)."""
+    from leveler.learner.rolling_origin import repeat_curve_pairs
+
     quizzes = read_observations(quiz_log) if quiz_log.exists() else []
     facts = facts_path.read_bytes() if facts_path.is_file() else b"{}"
     source = WordFeatureSource(lexicon, json.loads(facts))
-    design = _design(source, occasions(reading, quizzes))
-    digest = hashlib.sha256(f"shared-strength/{MODEL_VERSION}/{CONTINUOUS_POINTS}".encode())
-    digest.update(facts)
-    identity = (lexicon.meta or {}).get("fingerprint")
-    if identity is None:
-        identity = sorted((word, source.frequency_rank(word)) for word in lexicon.by_lemma)
-    digest.update(json.dumps(identity, ensure_ascii=False).encode())
-    digest.update(json.dumps([sorted(design.counts), design.books], ensure_ascii=False).encode())
-    digest.update(design.features.tobytes())
-    digest.update(design.matrix.tobytes())
-    key = digest.hexdigest()
-    cache = cache_dir / "shared_strength.pickle"
+    identity = hashlib.sha256(f"shared-strength/{MODEL_VERSION}/{CONTINUOUS_POINTS}".encode())
+    identity.update(facts)
+    lexicon_identity = (lexicon.meta or {}).get("fingerprint")
+    if lexicon_identity is None:
+        lexicon_identity = sorted((word, source.frequency_rank(word)) for word in lexicon.by_lemma)
+    identity.update(json.dumps(lexicon_identity, ensure_ascii=False).encode())
+    all_occasions = occasions(reading_evidence(events, resolve_page), quizzes)
     with _FIT_LOCK:
-        saved_key, fit = pickle.loads(cache.read_bytes()) if cache.is_file() else (None, None)
-        if saved_key != key:
-            print("fitting the shared continuous learner model ...", file=sys.stderr)
-            fit = StrengthModel.fit(design.features, design.matrix, CONTINUOUS_POINTS)
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=cache_dir, delete=False) as temporary:
-                try:
-                    pickle.dump((key, fit), temporary)
-                    temporary.close()
-                    Path(temporary.name).replace(cache)
-                finally:
-                    Path(temporary.name).unlink(missing_ok=True)
-    return design.learner(fit, key)
+        fits = CachedStaticFits(source, identity.digest(), cache_dir / "static_fits.pickle")
+        known = len(fits.fits)
+        pairs = repeat_curve_pairs(events, resolve_page, all_occasions, fits.fit)
+        learner = fits.fit(all_occasions, pairs.last_fit)
+        if len(fits.fits) > known:
+            fitted = len(fits.fits) - known
+            print(f"fitted the static learner model {fitted} times", file=sys.stderr)
+        fits.save()
+    curve = pairs.fit_curve()
+    fingerprint = hashlib.sha256(
+        f"{learner.fingerprint}/{curve.shift!r}/{curve.decay!r}".encode()
+    ).hexdigest()
+    return learner.with_curve(curve, fingerprint)

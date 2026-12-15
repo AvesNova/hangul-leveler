@@ -9,10 +9,15 @@ logit of its reading outcomes:
 so word strengths are learned from every book while each book keeps its own readiness to tap
 (its text, genre, the reader's practice when reading it). The offsets share the ridge penalty
 of every other parameter: a N(0, 1 / REGULARIZATION) prior.
+
+This is the static (constant-learner) model: every reading outcome is one draw of the same
+readout. What repeats ahead of a forecast's present do is the repeat curve (repeat_curve.py),
+fitted apart and applied at prediction.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,18 +27,13 @@ from scipy.special import logsumexp
 
 from leveler.learner.class_model import Readout
 from leveler.learner.comparison_models import GROUP_SLICES, REGULARIZATION, _log_probabilities
-from leveler.learner.event_replay import (
-    EMISSION_INDEX,
-    EMISSIONS,
-    READING_FIRST,
-    READING_GROUPS,
-)
+from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS, READING_GROUP
+from leveler.learner.repeat_curve import ReadingTerms, RepeatCurve, no_tap_probability
 
 # Each conditional group has a reference slope of zero. For the first response, the
 # low-strength options may decrease and Know may increase, allowing Familiar a middle peak.
-# The readouts of later reading appearances are not free: see LOG_APPEARANCE.
 SLOPE_BOUNDS = {
-    (READING_FIRST, "no_tap"): (0, None),
+    (READING_GROUP, "no_tap"): (0, None),
     ("first", "know"): (0, None),
     ("first", "new"): (None, 0),
     ("after_know", "match"): (0, None),
@@ -41,35 +41,12 @@ SLOPE_BOUNDS = {
     ("after_new", "recognized"): (None, None),
 }
 SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
-REPEAT_GROUPS = READING_GROUPS[1:]
-REPEAT_TAP = np.array([EMISSION_INDEX[group, "tap"] for group in REPEAT_GROUPS])
-REPEAT_NO_TAP = np.array([EMISSION_INDEX[group, "no_tap"] for group in REPEAT_GROUPS])
-FIRST_TAP = EMISSION_INDEX[READING_FIRST, "tap"]
-FIRST_NO_TAP = EMISSION_INDEX[READING_FIRST, "no_tap"]
-# Emissions with their own intercept parameter: all but the later reading appearances.
-BASE_EMISSIONS = np.array(
-    [index for index, (group, _) in enumerate(EMISSIONS) if group not in REPEAT_GROUPS]
-)
-
-
-# The no-tap readout of appearance k >= 2 is tied to the first appearance's by two fitted numbers:
-#   intercept_k = intercept_1 + shift * log k,   slope_k = slope_1 * k ** decay
-# so every later appearance changes the readout less than the one before, with no last appearance
-# set by hand, and the slope keeps its sign. The penalty pulls shift and decay to 0: with little
-# data a repeat reads like a first appearance.
-LOG_APPEARANCE = np.log(np.arange(2, len(READING_GROUPS) + 1))
-EMISSION_CHANNEL = np.array([int(group not in READING_GROUPS) for group, _ in EMISSIONS])
+EMISSION_CHANNEL = np.array([int(group != READING_GROUP) for group, _ in EMISSIONS])
 CONTINUOUS_POINTS = 17
-READ_SUCCESS = np.array([EMISSION_INDEX[group, "no_tap"] for group in READING_GROUPS])
+READ_TAP = EMISSION_INDEX[READING_GROUP, "tap"]
+READ_NO_TAP = EMISSION_INDEX[READING_GROUP, "no_tap"]
 QUIZ_FIRST = EMISSION_INDEX["first", "know"]
 QUIZ_MATCH = EMISSION_INDEX["after_know", "match"]
-NO_TAP = np.array(
-    [
-        index
-        for index, (group, value) in enumerate(EMISSIONS)
-        if group in READING_GROUPS and value == "no_tap"
-    ]
-)
 
 
 @dataclass(frozen=True)
@@ -92,12 +69,35 @@ class StrengthModel:
             else float(np.tanh(self.correlation_parameter))
         )
 
+    def parameters(
+        self, books: Sequence[str], fitted_books: Sequence[str], columns: int
+    ) -> np.ndarray | None:
+        """This fit as the starting point of a fit on newer evidence (a warm start): the same
+        layout as `fit` uses, each book's offset moved to its slot in `books` (a new book starts
+        at 0). None when the lexical design changed shape or the model is coupled."""
+        if self.correlation_parameter is not None or self.coefficients.shape != (columns, 1):
+            return None
+        offsets = dict(zip(fitted_books, self.offsets, strict=True))
+        return np.r_[
+            self.coefficients.ravel(),
+            self.intercepts,
+            self.slopes[SLOPE_INDEX],
+            [offsets.get(book, 0.0) for book in books],
+        ]
+
     @classmethod
     def fit(
-        cls, lexical: np.ndarray, counts: np.ndarray, points: int, *, coupled: bool = False
+        cls,
+        lexical: np.ndarray,
+        counts: np.ndarray,
+        points: int,
+        *,
+        coupled: bool = False,
+        initial: np.ndarray | None = None,
     ) -> StrengthModel:
         """Fit the marginal likelihood of each word's earlier observations. `counts` is
-        (words, slots, emissions): slot 0 has no offset, every later slot is one book."""
+        (words, slots, emissions): slot 0 has no offset, every later slot is one book.
+        `initial` (see `parameters`) warm-starts the search; the optimum does not depend on it."""
         counts = np.asarray(counts, dtype=float)
         books = counts.shape[1] - 1
         nodes, weights = hermgauss(points)
@@ -109,38 +109,38 @@ class StrengthModel:
         log_weights = np.log(weights)
         columns = lexical.shape[1]
         mean_columns = columns * (2 if coupled else 1)
-        intercept_end = mean_columns + len(BASE_EMISSIONS)
+        intercept_end = mean_columns + len(EMISSIONS)
         slope_end = intercept_end + len(SLOPE_INDEX)
-        offset_end = slope_end + 2 + books
+        offset_end = slope_end + books
         initial_slopes = [(-0.5 if bound == (None, 0) else 0.5) for bound in SLOPE_BOUNDS.values()]
-        initial = np.r_[
-            np.zeros(intercept_end),
-            initial_slopes,
-            [0.0, 0.0],  # shift and decay of the repeat readouts
-            np.zeros(books),  # book offsets
-            [0.5] if coupled else [],
-        ]
+        if initial is None or initial.shape != (offset_end,) or coupled:
+            initial = np.r_[
+                np.zeros(intercept_end),
+                initial_slopes,
+                np.zeros(books),  # book offsets
+                [0.5] if coupled else [],
+            ]
         bounds = (
             [(None, None)] * intercept_end
             + list(SLOPE_BOUNDS.values())
-            + [(None, None)] * (2 + books)
+            + [(None, None)] * books
             + ([(-2.65, 2.65)] if coupled else [])
+        )
+        # a warm start must lie inside the slope bounds
+        initial = np.clip(
+            initial,
+            [-np.inf if low is None else low for low, _ in bounds],
+            [np.inf if high is None else high for _, high in bounds],
         )
 
         def model_at(parameters: np.ndarray) -> StrengthModel:
-            shift, decay = parameters[slope_end : slope_end + 2]
-            intercepts = np.zeros(len(EMISSIONS))
-            intercepts[BASE_EMISSIONS] = parameters[mean_columns:intercept_end]
-            intercepts[REPEAT_TAP] = intercepts[FIRST_TAP]
-            intercepts[REPEAT_NO_TAP] = intercepts[FIRST_NO_TAP] + shift * LOG_APPEARANCE
             slopes = np.zeros(len(EMISSIONS))
             slopes[SLOPE_INDEX] = parameters[intercept_end:slope_end]
-            slopes[REPEAT_NO_TAP] = slopes[FIRST_NO_TAP] * np.exp(decay * LOG_APPEARANCE)
             return cls(
                 parameters[:mean_columns].reshape(columns, -1),
-                intercepts,
+                parameters[mean_columns:intercept_end].copy(),
                 slopes,
-                parameters[slope_end + 2 : offset_end].copy(),
+                parameters[slope_end:offset_end].copy(),
                 float(parameters[-1]) if coupled else None,
                 nodes,
                 log_weights,
@@ -173,22 +173,11 @@ class StrengthModel:
             slope_gradient = np.einsum(
                 "wne,wne->e", by_emission, strengths[..., model._emission_dimensions()]
             )
-            offset_gradient = score_gradient[:, :, 1:, NO_TAP].sum(axis=(0, 1, 3))
-            # Chain rule through model_at: a first-appearance parameter also moves every repeat.
-            base_intercept_gradient = intercept_gradient.copy()
-            base_intercept_gradient[FIRST_TAP] += intercept_gradient[REPEAT_TAP].sum()
-            base_intercept_gradient[FIRST_NO_TAP] += intercept_gradient[REPEAT_NO_TAP].sum()
-            decay = parameters[slope_end + 1]
-            scale = np.exp(decay * LOG_APPEARANCE)  # slope_k / slope_1
-            repeat_slope_gradient = slope_gradient[REPEAT_NO_TAP]
-            base_slope_gradient = slope_gradient.copy()
-            base_slope_gradient[FIRST_NO_TAP] += repeat_slope_gradient @ scale
+            offset_gradient = score_gradient[:, :, 1:, READ_NO_TAP].sum(axis=(0, 1))
             gradient = np.r_[
                 lexical_gradient.ravel(),
-                base_intercept_gradient[BASE_EMISSIONS],
-                base_slope_gradient[SLOPE_INDEX],
-                intercept_gradient[REPEAT_NO_TAP] @ LOG_APPEARANCE,
-                repeat_slope_gradient @ (model.slopes[FIRST_NO_TAP] * scale * LOG_APPEARANCE),
+                intercept_gradient,
+                slope_gradient[SLOPE_INDEX],
                 offset_gradient,
             ]
             if coupled:
@@ -221,9 +210,9 @@ class StrengthModel:
         return EMISSION_CHANNEL
 
     def _slot_intercepts(self) -> np.ndarray:
-        """(slots, emissions): the intercepts with each slot's book offset on its no-tap logits."""
+        """(slots, emissions): the intercepts with each slot's book offset on its no-tap logit."""
         intercepts = np.tile(self.intercepts, (len(self.offsets) + 1, 1))
-        intercepts[1:, NO_TAP] += self.offsets[:, None]
+        intercepts[1:, READ_NO_TAP] += self.offsets
         return intercepts
 
     def _posterior(
@@ -237,24 +226,47 @@ class StrengthModel:
         totals = logsumexp(log_scores, axis=1)
         return log_emissions, np.exp(log_scores - totals[:, None]), totals
 
+    def reading_terms(
+        self, lexical: np.ndarray, counts: np.ndarray, slot: np.ndarray | None = None
+    ) -> ReadingTerms:
+        """The no-tap readout of each row in its book slot (default 0: no offset), for the
+        repeat curve: P(no tap) = sigmoid(base + slope * s) averaged over the posterior of s."""
+        _, posterior, _ = self._posterior(self._strengths(lexical), counts)
+        slot = np.zeros(len(lexical), dtype=int) if slot is None else np.asarray(slot)
+        offsets = np.r_[0.0, self.offsets][slot]
+        rows = len(lexical)
+        return ReadingTerms(
+            posterior,
+            self._strengths(lexical)[..., 0],
+            self.intercepts[READ_NO_TAP] - self.intercepts[READ_TAP] + offsets,
+            np.full(rows, self.slopes[READ_NO_TAP]),
+        )
+
     def predict(
         self,
         lexical: np.ndarray,
         counts: np.ndarray,
         channel: np.ndarray,
-        group: np.ndarray,
         slot: np.ndarray | None = None,
+        repeats: np.ndarray | None = None,
+        curve: RepeatCurve | None = None,
     ) -> np.ndarray:
-        """Average the channel's probability over the word's strength posterior. For reading
-        rows, `group` is the index in READING_GROUPS of the readout to use and `slot` the book
-        slot whose offset applies (default 0: no offset)."""
+        """Average the channel's success probability over the word's strength posterior. For
+        reading rows (channel 0): no tap in book slot `slot` (default 0: no offset) at repeat
+        count `repeats` (default 0: the static readout) along `curve`; quiz rows: recall."""
         emissions, posterior, _ = self._posterior(self._strengths(lexical), counts)
-        rows = np.arange(len(channel))
-        slot = np.zeros(len(channel), dtype=int) if slot is None else np.asarray(slot)
-        read = emissions[rows, :, slot, READ_SUCCESS[group]]
-        quiz = emissions[:, :, 0, QUIZ_FIRST] + emissions[:, :, 0, QUIZ_MATCH]
-        log_success = np.where(channel[:, None] == 0, read, quiz)
-        return np.einsum("wn,wn->w", posterior, np.exp(log_success))
+        rows = len(channel)
+        quiz = np.einsum(
+            "wn,wn->w",
+            posterior,
+            np.exp(emissions[:, :, 0, QUIZ_FIRST] + emissions[:, :, 0, QUIZ_MATCH]),
+        )
+        read = no_tap_probability(
+            self.reading_terms(lexical, counts, slot),
+            np.zeros(rows) if repeats is None else repeats,
+            curve or RepeatCurve(),
+        )
+        return np.where(np.asarray(channel) == 0, read, quiz)
 
     def quiz_readout(self, lexical: np.ndarray, counts: np.ndarray) -> Readout:
         """Recall probability, its posterior variance, and the probability of a Know response."""

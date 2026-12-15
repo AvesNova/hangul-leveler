@@ -1,8 +1,10 @@
 """How hard a section is for the learner, and whether it meets the rewrite budget.
 
-Every content unit gets its expected tap, 1 - P(no tap), from the learner model at its
-appearance in the section (the section is one scoring window, as in the reader). Each unit is
-placed on the eojeol it starts in, so expected taps become a sequence over the section's eojeol.
+Every content unit gets its expected tap, 1 - P(no tap), from the learner model at its repeat
+count: its lemma's uses within one section's length of text before it, the text before the
+section included (`SectionScorer.units_before`, `learner/repeat_curve.py`), as the reader
+scores it. Each unit is placed on the eojeol it starts in, so expected taps become a sequence
+over the section's eojeol.
 
 The budget (docs/SPEC.md, Rewriter, Budgets) has three levels:
 
@@ -28,10 +30,16 @@ from typing import Protocol
 
 import numpy as np
 
+from leveler.learner.repeat_curve import (
+    REPEAT_WINDOW_EOJEOL,
+    PlacedUnit,
+    TextUnits,
+    units_before,
+)
 from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 
-from .marks import CUE, CUE_TAP_SHARE, GLOSS, GLOSS_TEXT, read_marks, support_at
+from .marks import CUE, CUE_TAP_SHARE, GLOSS, GLOSS_TEXT, published, read_marks, support_at
 
 
 class AnalysedUnit(Protocol):
@@ -41,7 +49,9 @@ class AnalysedUnit(Protocol):
 
 
 AnalyseParagraphs = Callable[[list[str]], list[list[AnalysedUnit]]]
-WindowReading = Callable[[list[Resolved]], list[float]]
+# (units before, units) -> the no-tap probability of each of `units`, placed from the text's
+# start, read after the units before it (StrengthLearner.forecast_reading)
+ForecastReading = Callable[[Sequence[PlacedUnit], Sequence[PlacedUnit]], list[float]]
 
 
 @dataclass(frozen=True)
@@ -241,9 +251,9 @@ class Difficulty:
 class SectionScorer:
     """Scores section text with one analysis and one learner model (the reader's)."""
 
-    def __init__(self, analyse: AnalyseParagraphs, window_reading: WindowReading):
+    def __init__(self, analyse: AnalyseParagraphs, forecast_reading: ForecastReading):
         self.analyse = analyse
-        self.window_reading = window_reading
+        self.forecast_reading = forecast_reading
 
     def content_units(self, paragraphs: Sequence[str]) -> list[list[Resolved]]:
         """The content units of each paragraph (plain text, no support marks), in order."""
@@ -252,24 +262,42 @@ class SectionScorer:
             for units in self.analyse(list(paragraphs))
         ]
 
-    def difficulty(
-        self, paragraphs: Sequence[str], met_before: Sequence[Resolved] = ()
-    ) -> Difficulty:
+    def text_units(self, paragraphs: Sequence[str]) -> TextUnits:
+        """The content units of a text (its paragraphs, support marks allowed), placed on the
+        eojeol each starts in. Units are taken from the published text, as the reader analyses
+        it."""
+        paragraphs = [published(paragraph) for paragraph in paragraphs]
+        starts, group_starts, count = _eojeol_starts(paragraphs)
+        placed = []
+        for number, units in enumerate(self.analyse(paragraphs)):
+            for unit in units:
+                if unit.kind == tags.KIND_CONTENT:
+                    local = _eojeol_of(group_starts[number], unit.start)
+                    placed.append(PlacedUnit(unit.resolved, starts[number] + local))
+        return TextUnits(tuple(placed), count)
+
+    def units_before(self, texts: Sequence[Sequence[str]]) -> tuple[PlacedUnit, ...]:
+        """What a text is scored after: the content units within one section's length before
+        it in `texts` (the texts before it, in reading order, each its paragraphs). Only the
+        texts that reach into that length are analysed."""
+        needed: list[TextUnits] = []
+        length = 0
+        for paragraphs in reversed(texts):
+            if length >= REPEAT_WINDOW_EOJEOL:
+                break
+            needed.insert(0, self.text_units(paragraphs))
+            length += needed[0].eojeol
+        return units_before(needed)
+
+    def difficulty(self, paragraphs: Sequence[str], before: Sequence[PlacedUnit]) -> Difficulty:
         """Difficulty of paragraphs that may hold support marks (marks.py); the returned
-        paragraphs and word positions are those of the published text. `met_before` are content
-        units the reader meets before this text in the same scoring window (plan.py: the kept
-        words of earlier sections), so a word here counts as a later appearance of its lemma."""
+        paragraphs and word positions are those of the published text. `before` are the
+        content units of the text before this one (`units_before`), so a word here has their
+        uses of its lemma in its repeat count."""
         marked = [read_marks(paragraph) for paragraph in paragraphs]
         paragraphs = [plain for plain, _ in marked]
         analysed = self.analyse(paragraphs)
-        starts = []
-        group_starts = []  # per paragraph: character offset of each eojeol
-        count = 0
-        for paragraph in paragraphs:
-            starts.append(count)
-            offsets = [index for index in range(len(paragraph)) if _starts_word(paragraph, index)]
-            group_starts.append(offsets)
-            count += len(offsets)
+        starts, group_starts, count = _eojeol_starts(paragraphs)
         placed = []
         glossed = set()  # (paragraph, start) of the glosses already placed
         for number, units in enumerate(analysed):
@@ -283,12 +311,13 @@ class SectionScorer:
                     if (number, support.start) in glossed:
                         continue
                     glossed.add((number, support.start))
-                local = max(0, int(np.searchsorted(offsets, unit.start, side="right")) - 1)
+                local = _eojeol_of(offsets, unit.start)
                 placed.append(
                     (number, starts[number] + local, unit, support.kind if support else "")
                 )
-        window = [*met_before, *(unit.resolved for _, _, unit, _ in placed)]
-        no_tap = self.window_reading(window)[len(met_before) :]
+        no_tap = self.forecast_reading(
+            before, [PlacedUnit(unit.resolved, position) for _, position, unit, _ in placed]
+        )
         taps = np.zeros(count)
         words = []
         for (number, position, unit, support), probability in zip(placed, no_tap, strict=True):
@@ -309,6 +338,25 @@ class SectionScorer:
                 )
             )
         return Difficulty(paragraphs, starts, taps, words)
+
+
+def _eojeol_starts(paragraphs: Sequence[str]) -> tuple[list[int], list[list[int]], int]:
+    """The eojeol index each paragraph starts at, the character offset of each eojeol in
+    each paragraph, and the text's length in eojeol."""
+    starts = []
+    group_starts = []
+    count = 0
+    for paragraph in paragraphs:
+        starts.append(count)
+        offsets = [index for index in range(len(paragraph)) if _starts_word(paragraph, index)]
+        group_starts.append(offsets)
+        count += len(offsets)
+    return starts, group_starts, count
+
+
+def _eojeol_of(offsets: Sequence[int], character: int) -> int:
+    """The eojeol (index into `offsets`, their start characters) a character lies in."""
+    return max(0, int(np.searchsorted(offsets, character, side="right")) - 1)
 
 
 def _starts_word(text: str, index: int) -> bool:

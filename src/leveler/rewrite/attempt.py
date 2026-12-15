@@ -4,7 +4,10 @@ checks answered from it alone; and how replies with paragraphs become a version.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+from leveler.learner.repeat_curve import PlacedUnit
 
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
 from .marks import CUE, GLOSS, published
@@ -56,11 +59,14 @@ def checked_attempt(
     section_id: str,
     facts: list[Question],
     paragraphs: list[str],
+    units_before: Sequence[PlacedUnit],
     kind: str,
     note: str = "",
 ) -> Attempt:
-    """Score `paragraphs` against `budget` and have the checker answer the facts from them."""
-    difficulty = scorer.difficulty(paragraphs)
+    """Score `paragraphs` against `budget`, after `units_before` (the content units within
+    one section's length before the section, `SectionScorer.units_before`), and have the
+    checker answer the facts from them."""
+    difficulty = scorer.difficulty(paragraphs, units_before)
     return Attempt(
         kind,
         paragraphs,

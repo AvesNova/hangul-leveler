@@ -151,17 +151,19 @@ def _scorer(hard: dict[str, float]) -> SectionScorer:
     def analyse(paragraphs):
         return [[_unit(p, word) for word in dict.fromkeys(p.split())] for p in paragraphs]
 
-    def window_reading(resolved):
-        return [1 - hard.get(r.lemma, 0.0) for r in resolved]
+    def forecast_reading(before, units):
+        return [1 - hard.get(placed.unit.lemma, 0.0) for placed in units]
 
-    return SectionScorer(analyse, window_reading)
+    return SectionScorer(analyse, forecast_reading)
 
 
 def test_rate_band_and_dense_windows():
     words = [f"쉬운{number}" for number in range(100)]
     words[10], words[12], words[14] = "어려운a", "어려운b", "어려운c"
     paragraphs = [" ".join(words[:50]), " ".join(words[50:])]
-    difficulty = _scorer({"어려운a": 0.5, "어려운b": 0.5, "어려운c": 0.5}).difficulty(paragraphs)
+    difficulty = _scorer({"어려운a": 0.5, "어려운b": 0.5, "어려운c": 0.5}).difficulty(
+        paragraphs, ()
+    )
     assert difficulty.eojeol == 100
     assert difficulty.rate == pytest.approx(1.5)
     assert difficulty.window_max(8) == pytest.approx(1.5)
@@ -178,13 +180,13 @@ def test_rate_band_and_dense_windows():
 
 def test_too_easy_and_too_hard():
     paragraphs = [" ".join(f"말{number}" for number in range(100))]
-    easy = _scorer({}).difficulty(paragraphs)
+    easy = _scorer({}).difficulty(paragraphs, ())
     loose = Budget(accept=Band(2.0, 7.0, ()), target=Band(3.0, 6.0, ()))
     assert [p.kind for p in easy.problems(loose)] == ["too_easy"]
-    hard = _scorer({f"말{n}": 0.9 for n in range(10)}).difficulty(paragraphs)
+    hard = _scorer({f"말{n}": 0.9 for n in range(10)}).difficulty(paragraphs, ())
     assert [p.kind for p in hard.problems(loose)] == ["too_hard"]
     # 6.5 per 100: over the target, inside the acceptance band
-    near = _scorer({f"말{n}": 0.65 for n in range(10)}).difficulty(paragraphs)
+    near = _scorer({f"말{n}": 0.65 for n in range(10)}).difficulty(paragraphs, ())
     assert near.problems(loose) == []
 
 
@@ -192,8 +194,8 @@ def test_non_content_units_are_not_scored():
     def analyse(paragraphs):
         return [[_unit(p, "이름", kind=tags.KIND_NAME), _unit(p, "말")] for p in paragraphs]
 
-    scorer = SectionScorer(analyse, lambda resolved: [0.0] * len(resolved))
-    difficulty = scorer.difficulty(["이름 말"])
+    scorer = SectionScorer(analyse, lambda before, units: [0.0] * len(units))
+    difficulty = scorer.difficulty(["이름 말"], ())
     assert [w.lemma for w in difficulty.words] == ["말"]
     assert difficulty.taps.tolist() == [0.0, 1.0]
 
@@ -201,7 +203,7 @@ def test_non_content_units_are_not_scored():
 def test_cue_counts_half_and_a_glossed_word_in_full_and_is_a_problem():
     paragraphs = ["{잠옷}, 그러니까 잘 때 입는 옷을 입고 가운(gown)을 걸쳤다"]
     scorer = _scorer({"잠옷,": 0.8, "가운(gown)을": 0.8})
-    difficulty = scorer.difficulty(paragraphs)
+    difficulty = scorer.difficulty(paragraphs, ())
     assert difficulty.paragraphs == ["잠옷, 그러니까 잘 때 입는 옷을 입고 가운(gown)을 걸쳤다"]
     [cue] = difficulty.supported("cue")
     assert (cue.surface, cue.model_tap, cue.tap) == ("잠옷,", 0.8, 0.4)

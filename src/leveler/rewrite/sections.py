@@ -1,9 +1,10 @@
 """A book chapter -> reading sections of 500-1,000 eojeol, cut at the author's scene breaks and,
 inside a scene, at the paragraph breaks that are the best places to stop.
 
-A section is the unit the rewriter writes and the reader scores (one scoring window: one
-reader chapter in the rewritten book). A scene break (a paragraph of separators only, such as
-`☆ ☆ ☆` or `*`) always ends a section, unless it would leave a stretch shorter than
+A section is the unit the rewriter writes (one reader chapter in the rewritten book); it is
+scored after one section's length of the text before it (`learner/repeat_curve.py`). A
+scene break (a paragraph of separators only, such as `☆ ☆ ☆` or `*`) always ends a section,
+unless it would leave a stretch shorter than
 `SHORT_SCENE` (an epigraph): that joins its neighbour. The marker itself is left out. Inside
 each scene every paragraph break has a strength from 0 (mid-flow) to 3 (scene change), rated by
 a model (`breaks.py`). A scene becomes about one section per `target` eojeol (`section_count`), and
@@ -29,18 +30,21 @@ text, so a resumed run notices when the book or the sections changed.
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
 from leveler.books.blocks import split_blocks, split_chapters
+from leveler.books.rewritten import section_id
 
 PARAGRAPH_BREAK = "\n\n"
 # A scene-break line: separator characters only (☆ ☆ ☆, * * *, ◇, ───), no quotes or letters.
 SCENE_BREAK = re.compile(r"[\s*☆★◇◆○●□■~\-─━=#]+")
 SHORT_SCENE = 150  # eojeol: a shorter stretch between scene breaks is no scene of its own
+# One section's length: the size sections are cut to by default, and how far back in the text
+# a word's uses count towards its repeat count (`learner/repeat_curve.py`).
+SECTION_LENGTH_EOJEOL = 750
 
 
 def eojeol(text: str) -> int:
@@ -69,8 +73,7 @@ class Section:
 
     @property
     def id(self) -> str:
-        digest = hashlib.sha1(self.text.encode("utf-8")).hexdigest()[:8]
-        return f"ch{self.chapter:02d}-s{self.number:02d}-{digest}"
+        return section_id(self.chapter, self.number, self.text)
 
     @property
     def title(self) -> str:
@@ -83,7 +86,7 @@ class Section:
 class SectionSizes:
     """Section length bounds (eojeol) and how much evenness counts against strong breaks."""
 
-    target: int = 750
+    target: int = SECTION_LENGTH_EOJEOL
     low: int = 500
     high: int = 1000
     weight: float = 2.0

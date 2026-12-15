@@ -11,14 +11,16 @@ the section's vocabulary plan (plan.py).
                word left in because the rewriter found no other way is on the page for another
                reason than one the plan introduced
 
-The check scores the text as the plan did: the kept words' appearances in earlier planned
-sections count as met (`SectionPlan.met_before`). The attempts' own difficulty stays the
-reader's forecast for the section alone.
+The check, the attempts' own difficulty and the reader all score the section after one
+section's length of the text before it (`units_before`, `SectionScorer.units_before`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import failed_fact_lines
 from .difficulty import Budget, Difficulty, SectionScorer, WordTap
@@ -76,7 +78,7 @@ def _named(lemma: str, surface: str) -> str:
 
 @dataclass
 class PlanCheck:
-    difficulty: Difficulty  # of the rewrite, scored as the plan scores (met_before)
+    difficulty: Difficulty  # of the rewrite, scored after the text before it
     dropped: list[PlannedWord]  # keep words not in the rewrite
     # first use of each word outside the keep list with a tap chance of `HARD_TAP` or more,
     # wherever it came from (the source or the rewriter), costliest first
@@ -93,9 +95,12 @@ def check_plan(
     plan: SectionPlan,
     source: Difficulty,
     paragraphs: list[str],
+    units_before: Sequence[PlacedUnit],
     budget: Budget,
 ) -> PlanCheck:
-    difficulty = scorer.difficulty(paragraphs, plan.met_before)
+    """The plan's check of `paragraphs`, scored after `units_before` (the content units within
+    one section's length before the section, `SectionScorer.units_before`)."""
+    difficulty = scorer.difficulty(paragraphs, units_before)
     keep = {word.lemma for word in plan.words if word.group in (KEPT, INTRODUCED)}
     in_source = {word.lemma for word in source.words}
     first: dict[str, WordTap] = {}
@@ -163,10 +168,15 @@ def plan_check_report(
 
 
 def plan_record(
-    plan: SectionPlan, check: PlanCheck, kept_words: list[dict], draft_checks: list[PlanCheck]
+    plan: SectionPlan,
+    check: PlanCheck,
+    kept_words: list[dict],
+    draft_checks: list[PlanCheck],
+    units_before: Sequence[PlacedUnit],
 ) -> dict:
     """The plan and what became of each of its words in the final text. `kept_words` is the
-    rewriter's last list of replace words it kept, with its reasons."""
+    rewriter's last list of replace words it kept, with its reasons. `units_before`: the
+    units of the text before it the checks scored the section after."""
     reasons = {item["word"]: item["reason"] for item in kept_words}
     uses: dict[str, int] = {}
     for word in check.difficulty.words:
@@ -201,8 +211,11 @@ def plan_record(
     return {
         "budget_taps": round(plan.budget_taps, 2),
         "taps": {name: round(plan.taps(name), 2) for name in (FREE, KEPT, INTRODUCED, REPLACE)},
-        "met_before": len(plan.met_before),
-        # the plan's own scoring (kept words of earlier sections met) of each rewriter attempt
+        # content units the section was scored after: by the plan (the text before it, written
+        # or planned) and by the checks (as written)
+        "plan_units_before": len(plan.units_before),
+        "units_before": len(units_before),
+        # the check of each rewriter attempt (scored as the attempt's own difficulty)
         "attempt_checks": [_check_summary(draft_check) for draft_check in draft_checks],
         "final_check": _check_summary(check),
         "words": words,

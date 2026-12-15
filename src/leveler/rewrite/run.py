@@ -13,7 +13,8 @@ A rerun with the same run directory skips the sections already in sections.jsonl
 interrupted run resumes. A new run (new prompts or settings) can continue an earlier one: its
 finished sections, which the owner may already have read, are copied in unchanged and marked
 with the run they came from. Sections run in book order, because each one is given the previous
-section's final rewrite.
+section's final rewrite and is scored after one section's length of the sections before it,
+as written (`SectionScorer.units_before`).
 """
 
 from __future__ import annotations
@@ -215,7 +216,10 @@ def rewrite_sections(
 ) -> list[dict]:
     """Rewrite the sections not yet in the run, in order; returns every finished record.
     `plan_arms`: each section's plan and retelling recipe by section id.
-    `voice_example`: paragraphs shown to the rewriter as the voice to write in."""
+    `voice_example`: paragraphs shown to the rewriter as the voice to write in.
+    A section is scored after one section's length of the sections before it
+    (`SectionScorer.units_before`): they are finished by then, as written, because sections
+    run in order."""
     path = calls.directory / SECTIONS_FILE
     done = read_records(path)
     previous: tuple[str, ...] = ()
@@ -243,9 +247,14 @@ def rewrite_sections(
             chapter_source,
             voice_example,
         )
+        units_before = scorer.units_before(
+            [done[earlier.id]["paragraphs"] for earlier in sections[:index]]
+        )
         spent_before = calls.budget.spent
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
-        result = rewrite_section(calls, scorer, budget, section, context, plan_arms[section.id])
+        result = rewrite_section(
+            calls, scorer, budget, section, context, plan_arms[section.id], units_before
+        )
         record = section_record(result, budget, calls.budget.spent - spent_before)
         with open(path, "a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")

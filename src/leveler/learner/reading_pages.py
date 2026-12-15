@@ -40,6 +40,11 @@ class ChapterLayout(NamedTuple):
     groups: list[PageGroup]
     word_places: dict[str, WordPlace]
 
+    @property
+    def group_of(self) -> dict[str, int]:
+        """word id -> the index of the page group it starts in."""
+        return {word: index for index, group in enumerate(self.groups) for word in group.words}
+
 
 class PageSnapshot(NamedTuple):
     context_text: str

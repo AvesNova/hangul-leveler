@@ -699,6 +699,22 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     assert by_word["학교"].gloss == "school"
     assert by_word["학교"].frequency_rank == candidates.frequency_rank("학교")
     assert all(0.0 <= candidate.tap_chance <= 1.0 for candidate in found)
+    # the word block and the reader page give the same number for the same word: one scoring,
+    # the word's first use in the section, after the sections before it
+    reader = app.state.reader
+    compared = 0
+    for chapter in range(len(reader.chapters(path))):
+        title, body = reader.chapters(path)[chapter]
+        page = reader.chapter_data(path, chapter, title, body)
+        first_baseline: dict[str, float] = {}
+        for word in page["words"].values():
+            if word["baseline"] is not None:
+                first_baseline.setdefault(word["lemma"], word["baseline"])
+        in_chapter, _ = candidates.in_text(path, chapter, tracked=set())
+        for candidate in in_chapter:
+            assert candidate.tap_chance == pytest.approx(1 - first_baseline[candidate.word])
+            compared += 1
+    assert compared > len(found)  # more than the first section's
 
     outside = candidates.out_of_text(path, tracked=set())
     assert [candidate.word for candidate in outside] == ["하늘"]

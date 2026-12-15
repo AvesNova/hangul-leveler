@@ -13,6 +13,7 @@ from leveler.app.settings import AppSettings
 from leveler.learner.reading_events import ReadingEvent, read_reading_events
 from leveler.learner.reading_evidence import ResolvedSpan, align_occurrences, reading_evidence
 from leveler.learner.reading_pages import page_snapshot
+from leveler.learner.rolling_origin import book_texts, pairs_ahead, presents, window_counts
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 
@@ -356,7 +357,7 @@ def test_conversion_never_writes_over_its_source_or_guesses_a_page_view(tmp_path
         convert_reading_log(legacy, tmp_path / "new.jsonl")
 
 
-def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_appearance():
+def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_occurrence():
     snapshot = page_snapshot_fields({"0:0": "가운(gown)을", "0:10": "가운을", "0:14": "학교"})
     shown = shown_event(baseline={"0:0": None, "0:10": None, "0:14": None}, **snapshot)
     after = dict(page_view=shown.page_view, baseline=None, **dict.fromkeys(_SNAPSHOT_FIELDS))
@@ -372,9 +373,14 @@ def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_appearan
 
     for events in ([shown, advance], [shown, tap, advance]):
         evidence = reading_evidence(events, resolve)
-        # the glossed use, tapped or not, says nothing; the plain use later counts as the
-        # word's second appearance in the chapter
-        assert [(row.word, row.outcome, row.appearance) for row in evidence] == [
-            ("가운", "no_tap", 1),
-            ("학교", "no_tap", 0),
+        # the glossed use, tapped or not, says nothing
+        assert [(row.word, row.outcome) for row in evidence] == [
+            ("가운", "no_tap"),
+            ("학교", "no_tap"),
         ]
+        # but it is an occurrence: the plain use has it in its repeat count
+        (text,) = book_texts(events, resolve).values()
+        present = presents({"book": text})[0]
+        assert [o.outcome for o in text] == ["glossed", "no_tap", "no_tap"]
+        assert pairs_ahead(text, present) == [1, 2]
+        assert window_counts(text) == [0, 1, 0]

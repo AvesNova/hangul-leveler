@@ -495,9 +495,13 @@ maximise Σ cut strengths − 2 · Σ ((section eojeol − 750) / 750)² within 
 weight lets a stronger break win over evenness. `--section-sizes` sets smaller sections for a
 book's first sections while its difficulty is unknown. Sections already rewritten are kept as
 they are and only the rest of the chapter is planned. The first two sections, split evenly at 800, ended at breaks both
-models rated 0–1, and read as ending at random. The section is also the scoring window: each becomes one chapter of
-the rewritten book (`books/<slug>-rewrite/`), so the reader and the level scorer score it before
-any of its taps, with repeats counted inside it. Context given with it: the previous section's
+models rated 0–1, and read as ending at random. Each section becomes one chapter of the
+rewritten book (`books/<slug>-rewrite/`). A word's repeat count is its lemma's uses within one
+section's length (750 eojeol, `SECTION_LENGTH_EOJEOL`) of text before it, read or not, section
+and chapter breaks ignored: a section is scored after that much of the sections before it,
+written or planned (`learner/repeat_curve.py`, docs/learner_model_design.md section 9). The
+plan, the plan's check, each attempt and its acceptance, and the reader's forecast and logged
+baselines all use it. Context given with it: the previous section's
 final rewrite, the first two paragraphs of the next section's source, the book's names and
 invented terms first listed up to this chapter (from the glossary), the whole chapter's source,
 and the section's vocabulary plan (`rewrite/plan.py`: the words to keep and the source's other

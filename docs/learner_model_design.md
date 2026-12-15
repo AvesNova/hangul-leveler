@@ -162,27 +162,36 @@ page and hardest paragraph. Inspect obvious text-analysis failures separately. T
 comprehension are separate checks on the reading experience. To measure learnability, test a
 sample later in a fresh sentence without its cue. Keep personal results in the private repo.
 
-## 9. Scoring window and repeat readouts (2026-12-10)
+## 9. The repeat count and the repeat curve (rolling-origin fit, 2026-12-16)
 
-The rewriter must score a whole chapter before any taps in it, so the chapter is the scoring
-window: it is scored when its first page is shown, from quiz answers and reading outcomes
-completed before then (`reading_evidence.ScoringWindow`; the reader's logged baseline and
-`leveler learner pages` use the same window). A word's later appearances in the chapter have
-unknown outcomes at that moment. Their reading readout is tied to the first appearance's by two
-fitted numbers (`strength_models.LOG_APPEARANCE`):
+A forecast is made at a present: the last page the reader has read. The static
+(constant-learner) model, fitted on the evidence before the present, treats every reading
+outcome as one draw of the word's readout. For an occurrence m, k is the number of uses of the
+same lemma within one section's length of text before m (`REPEAT_WINDOW_EOJEOL` = 750 eojeol,
+the retelling's configured section size, the same for every book), read or not, section and
+chapter breaks ignored, no cap (`repeat_curve.repeat_counts`, the one count of the fit, the
+rewrite loop and the reader). It replaced counting only the unread uses between the present
+and m: under the same causal check the window predicted taps better, because a use read a page
+ago still helps (the tap rate rises steadily with the distance to the last use). The repeat
+curve ties the readout at k to the static one by two numbers:
 
-    logit P(no tap | s, appearance k) = (a₁ + shift · log k) + b₁ · k^decay · s
+    logit P(no tap at m | s) = (a + δ_book) + shift · log(1 + k) + b · (1 + k)^decay · s
 
-Training reading outcomes carry their appearance number in the chapter and are evidence only
-from the chapter's start, so the fitted readout of appearance k is already averaged over the
-unknown outcomes of the earlier ones (tapped: the gloss was seen; not tapped: probably known).
-The penalty pulls shift and decay to 0 (a repeat reads like a first appearance); `k^decay` keeps
-the slope's sign. The scorer sums P(no tap) along a word's appearances in the scored text, so
-repeating a new word costs less each time instead of full price.
+averaged over the word's strength posterior at the present. The penalty pulls shift and decay to
+0 (a repeat reads like a first meeting); `(1 + k)^decay` keeps the slope's sign.
 
-Assumption that could be wrong: in the strength posterior, the outcomes of one word within a
-chapter are treated as independent given its strength, though the later ones depend on the
-earlier. Compared on the owner's reading log, chapter by chapter, against no repeat readout and
-against three free groups (first, second, later): the curve and the groups were tied and both
-clearly better than none; the curve extrapolates without a cut-off (private notes,
-`level-scorer-validation-2026-12-10`).
+Fit (`learner/rolling_origin.py`): every page turn in the reading log is a present. At each one
+the static model is fitted only on evidence known before it, from every source (quizzes, every
+book's taps), ordered by when it became known; each fit is warm-started from the previous one,
+and fits are cached on disk by their design, so a new page costs one or two warm fits. Each later
+occurrence up to `SECTIONS_AHEAD` sections ahead (the write-ahead distance,
+`app/write_ahead.py`) is a pair (static readout at n, k, tapped at m). Shift and decay are fitted
+on all pairs with the static fits held fixed. `leveler learner pages` checks it causally: each
+present's pairs are forecast with the curve fitted only on pairs known before it.
+
+Assumptions that could be wrong: the pairs overlap (one occurrence is a pair of every present
+within reach), so the curve's likelihood counts an outcome several times (a pseudo-likelihood:
+the estimate is fine, its certainty overstated); the curve does not know time, and knows
+distance only through the window's hard edge; a read use counts in k and is also evidence in
+the static fit; the reader's text in the replay is the pages read (a chapter as long as the
+furthest page group read in it), so text skipped is not counted.

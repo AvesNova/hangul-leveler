@@ -1,0 +1,169 @@
+"""A word's repeat count counts its lemma's uses within one section's length of text before it,
+read or not: the same in the reader and in the rewrite loop."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import numpy as np
+import pytest
+
+from leveler.app.reader import Reader
+from leveler.app.settings import AppSettings
+from leveler.books.blocks import page_group_count
+from leveler.books.rewritten import REWRITE_FILE, section_id
+from leveler.learner.current_strength import StrengthLearner
+from leveler.learner.reading_events import ReadingEvent
+from leveler.learner.repeat_curve import REPEAT_WINDOW_EOJEOL
+from leveler.rewrite.library import Library
+
+
+class MadeUpLearner:
+    """The shared scorer over made-up readings: no-tap 0.5 at repeat count 0, 0.75 at 1, and
+    so on."""
+
+    forecast_reading = StrengthLearner.forecast_reading
+    unit_no_tap = StrengthLearner.unit_no_tap
+
+    def reading(self, words, repeats=None, book=None):
+        return np.array([1 - 0.5 / (1 + count) for count in repeats])
+
+
+SCHOOL = "학교에 갔다."
+HOME = "집에 갔다."
+START = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def _settings(tmp_path, lexicon_path) -> AppSettings:
+    return AppSettings(
+        lexicon=lexicon_path,
+        private_repo=tmp_path / "private",
+        data_dir=tmp_path,
+        observations=tmp_path / "no-observations.jsonl",
+        facts=tmp_path / "no-facts.json",
+        cache_dir=tmp_path / "cache",
+        prepare_plans_on_startup=False,
+    )
+
+
+def _write_rewrite(settings: AppSettings, second_section: str):
+    """A source book and its rewrite: section 0 (school, then home), section 1
+    (`second_section`) and section 2 (school)."""
+    books = settings.private_repo / "books"
+    source = books / "story" / "book.md"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(f"# 하나\n\n{SCHOOL}\n\n# 둘\n\n{SCHOOL}", encoding="utf-8")
+    rewrite = books / "story-rewrite" / "book.md"
+    rewrite.parent.mkdir(parents=True, exist_ok=True)
+    texts = [(0, 1, f"{SCHOOL}\n\n{HOME}"), (0, 2, second_section), (1, 1, SCHOOL)]
+    rewrite.write_text(
+        "\n\n".join(f"# {chapter}-{number}\n\n{text}" for chapter, number, text in texts),
+        encoding="utf-8",
+    )
+    sections = [
+        {"id": section_id(chapter, number, text), "title": f"{chapter}-{number}", "quiz": []}
+        for chapter, number, text in texts
+    ]
+    info = {"source_book": "story", "run": "run", "sections": sections}
+    (rewrite.parent / REWRITE_FILE).write_text(json.dumps(info), encoding="utf-8")
+    return source, rewrite
+
+
+def _read_up_to(reader: Reader, chapter: int, end: int, minutes: int) -> None:
+    """The reader completes a page of the rewrite ending at page group `end` of `chapter`."""
+    event = ReadingEvent(
+        id=uuid4(),
+        visit=uuid4(),
+        book="story-rewrite",
+        chapter=chapter,
+        version="a" * 16,
+        time=START + timedelta(minutes=minutes),
+        elapsed_ms=0,
+        kind="advance",
+        page_view=uuid4(),
+        start=max(end - 2, 0),
+        end=end,
+    )
+    reader.reading_log.append([event])
+
+
+def _reader(settings: AppSettings) -> Reader:
+    reader = Reader(settings)
+    reader.load_model = lambda key: MadeUpLearner()
+    return reader
+
+
+def _page(reader: Reader, path, chapter: int) -> dict:
+    title, body = reader.chapters(path)[chapter]
+    return reader.chapter_data(path, chapter, title, body)
+
+
+def _school(page: dict) -> float:
+    (baseline,) = [word["baseline"] for word in page["words"].values() if word["lemma"] == "학교"]
+    return baseline
+
+
+def test_page_groups_count_a_chapter_as_the_reader_pages_it():
+    assert page_group_count(f"{SCHOOL}\n\n{HOME}", "t") == 4
+
+
+def test_uses_before_a_section_count_read_or_not(tmp_path, lexicon_path):
+    settings = _settings(tmp_path, lexicon_path)
+    _, rewrite = _write_rewrite(settings, SCHOOL)
+    reader = _reader(settings)
+    # 학교 twice in the sections before section 2, both within the window
+    assert _school(_page(reader, rewrite, 2)) == pytest.approx(1 - 0.5 / 3)
+    # reading them changes nothing: read text counts like unread text
+    _read_up_to(reader, 0, 2, minutes=1)
+    _read_up_to(reader, 1, 2, minutes=2)
+    assert [_school(_page(reader, rewrite, c)) for c in (1, 2)] == [
+        0.75,
+        pytest.approx(1 - 0.5 / 3),
+    ]
+
+
+def test_only_the_chapters_within_one_sections_length_are_part_of_a_page(tmp_path, lexicon_path):
+    settings = _settings(tmp_path, lexicon_path)
+    long_section = " ".join(["집에"] * REPEAT_WINDOW_EOJEOL)
+    _, rewrite = _write_rewrite(settings, long_section)
+    reader = _reader(settings)
+    title, body = reader.chapters(rewrite)[2]
+    _, _, before, _, _ = reader.page_text(rewrite, 2, title, body)
+    # section 1 alone fills the window: section 0, and its 학교, are too far back
+    assert [index for index, _, _ in before] == [1]
+    assert _school(_page(reader, rewrite, 2)) == 0.5
+
+
+def test_the_reader_and_the_rewrite_loop_score_a_section_alike(tmp_path, lexicon_path):
+    settings = _settings(tmp_path, lexicon_path)
+    source, rewrite = _write_rewrite(settings, SCHOOL)
+    reader = _reader(settings)
+    page = _page(reader, rewrite, 2)
+
+    library = Library(settings)
+    library.reader.load_model = lambda key: MadeUpLearner()
+    scorer = library.scorer(source)
+    before = scorer.units_before([[SCHOOL, HOME], [SCHOOL]])
+    assert scorer.difficulty([SCHOOL], before).expected_taps == pytest.approx(
+        page["difficulty"]["expected_lookups"]
+    )
+
+
+def test_a_sections_page_is_built_again_when_text_before_it_changes(tmp_path, lexicon_path):
+    settings = _settings(tmp_path, lexicon_path)
+    _, rewrite = _write_rewrite(settings, SCHOOL)
+    reader = _reader(settings)
+    before = _page(reader, rewrite, 2)
+    assert _school(before) == pytest.approx(1 - 0.5 / 3)
+    title, body = reader.chapters(rewrite)[2]
+    restarted = _reader(settings)
+    assert restarted.saved_page(rewrite, 2, restarted.page_text(rewrite, 2, title, body))
+
+    _write_rewrite(settings, HOME)  # section 1 no longer has 학교; section 2 is as it was
+    assert reader.chapters(rewrite)[2] == (title, body)
+    # on disk: the page saved after the old section 1 is not the page after the new one
+    restarted = _reader(settings)
+    assert restarted.saved_page(rewrite, 2, restarted.page_text(rewrite, 2, title, body)) is None
+    # in memory: the page is built again
+    after = _page(reader, rewrite, 2)
+    assert after["version"] == before["version"] and _school(after) == 0.75

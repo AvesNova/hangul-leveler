@@ -60,11 +60,11 @@ def _scorer(analysed_as_two=()):
             result.append(units)
         return result
 
-    return SectionScorer(analyse, lambda units: [0.4] * len(units))
+    return SectionScorer(analyse, lambda before, units: [0.4] * len(units))
 
 
 def test_a_glossed_word_counts_its_full_tap_chance_and_the_english_none():
-    difficulty = _scorer().difficulty(["갈퀴(rake)를 들고 갈퀴를 썼다"])
+    difficulty = _scorer().difficulty(["갈퀴(rake)를 들고 갈퀴를 썼다"], ())
     glossed, *others = difficulty.words
     assert glossed.support == GLOSS and glossed.tap == glossed.model_tap == 0.6
     assert [w.tap for w in others] == [0.6, 0.6, 0.6]
@@ -73,7 +73,7 @@ def test_a_glossed_word_counts_its_full_tap_chance_and_the_english_none():
 
 def test_a_glossed_word_of_two_units_is_one_glossed_word():
     difficulty = _scorer(analysed_as_two=("수면양말",)).difficulty(
-        ["수면양말(sleep socks)을 신었다"]
+        ["수면양말(sleep socks)을 신었다"], ()
     )
     assert len(difficulty.supported(GLOSS)) == 1
 
@@ -84,7 +84,7 @@ def test_any_gloss_is_a_problem_naming_its_words_and_paragraphs():
     loose = Band(0.0, 100.0, (WindowCap(50, 100.0), WindowCap(8, 100.0)))
     budget = Budget(target=loose, accept=loose)
     filler = " ".join(["말"] * 50)
-    assert _scorer().difficulty([filler, filler]).problems(budget) == []
-    (problem,) = _scorer().difficulty([filler, f"갈퀴(rake) {filler}"]).problems(budget)
+    assert _scorer().difficulty([filler, filler], ()).problems(budget) == []
+    (problem,) = _scorer().difficulty([filler, f"갈퀴(rake) {filler}"], ()).problems(budget)
     assert problem.kind == "glosses" and problem.paragraphs == (1,)
     assert "갈퀴" in problem.message and "paragraph 2" in problem.message

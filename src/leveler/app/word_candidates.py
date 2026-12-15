@@ -59,7 +59,9 @@ class WordCandidates:
         content = [
             (key, unit) for key, unit in rendered["units"].items() if unit.kind == tags.KIND_CONTENT
         ]
-        no_tap = learner.window_reading([unit.resolved for _, unit in content], book)
+        # the reader page's own forecasts: the same number for the same word
+        forecasts = reader.chapter_forecasts(book_path, chapter, learner) or {}
+        no_tap = [forecasts[key] for key, _ in content]
         glossed_in_paragraph = [glossed_word_spans(text) for text in layout.paragraph_texts]
         glossed = set()
         for key, unit in content:
@@ -76,7 +78,7 @@ class WordCandidates:
             lemma = resolved.lemma
             if lemma in seen:
                 continue
-            seen.add(lemma)  # a lemma's forecast is that of its first appearance
+            seen.add(lemma)  # a lemma's forecast is that of its first use in the section
             rank = self.frequency_rank(lemma)
             meanings = reader.meanings(lemma, resolved.pos)
             if lemma in tracked:

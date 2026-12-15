@@ -186,11 +186,12 @@ def _learner_model(args: argparse.Namespace, lexicon):
     from leveler.app.settings import AppSettings
     from leveler.learner.current import NoObservations
     from leveler.learner.current_strength import current_strength
+    from leveler.learner.reading_events import read_reading_events
 
     private_repo = args.private_repo
     if private_repo is None and args.observations.parent.name == "learner":
         private_repo = args.observations.parent.parent
-    reading = []
+    events, resolve_page = [], None
     if private_repo is not None:
         reader = Reader(
             AppSettings(
@@ -201,9 +202,12 @@ def _learner_model(args: argparse.Namespace, lexicon):
                 private_repo=private_repo,
             )
         )
-        reading = reader.measurements()
+        events = read_reading_events(reader.reading_log.path)
+        resolve_page = reader.resolve_page_in_book
     try:
-        model = current_strength(lexicon, args.observations, args.facts, args.cache_dir, reading)
+        model = current_strength(
+            lexicon, args.observations, args.facts, args.cache_dir, events, resolve_page
+        )
     except NoObservations as error:
         raise SystemExit(f"the learner model cannot be fitted: {error}") from None
     return model, (

@@ -30,6 +30,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from leveler.learner.repeat_curve import PlacedUnit
+
 from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt, paragraphs_of
 from .cycle import rated_lines, sentences
 from .difficulty import Budget, Difficulty, SectionScorer
@@ -88,6 +90,9 @@ class Workshop:
     facts: list[Question]
     source: Difficulty
     arm: PlanArm
+    # the content units within one section's length before the section:
+    # every score of the section is taken after them (SectionScorer.text_units)
+    units_before: tuple[PlacedUnit, ...]
     # one rewriter call: the request (after the cached book and section, unless `with_source`
     # is False) and the reply schema (None: prose, returned as text)
     rewriter: Callable[..., dict | str]
@@ -104,20 +109,31 @@ class Workshop:
         if not self.has("line-ratings"):
             return ""
         lines = [sentences(paragraph) for paragraph in paragraphs]
-        view = rated_lines(self.scorer, lines, frozenset(self.keep_lemmas()), numbers=False)
+        keep = frozenset(self.keep_lemmas())
+        view = rated_lines(self.scorer, lines, keep, False, self.units_before)
         return f"{note}\n\n<rated_lines>\n{view}\n</rated_lines>\n\n"
 
     def attempt(self, paragraphs: list[str], kind: str, note: str) -> Attempt:
         """`paragraphs` scored on what the rewriter aims at, its facts answered by a model."""
         return checked_attempt(
-            self.calls, self.scorer, self.aimed, self.section.id, self.facts, paragraphs, kind, note
+            self.calls,
+            self.scorer,
+            self.aimed,
+            self.section.id,
+            self.facts,
+            paragraphs,
+            self.units_before,
+            kind,
+            note,
         )
 
     def check(self, paragraphs: list[str]) -> PlanCheck:
-        return check_plan(self.scorer, self.arm.plan, self.source, paragraphs, self.aimed)
+        return check_plan(
+            self.scorer, self.arm.plan, self.source, paragraphs, self.units_before, self.aimed
+        )
 
     def scored(self, texts: list[list[str]]) -> ScoredVersions:
-        return scored_versions(self.scorer, self.arm.plan, self.source, texts)
+        return scored_versions(self.scorer, self.arm.plan, self.source, texts, self.units_before)
 
 
 @dataclass

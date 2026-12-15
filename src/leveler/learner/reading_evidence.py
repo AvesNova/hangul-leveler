@@ -50,11 +50,6 @@ class ReadingEvidence:
     available_at: datetime
     outcome: str
     page_shown_at: datetime | None = None
-    # The scoring window is the chapter: it is scored once, when its first page is shown, before
-    # any of its taps. `window_start` is that moment; `appearance` counts the word's earlier
-    # outcomes in the chapter, in reading order, which are unknown when the chapter is scored.
-    window_start: datetime | None = None
-    appearance: int = 0
 
 
 class Alignment(NamedTuple):
@@ -252,50 +247,24 @@ def reading_evidence(
     every view are kept."""
     evidence = []
     unaligned_count = 0
-    windows: dict[tuple[str, int], ScoringWindow] = {}
     for view in page_views(events):
         alignment = align_occurrences(
             view.shown, resolve_page(view.shown.book, view.shown.context_text)
         )
         unaligned_count += len(alignment.unaligned)
-        window = chapter_window(windows, view)
-        evidence.extend(_page_evidence(view, alignment, window))
+        evidence.extend(_page_evidence(view, alignment))
     if unaligned_count:
         logger.warning("%d stored occurrences used their logged lemma (unaligned)", unaligned_count)
     return sorted(evidence, key=lambda item: item.time)
 
 
-@dataclass
-class ScoringWindow:
-    """A chapter as the level scorer sees it: scored at `start` (its first completed page was
-    shown), with the appearances of each word so far, whose outcomes are unknown at `start`."""
-
-    start: datetime
-    appearances: Counter = field(default_factory=Counter)
-
-    def next_appearance(self, lemma: str) -> int:
-        """The number of earlier appearances of `lemma`, counting this one from now on."""
-        number = self.appearances[lemma]
-        self.appearances[lemma] += 1
-        return number
+def outcomes_available_at(view: PageView) -> datetime:
+    """When a completed page's outcomes are known: at its completion, or at the last tap or
+    check counted on it, if later."""
+    return max([view.advance.time, *(event.time for event in view.marks_events)])
 
 
-def chapter_window(
-    windows: dict[tuple[str, int], ScoringWindow], view: PageView
-) -> ScoringWindow | None:
-    """The scoring window of a page view's outcomes, opened by the chapter's first completed
-    page (views must come in the order shown); None for a view without outcomes."""
-    if not view.first_completion:
-        return None
-    key = (view.shown.book, view.shown.chapter)
-    if key not in windows:
-        windows[key] = ScoringWindow(view.shown.time)
-    return windows[key]
-
-
-def _page_evidence(
-    view: PageView, alignment: Alignment, window: ScoringWindow | None
-) -> Iterable[ReadingEvidence]:
+def _page_evidence(view: PageView, alignment: Alignment) -> Iterable[ReadingEvidence]:
     """Gloss exposures of one page view and, on its first completion, its tap, check or no-tap
     outcomes (one per current unit, see `unit_outcomes`)."""
     shown = view.shown
@@ -304,25 +273,20 @@ def _page_evidence(
         word = lemmas.get(event.word)
         if event.kind == "gloss" and word and event.meaning_shown:
             yield ReadingEvidence(word, shown.book, shown.chapter, event.time, event.time, "gloss")
-    if window is None:
+    if not view.first_completion:
         return
-    # Known once the page is completed, or at the last tap or check counted on it, if later.
-    available = max([view.advance.time, *(event.time for event in view.marks_events)])
+    available = outcomes_available_at(view)
     for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
-        lemma = outcome.unit.lemma
-        appearance = window.next_appearance(lemma)  # a glossed use is still an appearance
         if outcome.outcome == GLOSSED:
             continue
         yield ReadingEvidence(
-            lemma,
+            outcome.unit.lemma,
             shown.book,
             shown.chapter,
             outcome.at,
             available,
             outcome.outcome,
             shown.time,
-            window.start,
-            appearance,
         )
 
 

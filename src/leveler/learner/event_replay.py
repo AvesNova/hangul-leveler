@@ -27,16 +27,13 @@ CHANNELS = (READING, QUIZ)
 HISTORY_MODES = {"joint": CHANNELS, "reading-only": (READING,), "quiz-only": (QUIZ,)}
 # Each group is one categorical emission. The after_* groups are the reveal question asked after
 # that first answer: match or miss after know, recognized or not after familiar or new.
-# Reading outcomes are split by the word's appearance number in its scoring window (a chapter, see
-# reading_evidence): a chapter is scored before any taps in it, so the outcomes of the word's
-# earlier appearances there are unknown. The readouts of later appearances are tied to the first
-# one through a fitted curve (see strength_models), so the data decides how much easier a repeat
-# is, averaged over the unknown earlier outcomes. Appearances past the last group use its readout.
-MAX_APPEARANCE = 32
-READING_GROUPS = tuple(f"reading_{number}" for number in range(1, MAX_APPEARANCE + 1))
-READING_FIRST = READING_GROUPS[0]
+# A reading outcome is one draw of the word's static (constant-learner) readout: every outcome
+# before a forecast's present is evidence about the word, wherever in a book it appeared. What
+# the repeats between the present and an occurrence do to its tap chance is the repeat curve
+# (learner/repeat_curve.py), fitted apart on (present, later occurrence) pairs.
+READING_GROUP = "reading"
 GROUPS = {
-    **{group: ("tap", "no_tap") for group in READING_GROUPS},
+    READING_GROUP: ("tap", "no_tap"),
     "first": ANSWERS,
     "after_know": ("miss", "match"),
     "after_familiar": ("unrecognized", "recognized"),
@@ -44,9 +41,9 @@ GROUPS = {
 }
 EMISSIONS = tuple((group, value) for group, values in GROUPS.items() for value in values)
 EMISSION_INDEX = {key: index for index, key in enumerate(EMISSIONS)}
-READING_FEATURES = tuple(
-    (READING, group, outcome) for group in READING_GROUPS for outcome in GROUPS[group]
-) + ((READING, "exposure", "gloss"),)
+READING_FEATURES = tuple((READING, READING_GROUP, outcome) for outcome in GROUPS[READING_GROUP]) + (
+    (READING, "exposure", "gloss"),
+)
 QUIZ_FEATURES = tuple((QUIZ, group, value) for group, value in EMISSIONS if group != READING) + (
     (QUIZ, "exposure", "reveal"),
 )
@@ -107,7 +104,6 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
     """Build real-word prediction occasions, including evidence with an unknown target."""
     result = [_quiz_occasion(quiz) for quiz in quizzes if quiz.is_real_word]
     for item in reading:
-        group = reading_group(item.appearance)
         is_gloss = item.outcome == "gloss"
         # A check (tapped to confirm a guess) is read as a no-tap: with its slope tied to the
         # no-tap readout's, a separate check category would carry the same evidence about the
@@ -118,27 +114,15 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
             Occasion(
                 item.word,
                 READING,
-                item.window_start or item.time,  # a chapter is scored when it starts
+                item.time,
                 item.available_at,
                 None if is_gloss else outcome == "no_tap",
-                (("exposure", "gloss"),) if is_gloss else ((group, outcome),),
+                (("exposure", "gloss"),) if is_gloss else ((READING_GROUP, outcome),),
                 f"{item.book}/{item.chapter}",
                 book=item.book,
             )
         )
     return sorted(result, key=lambda occasion: occasion.at)
-
-
-def reading_group(appearance: int) -> str:
-    """The reading group of an occurrence with `appearance` earlier ones in its window."""
-    return READING_GROUPS[min(appearance, len(READING_GROUPS) - 1)]
-
-
-def reading_group_index(occasion: Occasion) -> int:
-    """For a reading occasion, its index in READING_GROUPS; 0 for anything else."""
-    if occasion.channel != READING:
-        return 0
-    return READING_GROUPS.index(occasion.emissions[0][0])
 
 
 def evidence_books(events: Sequence[Occasion]) -> tuple[str, ...]:
@@ -215,7 +199,7 @@ def emission_counts(rows: Sequence[ReplayRow]) -> np.ndarray:
     return np.array(
         [
             [
-                row.counts[(READING if group in READING_GROUPS else QUIZ, group, outcome)]
+                row.counts[(READING if group == READING_GROUP else QUIZ, group, outcome)]
                 for group, outcome in EMISSIONS
             ]
             for row in rows

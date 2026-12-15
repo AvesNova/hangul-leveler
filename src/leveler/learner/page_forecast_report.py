@@ -54,10 +54,11 @@ def format_page_report(pages: Sequence[PageForecast], book: str, seed: int = 0) 
         f"occurrences, {sum(o.tapped for o in occurrences)} taps "
         f"(checks and undone taps count as no tap; attachment taps are left out). Times are KST.",
         "",
-        "Chronological forecast: the shared continuous model refitted when each chapter started, "
-        "on the quiz answers and the reading outcomes of every book completed before then, then "
-        "the level scorer's no-tap probability of each occurrence with this book's tap-rate "
-        "offset. In-sample: the same model fitted on all "
+        "Chronological forecast: the static model refitted when each page was shown, on the "
+        "quiz answers and the reading outcomes of every book known before then, with the repeat "
+        "curve fitted on the pairs known before then; the level scorer's no-tap probability of "
+        "each occurrence with this book's tap-rate offset, its repeat count counted from the "
+        "page's start. In-sample: the same model fitted on all "
         "evidence, this page included. Logged: the baseline the reader stored when it showed the "
         "page (an older model; missing values count as 0).",
         "",
