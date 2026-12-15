@@ -37,7 +37,7 @@ class Process:
         return self.exit_code
 
 
-def test_opening_the_last_section_starts_one_retelling(tmp_path):
+def test_a_retelling_starts_while_fewer_than_two_written_sections_follow(tmp_path):
     started = []
 
     def start(command, log):
@@ -48,12 +48,16 @@ def test_opening_the_last_section_starts_one_retelling(tmp_path):
     assert not off.reader_opened("story", 2, 3) and not started  # off unless a cost is set
 
     ahead = WriteAhead(AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0), start)
-    assert not ahead.reader_opened("story", 1, 3)  # not the last section
-    assert ahead.reader_opened("story", 2, 3)
+    assert not ahead.reader_opened("story", 0, 3)  # two written sections follow it
+    assert ahead.reader_opened("story", 1, 3)  # only one follows
     command, log = started[0]
     assert command[3:6] == ["rewrite", "next", "story"] and "2.0" in command
     assert log == tmp_path / "rewrites" / "story" / "write-ahead.log"
     assert not ahead.reader_opened("story", 2, 3)  # still running
     ahead.running["story"].exit_code = 1
     assert not ahead.reader_opened("story", 2, 3)  # it failed: not again for this section
-    assert ahead.reader_opened("story", 3, 4) and len(started) == 2  # the next one is opened
+    ahead.running["story"].exit_code = 0
+    assert ahead.reader_opened("story", 2, 4)  # it was published: on to the one after
+    ahead.running["story"].exit_code = 0
+    assert not ahead.reader_opened("story", 2, 5)  # two ahead again
+    assert ahead.reader_opened("story", 3, 5) and len(started) == 3  # the reader moved on

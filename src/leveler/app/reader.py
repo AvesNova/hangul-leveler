@@ -6,9 +6,12 @@ import hashlib
 import json
 import re
 import sys
+import traceback
+from collections.abc import Callable, Hashable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import cached_property, lru_cache
+from functools import cached_property, lru_cache, partial
 from pathlib import Path
 from threading import Lock
 from typing import NamedTuple
@@ -86,6 +89,49 @@ class TappableUnit(NamedTuple):
     gloss: str | None = None  # the glossary's meaning of an invented term or a corrected word
 
 
+class BuiltPage(NamedTuple):
+    """A section's page as last built: from which text and with which learner model."""
+
+    text: tuple  # title, body, glossary run and lexicon revision
+    learner: StrengthLearner | None
+    data: dict
+
+
+class BackgroundWork:
+    """Runs jobs one at a time off the request threads. A job that is still waiting to start
+    is not queued a second time under the same name; a failing job is reported, not raised."""
+
+    def __init__(self):
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reader-background")
+        self.waiting: set[Hashable] = set()
+        self.last: Future | None = None
+        self.lock = Lock()
+
+    def submit(self, name: Hashable, job: Callable[[], object]) -> None:
+        with self.lock:
+            if name in self.waiting:
+                return
+            self.waiting.add(name)
+            self.last = self.executor.submit(self.run, name, job)
+
+    def run(self, name: Hashable, job: Callable[[], object]) -> None:
+        with self.lock:
+            self.waiting.discard(name)  # it starts now: a later request is queued again
+        try:
+            job()
+        except Exception:
+            traceback.print_exc()
+
+    def wait(self) -> None:
+        """Return when every job submitted so far has run (jobs run in the order submitted)."""
+        while True:
+            with self.lock:
+                last = self.last
+            if last is None or last.done():
+                return
+            last.result()
+
+
 class Reader:
     """Private Markdown library and its append-only, retry-safe reading log."""
 
@@ -106,6 +152,12 @@ class Reader:
         self.resolver = lru_cache(maxsize=4)(self._resolver)
         self.load_glossary = lru_cache(maxsize=4)(self._load_glossary)
         self.resolve_page = lru_cache(maxsize=512)(self._resolve_page)
+        # A section is shown from the copy last built, at once; refitting the learner model on
+        # new evidence and building pages with it happen here, behind the reader's back.
+        self.background = BackgroundWork()
+        self.pages: dict[tuple[str, int], BuiltPage] = {}
+        self.fitted = False
+        self.last_learner: StrengthLearner | None = None
 
     @cached_property
     def analyser(self):
@@ -183,7 +235,52 @@ class Reader:
             )
         )
         with self.model_lock:
-            return self.load_model(model_key)
+            self.last_learner = self.load_model(model_key)
+            self.fitted = True
+            return self.last_learner
+
+    def learner_at_hand(self) -> StrengthLearner | None:
+        """The model fitted last, without waiting for a fit on newer evidence (the first call
+        fits). Pages are built with it; `refresh_page` follows with the current model."""
+        return self.last_learner if self.fitted else self.learner()
+
+    def page(self, path: Path, chapter: int, title: str, body: str) -> dict:
+        """A section's analysed page with the learner's forecasts. The copy built last for
+        this text is returned at once, and brought up to the current learner model in the
+        background: what the reader sees may be one model behind, never one wait behind."""
+        book = path.parent.name
+        text = (title, body, self.glossary(path), revision(self.settings.lexicon))
+        built = self.pages.get((book, chapter))
+        if built is None or built.text != text:
+            built = self.build_page(book, chapter, text, self.learner_at_hand())
+        self.prepare_ahead(book, chapter)
+        return built.data
+
+    def prepare_ahead(self, book: str, chapter: int) -> None:
+        """Have the section's page built with the current learner model, in the background."""
+        self.background.submit(("page", book, chapter), partial(self.refresh_page, book, chapter))
+
+    def refresh_page(self, book: str, chapter: int) -> None:
+        """Build the section's page unless the stored copy is of this text and this model."""
+        path = self.books().get(book)
+        chapters = self.chapters(path) if path else []
+        if not 0 <= chapter < len(chapters):
+            return
+        title, body = chapters[chapter]
+        text = (title, body, self.glossary(path), revision(self.settings.lexicon))
+        learner = self.learner()
+        built = self.pages.get((book, chapter))
+        if built is None or built.text != text or built.learner is not learner:
+            self.build_page(book, chapter, text, learner)
+
+    def build_page(
+        self, book: str, chapter: int, text: tuple, learner: StrengthLearner | None
+    ) -> BuiltPage:
+        with self.preparation_lock:
+            data = self.prepare(book, chapter, *text, learner)
+        built = BuiltPage(text, learner, data)
+        self.pages[book, chapter] = built
+        return built
 
     def _load_model(self, modifications: tuple[int | None, ...]) -> StrengthLearner | None:
         settings = self.settings
@@ -205,12 +302,7 @@ class Reader:
         (real reading unless given)."""
         log = log or self.reading_log
         book = path.parent.name
-        glossary = self.glossary(path)
-        learner = self.learner()
-        with self.preparation_lock:
-            data = self.prepare(
-                book, chapter, title, body, glossary, revision(self.settings.lexicon), learner
-            )
+        data = self.page(path, chapter, title, body)
         with log.lock:
             position, marks, checks = log.history.chapter(book, chapter, data["version"])
         quiz = section_quiz(path, chapter)
@@ -636,6 +728,9 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
         raise HTTPException(status_code=404, detail="Chapter unavailable")
     title, body = chapters[chapter]
     data = reader.chapter_data(path, chapter, title, body, reading_log_of(request))
+    reader.prepare_ahead(book, chapter + 1)  # the next section is ready before it is asked for
+    # The titles of the sections written so far: the page learns of one written while it is open.
+    data["chapters"] = [title for title, _ in chapters]
     return JSONResponse(data, headers=PRIVATE)
 
 

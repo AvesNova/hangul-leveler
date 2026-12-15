@@ -1,6 +1,7 @@
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { openQuiz, pendingQuestions, quizOpen } from "/static/reader_quiz.js";
+import { storeChapter, storedChapter } from "/static/reader_store.js";
 
 const element = (id) => document.getElementById(id);
 const library = JSON.parse(element("reader-data").textContent);
@@ -13,7 +14,10 @@ const status = element("reader-status");
 const bookSelect = element("reader-book");
 const contents = element("reader-chapters");
 const visit = crypto.randomUUID();
-const cache = new Map();
+const cache = new Map(); // section -> the request for it, made during this visit
+const fetched = new Map(); // section -> its content, once a request of this visit has answered
+const NEXT_RETRY_MS = 20000;
+let nextRetry;
 const queueKey = stateKey("events");
 const resumeKey = (book) => stateKey(`${book}:resume`);
 
@@ -75,19 +79,67 @@ function record(kind, fields = {}) {
   void sendQueued();
 }
 
-function loadChapter(book, chapter) {
-  const key = `${book}:${chapter}`;
-  if (!cache.has(key)) {
-    const request = fetch(`${base}/books/${book}/chapters/${chapter}`).then((response) => {
-      if (!response.ok) throw new Error("Chapter unavailable");
-      return response.json();
-    }).catch((error) => {
-      cache.delete(key);
-      throw error;
-    });
+const sectionKey = (book, chapter) => `${base}:${book}:${chapter}`;
+
+// Asks the server for a section. Its answer replaces what this visit and this device hold of
+// the section; while it is on its way, and if it fails, the earlier copy stays in use.
+function fetchChapter(book, chapter) {
+  const key = sectionKey(book, chapter);
+  const request = fetch(`${base}/books/${book}/chapters/${chapter}`).then((response) => {
+    if (!response.ok) throw new Error("Chapter unavailable");
+    return response.json();
+  });
+  request.then((content) => {
+    // A section written while this page was open is in the list from now on.
+    library.books[book].chapters = content.chapters;
+    fetched.set(key, content);
     cache.set(key, request);
+    void storeChapter(key, content);
+  }, () => {
+    if (cache.get(key) === request) cache.delete(key);
+  });
+  if (!cache.has(key)) cache.set(key, request);
+  return request;
+}
+
+function loadChapter(book, chapter) {
+  return cache.get(sectionKey(book, chapter)) ?? fetchChapter(book, chapter);
+}
+
+// Fetches the section after the open one, so that turning to it never waits. Until it answers
+// (it may not be written yet, or the server may be out of reach) it is asked for again.
+function keepNextReady() {
+  clearTimeout(nextRetry);
+  if (!data) return;
+  const { book, chapter } = data;
+  fetchChapter(book, chapter + 1).catch(() => {
+    nextRetry = setTimeout(() => {
+      if (data.book === book && data.chapter === chapter) keepNextReady();
+    }, NEXT_RETRY_MS);
+  });
+}
+
+// The newest copy of the open section arrived after the stored one was shown.
+function useFresh(shown, fresh) {
+  if (data !== shown) return;
+  if (fresh.version !== shown.version) {
+    void openChapter(fresh.book, fresh.chapter); // the section was written again since
+  } else {
+    shown.quiz = fresh.quiz; // answers given on another device are not asked for again
   }
-  return cache.get(key);
+}
+
+// A section's content for showing now: what this visit fetched, else the copy kept on this
+// device (the newest then follows in the background), else the server's answer.
+async function chapterToShow(book, chapter) {
+  const key = sectionKey(book, chapter);
+  if (fetched.has(key)) return fetched.get(key);
+  const fresh = loadChapter(book, chapter);
+  fresh.catch(() => {});
+  const stored = await storedChapter(key);
+  if (fetched.has(key) || !stored) return fresh;
+  fresh.then((content) => useFresh(stored, content), () => {});
+  return stored;
 }
 
 function prepareChapter(content) {
@@ -182,7 +234,7 @@ async function openChapter(book, chapter, position = "resume") {
     if (request === opening) status.textContent = "Opening chapter…";
   }, 300);
   try {
-    const content = await loadChapter(book, chapter);
+    const content = await chapterToShow(book, chapter);
     if (request !== opening) return;
     closeGloss();
     prepareChapter(content);
@@ -194,11 +246,8 @@ async function openChapter(book, chapter, position = "resume") {
     bookSelect.value = book;
     renderContents(book, chapter);
     paginate();
-    for (const adjacent of [chapter + 1, chapter - 1]) {
-      if (adjacent >= 0 && adjacent < chapters.length) {
-        void loadChapter(book, adjacent).catch(() => {});
-      }
-    }
+    keepNextReady();
+    if (chapter > 0) void loadChapter(book, chapter - 1).catch(() => {});
   } catch {
     if (request === opening) {
       if (data) bookSelect.value = data.book;
@@ -332,6 +381,7 @@ function turn(direction) {
     // The end of a rewritten section: its comprehension quiz first, while it is unanswered.
     if (direction > 0 && pendingQuestions(data.quiz).length) {
       closeGloss();
+      keepNextReady(); // again while the quiz is answered: the newest copy of what comes next
       openQuiz(data, go);
     } else {
       go();

@@ -83,8 +83,8 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         "--write-ahead",
         type=float,
         metavar="MAX_COST",
-        help="Retell a book's next section when its last one is opened (model calls; needs the "
-        "model key in the environment), each run stopped at this many US dollars",
+        help="Keep a rewritten book two sections ahead of the reader (model calls; needs the "
+        "model key in the environment), each section's run stopped at this many US dollars",
     )
     p.add_argument(
         "--private-repo",

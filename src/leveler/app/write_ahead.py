@@ -1,5 +1,5 @@
-"""Starts the retelling of a book's next section when the reader opens the last one written,
-so the next section is ready by the time this one is read.
+"""Keeps a rewritten book `SECTIONS_AHEAD` sections ahead of the reader: whenever a page is
+shown and fewer than that many written sections follow it, the next section's retelling starts.
 
 One `leveler rewrite next` process per book at a time, with this server's inputs and
 environment (the model key must be in it). A run that fails is not started again for the same
@@ -14,6 +14,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from leveler.app.settings import AppSettings
+
+# Written sections kept after the one being read. Two, so that the next one is finished, built
+# and on the reader's device well before the current one ends.
+SECTIONS_AHEAD = 2
 
 Start = Callable[[list[str], Path], subprocess.Popen]
 
@@ -44,7 +48,9 @@ class WriteAhead:
     def reader_opened(self, source_book: str, chapter: int, chapter_count: int) -> bool:
         """The reader was shown a page of `chapter` (0-based) of the rewritten book, which has
         `chapter_count` sections so far. Returns whether a retelling was started."""
-        if self.settings.write_ahead_max_cost is None or chapter != chapter_count - 1:
+        if self.settings.write_ahead_max_cost is None:
+            return False
+        if chapter_count - 1 - chapter >= SECTIONS_AHEAD:
             return False
         process = self.running.get(source_book)
         if process is not None and process.poll() is None:

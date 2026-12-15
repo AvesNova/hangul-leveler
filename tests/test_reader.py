@@ -3,6 +3,7 @@
 import json
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -226,6 +227,10 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
             ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=1000, **page),
         ]
     )
+    # The page built last is returned at once; the model is fitted on the new evidence and the
+    # page built again behind the reader's back.
+    assert reader.chapter_data(book, 0, title, body)["baseline_model"] is None
+    reader.background.wait()
     new = reader.chapter_data(book, 0, title, body)
     assert new["version"] == old["version"]
     assert new["baseline_model"] == "shared_continuous_strength"
@@ -373,3 +378,38 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     ratings = private / "reader" / "section_ratings.jsonl"
     assert [json.loads(line)["id"] for line in ratings.read_text().splitlines()] == ["r1"]
     assert client.get(url).json()["quiz"]["rating"] == "ok"
+
+
+def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path):
+    private = tmp_path / "external"
+    app = create_app(
+        AppSettings(
+            lexicon=lexicon_path,
+            private_repo=private,
+            data_dir=tmp_path,
+            observations=tmp_path / "no-observations.jsonl",
+            prepare_plans_on_startup=False,
+        )
+    )
+    reader = app.state.reader
+    book = private / "books" / "story" / "book.md"
+    book.parent.mkdir(parents=True)
+    book.write_text(
+        "# 책\n\n## 하나\n\n민지가 학교에 갔다.\n\n## 둘\n\n아침이다.", encoding="utf-8"
+    )
+    client = TestClient(app)
+    first = client.get("/dev/reader/books/story/chapters/0").json()
+    assert first["chapters"] == ["하나", "둘"]
+    reader.background.wait()
+    built = reader.pages["story", 1]
+    reader.prepare = None  # nothing is built for a request that finds its page stored
+    second = client.get("/dev/reader/books/story/chapters/1").json()
+    assert second["version"] == built.data["version"] and second["position"] == 0
+    reader.background.wait()
+    assert reader.pages["story", 1] is built  # same text, same model: left as it is
+
+    # A section written while the book is open is listed, and built when its text changes.
+    reader.prepare = lru_cache(maxsize=8)(reader._prepare)
+    book.write_text(book.read_text(encoding="utf-8") + "\n\n## 셋\n\n밤이다.", encoding="utf-8")
+    assert client.get("/dev/reader/books/story/chapters/2").json()["chapters"][-1] == "셋"
+    assert client.get("/dev/reader/books/story/chapters/3").status_code == 404
