@@ -54,6 +54,7 @@ from .prompts import (
     REWRITER_SYSTEM,
     numbered,
 )
+from .providers import assistant_turn
 from .questions import (
     QUIZ_KEPT,
     FilteredQuiz,
@@ -224,6 +225,17 @@ def rewriter_messages(book: str, section: str, request: str) -> list[dict]:
     return [{"role": "user", "content": content}]
 
 
+def thread_turn(request: str, cached: bool) -> dict:
+    """A later request of the rewriter's conversation. `cached`: as the newest turn, it marks
+    how far the conversation is cached for the next one; an earlier turn carries no mark (a
+    request may have four, and the system, chapter and section hold three). Moving the mark
+    changes nothing the conversation's earlier reasoning is bound to."""
+    block = {"type": "text", "text": request}
+    if cached:
+        block["cache_control"] = SECTION_CACHE
+    return {"role": "user", "content": [block]}
+
+
 def _spot_line(problem: Problem) -> str:
     spot = problem.spot
     paragraphs = sorted({p + 1 for p in spot.paragraphs})
@@ -321,17 +333,28 @@ def rewrite_section(
         system, vocabulary_plan = rewriter_system(aimed), None
     section_text = section_message(section, context, source, aimed, vocabulary_plan)
 
+    # with `repair-thread`: the section's rewriter conversation so far, only ever added to
+    thread: list[dict] = []
+    threaded = bool(planned) and "repair-thread" in planned.brief
+
     def rewriter_call(request: str, schema: dict | None, with_source: bool = True):
         """One rewriter call. `schema` None: the reply is prose and its text is returned.
-        `with_source` False: the request alone, without the chapter and the section."""
-        messages = (
-            rewriter_messages(book, section_text, request)
-            if with_source
-            else [{"role": "user", "content": request}]
-        )
+        `with_source` False: the request alone, without the chapter and the section. In a
+        thread, every call after the first is the next turn of one conversation, which
+        began with the chapter and the section."""
+        if thread:
+            messages = [*thread, thread_turn(request, cached=True)]
+        elif with_source or threaded:
+            messages = rewriter_messages(book, section_text, request)
+        else:
+            messages = [{"role": "user", "content": request}]
         reply = calls.text(
             REWRITER, system, messages, section.id, schema, system_cache_ttl=SYSTEM_CACHE_TTL
         )
+        if threaded:
+            earlier = thread or messages
+            asked = [] if not thread else [thread_turn(request, cached=False)]
+            thread[:] = [*earlier, *asked, assistant_turn(reply)]
         return json.loads(reply.text) if schema else reply.text
 
     if planned:

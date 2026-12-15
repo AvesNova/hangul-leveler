@@ -36,13 +36,18 @@ ANTHROPIC_MODELS = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", 
 
 
 # US dollars per million tokens: input, output, cache read, 5-minute cache write.
-# Haiku 5.5's rate is for prompts of at most 100K tokens (longer ones cost 5x).
+# Haiku 5.5's rate is for prompts of at most 100K tokens; a call with a longer prompt costs
+# `LONG_PROMPT_FACTOR` times as much, input and output.
 # A 1-hour cache write costs twice the input price.
 ANTHROPIC_PRICES = {
     "claude-opus-5-5": (4.0, 20.0, 0.20, 5.0),
     "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.50),
     "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
 }
+
+
+LONG_PROMPT_TOKENS = {"claude-haiku-5-5": 100_000}
+LONG_PROMPT_FACTOR = 5
 
 
 def cost_usd(model: str, usage: dict[str, float]) -> float | None:
@@ -55,13 +60,22 @@ def cost_usd(model: str, usage: dict[str, float]) -> float | None:
         return None
     input_price, output_price, read_price, write_price = prices
     long_writes = usage.get("cache_creation_1h_input_tokens", 0)
+    prompt = sum(
+        usage.get(key, 0)
+        for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    )
+    factor = LONG_PROMPT_FACTOR if prompt > LONG_PROMPT_TOKENS.get(model, prompt) else 1
     return (
-        usage.get("input_tokens", 0) * input_price
-        + usage.get("output_tokens", 0) * output_price
-        + usage.get("cache_read_input_tokens", 0) * read_price
-        + (usage.get("cache_creation_input_tokens", 0) - long_writes) * write_price
-        + long_writes * 2 * input_price
-    ) / 1e6
+        factor
+        * (
+            usage.get("input_tokens", 0) * input_price
+            + usage.get("output_tokens", 0) * output_price
+            + usage.get("cache_read_input_tokens", 0) * read_price
+            + (usage.get("cache_creation_input_tokens", 0) - long_writes) * write_price
+            + long_writes * 2 * input_price
+        )
+        / 1e6
+    )
 
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -81,6 +95,10 @@ class Completion:
     request_id: str | None = None
     provider: str | None = None  # the host that served it (OpenRouter reports it)
     reasoning: str | None = None  # reasoning text, when the API returns it
+    # anthropic: the reply's content blocks as returned (thinking blocks with their
+    # signatures, then the text), to send back unchanged as the assistant turn of a
+    # conversation that goes on: the model then has its earlier reasoning
+    content: list[dict] | None = None
 
 
 class ProviderError(RuntimeError):
@@ -111,7 +129,9 @@ class AnthropicProvider:
     (only if they are longer than the model's minimum cacheable prefix; check
     `cache_read_input_tokens` in the log); `system_cache_ttl="1h"` keeps that
     entry an hour instead of five minutes. `thinking=True` turns on adaptive
-    thinking (billed as output tokens); `effort` maps to output_config.effort and
+    thinking (billed as output tokens) and asks for its summary, which is logged; the
+    thinking itself is not returned, only a signed block (`Completion.content`) that a
+    later turn of the same conversation can carry. `effort` maps to output_config.effort and
     `schema` (a JSON schema) to output_config.format, which guarantees the reply
     is JSON matching it. No temperature: current models reject sampling parameters.
     """
@@ -151,11 +171,15 @@ class AnthropicProvider:
         if output_config:
             kwargs["output_config"] = output_config
         if params.get("thinking"):
-            kwargs["thinking"] = {"type": "adaptive"}
+            kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
         # streaming avoids HTTP timeouts on long thinking + output
         with self.client.messages.stream(**kwargs) as stream:
             msg = stream.get_final_message()
         text = "".join(b.text for b in msg.content if b.type == "text")
+        content = [reply_block(b) for b in msg.content]
+        reasoning = "\n\n".join(
+            b.thinking for b in msg.content if b.type == "thinking" and b.thinking
+        )
         u = msg.usage
         usage = {
             "input_tokens": u.input_tokens,
@@ -171,7 +195,28 @@ class AnthropicProvider:
             stop_reason=msg.stop_reason,
             usage=usage,
             request_id=getattr(msg, "_request_id", None),
+            reasoning=reasoning or None,
+            content=content,
         )
+
+
+def reply_block(block) -> dict:
+    """One content block of a reply as the request form of the same block. A thinking block
+    keeps its (possibly empty) text and its signature exactly: a block that is changed or
+    left out of the middle of a conversation makes the later ones invalid."""
+    if block.type == "thinking":
+        return {"type": "thinking", "thinking": block.thinking, "signature": block.signature}
+    if block.type == "redacted_thinking":
+        return {"type": "redacted_thinking", "data": block.data}
+    if block.type == "text":
+        return {"type": "text", "text": block.text}
+    raise ValueError(f"a reply block of type {block.type} cannot be sent back")
+
+
+def assistant_turn(completion: Completion) -> dict:
+    """The reply as the assistant message of the conversation's next request."""
+    content = completion.content or [{"type": "text", "text": completion.text}]
+    return {"role": "assistant", "content": content}
 
 
 # --- openai-compatible -------------------------------------------------------

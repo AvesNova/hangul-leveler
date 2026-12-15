@@ -285,6 +285,14 @@ NATURAL_REFEREE = (
     " A program scores every paragraph against what this reader knows and keeps the old "
     "paragraph where yours is harder."
 )
+# With `repair-thread`: the repair that follows a naturalness pass, in the rewriter's
+# conversation, where the text is no longer the one the rewriter last wrote.
+THREAD_EDITOR_NOTE = (
+    "Since your last reply an editor has gone over your retelling to make its Korean read "
+    "naturally, without looking at the source. <your_rewrite> is the retelling as it stands "
+    "now, with the editor's changes; keep them wherever the check has no complaint.\n\n"
+)
+
 NATURAL_READER = """
 
 The reader the section was written for:
@@ -685,6 +693,9 @@ KOREAN = WriterTexts(
 #   natural-sees-reader     the naturalness pass is told the reader's level
 #   no-referee         the naturalness pass's paragraphs are all taken: code neither keeps an
 #                      old paragraph that was easier nor puts back one that lost a fact
+#   repair-thread      the draft and the repairs of a section are one conversation: each repair
+#                      request follows the rewriter's earlier replies (with their reasoning),
+#                      where otherwise every pass is a call that knows nothing of the others
 SWITCHES = (
     "line-ratings",
     "prose",
@@ -692,6 +703,7 @@ SWITCHES = (
     "natural-sees-source",
     "natural-sees-reader",
     "no-referee",
+    "repair-thread",
 )
 BRIEF_PARTS = ("korean", "translated-source", *SWITCHES)
 

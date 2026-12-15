@@ -17,7 +17,7 @@ from leveler.rewrite.prompts import (
     QUIZ_SYSTEM,
     RETELLING_EDITOR_SYSTEM,
 )
-from leveler.rewrite.providers import FakeProvider, content_text
+from leveler.rewrite.providers import Completion, FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.sections import Chapter, Section
 from leveler.rewrite.style import pronoun_counts, style_lines
@@ -294,3 +294,51 @@ def test_pronouns_are_counted_with_a_particle_and_reported_over_the_limit():
     (line,) = style_lines(("pronouns",), paragraphs)
     assert "2 times" in line and line.endswith("[1] 2")
     assert style_lines((), paragraphs) == [] and style_lines(("pronouns",), paragraphs[1:]) == []
+
+
+def test_a_repair_thread_is_one_conversation_that_is_only_added_to(tmp_path):
+    thinking = {"type": "thinking", "thinking": "", "signature": "signed-draft"}
+
+    def model(system: str, messages: list[dict]) -> str | Completion:
+        text = _model(system, messages)
+        if system.startswith(PLAN_REWRITER_SYSTEM[:40]) and len(messages) == 1:
+            blocks = [thinking, {"type": "text", "text": text}]
+            return Completion(text, "echo", "end_turn", {"output_tokens": 1}, content=blocks)
+        return text
+
+    result, (draft, repair) = _rewrite(tmp_path, model, ("draft", "repair"), ("repair-thread",))
+    first, reply, request = repair["messages"]
+    assert first == draft["messages"][0] and draft["system"] == repair["system"]
+    # the draft's reply goes back as it came, its thinking block before its text
+    assert reply == {
+        "role": "assistant",
+        "content": [thinking, {"type": "text", "text": draft["reply"]}],
+    }
+    (block,) = request["content"]
+    assert "<your_rewrite>" in block["text"] and "editor" not in block["text"]
+    assert block["cache_control"] == {"type": "ephemeral"}
+    assert result.final.paragraphs == [REPAIRED]
+
+
+def test_a_repair_after_the_naturalness_pass_is_told_of_the_editor_in_the_thread(tmp_path):
+    harder = "쉬운 쉬운 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 드문"
+
+    def model(system: str, messages: list[dict]) -> str:
+        if system.startswith(NATURAL_SYSTEM[:40]):
+            return json.dumps({"paragraphs": [{"paragraph": 1, "versions": [harder]}], "note": "n"})
+        return _model(system, messages)
+
+    brief = ("repair-thread", "no-referee")
+    passes = ("draft", "repair", "natural", "repair")
+    result, (draft, repair, again) = _rewrite(tmp_path, model, passes, brief)
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair", "natural", "repair"]
+    assert again["messages"][:3] == [
+        *repair["messages"][:2],
+        {
+            "role": "user",
+            "content": [{"type": "text", "text": repair["messages"][2]["content"][0]["text"]}],
+        },
+    ]
+    assert again["messages"][3]["content"] == [{"type": "text", "text": repair["reply"]}]
+    latest = again["messages"][4]["content"][0]["text"]
+    assert latest.startswith("Since your last reply an editor") and harder in latest

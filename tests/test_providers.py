@@ -111,7 +111,7 @@ def test_anthropic_provider_request_and_usage():
         "effort": "low",
         "format": {"type": "json_schema", "schema": schema},
     }
-    assert body["thinking"] == {"type": "adaptive"}
+    assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
 
 
 def test_cost_from_usage_and_prices():
@@ -183,3 +183,11 @@ def test_openai_compatible_request_takes_a_role_s_schema_and_reasoning_settings(
     assert body["response_format"]["json_schema"]["schema"] == schema
     assert body["reasoning"] == {"effort": "high"}
     assert provider.request_body("system", [], thinking=True)["reasoning"] == {"enabled": True}
+
+
+def test_a_haiku_call_with_a_prompt_over_100k_tokens_costs_five_times_as_much():
+    usage = {"input_tokens": 10, "cache_read_input_tokens": 100_000, "output_tokens": 1_000}
+    short = {**usage, "cache_read_input_tokens": 99_990}
+    assert cost_usd("claude-haiku-5-5", usage) == pytest.approx(5 * (1 + 1000 + 500) / 1e6)
+    assert cost_usd("claude-haiku-5-5", short) == pytest.approx((1 + 999.9 + 500) / 1e6)
+    assert cost_usd("claude-opus-5-5", usage) == pytest.approx((40 + 20_000 + 20_000) / 1e6)

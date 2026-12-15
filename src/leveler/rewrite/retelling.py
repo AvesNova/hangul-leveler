@@ -48,6 +48,7 @@ from .prompts import (
     PROPOSALS_SCHEMA,
     RATED_RETELLING_NOTE,
     RATED_SOURCE_NOTE,
+    THREAD_EDITOR_NOTE,
     numbered,
     writer_texts,
 )
@@ -185,8 +186,10 @@ def repair(shop: Workshop, telling: Telling, versions: int) -> None:
             *style_lines(shop.arm.checks, before.paragraphs),
         ]
     )
+    edited = shop.has("repair-thread") and before.kind == "natural"
     reply = shop.rewriter(
-        f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
+        (THREAD_EDITOR_NOTE if edited else "")
+        + f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
         + shop.rated(before.paragraphs, RATED_RETELLING_NOTE)
         + f"<check_results>\n{report}\n</check_results>\n\n"
         + writer_texts(shop.arm.brief).repair,
