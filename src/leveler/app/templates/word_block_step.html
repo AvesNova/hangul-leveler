@@ -1,0 +1,33 @@
+{#- One screen of the word block. Every item uses this same markup: the word alone with the
+    three answers, or the word with its meaning and the two self-grades. Nothing but the
+    opaque id of the showing says which item it is. -#}
+{% if step.screen != "done" %}
+<form class="word-block-step" hx-post="{{ base }}/word-block/{{ 'answer' if step.screen == 'ask' else 'grade' }}"
+  hx-target="#word-block-body" hx-swap="innerHTML" hx-sync="this:drop">
+  <input type="hidden" name="showing" value="{{ step.showing }}">
+  <div class="word-block-stage">
+    <div class="word" lang="ko">{{ step.word }}</div>
+    {% if step.screen == "show" %}
+    <p class="revealed">{{ step.meaning }}</p>
+    <p class="prompt">{{ "Did the meaning you had in mind match?" if step.grades[0] == "match" else "Did you recognize this meaning?" }}</p>
+    {% endif %}
+  </div>
+  <div class="word-block-actions">
+    {% if step.screen == "ask" %}
+    <div class="button-row">
+      {% for name in answers %}
+      <button type="submit" name="answer" value="{{ name }}" class="choice answer {{ name }}">{{ name|capitalize }}</button>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="button-row">
+      {% for name in step.grades %}
+      <button type="submit" name="grade" value="{{ name }}" class="choice grade {{ name }}">{{ self_grade_labels[name] }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <button type="button" class="link" hx-post="{{ base }}/word-block/later"
+      hx-target="#word-block-body" hx-swap="innerHTML">Later</button>
+  </div>
+</form>
+{% endif %}

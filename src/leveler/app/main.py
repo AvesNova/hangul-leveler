@@ -24,6 +24,9 @@ from leveler.app.reader import router as reader_router
 from leveler.app.results import compute_results
 from leveler.app.routes import router
 from leveler.app.settings import AppSettings
+from leveler.app.word_block import LOG_FILE as WORD_BLOCK_LOG
+from leveler.app.word_block import WordBlocks
+from leveler.app.word_block_routes import router as word_block_router
 from leveler.app.write_ahead import WriteAhead
 from leveler.learner.quiz_session import QuizBank
 
@@ -53,6 +56,7 @@ def create_app(
         if settings.prepare_plans_on_startup:
             app.state.quiz.warm_up()  # bank and plans are ready before the first tap
             app.state.reader.warm_up()  # model fitted, current section built, before a page opens
+            app.state.word_blocks.warm_up()  # the book's words listed before a block
         app.state.backup.start_periodic()
         yield
         app.state.backup.stop(final_backup=settings.backup_on_shutdown)
@@ -74,12 +78,21 @@ def create_app(
             app.state.reader.dev_log.quizzes.log,
             app.state.reader.dev_log.ratings.log,
             app.state.comparisons.log,
+            app.state.reader.reading_log.path.parent / WORD_BLOCK_LOG,
+            app.state.reader.dev_log.path.parent / WORD_BLOCK_LOG,
         ),
         settings.backup_interval_seconds,
     )
     app.state.quiz = QuizService(
         settings, load_quiz_bank or default_bank_loader(settings), app.state.reader
     )
+    reader, quiz = app.state.reader, app.state.quiz
+    # The five-lane experiment's word blocks. Card answers of real reading are quiz evidence;
+    # the dev view's are not, and its blocks keep a log of their own.
+    app.state.word_blocks = WordBlocks(
+        reader, reader.reading_log, lambda: quiz.bank, quiz.append_evidence
+    )
+    app.state.dev_word_blocks = WordBlocks(reader, reader.dev_log, lambda: quiz.bank, None)
 
     @app.exception_handler(RequestValidationError)
     async def log_rejected_request(request: Request, error: RequestValidationError):
@@ -117,4 +130,6 @@ def create_app(
     app.include_router(comparisons_router)
     app.include_router(reader_router)
     app.include_router(reader_router, prefix="/dev")  # the dev view: same reader, own log
+    app.include_router(word_block_router)
+    app.include_router(word_block_router, prefix="/dev")
     return app

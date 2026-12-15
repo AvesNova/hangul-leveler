@@ -361,7 +361,7 @@ class Reader:
         if quiz:
             section = quiz["section"]
             shown = shown_quiz(
-                quiz, log.quizzes.answers(book, section), log.ratings.latest(book, section)
+                quiz, log.quizzes.answers(book, section), log.ratings.rated(book, section)
             )
         return {
             **data,
@@ -803,14 +803,14 @@ def answer_quiz(request: Request, book: BookId, chapter: int, answer: QuizAnswer
 
 @router.post("/books/{book}/chapters/{chapter}/rating")
 def rate_section(request: Request, book: BookId, chapter: int, rating: SectionRating):
-    """Log how a section read (easy, ok or hard), asked once at its end."""
+    """Log the answers to "How was it?" (ease and enjoyment, 1 to 5), asked once at its end."""
     reader = request.app.state.reader
     path = reader.books().get(book)
     quiz = section_quiz(path, chapter) if path else None
     if quiz is None:
         raise HTTPException(status_code=404, detail="Section unavailable")
     reading_log_of(request).ratings.record(book, chapter, quiz["section"], rating)
-    return JSONResponse({"rating": rating.rating}, headers=PRIVATE)
+    return JSONResponse({"ease": rating.ease, "enjoyment": rating.enjoyment}, headers=PRIVATE)
 
 
 @router.post("/events")

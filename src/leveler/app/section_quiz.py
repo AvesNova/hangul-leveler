@@ -8,9 +8,11 @@ its text, options and key, the choice (a letter, or null for "I don't know"), wh
 right, the response time and, for a misclick fixed afterwards, the id of the answer it replaces.
 The latest answer to a question counts.
 
-Before the questions the reader is asked once how the section read (easy, ok or hard): one
-rating per section, asked at its end so that reading itself is not interrupted. Ratings go to
-`reader/section_ratings.jsonl` (id, time, book, chapter, section, rating); the latest counts.
+Before the questions the reader is asked once "How was it?": how easy the section was and
+how much they enjoyed it, each from 1 to 5, asked at its end so that reading itself is not
+interrupted. Ratings go to `reader/section_ratings.jsonl` (id, time, book, chapter, section,
+ease, enjoyment); the latest counts. Lines from before 2026-12-16 have one `rating` (easy, ok
+or hard) instead of the two numbers.
 """
 
 from __future__ import annotations
@@ -19,9 +21,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
-from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 LETTERS = "ABCDE"
 
@@ -36,8 +37,11 @@ class QuizAnswer(BaseModel):
 
 
 class SectionRating(BaseModel):
+    """The answers to "How was it?": 1 (very hard, not enjoyed at all) to 5 (very easy, loved)."""
+
     id: str
-    rating: Literal["easy", "ok", "hard"]
+    ease: int = Field(ge=1, le=5)
+    enjoyment: int = Field(ge=1, le=5)
     time: datetime
 
 
@@ -54,12 +58,11 @@ class SectionRatings:
         lines = self.log.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines if line.strip()]
 
-    def latest(self, book: str, section: str) -> str | None:
-        """The section's latest rating, or None if it has none."""
+    def rated(self, book: str, section: str) -> bool:
+        """Whether the section has been rated (in either the old or the present form)."""
         with self.lock:
             records = self._records()
-        ratings = [r["rating"] for r in records if r["book"] == book and r["section"] == section]
-        return ratings[-1] if ratings else None
+        return any(r["book"] == book and r["section"] == section for r in records)
 
     def record(self, book: str, chapter: int, section: str, rating: SectionRating) -> None:
         """Log one rating (once per id)."""
@@ -69,7 +72,8 @@ class SectionRatings:
             "book": book,
             "chapter": chapter,
             "section": section,
-            "rating": rating.rating,
+            "ease": rating.ease,
+            "enjoyment": rating.enjoyment,
         }
         with self.lock:
             if any(r["id"] == rating.id for r in self._records()):
@@ -128,12 +132,12 @@ class SectionQuizzes:
         return record
 
 
-def shown_quiz(quiz: dict, answered: dict[int, dict], rating: str | None = None) -> dict:
-    """The quiz as the reader gets it: no key, except for questions already answered; and the
-    section's rating, if it has one."""
+def shown_quiz(quiz: dict, answered: dict[int, dict], rated: bool = False) -> dict:
+    """The quiz as the reader gets it: no key, except for questions already answered; and
+    whether the section has been rated."""
     return {
         "section": quiz["section"],
-        "rating": rating,
+        "rated": rated,
         "questions": [
             {"question": q["question"], "options": q["options"][: len(LETTERS)]}
             for q in quiz["questions"]

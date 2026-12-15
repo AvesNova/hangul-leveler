@@ -1,6 +1,7 @@
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
-import { openQuiz, pendingQuestions, quizOpen } from "/static/reader_quiz.js";
+import { openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
+import { openWordBlock, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 
 const element = (id) => document.getElementById(id);
@@ -356,7 +357,7 @@ function paginate() {
 }
 
 function turn(direction) {
-  if (!data || menu.open || loading || quizOpen()) return;
+  if (!data || menu.open || loading || quizOpen() || wordBlockOpen()) return;
   const page = pages[current];
   if (page && direction > 0) {
     const key = `${page.start}:${page.end}`;
@@ -378,14 +379,28 @@ function turn(direction) {
         closeGloss();
       }
     };
-    // The end of a rewritten section: its comprehension quiz first, while it is unanswered.
-    if (direction > 0 && pendingQuestions(data.quiz).length) {
+    // The end of a section, going forward: "How was it?" and the comprehension quiz (while
+    // unanswered), then the word block, then the next section. The server decides whether
+    // there is a block and what is in it; out of reach, reading simply goes on.
+    if (direction > 0) {
       closeGloss();
       keepNextReady(); // again while the quiz is answered: the newest copy of what comes next
-      openQuiz(data, go);
+      const section = data;
+      // The block waits for the page times just logged: its length follows them.
+      const wordBlock = () => void openWordBlock(section, go, queueSent());
+      if (quizPending(section.quiz)) openQuiz(section, wordBlock);
+      else wordBlock();
     } else {
       go();
     }
+  }
+}
+
+// Resolves once the queued reading events have reached the server, or after about three seconds.
+async function queueSent() {
+  for (let attempt = 0; attempt < 20 && (sending || queue.length); attempt++) {
+    void sendQueued();
+    await new Promise((resolve) => setTimeout(resolve, 150));
   }
 }
 

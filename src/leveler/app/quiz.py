@@ -27,7 +27,7 @@ import numpy as np
 from leveler.app.computing import LogSignature, log_signature
 from leveler.app.reader import Reader
 from leveler.app.settings import AppSettings
-from leveler.learner.observations import read_observations
+from leveler.learner.observations import Observation, append_records, read_observations
 from leveler.learner.quiz_answers import (
     PhoneAnswer,
     PhoneCorrection,
@@ -151,6 +151,12 @@ class QuizService:
             return record_answers(
                 self._settings.observations, plan, answers, corrections, flags, learn_later
             )
+
+    def append_evidence(self, observation: Observation) -> None:
+        """Append one vocabulary answer made outside a quiz session (a card of the word block)
+        to the observation log."""
+        with self._log_lock:
+            append_records(self._settings.observations, [observation])
 
     def _prepare_all(self) -> None:
         while True:

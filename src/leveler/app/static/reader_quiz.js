@@ -2,7 +2,7 @@
 // options and "I don't know". Each answer is posted at once; the server grades and logs it and
 // returns the key, so right and wrong are shown before the next question. A misclick can be
 // changed (the new answer replaces the old one in the log). Nothing is graded here.
-// Before the first question the reader is asked once how the section read (easy, ok, hard).
+// Before the first question the reader is asked once "How was it?" (ease and enjoyment, 1 to 5).
 "use strict";
 
 import { base } from "/static/reader_mode.js";
@@ -19,6 +19,11 @@ export function quizOpen() {
 export function pendingQuestions(quiz) {
   if (!quiz) return [];
   return quiz.questions.map((_, number) => number).filter((n) => !(n in quiz.answered));
+}
+
+// Whether the section's end still has something to ask: "How was it?" or a question.
+export function quizPending(quiz) {
+  return Boolean(quiz) && (!quiz.rated || pendingQuestions(quiz).length > 0);
 }
 
 function setText(id, text) {
@@ -59,7 +64,7 @@ export function openQuiz(content, finished) {
     scrollOptionsToTop();
     setText("quiz-outcome", "");
     misclick.hidden = true;
-    next.textContent = "Continue reading";
+    next.textContent = "Continue";
     next.hidden = false;
     next.onclick = close;
   };
@@ -147,36 +152,49 @@ export function openQuiz(content, finished) {
     scrollOptionsToTop();
   };
 
-  // How the section read, asked once, before the questions (so the score cannot colour it).
-  const askRating = () => {
-    setText("quiz-position", "Before the questions");
+  // "How was it?", asked once, before the questions (so the score cannot colour it): how easy
+  // the section was and how much the reader enjoyed it, each from 1 to 5, saved together.
+  const HOW_IT_WAS = [
+    ["ease", "How easy was this section?", ["Very hard", "Hard", "OK", "Easy", "Very easy"]],
+    ["enjoyment", "How much did you enjoy it?",
+      ["Not at all", "A little", "It was fine", "Liked it", "Loved it"]],
+  ];
+  const askHowItWas = (step = 0, given = {}) => {
+    const [name, prompt, labels] = HOW_IT_WAS[step];
+    setText("quiz-position", `How was it? ${step + 1} of ${HOW_IT_WAS.length}`);
     element("quiz-bar").style.width = "0%";
-    setText("quiz-question", "How did this section read?");
+    setText("quiz-question", prompt);
     setText("quiz-outcome", "");
     next.hidden = true;
     misclick.hidden = true;
-    const buttons = [["easy", "Easy"], ["ok", "OK"], ["hard", "Hard"]].map(([rating, label]) => {
+    const buttons = labels.map((label, index) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "choice";
-      button.textContent = label;
+      button.textContent = `${index + 1} · ${label}`;
       button.onclick = async () => {
+        const answers = { ...given, [name]: index + 1 };
+        if (step + 1 < HOW_IT_WAS.length) {
+          askHowItWas(step + 1, answers);
+          return;
+        }
         for (const other of buttons) other.disabled = true;
         setText("quiz-outcome", "Saving…");
         try {
           const response = await fetch(url.replace(/quiz$/, "rating"), {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: crypto.randomUUID(), rating, time: new Date().toISOString() }),
+            body: JSON.stringify({ id: crypto.randomUUID(), ...answers, time: new Date().toISOString() }),
           });
           if (!response.ok) throw new Error(String(response.status));
         } catch {
-          setText("quiz-outcome", "Could not save the rating. Tap it again.");
+          setText("quiz-outcome", "Could not save. Tap it again.");
           for (const other of buttons) other.disabled = false;
           return;
         }
-        quiz.rating = rating;
-        ask();
+        quiz.rated = true;
+        if (queue.length) ask();
+        else close(); // the questions were answered before: nothing more to show
       };
       return button;
     });
@@ -185,6 +203,6 @@ export function openQuiz(content, finished) {
   };
 
   element("quiz-later").onclick = close;
-  if (quiz.rating) ask();
-  else askRating();
+  if (quiz.rated) ask();
+  else askHowItWas();
 }

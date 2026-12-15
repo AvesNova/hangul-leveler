@@ -83,6 +83,14 @@ theme live in `src/leveler/app/chart_theme.py`. The results are computed in a ba
 recomputed when the observation log changes; the page keeps showing the previous numbers and swaps
 in the new ones once.
 
+Between two sections of a rewritten book the reader asks "How was it?" (ease and enjoyment),
+then the comprehension quiz, then shows a word block: flashcards and yardstick probes of the
+five-lane experiment, which measures how reading and flashcards affect each other. Words are
+assigned to lanes at random (`src/leveler/lanes/assignment.py`), cards are scheduled with FSRS-7
+(`src/leveler/lanes/memory.py`), and the server picks every item (`src/leveler/app/word_block.py`,
+screens swapped in with htmx); the page is never told what an item is. Everything is logged to
+`reader/word_lanes.jsonl` in the private repo, from which the server's state is rebuilt.
+
 Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 `-` to read from stdin.
 

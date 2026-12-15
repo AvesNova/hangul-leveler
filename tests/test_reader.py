@@ -369,15 +369,20 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     answered = client.get(url).json()["quiz"]["answered"]
     assert answered == {"0": {"choice": "C", "key": "C", "id": "a2"}}
 
-    # the section's rating: asked once, the latest counts, a retry is logged once
-    assert client.get(url).json()["quiz"]["rating"] is None
-    rating = {"id": "r1", "rating": "ok", "time": "2026-12-13T12:00:00Z"}
-    assert client.post(f"{url}/rating", json=rating).json() == {"rating": "ok"}
+    # "How was it?": asked once, a retry is logged once, an old three-way rating still counts
+    assert client.get(url).json()["quiz"]["rated"] is False
+    rating = {"id": "r1", "ease": 4, "enjoyment": 5, "time": "2026-12-16T12:00:00Z"}
+    assert client.post(f"{url}/rating", json=rating).json() == {"ease": 4, "enjoyment": 5}
     client.post(f"{url}/rating", json=rating)
-    assert client.post(f"{url}/rating", json={**rating, "rating": "fine"}).status_code == 422
+    assert client.post(f"{url}/rating", json={**rating, "ease": 6}).status_code == 422
     ratings = private / "reader" / "section_ratings.jsonl"
-    assert [json.loads(line)["id"] for line in ratings.read_text().splitlines()] == ["r1"]
-    assert client.get(url).json()["quiz"]["rating"] == "ok"
+    logged = [json.loads(line) for line in ratings.read_text().splitlines()]
+    assert [(line["id"], line["ease"], line["enjoyment"]) for line in logged] == [("r1", 4, 5)]
+    assert client.get(url).json()["quiz"]["rated"] is True
+    old_line = {"id": "r0", "time": "2026-12-13T12:00:00+00:00", "book": "story-rewrite"}
+    old_line |= {"chapter": 0, "section": "ch00-s01-x", "rating": "ok"}
+    ratings.write_text(json.dumps(old_line) + "\n", encoding="utf-8")
+    assert client.get(url).json()["quiz"]["rated"] is True
 
 
 def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path):

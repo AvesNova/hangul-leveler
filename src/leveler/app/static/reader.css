@@ -217,6 +217,24 @@ main:has(.reader) {
 /* style.css hides [hidden] with !important; here hidden only means invisible. */
 #quiz-next[hidden], #quiz-misclick[hidden] { display: block !important; visibility: hidden; }
 
+/* The word block after the quiz, over the page, laid out like the quiz so that a screen never
+   scrolls: the word (and, once shown, its meaning) in the middle, the buttons pinned at the
+   bottom within thumb reach. Every item uses the same markup and the same styles. */
+.word-block { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden;
+  padding: 0.6rem 0.9rem 0.5rem; background: var(--paper, #fff);
+  display: flex; flex-direction: column; }
+.word-block[hidden] { display: none; }
+.word-block-status { flex: none; min-height: 1.3rem; margin: 0; color: var(--muted);
+  font-size: 0.85rem; line-height: 1.3; text-align: center; }
+.word-block-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.word-block-step { flex: 1 1 auto; min-height: 0; margin: 0; display: flex; flex-direction: column; }
+.word-block-stage { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding-top: clamp(0.5rem, 6svh, 3rem); text-align: center; }
+.word-block-stage .word { font-size: clamp(2rem, 12vw, 3.2rem); }
+.word-block-actions { flex: none; display: grid; gap: 0.3rem; justify-items: stretch; }
+.word-block-actions .choice { min-height: 3rem; }
+.word-block-actions .link { justify-self: end; min-height: 2.2rem; padding: 0.25rem 0.5rem; }
+
 /* The dev view (/dev/reader): impossible to mistake for real reading. A fixed badge and frame
    leave the page layout, and so the pagination, unchanged. */
 .reader.dev { box-shadow: inset 0 0 0 4px #c62828; }
