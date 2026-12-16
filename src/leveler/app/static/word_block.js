@@ -1,33 +1,63 @@
-// The word block between two sections: a panel over the page whose screens the server renders
-// and htmx swaps in, one word at a time. This script only opens and closes the panel and
-// measures when each screen was shown and tapped; which word comes next, and everything about
-// it, is decided on the server.
+// The word block between two sections: a panel over the page that shows one word at a time.
+// The server decides every item, so there is no plan as in the vocabulary quiz: this script
+// asks for the item, walks its screens with the quiz's screen components (quiz_screens.js),
+// posts what the reader did with the screen timeline (quiz_timeline.js) and gets the next
+// item in the reply. Back shows the item answered before, as on the quiz page; a change made
+// there is posted as a correction. No model or scheduling logic lives here.
 "use strict";
 
 import { base } from "/static/reader_mode.js";
-import { localIsoNow, timeZoneName } from "/static/quiz_timeline.js";
+import { CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses } from "/static/quiz_screens.js";
+import { Timeline, localIsoNow } from "/static/quiz_timeline.js";
+import { postJson } from "/static/quiz_queue.js";
 
 const element = (id) => document.getElementById(id);
-const SLOW_MS = 400; // the panel appears only if the first screen takes longer than this
+const SLOW_MS = 400; // the panel appears only if the first item takes longer than this
+const NOT_SAVED = "Could not save. Tap again.";
 
 let open = false;
 let finished = null;
-let shown = null; // {at: monotonic ms, iso: local time} of the screen on show
+let startedAt = ""; // local ISO time the block was opened on this page
+let item = null; // the item on show: {showing, word, follow_up: {screens, meaning}}
+let previous = null; // the item answered before it: {item, responses: {answer, self_grade}}
+let responses = null;
+let timeline = null; // when each screen of the item on show was shown and answered
+let screenIndex = 0;
+let unsent = null; // the finished item's answer, kept until the server has taken it
+let busy = false; // a request is under way: taps wait for it
+let corrections = []; // changes to the previous item that the server has not taken yet
 
 export function wordBlockOpen() {
   return open;
 }
 
+const showStatus = (text) => { element("word-block-status").textContent = text; };
+
 function close() {
   if (!open) return;
   open = false;
   element("word-block").hidden = true;
-  element("word-block-body").replaceChildren();
-  element("word-block-status").textContent = "";
+  element("word-block-session").hidden = true;
+  showStatus("");
+  item = previous = unsent = null;
+  corrections = [];
   const done = finished;
   finished = null;
   done();
 }
+
+// Posts to the block and returns the reply; throws when the server did not take it
+// (`refused`: it answered that it never will, so sending again cannot help).
+async function post(action, body) {
+  const response = await postJson(`${base}/word-block/${action}`, body);
+  if (!response.ok) {
+    const refused = response.status >= 400 && response.status < 500;
+    throw Object.assign(new Error(`word block ${action}: ${response.status}`), { refused });
+  }
+  return response.json();
+}
+
+const unlessRefused = (error) => { if (!error.refused) throw error; };
 
 // Opens the block after the section `content` once `ready` has resolved; `onFinished()` runs
 // when the block is over, when there is none, and when the server cannot be reached.
@@ -36,13 +66,16 @@ export async function openWordBlock(content, onFinished, ready) {
   finished = onFinished;
   await ready;
   const slow = setTimeout(() => {
-    if (!open || element("word-block-body").childElementCount) return;
-    element("word-block-status").textContent = "Preparing words…";
+    if (!open || item) return;
+    showStatus("Preparing words…");
     element("word-block").hidden = false;
   }, SLOW_MS);
   const url = `${base}/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/word-block`;
   try {
-    await htmx.ajax("GET", url, { target: "#word-block-body", swap: "innerHTML" });
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error(`word block: ${response.status}`);
+    startedAt = localIsoNow();
+    take(await response.json());
   } catch {
     close();
   } finally {
@@ -50,36 +83,111 @@ export async function openWordBlock(content, onFinished, ready) {
   }
 }
 
-document.body.addEventListener("wordBlockDone", close);
+// A step from the server: the next item with the one before it, or the end of the block.
+function take(step) {
+  if (!open) return;
+  if (step.done) return close();
+  ({ item, previous } = step);
+  showItem();
+}
 
-document.body.addEventListener("htmx:afterSwap", (event) => {
-  if (event.target.id !== "word-block-body" || !open) return;
-  if (!event.target.querySelector("form")) return;
-  shown = { at: performance.now(), iso: localIsoNow() };
-  element("word-block-status").textContent = "";
+// ---- one item: walk its screens ----------------------------------------------------------
+
+function showItem() {
+  responses = newResponses();
+  timeline = new Timeline(startedAt);
+  screenIndex = 0;
+  unsent = null;
+  clearItem(item);
+  showStatus("");
+  element("word-block-session").hidden = false;
   element("word-block").hidden = false;
-});
+  showScreen();
+}
 
-// Every tap carries when its screen was shown and when it was tapped.
-document.body.addEventListener("htmx:configRequest", (event) => {
-  if (!shown || !element("word-block").contains(event.detail.elt)) return;
-  if (event.detail.verb === "get") return;
-  Object.assign(event.detail.parameters, {
-    shown_at: shown.iso,
-    answered_at: localIsoNow(),
-    duration_ms: Math.round(performance.now() - shown.at),
-    time_zone: timeZoneName(),
-  });
-});
+function showScreen() {
+  const screens = item.follow_up.screens;
+  const screenName = screens[screenIndex];
+  element("back").hidden = !(screenIndex === 0 && previous);
+  timeline.show(screenName);
+  SCREENS[screenName](item, responses, advance, screenIndex === screens.length - 1);
+}
 
-// A failed request: with a word on show the reader taps again; with none, reading goes on.
-for (const failure of ["htmx:responseError", "htmx:sendError", "htmx:timeout"]) {
-  document.body.addEventListener(failure, (event) => {
-    if (!open || !element("word-block").contains(event.detail.elt ?? event.target)) return;
-    if (element("word-block-body").querySelector("form")) {
-      element("word-block-status").textContent = "Could not save. Tap it again.";
-    } else {
-      close();
-    }
+// A screen is done. After the last one the answer is sent; if sending fails the screen stays
+// and the next tap sends the same answer again, so none is lost and none goes on unsaved.
+function advance() {
+  if (busy) return;
+  if (!unsent) {
+    const screens = item.follow_up.screens;
+    timeline.answer(CHOICE_OF[screens[screenIndex]](responses));
+    screenIndex += 1;
+    if (screenIndex < screens.length) return showScreen();
+    unsent = {
+      showing: item.showing, answer: responses.answer, self_grade: responses.self_grade ?? null,
+      screen_times: timeline.toRecord(),
+    };
+  }
+  whileBusy(sendAnswer);
+}
+
+// Runs one exchange with the server; a failure leaves the screen as it is and says so.
+async function whileBusy(exchange) {
+  if (busy) return;
+  busy = true;
+  showStatus("");
+  try {
+    await exchange();
+  } catch {
+    showStatus(NOT_SAVED);
+  } finally {
+    busy = false;
+  }
+}
+
+async function sendAnswer() {
+  await sendCorrections();
+  take(await post("answer", unsent));
+}
+
+// ---- back: fix a misclick on the previous item -------------------------------------------
+
+function recordCorrection(field, old, value) {
+  // The clock's milliseconds tell the corrections of one item apart, also after a reload.
+  corrections.push({
+    showing: previous.item.showing, field, new: value, number: Date.now(), time: localIsoNow(),
   });
 }
+
+// Sends the waiting corrections in order. One the server refuses for good (4xx) is dropped;
+// a network or server failure throws and the correction stays waiting.
+async function sendCorrections() {
+  while (corrections.length) {
+    const response = await postJson(`${base}/word-block/correction`, corrections[0]);
+    if (response.status >= 500) throw new Error(`word block correction: ${response.status}`);
+    corrections.shift();
+  }
+}
+
+element("back").addEventListener("click", () => {
+  if (!open || busy || !previous) return;
+  element("back").hidden = true;
+  showStatus("");
+  // Continue: the server takes the changes first, since they can change what comes next.
+  const leaveEdit = () => whileBusy(async () => { await sendCorrections(); showItem(); });
+  editPrevious(previous.item, previous.responses, recordCorrection, leaveEdit);
+});
+
+// ---- later: go on reading; the block ends and what is left stays due ------------------------
+
+element("word-block-later").addEventListener("click", () => {
+  if (!open || !item) return;
+  whileBusy(async () => {
+    // An answer that had not gone out yet is sent first. Whatever the server refuses for
+    // good is let go: the reader is never held in the block.
+    if (unsent) await sendAnswer().catch(unlessRefused);
+    if (!open) return;
+    await sendCorrections();
+    await post("later", { showing: item.showing }).catch(unlessRefused);
+    close();
+  });
+});

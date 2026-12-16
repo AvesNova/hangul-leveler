@@ -208,9 +208,25 @@ function prepareChapter(content) {
     fragment.append(block);
   }
   flow.append(fragment);
+  measureSpace();
   indexGroups();
   for (const unit of groupOf.keys()) showRun(unit);
 }
+
+// The width of a space in the text's own font, in em, for the highlight of a grammar point
+// that reaches back over a space (run-gap in reader.css): fonts differ, and a fixed width
+// either leaves a gap or runs into the syllable before.
+function measureSpace() {
+  const probe = document.createElement("span");
+  probe.style.whiteSpace = "pre";
+  probe.textContent = " ";
+  flow.append(probe);
+  const width = probe.getBoundingClientRect().width;
+  const fontSize = parseFloat(getComputedStyle(probe).fontSize);
+  probe.remove();
+  if (width > 0 && fontSize > 0) flow.style.setProperty("--reader-space", `${width / fontSize}em`);
+}
+document.fonts?.ready.then(measureSpace); // a font that arrives late has its own space width
 
 function renderContents(book, chapter) {
   const entries = library.books[book].chapters.map((title, index) => {

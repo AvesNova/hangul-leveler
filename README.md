@@ -87,9 +87,12 @@ Between two sections of a rewritten book the reader asks "How was it?" (ease and
 then the comprehension quiz, then shows a word block: flashcards and yardstick probes of the
 five-lane experiment, which measures how reading and flashcards affect each other. Words are
 assigned to lanes at random (`src/leveler/lanes/assignment.py`), cards are scheduled with FSRS-7
-(`src/leveler/lanes/memory.py`), and the server picks every item (`src/leveler/app/word_block.py`,
-screens swapped in with htmx); the page is never told what an item is. Everything is logged to
-`reader/word_lanes.jsonl` in the private repo, from which the server's state is rebuilt.
+(`src/leveler/lanes/memory.py`), and the server picks every item (`src/leveler/app/word_block.py`):
+the page asks for one item at a time and runs it with the vocabulary quiz's screen code
+(`static/quiz_screens.js`, markup in `templates/item_screens.html`), Back button included; it
+is never told what an item is. Everything is logged to `reader/word_lanes.jsonl` in the private
+repo, from which the server's state is rebuilt; a changed answer is a new `answer_correction`
+line, never an edit.
 
 Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 `-` to read from stdin.

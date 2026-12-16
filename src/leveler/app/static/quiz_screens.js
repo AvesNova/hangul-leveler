@@ -26,6 +26,7 @@ export function clearItem(item) {
   element("prompt").textContent = "";
   element("meaning").hidden = true;
   element("next").textContent = "Next";
+  element("next").disabled = false;
   for (const button of document.querySelectorAll(".selected")) button.classList.remove("selected");
   showZones();
 }
@@ -61,11 +62,13 @@ function gradeButtons(isMatchQuestion) {
   return buttons.filter((button) => !button.hidden);
 }
 
+const selfGradeQuestion = (isMatchQuestion) => (isMatchQuestion
+  ? "Did the meaning you had in mind match?"
+  : "Did you recognize this meaning?");
+
 function selfGrade(item, responses, done) {
   const isMatchQuestion = responses.answer === "know";
-  element("prompt").textContent = isMatchQuestion
-    ? "Did the meaning you had in mind match?"
-    : "Did you recognize this meaning?";
+  element("prompt").textContent = selfGradeQuestion(isMatchQuestion);
   showZones("grade-row");
   for (const button of gradeButtons(isMatchQuestion)) {
     onTap(button, () => { responses.self_grade = button.dataset.grade; done(); });
@@ -81,32 +84,44 @@ function madeUp(item, responses, done) {
 }
 
 // The previous item again, to fix a misclick. `changed(field, old, new)` is called
-// for each change; `done` leaves the view.
+// for each change; `done` leaves the view. A first answer changed to or from Know changes
+// which question the meaning is graded by (a misclicked New on a word that was known must be
+// able to become Know and Yes), so the self-grade is then asked again before going on.
 export function editPrevious(item, responses, changed, done) {
   clearItem(item);
-  element("prompt").textContent = "Change an answer?";
   const { screens, meaning } = item.follow_up;
   const hasGrade = screens.includes("self_grade");
   if (meaning) {
     element("meaning").textContent = meaning;
     element("meaning").hidden = false;
   }
+  const choose = (field, value) => {
+    if (value !== responses[field]) changed(field, responses[field], value);
+    responses[field] = value;
+    show();
+  };
   const select = (buttons, field, attribute) => {
     for (const button of buttons) {
       const value = button.dataset[attribute];
       button.classList.toggle("selected", value === responses[field]);
-      button.onclick = () => {
-        if (value !== responses[field]) changed(field, responses[field], value);
-        responses[field] = value;
-        select(buttons, field, attribute);
-      };
+      button.onclick = () => choose(field, value);
     }
   };
-  select(element("answer-row").children, "answer", "answer");
-  if (hasGrade) {
-    const wasMatchQuestion = ["match", "miss"].includes(responses.self_grade);
-    select(gradeButtons(wasMatchQuestion), "self_grade", "grade");
-  }
+  const show = () => {
+    select(element("answer-row").children, "answer", "answer");
+    let prompt = "Change an answer?";
+    let graded = true;
+    if (hasGrade) {
+      const isMatchQuestion = responses.answer === "know";
+      const offered = gradeButtons(isMatchQuestion);
+      select(offered, "self_grade", "grade");
+      graded = offered.some((button) => button.dataset.grade === responses.self_grade);
+      if (!graded) prompt = selfGradeQuestion(isMatchQuestion);
+    }
+    element("prompt").textContent = prompt;
+    element("next").disabled = !graded;
+  };
+  show();
   showZones("answer-row", ...(hasGrade ? ["grade-row"] : []), "next");
   element("next").textContent = "Continue";
   onTap(element("next"), done);

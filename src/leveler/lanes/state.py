@@ -3,6 +3,12 @@
 The log is append-only JSONL, one event per line: `{"id", "kind", "time", ...}` with the time
 in UTC. `LaneState.apply` is the only way state changes, live and after a restart alike, so
 the state is always exactly what the log says: `LaneState.from_log(path)` rebuilds it.
+
+Lines are never rewritten. A change of mind about an answered item is an `answer_correction`
+line that carries the item's answers and, for a card, its grade and the word's memory as they
+are after the change. Logs written before an item's answer and self-grade arrived in one
+request also hold `first_answer` lines: they are skipped like any unknown kind, so an item
+that had only its first answer is still unanswered and is asked again whole.
 """
 
 from __future__ import annotations
@@ -19,9 +25,9 @@ KIND_ASSIGNMENT = "assignment"
 KIND_ASSIGNMENT_SKIPPED = "assignment_skipped"
 KIND_BLOCK_START = "block_start"
 KIND_ITEM_SHOWN = "item_shown"
-KIND_FIRST_ANSWER = "first_answer"
 KIND_CARD_ANSWER = "card_answer"
 KIND_PROBE_ANSWER = "probe_answer"
+KIND_ANSWER_CORRECTION = "answer_correction"
 KIND_READING_REVIEW = "reading_review"
 KIND_OUT_OF_TEXT_WORD_SEEN = "out_of_text_word_seen"
 KIND_BLOCK_END = "block_end"
@@ -59,9 +65,15 @@ class Showing:
     word: str
     item: str  # ITEM_CARD or ITEM_PROBE
     shown_at: datetime
-    first_answer: dict | None = None  # the first-answer event, once given
     done: bool = False
-    grade: Grade | None = None  # a finished card's scheduler grade
+    answer: str | None = None  # know, familiar or new, after any corrections
+    self_grade: str | None = None  # after any corrections; None when no meaning was shown
+    grade: Grade | None = None  # a finished card's scheduler grade, after any corrections
+    # A finished card's answer event: the review's time, the memory before it and the fuzz
+    # draw, from which a correction computes the review again.
+    card_answer: dict | None = None
+    corrections: set[str] = field(default_factory=set)  # the corrections already taken
+    seconds_on_screen: float = 0.0  # a finished item's screens, as the page timed them
 
 
 @dataclass
@@ -76,6 +88,11 @@ class Block:
     seed: int
     showings: list[Showing] = field(default_factory=list)
     ended: bool = False
+
+    def seconds_spent(self) -> float:
+        """The time the block's finished items were on screen. Time away from the block (the
+        reader left with Later, or the page was closed) is not counted."""
+        return sum(showing.seconds_on_screen for showing in self.showings)
 
     def finished_cards(self, word: str) -> list[Showing]:
         return [s for s in self.showings if s.word == word and s.item == ITEM_CARD and s.done]
@@ -154,18 +171,31 @@ class LaneState:
         self.showings[showing.id] = showing
         self.blocks[showing.block].showings.append(showing)
 
-    def _apply_first_answer(self, event: dict) -> None:
-        self.showings[event["showing"]].first_answer = event
-
     def _apply_card_answer(self, event: dict) -> None:
         showing = self.showings[event["showing"]]
         showing.done = True
+        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
         showing.grade = Grade[event["grade"]]
+        showing.card_answer = event
+        showing.seconds_on_screen = seconds_on_screen(event)
         self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
 
     def _apply_probe_answer(self, event: dict) -> None:
-        self.showings[event["showing"]].done = True
+        showing = self.showings[event["showing"]]
+        showing.done = True
+        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
+        showing.seconds_on_screen = seconds_on_screen(event)
         self.words[event["word"]].probe_done = True
+
+    def _apply_answer_correction(self, event: dict) -> None:
+        """A finished item's answers as corrected. A card also takes the grade and the memory
+        its review gives with the corrected answers; a probe changes nothing else."""
+        showing = self.showings[event["showing"]]
+        showing.corrections.add(event["correction"])
+        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
+        if event["item"] == ITEM_CARD:
+            showing.grade = Grade[event["grade"]]
+            self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
 
     def _apply_reading_review(self, event: dict) -> None:
         self.reading_reviews.add(event["review"])
@@ -174,6 +204,11 @@ class LaneState:
 
     def _apply_out_of_text_word_seen(self, event: dict) -> None:
         self.words[event["word"]].seen_in_text = True
+
+
+def seconds_on_screen(answer_event: dict) -> float:
+    """The summed durations of an answered item's screens."""
+    return sum(screen["duration_ms"] for screen in answer_event["screens"]) / 1000.0
 
 
 def read_events(path: Path) -> list[dict]:

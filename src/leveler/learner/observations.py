@@ -61,6 +61,17 @@ def self_grades_for(answer: str) -> tuple[str, str]:
     return MATCH_GRADES if answer == "know" else RECOGNITION_GRADES
 
 
+def self_grade_corrections(answer: str, self_grade: str | None) -> tuple[str, ...]:
+    """What a correction may change a self-grade to (nothing where none was given): the two
+    buttons of the question that goes with the first answer as it now stands, so a misclicked
+    first answer can be put right together with its self-grade, and the two of the question
+    that was asked."""
+    if self_grade is None:
+        return ()
+    asked = MATCH_GRADES if self_grade in MATCH_GRADES else RECOGNITION_GRADES
+    return tuple(dict.fromkeys(self_grades_for(answer) + asked))
+
+
 def observation_log_path(data_dir: Path = DATA_DIR) -> Path:
     """The default log file, inside the private data checkout."""
     return data_dir / "external" / "learner" / "observations.jsonl"
@@ -386,10 +397,9 @@ def apply_correction(observation: Observation, correction: CorrectionRecord) -> 
         raise ValueError(f"{correction.id!r}: the observation has no self-grade to correct")
     if correction.new not in SELF_GRADES:
         raise ValueError(f"{correction.id!r}: unknown self-grade {correction.new!r}")
-    offered = (
-        MATCH_GRADES if observation.follow_up.self_grade in MATCH_GRADES else RECOGNITION_GRADES
-    )
-    if correction.new not in offered:
-        raise ValueError(f"{correction.id!r}: cannot change which reveal question was shown")
+    if correction.new not in self_grade_corrections(
+        observation.answer, observation.follow_up.self_grade
+    ):
+        raise ValueError(f"{correction.id!r}: not a self-grade of the answer's reveal question")
     follow_up = replace(observation.follow_up, self_grade=correction.new)
     return replace(observation, follow_up=follow_up)

@@ -1,45 +1,50 @@
-"""The word block's endpoints: server-rendered screens swapped in with htmx.
+"""The word block's endpoints: JSON for the page's script (`static/word_block.js`).
 
-Each response is the next screen, chosen by the server (`app/word_block.py`). A screen names
-only the opaque id of what is on show; when the block is over the response carries the
-`wordBlockDone` trigger and the reader goes on to the next section.
+The server decides every item (`app/word_block.py`), so there is no plan to send ahead as
+the vocabulary quiz does: the page asks for the block's item, runs its screens with the
+quiz's screen code, posts what the reader did in one request and gets the next item. Every
+reply is one step: `{"done", "item", "previous"}`, where an item is `{"showing", "word",
+"follow_up": {"screens", "meaning"}}` (a quiz plan item's shape, with the opaque id of what
+is on show) and `previous` is the item answered before it with its answers, for Back.
 """
 
 from __future__ import annotations
 
-from urllib.parse import parse_qs
-
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, ValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
+from leveler.app.quiz_routes import ScreenTimesBody
 from leveler.app.reader import PRIVATE
-from leveler.app.templating import templates
-from leveler.app.word_block import SCREEN_DONE, Step, TapTime, UnknownShowing, WordBlocks
+from leveler.app.word_block import Step, UnknownShowing, WordBlocks
 from leveler.learner.reading_events import BookId
-from leveler.learner.screen_times import check_local_time
+from leveler.learner.screen_times import ScreenTimes
 
 router = APIRouter(prefix="/reader")
-DONE_TRIGGER = "wordBlockDone"
 
 
-class Tap(BaseModel):
-    """What every tap in a block posts (form-encoded): the showing and the tap's times."""
+class AnswerBody(BaseModel):
+    """What the reader did on one item: the self-grade only when the meaning was shown."""
 
     showing: str
-    shown_at: str
-    answered_at: str
-    duration_ms: int
-    time_zone: str
-    answer: str | None = None
-    grade: str | None = None
+    answer: str
+    self_grade: str | None = None
+    screen_times: ScreenTimesBody
 
-    def time(self) -> TapTime:
-        check_local_time(self.shown_at)
-        check_local_time(self.answered_at)
-        if self.duration_ms < 0 or not self.time_zone:
-            raise ValueError("a tap needs a duration and a time zone")
-        return TapTime(self.shown_at, self.answered_at, self.duration_ms, self.time_zone)
+
+class CorrectionBody(BaseModel):
+    """One answer of the item answered last, changed. `number` tells the corrections of an
+    item apart (a resent one is taken once); `time` is the phone's local time of the change."""
+
+    showing: str
+    field: str
+    new: str
+    number: int
+    time: str
+
+
+class ShowingBody(BaseModel):
+    showing: str
 
 
 def word_blocks_of(request: Request) -> WordBlocks:
@@ -48,61 +53,48 @@ def word_blocks_of(request: Request) -> WordBlocks:
     return state.dev_word_blocks if request.url.path.startswith("/dev/") else state.word_blocks
 
 
-async def posted_tap(request: Request) -> Tap:
-    fields = {key: values[-1] for key, values in parse_qs((await request.body()).decode()).items()}
-    try:
-        return Tap.model_validate(fields)
-    except ValidationError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+def step_reply(step: Step) -> JSONResponse:
+    return JSONResponse(step.to_dict(), headers=PRIVATE)
 
 
-def screen(request: Request, step: Step) -> HTMLResponse:
-    base = "/dev/reader" if request.url.path.startswith("/dev/") else "/reader"
-    headers = dict(PRIVATE)
-    if step.screen == SCREEN_DONE:
-        headers["HX-Trigger"] = DONE_TRIGGER
-    context = {"step": step, "base": base}
-    return templates.TemplateResponse(request, "word_block_step.html", context, headers=headers)
-
-
-@router.get("/books/{book}/chapters/{chapter}/word-block", response_class=HTMLResponse)
+@router.get("/books/{book}/chapters/{chapter}/word-block")
 def start_block(request: Request, book: BookId, chapter: int):
-    """Open (or take up again) the block after a section: its first screen."""
-    return screen(request, word_blocks_of(request).start(book, chapter))
+    """Open (or take up again) the block after a section: its item on show."""
+    return step_reply(word_blocks_of(request).start(book, chapter))
 
 
-@router.post("/word-block/answer", response_class=HTMLResponse)
-async def answer_item(request: Request):
-    """The first answer to the word on show (know, familiar or new)."""
-    tap = await posted_tap(request)
+@router.post("/word-block/answer")
+def answer_item(request: Request, body: AnswerBody):
+    """Record the item on show as answered; the reply is the next item. Sending the same
+    answer again is harmless: it is recorded once and gets the same reply."""
     try:
-        step = word_blocks_of(request).answer(tap.showing, tap.answer or "", tap.time())
+        times = ScreenTimes.from_dict(body.screen_times.model_dump())
+        step = word_blocks_of(request).answer(body.showing, body.answer, body.self_grade, times)
     except UnknownShowing as error:
         raise HTTPException(status_code=404, detail="Nothing is on show") from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return screen(request, step)
+    return step_reply(step)
 
 
-@router.post("/word-block/grade", response_class=HTMLResponse)
-async def grade_item(request: Request):
-    """The self-grade after the meaning was shown."""
-    tap = await posted_tap(request)
+@router.post("/word-block/correction")
+def correct_item(request: Request, body: CorrectionBody):
+    """Record a change to an answer of the item answered last (the page's Back button).
+    Sending the same correction again is harmless."""
     try:
-        step = word_blocks_of(request).grade(tap.showing, tap.grade or "", tap.time())
+        word_blocks_of(request).correct(body.showing, body.field, body.new, body.number, body.time)
     except UnknownShowing as error:
-        raise HTTPException(status_code=404, detail="Nothing is on show") from error
+        raise HTTPException(status_code=404, detail="No such item") from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    return screen(request, step)
+    return JSONResponse({"recorded": True}, headers=PRIVATE)
 
 
-@router.post("/word-block/later", response_class=HTMLResponse)
-async def leave_block(request: Request):
+@router.post("/word-block/later")
+def leave_block(request: Request, body: ShowingBody):
     """Go on reading now: the block ends and what is left stays due."""
-    tap = await posted_tap(request)
     try:
-        step = word_blocks_of(request).leave(tap.showing)
+        step = word_blocks_of(request).leave(body.showing)
     except UnknownShowing as error:
         raise HTTPException(status_code=404, detail="Nothing is on show") from error
-    return screen(request, step)
+    return step_reply(step)

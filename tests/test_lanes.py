@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 
 from leveler.lanes.assignment import BUCKETS, Candidate, bucket_quotas, draw_section
-from leveler.lanes.block import draw_next_item, waiting_items
+from leveler.lanes.block import card_waits, draw_next_item, waiting_items
 from leveler.lanes.memory import card_grade, fuzz_delta, fuzzed_interval, review
 from leveler.lanes.reading_reviews import (
     page_anchors,
@@ -389,3 +389,80 @@ def test_the_next_item_is_random_but_never_the_word_just_shown_unless_alone():
         assert draw_next_item(state, block, START, SETTINGS)[0][0] != "a"
     state.words["b"].lane = state.words["c"].lane = "E"
     assert draw_next_item(state, block, START, SETTINGS)[0] == ("a", ITEM_CARD)  # all that is left
+
+
+# ---- the state folded from the log -------------------------------------------------------
+
+
+def card_review(grade: Grade, memory_before=None, seconds: float = 10.0) -> dict:
+    """The review fields of a card answered `seconds` after the start, as the log holds them."""
+    at = START + timedelta(seconds=seconds)
+    memory, elapsed_days = review(memory_before, grade, at, 0.80, 0.5)
+    return {
+        "time": at.isoformat(),
+        "grade": grade.name,
+        "desired_retention": 0.80,
+        "elapsed_days": elapsed_days,
+        "memory_before": memory_before.to_dict() if memory_before else None,
+        "memory_after": memory.to_dict(),
+        "fuzz_draw": 0.5,
+    }
+
+
+def test_a_log_in_the_old_shape_replays_and_an_item_with_only_a_first_answer_is_still_on_show():
+    """Before the answer and the self-grade came in one request, a `first_answer` line was
+    written between an item's showing and its answer line."""
+    state = state_with([tracked("a", "A"), tracked("b", "A")])
+    shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": ITEM_CARD}
+    tap = {"shown_at": "2026-12-17T18:00:00.000+09:00", "duration_ms": 900}
+    first = {"kind": "first_answer", "time": START.isoformat(), "block": "b1", "tap": tap}
+    state.apply({**shown, "showing": "s1", "word": "a"})
+    state.apply({**first, "showing": "s1", "word": "a", "answer": "know"})
+    answered = {"kind": "card_answer", "block": "b1", "showing": "s1", "word": "a", "screens": []}
+    answered |= {"answer": "know", "self_grade": "match"} | card_review(Grade.GOOD)
+    state.apply(answered)
+    state.apply({**shown, "showing": "s2", "word": "b"})
+    state.apply({**first, "showing": "s2", "word": "b", "answer": "new"})
+    block = state.blocks["b1"]
+    done, pending = block.showings
+    assert done.done and (done.answer, done.self_grade, done.grade) == ("know", "match", Grade.GOOD)
+    assert done.card_answer == answered
+    assert block.pending() is pending and pending.answer is None and not pending.done
+    assert state.words["a"].memory.last_review == START + timedelta(seconds=10)
+    assert state.words["b"].memory is None
+
+
+def test_a_correction_line_replaces_the_answers_the_grade_and_the_memory_of_a_card():
+    state = state_with([tracked("a", "A"), tracked("e", "E", probe_days=0.0)])
+    shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1"}
+    state.apply({**shown, "showing": "s1", "word": "a", "item": ITEM_CARD})
+    answered = {"kind": "card_answer", "block": "b1", "showing": "s1", "word": "a", "screens": []}
+    state.apply(answered | {"answer": "know", "self_grade": "match"} | card_review(Grade.GOOD))
+    good = state.words["a"].memory
+    block = state.blocks["b1"]
+    assert not card_waits(state.words["a"], block, START + timedelta(seconds=30), SETTINGS)
+
+    corrected = card_review(Grade.AGAIN)  # the same review, graded Again
+    correction = {"kind": "answer_correction", "block": "b1", "showing": "s1", "word": "a"}
+    correction |= {"item": ITEM_CARD, "correction": "s1-correction-1", "field": "self_grade"}
+    correction |= {"old": "match", "new": "miss", "answer": "know", "self_grade": "miss"}
+    state.apply(correction | corrected | {"time": (START + timedelta(seconds=20)).isoformat()})
+    showing = state.showings["s1"]
+    assert (showing.answer, showing.self_grade, showing.grade) == ("know", "miss", Grade.AGAIN)
+    assert showing.corrections == {"s1-correction-1"} and showing.done
+    memory = state.words["a"].memory
+    assert memory.to_dict() == corrected["memory_after"] and memory.due < good.due
+    assert memory.last_review == good.last_review  # the review's own time, not the correction's
+    # the block goes on from the corrected state: the failed card waits again
+    assert card_waits(state.words["a"], block, START + timedelta(seconds=30), SETTINGS)
+
+    # a probe's correction changes its logged answers and nothing else
+    state.apply({**shown, "showing": "s2", "word": "e", "item": ITEM_PROBE})
+    probe = {"kind": "probe_answer", "showing": "s2", "word": "e", "screens": []}
+    state.apply(probe | {"answer": "new", "self_grade": None})
+    correction = {"kind": "answer_correction", "showing": "s2", "word": "e", "item": ITEM_PROBE}
+    correction |= {"correction": "s2-correction-1", "answer": "know", "self_grade": None}
+    state.apply(correction)
+    probed = state.showings["s2"]
+    assert (probed.answer, probed.self_grade, probed.grade) == ("know", None, None)
+    assert state.words["e"].memory is None and state.words["e"].probe_done

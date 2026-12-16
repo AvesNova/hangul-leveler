@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 from collections import Counter
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -17,21 +18,25 @@ from fastapi.testclient import TestClient
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
-from leveler.app.word_block import SCREEN_ASK, SCREEN_DONE, SCREEN_SHOW, Step, TapTime, WordBlocks
+from leveler.app.word_block import Step, WordBlocks
 from leveler.lanes.assignment import Candidate
-from leveler.lanes.memory import fuzz_delta
+from leveler.lanes.memory import fuzz_delta, review
 from leveler.lanes.state import LaneState, read_events
 from leveler.learner.item_bank import Item
 from leveler.learner.observations import read_log
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.reading_events import ReadingEvent, read_reading_events
+from leveler.learner.screen_times import ScreenTime, ScreenTimes
 from leveler.rewrite.run import write_book
-from leveler.scheduling.fsrs7 import STABILITY_MAX
+from leveler.scheduling.fsrs7 import STABILITY_MAX, Grade
 from reading_snapshots import page_snapshot_fields
 
 START = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
 BOOK = "story-rewrite"
-TAP = TapTime("2026-12-17T18:00:00.000+09:00", "2026-12-17T18:00:01.500+09:00", 1500, "Asia/Seoul")
+SHOWN_AT = "2026-12-17T18:00:00.000+09:00"
+ANSWERED_AT = "2026-12-17T18:00:01.500+09:00"
+CORRECTED_AT = "2026-12-17T18:00:09.000+09:00"
+WITH_MEANING = ("answer", "reveal", "self_grade")
 GOOD = ("know", "match")
 AGAIN = ("new", "unrecognized")
 
@@ -130,21 +135,41 @@ def logged(blocks: WordBlocks, kind: str) -> list[dict]:
     return [event for event in read_events(blocks.log) if event["kind"] == kind]
 
 
+def screen_times(
+    screens, answer: str, self_grade: str | None, milliseconds: int = 1500
+) -> ScreenTimes:
+    """What the page's timeline sends for an item with these screens: `milliseconds` (1.5
+    seconds unless given) on each."""
+    choices = {"answer": answer, "reveal": None, "self_grade": self_grade}
+    timed = (
+        ScreenTime(name, SHOWN_AT, ANSWERED_AT, milliseconds, choices[name]) for name in screens
+    )
+    return ScreenTimes(SHOWN_AT, "Asia/Seoul", tuple(timed))
+
+
+def give(
+    blocks: WordBlocks,
+    step: Step,
+    answer: str,
+    self_grade: str | None,
+    milliseconds_per_screen: int = 1500,
+) -> Step:
+    """Answer the item on show as the page does: all its screens in one call, the self-grade
+    only when the item shows its meaning."""
+    item = step.item
+    graded = self_grade if "self_grade" in item.screens else None
+    times = screen_times(item.screens, answer, graded, milliseconds_per_screen)
+    return blocks.answer(item.showing, answer, graded, times)
+
+
 def run_block(blocks: WordBlocks, step: Step, policy, seconds_per_item: float = 0.0) -> list[str]:
     """Answer every item until the block is done; `policy(word)` gives (answer, self-grade).
     Returns the words in the order shown."""
     shown = []
-    while step.screen != SCREEN_DONE:
-        assert step.screen == SCREEN_ASK and step.meaning is None
-        shown.append(step.word)
-        answer, self_grade = policy(step.word)
+    while not step.done:
+        shown.append(step.item.word)
         blocks.now.tick(seconds=seconds_per_item)
-        step = blocks.answer(step.showing, answer, TAP)
-        if step.screen == SCREEN_SHOW:
-            positive = step.grades[0]
-            wanted = self_grade in ("match", "recognized")
-            grade = positive if wanted else step.grades[1]
-            step = blocks.grade(step.showing, grade, TAP)
+        step = give(blocks, step, *policy(step.item.word))
     return shown
 
 
@@ -172,6 +197,19 @@ def read_page(
     return shown
 
 
+def block_with_cards_of(blocks: WordBlocks, count: int) -> tuple[Step, list[str]]:
+    """Start the first block and leave `count` lane A words as the only words with cards.
+    Returns the step that shows one of them, and the words."""
+    step = blocks.start(BOOK, 0)
+    keep = words_of(blocks, "A")[:count]
+    for word in blocks.state.words.values():
+        if word.word not in keep:
+            word.lane = "E"
+    if step.item.word not in keep:  # the item on screen when the others were taken away
+        step = give(blocks, step, *GOOD)
+    return step, keep
+
+
 def words_of(blocks: WordBlocks, lane: str, chapter: int | None = None) -> list[str]:
     return [
         word.word
@@ -185,7 +223,7 @@ def words_of(blocks: WordBlocks, lane: str, chapter: int | None = None) -> list[
 
 def test_the_first_block_assigns_the_section_just_read_late_and_the_next_one(blocks):
     step = blocks.start(BOOK, 0)
-    assert step.screen == SCREEN_ASK
+    assert not step.done
     first, second = logged(blocks, "assignment")
     assert (first["chapter"], first["late"]) == (0, True)
     assert (second["chapter"], second["late"]) == (1, False)
@@ -240,7 +278,7 @@ def test_a_block_shows_new_cards_once_when_known_and_lanes_d_and_e_never(blocks)
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "nothing_left" and end["cut_short_by_budget"] is False
     assert end["left"] == {"probes": 0, "due_cards": 0, "new_cards": 0}
-    assert blocks.start(BOOK, 0).screen == SCREEN_DONE  # a section has one block
+    assert blocks.start(BOOK, 0).done  # a section has one block
 
 
 def test_the_fuzz_draw_is_logged_and_moves_the_due_time_inside_the_bounds(blocks):
@@ -289,16 +327,7 @@ def test_a_failed_card_comes_back_in_the_block_three_times_at_most_never_twice_r
 
 
 def test_a_single_failed_card_is_shown_again_at_once_when_nothing_else_is_left(blocks):
-    blocks.start(BOOK, 0)
-    state = blocks.state
-    keep = words_of(blocks, "A")[0]
-    for word in list(state.words.values()):
-        if word.word != keep:
-            word.lane = "E"
-    block = next(iter(state.blocks.values()))
-    step = blocks.resume(block, blocks.now())
-    if step.word != keep:  # the item on screen when the others were taken away
-        step = blocks.grade(blocks.answer(step.showing, "know", TAP).showing, "match", TAP)
+    step, (keep,) = block_with_cards_of(blocks, 1)
     shown = run_block(blocks, step, lambda word: AGAIN)
     assert shown == [keep] * 3
 
@@ -310,24 +339,34 @@ def test_the_time_budget_ends_a_block_between_items_and_never_inside_a_card(bloc
     start = logged(blocks, "block_start")[0]
     assert start["reading_seconds"] == 600.0 and start["budget_seconds"] == pytest.approx(120.0)
     assert start["budget_from"] == "page_times"
-    step = blocks.grade(blocks.answer(step.showing, "know", TAP).showing, "match", TAP)
-    assert step.screen == SCREEN_ASK
-    blocks.now.tick(seconds=121)
-    step = blocks.answer(step.showing, "know", TAP)
-    assert step.screen == SCREEN_SHOW  # the card on screen is finished
-    assert blocks.grade(step.showing, "match", TAP).screen == SCREEN_DONE
+    step = give(blocks, step, *GOOD)
+    assert not step.done
+    # a slow card: 41 seconds on each of its three screens takes the block past 120 seconds
+    assert give(blocks, step, *GOOD, milliseconds_per_screen=41_000).done  # finished, no more
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "time_budget_spent" and end["cut_short_by_budget"] is True
+    assert end["seconds_on_screen"] == pytest.approx(127.5)
     assert end["left"]["new_cards"] > 0 and end["showings"] == 2
     assert len(logged(blocks, "card_answer")) == 2
 
 
+def test_time_away_from_a_block_does_not_use_its_time_budget(blocks):
+    for number in range(3):  # a budget of 120 seconds, as above
+        read_page(blocks, 0, ["가", "나"], seconds=200.0, first_group=2 * number)
+    step = give(blocks, blocks.start(BOOK, 0), *GOOD)
+    blocks.now.tick(seconds=3600)  # the page stays closed for an hour with an item on show
+    step = blocks.start(BOOK, 0)
+    assert not step.done
+    assert not give(blocks, step, *GOOD).done  # 9 seconds on screen so far: the block goes on
+    assert not logged(blocks, "block_end")
+
+
 def test_the_reader_can_leave_a_block_and_what_is_left_stays_due(blocks):
     step = blocks.start(BOOK, 0)
-    assert blocks.leave(step.showing).screen == SCREEN_DONE
+    assert blocks.leave(step.item.showing).done
     assert logged(blocks, "block_end")[0]["reason"] == "left_by_reader"
-    assert blocks.start(BOOK, 0).screen == SCREEN_DONE
-    assert blocks.start(BOOK, 1).screen == SCREEN_ASK
+    assert blocks.start(BOOK, 0).done
+    assert not blocks.start(BOOK, 1).done
 
 
 # ---- reading as reviews ------------------------------------------------------------------
@@ -359,11 +398,11 @@ def test_lane_c_readings_are_reviews_and_lane_b_never_hears_of_reading(blocks):
     assert tapped["reading_time_is_estimated"] is False
     assert datetime.fromisoformat(tapped["reading_time"]) == page_start + timedelta(seconds=45)
     assert datetime.fromisoformat(read["reading_time"]) == page_start  # at the page's start
-    for review in (read, tapped):
-        assert review["applied"] and review["page_view"] == str(shown.page_view)
-        assert review["page_shown"] == page_start.isoformat()
-        assert datetime.fromisoformat(review["page_turned"]) == page_start + timedelta(seconds=60)
-        assert review["desired_retention"] == 0.80 and review["fuzz_draw"] == 0.5
+    for reading in (read, tapped):
+        assert reading["applied"] and reading["page_view"] == str(shown.page_view)
+        assert reading["page_shown"] == page_start.isoformat()
+        assert datetime.fromisoformat(reading["page_turned"]) == page_start + timedelta(seconds=60)
+        assert reading["desired_retention"] == 0.80 and reading["fuzz_draw"] == 0.5
     assert read["memory_before"] == before[reviewed].to_dict()
     assert read["elapsed_days"] == pytest.approx(2 / 24, rel=1e-3)
     assert tapped["memory_before"] == read["memory_after"]
@@ -390,7 +429,7 @@ def test_two_reading_reviews_never_share_a_time(blocks):
     assert len({review["reading_time"] for review in reviews}) == 1  # as estimated, the same
     # the pages are read once: a later block does not take them again
     open_block = next(reversed(blocks.state.blocks.values()))
-    run_block(blocks, blocks.resume(open_block, blocks.now()), lambda word: GOOD)
+    run_block(blocks, blocks.current_step(open_block, blocks.now()), lambda word: GOOD)
     blocks.start(BOOK, 2)
     assert len(logged(blocks, "reading_review")) == 3
 
@@ -418,21 +457,20 @@ def test_every_word_is_probed_once_and_probes_reach_neither_scheduler_nor_learne
     blocks.now.tick(days=7, minutes=1)  # every probe of the first forty words is due
     step = blocks.start(BOOK, 1)
     probed = []
-    while step.screen != SCREEN_DONE:
-        word = state.words[step.word]
-        is_probe = not word.probe_done and word.probe_due <= blocks.now()
-        showing = step.showing
-        step = blocks.answer(showing, "familiar", TAP)
-        if is_probe:
+    while not step.done:
+        word = state.words[step.item.word]
+        if not word.probe_done and word.probe_due <= blocks.now():
             probed.append(word.word)
-            if word.probe_verified:
-                assert step.screen == SCREEN_SHOW and step.showing == showing
-                assert step.grades == ("recognized", "unrecognized")
-                step = blocks.grade(showing, "recognized", TAP)
-            else:
-                assert step.showing != showing  # nothing is revealed: straight to the next item
+            if word.probe_verified:  # the meaning is shown and a self-grade asked, as on a card
+                assert step.item.screens == WITH_MEANING and step.item.meaning == word.gloss
+            else:  # nothing is revealed: the answer, then straight to the next item
+                assert step.item.screens == ("answer",) and step.item.meaning is None
+                with pytest.raises(ValueError):
+                    times = screen_times(("answer",), "familiar", None)
+                    blocks.answer(step.item.showing, "familiar", "recognized", times)
         else:
-            step = blocks.grade(showing, "recognized", TAP)
+            assert step.item.screens == WITH_MEANING
+        step = give(blocks, step, "familiar", "recognized")
     assert sorted(probed) == sorted(memories)  # all five lanes, once each
     probes = logged(blocks, "probe_answer")
     assert len(probes) == 40 and {probe["answer"] for probe in probes} == {"familiar"}
@@ -484,8 +522,7 @@ def test_the_state_is_rebuilt_from_the_log_and_a_block_goes_on_after_a_restart(b
     reviewed = words_of(blocks, "C", chapter=0)[0]
     blocks.now.tick(hours=3)
     read_page(blocks, 1, [reviewed, "끝"], marks=[(10.0, "tap", 0), (12.0, "check", 0)])
-    step = blocks.start(BOOK, 1)
-    step = blocks.answer(step.showing, "know", TAP)  # the server stops in the middle of an item
+    step = blocks.start(BOOK, 1)  # the server stops with an item on show
     assert comparable(LaneState.from_log(blocks.log)) == comparable(blocks.state)
 
     restarted = WordBlocks(app.state.reader, blocks.reading_log, lambda: QuizBank([], []), None)
@@ -493,9 +530,9 @@ def test_the_state_is_rebuilt_from_the_log_and_a_block_goes_on_after_a_restart(b
     restarted.fuzz_draw = blocks.fuzz_draw
     assert comparable(restarted.state) == comparable(blocks.state)
     again = restarted.start(BOOK, 1)
-    assert (again.screen, again.showing, again.word) == (step.screen, step.showing, step.word)
-    run_block(restarted, restarted.grade(again.showing, again.grades[0], TAP), lambda word: GOOD)
-    assert restarted.start(BOOK, 1).screen == SCREEN_DONE
+    assert again == step and again.previous is None
+    run_block(restarted, again, lambda word: GOOD)
+    assert restarted.start(BOOK, 1).done
     kinds = Counter(event["kind"] for event in read_events(blocks.log))
     assert kinds["block_start"] == kinds["block_end"] == 2
     assert kinds["card_answer"] + kinds["probe_answer"] <= kinds["item_shown"]
@@ -507,65 +544,384 @@ def test_the_state_is_rebuilt_from_the_log_and_a_block_goes_on_after_a_restart(b
 
 def test_an_answer_posted_twice_is_recorded_once(blocks):
     step = blocks.start(BOOK, 0)
-    shown = blocks.answer(step.showing, "know", TAP)
-    assert blocks.answer(step.showing, "new", TAP) == shown  # the first answer stands
-    following = blocks.grade(step.showing, "match", TAP)
-    assert blocks.grade(step.showing, "miss", TAP).screen == SCREEN_ASK
-    assert len(logged(blocks, "first_answer")) == len(logged(blocks, "card_answer")) == 1
+    following = give(blocks, step, *GOOD)
+    assert give(blocks, step, *AGAIN) == following  # the first answer stands; the same reply
+    assert len(logged(blocks, "card_answer")) == 1 and len(logged(blocks, "item_shown")) == 2
     assert logged(blocks, "card_answer")[0]["grade"] == "GOOD"
-    assert following.showing != step.showing
+    assert following.item.showing != step.item.showing
+    assert following.previous.item == step.item
+    assert (following.previous.answer, following.previous.self_grade) == GOOD
+    showing = following.item.showing
+    with pytest.raises(ValueError):  # a self-grade that was not offered after that answer
+        blocks.answer(showing, "know", "recognized", screen_times(WITH_MEANING, "know", "match"))
+    with pytest.raises(ValueError):  # the meaning was shown: a self-grade is due
+        blocks.answer(showing, "know", None, screen_times(WITH_MEANING, "know", None))
+    with pytest.raises(ValueError):  # screen times that are not the item's screens
+        blocks.answer(showing, "know", "match", screen_times(("answer",), "know", None))
+    assert len(logged(blocks, "card_answer")) == 1
+
+
+def test_a_card_logs_when_each_screen_was_shown_and_tapped(blocks):
+    give(blocks, blocks.start(BOOK, 0), *GOOD)
+    (card,) = logged(blocks, "card_answer")
+    assert [screen["screen"] for screen in card["screens"]] == list(WITH_MEANING)
+    assert [screen["choice"] for screen in card["screens"]] == ["know", None, "match"]
+    for screen in card["screens"]:
+        assert (screen["shown_at"], screen["answered_at"]) == (SHOWN_AT, ANSWERED_AT)
+        assert screen["duration_ms"] == 1500
+    assert card["time_zone"] == "Asia/Seoul" and card["session_started_at"] == SHOWN_AT
+
+
+# ---- back: corrections -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "field", "new", "grade"),
+    [
+        (("know", "miss"), "self_grade", "match", Grade.GOOD),  # Again becomes Good
+        (GOOD, "self_grade", "miss", Grade.AGAIN),  # Good becomes Again
+        (GOOD, "answer", "familiar", Grade.AGAIN),  # not "know" any more: Again
+    ],
+)
+def test_a_corrected_card_is_reviewed_again_as_if_the_new_grade_was_given_then(
+    blocks, app, first, field, new, grade
+):
+    step, keep = block_with_cards_of(blocks, 2)
+    word = step.item.word
+    (other,) = set(keep) - {word}
+    blocks.now.tick(seconds=5)
+    answered_at = blocks.now()
+    following = give(blocks, step, *first)
+    assert following.item.word == other
+    uncorrected = blocks.state.words[word].memory
+    blocks.now.tick(seconds=20)  # the correction comes later; the review keeps its own time
+    for _ in range(2):  # sent twice: taken once
+        blocks.correct(step.item.showing, field, new, 7, CORRECTED_AT)
+
+    # the memory and the due time of a first review with the corrected grade, at the card's time
+    expected, _ = review(None, grade, answered_at, 0.80, 0.5)
+    memory = blocks.state.words[word].memory
+    assert memory == expected and memory != uncorrected
+    assert memory.last_review == answered_at and memory.due == expected.due
+    longer, shorter = (memory, uncorrected) if grade == Grade.GOOD else (uncorrected, memory)
+    assert longer.due > shorter.due and longer.state.stability > shorter.state.stability
+
+    # the log: the card's line stays as it was; one new line holds the change and its result
+    card = next(e for e in logged(blocks, "card_answer") if e["showing"] == step.item.showing)
+    assert (card["answer"], card["self_grade"]) == first
+    assert card["memory_after"] == uncorrected.to_dict()
+    (line,) = logged(blocks, "answer_correction")
+    original = dict(zip(("answer", "self_grade"), first, strict=True))
+    corrected = {**original, field: new}
+    assert (line["field"], line["old"], line["new"]) == (field, original[field], new)
+    assert (line["answer"], line["self_grade"]) == (corrected["answer"], corrected["self_grade"])
+    assert (line["showing"], line["word"], line["item"]) == (step.item.showing, word, "card")
+    assert (line["number"], line["corrected_at"]) == (7, CORRECTED_AT)
+    assert line["grade"] == grade.name and line["grade_before"] != grade.name
+    assert line["review_time"] == card["time"] == answered_at.isoformat()
+    assert line["memory_before"] is None and line["elapsed_days"] is None
+    assert line["memory_replaced"] == uncorrected.to_dict()
+    assert line["memory_after"] == expected.to_dict()
+    assert (line["fuzz_draw"], line["desired_retention"]) == (0.5, 0.80)
+    assert datetime.fromisoformat(line["time"]) == answered_at + timedelta(seconds=20)
+    # a restart reads the same state from the log (the lanes changed by hand aside)
+    replayed = LaneState.from_log(blocks.log)
+    assert replayed.words[word].memory == expected
+    assert replayed.showings[step.item.showing] == blocks.state.showings[step.item.showing]
+
+    # the learner's evidence: a correction line on the card's answer, as the quiz writes one
+    evidence = read_log(app.state.settings.observations)
+    (correction,) = evidence.corrections
+    assert correction.id == line["observation_correction"] == f"{card['observation']}-correction-7"
+    assert (correction.target, correction.field) == (card["observation"], field)
+    assert (correction.old, correction.new, correction.time) == (line["old"], new, CORRECTED_AT)
+    assert correction.source == f"word-block/{line['block']}"
+    observation = next(o for o in evidence.observations if o.id == card["observation"])
+    effective = (observation.answer, observation.follow_up.self_grade)
+    assert effective == (corrected["answer"], corrected["self_grade"])
+
+    # the item on show stays on show, with the corrected answers behind it
+    block = blocks.state.blocks[line["block"]]
+    current = blocks.current_step(block, blocks.now())
+    assert current.item == following.item
+    assert (current.previous.answer, current.previous.self_grade) == effective
+    # and the rest of the block follows the corrected grade: a failed card comes back
+    rest = run_block(blocks, current, lambda word: GOOD)
+    assert rest == ([other, word] if grade == Grade.AGAIN else [other])
+
+
+def test_a_correction_of_a_later_review_starts_from_the_memory_before_it(blocks):
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    blocks.now.tick(seconds=5)
+    second = give(blocks, step, *AGAIN)  # the only card: it comes back at once
+    before = blocks.state.words[keep].memory
+    blocks.now.tick(seconds=30)
+    answered_at = blocks.now()
+    third = give(blocks, second, "know", "miss")
+    blocks.correct(second.item.showing, "self_grade", "match", 1, CORRECTED_AT)
+    expected, elapsed_days = review(before, Grade.GOOD, answered_at, 0.80, 0.5)
+    assert blocks.state.words[keep].memory == expected
+    (line,) = logged(blocks, "answer_correction")
+    assert line["memory_before"] == before.to_dict() and line["elapsed_days"] == elapsed_days
+    assert elapsed_days == pytest.approx(30 / 86400)
+    # the card that was already on show is answered; the first one can no longer be changed
+    assert third.item.word == keep
+    with pytest.raises(ValueError, match="reviewed again"):
+        blocks.correct(step.item.showing, "answer", "know", 2, CORRECTED_AT)
+    assert give(blocks, third, *GOOD).done
+    assert len(logged(blocks, "answer_correction")) == 1
+
+
+def test_a_correction_must_be_one_the_page_offers(blocks):
+    step = blocks.start(BOOK, 0)
+    showing = step.item.showing
+    with pytest.raises(ValueError, match="not been answered"):
+        blocks.correct(showing, "answer", "know", 1, CORRECTED_AT)
+    give(blocks, step, "familiar", "recognized")
+    with pytest.raises(ValueError):  # the other question's answers, while the answer stands
+        blocks.correct(showing, "self_grade", "match", 1, CORRECTED_AT)
     with pytest.raises(ValueError):
-        blocks.grade(blocks.answer(following.showing, "know", TAP).showing, "recognized", TAP)
+        blocks.correct(showing, "answer", "maybe", 1, CORRECTED_AT)
+    with pytest.raises(ValueError):
+        blocks.correct(showing, "grade", "GOOD", 1, CORRECTED_AT)
+    with pytest.raises(ValueError):  # a time without a UTC offset
+        blocks.correct(showing, "answer", "know", 1, "2026-12-17T18:00:09")
+    blocks.correct(showing, "answer", "familiar", 1, CORRECTED_AT)  # no change: nothing to log
+    assert not logged(blocks, "answer_correction")
+
+
+def test_a_misclicked_first_answer_becomes_know_and_then_takes_the_match_question(blocks, app):
+    """New tapped by accident on a known word: Back changes it to Know, the page then asks
+    whether the meaning matched, and the card is Good as if that had been tapped at first."""
+    step, _ = block_with_cards_of(blocks, 2)
+    showing, word = step.item.showing, step.item.word
+    blocks.now.tick(seconds=5)
+    answered_at = blocks.now()
+    give(blocks, step, "new", "recognized")
+    failed = blocks.state.words[word].memory
+    blocks.correct(showing, "answer", "know", 1, CORRECTED_AT)
+    between, _ = logged(blocks, "answer_correction"), None
+    # until the match question is answered the card is still Again
+    assert (between[0]["answer"], between[0]["self_grade"]) == ("know", "recognized")
+    assert between[0]["grade"] == "AGAIN" and blocks.state.words[word].memory == failed
+    blocks.correct(showing, "self_grade", "match", 2, CORRECTED_AT)
+    expected, _ = review(None, Grade.GOOD, answered_at, 0.80, 0.5)
+    assert blocks.state.words[word].memory == expected
+    line = logged(blocks, "answer_correction")[-1]
+    assert (line["answer"], line["self_grade"], line["grade"]) == ("know", "match", "GOOD")
+    assert LaneState.from_log(blocks.log).words[word].memory == expected
+    # the learner's evidence reads the same: know, and the meaning matched
+    evidence = read_log(app.state.settings.observations)
+    observation = next(o for o in evidence.observations if o.word == word)
+    assert (observation.answer, observation.follow_up.self_grade) == ("know", "match")
+    # and back again: a Know tapped by accident becomes New with the recognition question
+    blocks.correct(showing, "answer", "new", 3, CORRECTED_AT)
+    blocks.correct(showing, "self_grade", "unrecognized", 4, CORRECTED_AT)
+    assert blocks.state.words[word].memory == failed
+    with pytest.raises(ValueError):  # no self-grade outside the two questions
+        blocks.correct(showing, "self_grade", "maybe", 5, CORRECTED_AT)
+
+
+def test_a_corrected_probe_changes_its_logged_outcome_and_nothing_else(blocks, app):
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    state = blocks.state
+    blocks.now.tick(days=7, minutes=1)  # every probe of the first forty words is due
+    step = blocks.start(BOOK, 1)
+    corrected = {}  # whether the probe was a verified one -> its showing
+    while not step.done and len(corrected) < 2:
+        word = state.words[step.item.word]
+        showing = state.showings[step.item.showing]
+        step = give(blocks, step, "familiar", "recognized")
+        if showing.item != "probe" or word.probe_verified in corrected:
+            continue
+        corrected[word.probe_verified] = showing
+        memory = word.memory
+        blocks.correct(showing.id, "answer", "know", 1, CORRECTED_AT)
+        if word.probe_verified:
+            blocks.correct(showing.id, "self_grade", "unrecognized", 2, CORRECTED_AT)
+        else:
+            with pytest.raises(ValueError):  # no meaning was shown: no self-grade to change
+                blocks.correct(showing.id, "self_grade", "unrecognized", 2, CORRECTED_AT)
+        assert step.previous.item.showing == showing.id  # as the page had it for Back
+        assert word.memory == memory and word.probe_done  # the scheduler is not told
+    assert set(corrected) == {True, False}
+    lines = logged(blocks, "answer_correction")
+    assert len(lines) == 3 and {line["item"] for line in lines} == {"probe"}
+    for line in lines:
+        assert not {"grade", "memory_after", "observation_correction"} & set(line)
+    assert (corrected[True].answer, corrected[True].self_grade) == ("know", "unrecognized")
+    assert (corrected[False].answer, corrected[False].self_grade) == ("know", None)
+    probes = {probe["showing"]: probe for probe in logged(blocks, "probe_answer")}
+    assert {probes[showing.id]["answer"] for showing in corrected.values()} == {"familiar"}
+    assert read_log(app.state.settings.observations).corrections == []
+    assert comparable(LaneState.from_log(blocks.log)) == comparable(state)
+
+
+def test_a_log_in_the_old_shape_is_read_and_its_block_goes_on(blocks, app):
+    """The log as the two-request flow wrote it: a `first_answer` line before each answer
+    line and for the item on show, and no `session_started_at`."""
+    step = blocks.start(BOOK, 0)
+    answered_at = blocks.now()
+    pending = give(blocks, step, *GOOD)
+    tap = {"shown_at": SHOWN_AT, "answered_at": ANSWERED_AT, "duration_ms": 1500}
+
+    def first_answer(showing: str, word: str, answer: str) -> dict:
+        event = {"id": uuid4().hex, "kind": "first_answer", "time": START.isoformat()}
+        event |= {"block": "any", "showing": showing, "word": word, "answer": answer}
+        return event | {"tap": tap | {"time_zone": "Asia/Seoul"}}
+
+    old_lines = []
+    for event in read_events(blocks.log):
+        if event["kind"] == "card_answer":
+            del event["session_started_at"]
+            old_lines.append(first_answer(event["showing"], event["word"], event["answer"]))
+        old_lines.append(event)
+    old_lines.append(first_answer(pending.item.showing, pending.item.word, "new"))
+    last_kinds = [event["kind"] for event in old_lines[-5:]]
+    assert last_kinds == ["item_shown", "first_answer", "card_answer", "item_shown", "first_answer"]
+    blocks.log.write_text(
+        "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in old_lines),
+        encoding="utf-8",
+    )
+
+    record = app.state.quiz.append_evidence
+    restarted = WordBlocks(app.state.reader, blocks.reading_log, lambda: QuizBank([], []), record)
+    restarted.candidates, restarted.now = blocks.candidates, blocks.now
+    restarted.fuzz_draw = blocks.fuzz_draw
+    again = restarted.start(BOOK, 0)
+    # the item that had only its first answer is on show, to be asked again whole
+    assert again == pending and again.item.screens == WITH_MEANING
+    assert (again.previous.item, again.previous.answer) == (step.item, "know")
+    assert again.previous.self_grade == "match"
+    # the card answered in the old flow can be corrected
+    restarted.correct(step.item.showing, "self_grade", "miss", 1, CORRECTED_AT)
+    expected, _ = review(None, Grade.AGAIN, answered_at, 0.80, 0.5)
+    assert restarted.state.words[step.item.word].memory == expected
+    shown = run_block(restarted, again, lambda word: GOOD)
+    assert shown[0] == pending.item.word and step.item.word in shown  # the failed card is back
+    assert restarted.start(BOOK, 0).done
+    kinds = Counter(event["kind"] for event in read_events(blocks.log))
+    assert kinds["first_answer"] == 2 and kinds["card_answer"] == len(shown) + 1
+    assert comparable(LaneState.from_log(blocks.log)) == comparable(restarted.state)
 
 
 # ---- what the page is sent ---------------------------------------------------------------
 
 MARKERS = re.compile(
     r"lane|bucket|probe|timing|pre.?teach|verif|pool|in.text|out.of.text|"
-    r"card|yardstick|=\"[A-E]\"",
+    r"card|yardstick|=\"[A-E]\"|\"[A-E]\"",
     re.IGNORECASE,
 )
+
+
+def posted_answer(item: dict, answer: str, self_grade: str) -> dict:
+    """The body the page posts for an item it was sent."""
+    screens = item["follow_up"]["screens"]
+    graded = self_grade if "self_grade" in screens else None
+    times = asdict(screen_times(screens, answer, graded))
+    return {"showing": item["showing"], "answer": answer, "self_grade": graded} | {
+        "screen_times": times
+    }
 
 
 def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
     client = TestClient(app)
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     blocks.now.tick(days=7, minutes=1)  # probes and cards in one block
-    tap = {"shown_at": TAP.shown_at, "answered_at": TAP.answered_at}
-    tap |= {"duration_ms": "1500", "time_zone": "Asia/Seoul"}
     response = client.get(f"/reader/books/{BOOK}/chapters/1/word-block")
+    assert response.json()["previous"] is None
     sent = [client.get(f"/reader/books/{BOOK}/chapters/1").text]
-    screens = {}  # showing -> the html of its first screen
-    while "HX-Trigger" not in response.headers:
-        html = response.text
-        sent.append(html + json.dumps(dict(response.headers)))
-        showing = re.search(r'name="showing" value="([0-9a-f]{32})"', html).group(1)
-        if 'name="answer"' in html:
-            screens[showing] = html
-            form = {"showing": showing, "answer": "know", **tap}
-            response = client.post("/reader/word-block/answer", data=form)
-        else:
-            form = {"showing": showing, "grade": "match", **tap}
-            response = client.post("/reader/word-block/grade", data=form)
+    items = {}  # showing -> the item as the page got it
+    while True:
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
-    assert response.headers["HX-Trigger"] == "wordBlockDone" and not response.text.strip()
+        sent.append(response.text + json.dumps(dict(response.headers)))
+        step = response.json()
+        assert set(step) == {"done", "item", "previous"}
+        if step["done"]:
+            break
+        item = step["item"]
+        # a quiz plan item's shape, and the opaque id of the showing
+        assert set(item) == {"showing", "word", "follow_up"}
+        assert set(item["follow_up"]) == {"screens", "meaning"}
+        if items:  # the item before it, with its answers, for Back
+            before = step["previous"]
+            assert before["item"] == list(items.values())[-1]
+            graded = "self_grade" in before["item"]["follow_up"]["screens"]
+            expected = {"answer": "know", "self_grade": "match" if graded else None}
+            assert before["responses"] == expected
+        items[item["showing"]] = item
+        body = posted_answer(item, "know", "match")
+        response = client.post("/reader/word-block/answer", json=body)
+        again = client.post("/reader/word-block/answer", json=body)  # sent twice: taken once
+        assert again.status_code == 200 and again.json() == response.json()
+    assert step == {"done": True, "item": None, "previous": None}
     for text in sent:
         assert not MARKERS.search(text), MARKERS.search(text)
-    shown = {e["showing"]: e for e in logged(blocks, "item_shown") if e["showing"] in screens}
+    shown = {event["showing"]: event for event in logged(blocks, "item_shown")[-len(items) :]}
+    assert set(shown) == set(items)  # an item answered twice was shown, and logged, once
+    answers = logged(blocks, "card_answer") + logged(blocks, "probe_answer")
+    assert Counter(event["showing"] in items for event in answers)[True] == len(items)
     kinds = Counter(event["item"] for event in shown.values())
     assert kinds["probe"] >= 40 and kinds["card"] > 0
-    # but for the word and the opaque id, a probe's screen and a card's are the same markup
-    bare = {
-        screens[showing].replace(showing, "ID").replace(event["word"], "WORD")
-        for showing, event in shown.items()
-    }
-    assert len(bare) == 1
+    # but for the word, its meaning and the opaque id, an item that shows its meaning is the
+    # same JSON whichever kind it is; the only other shape is the word alone
+    bare = Counter()
+    for showing, item in items.items():
+        word = blocks.state.words[item["word"]]
+        text = json.dumps(item, ensure_ascii=False).replace(showing, "ID")
+        text = text.replace(json.dumps(word.gloss, ensure_ascii=False), '"MEANING"')
+        bare[text.replace(word.word, "WORD")] += 1
+        reveals = shown[showing]["item"] == "card" or word.probe_verified
+        assert item["follow_up"]["screens"] == (list(WITH_MEANING) if reveals else ["answer"])
+        assert item["follow_up"]["meaning"] == (word.gloss if reveals else None)
+    assert len(bare) == 2
     # the order mixes the two kinds: neither comes as one run
-    order = [shown[showing]["item"] for showing in screens]
+    order = [shown[showing]["item"] for showing in items]
     assert 2 < sum(first != second for first, second in zip(order, order[1:], strict=False))
-    unknown = {"showing": "0" * 32, "answer": "know", **tap}
-    assert client.post("/reader/word-block/answer", data=unknown).status_code == 404
-    assert client.post("/reader/word-block/answer", data={"showing": "x"}).status_code == 422
+    unknown = posted_answer({**item, "showing": "0" * 32}, "know", "match")
+    assert client.post("/reader/word-block/answer", json=unknown).status_code == 404
+    assert client.post("/reader/word-block/answer", json={"showing": "x"}).status_code == 422
+    assert client.post("/reader/word-block/later", json={"showing": "x"}).status_code == 404
+
+
+def test_the_page_posts_a_correction_of_the_item_answered_last(blocks, app):
+    client = TestClient(app)
+    first = client.get(f"/reader/books/{BOOK}/chapters/0/word-block").json()["item"]
+    step = client.post("/reader/word-block/answer", json=posted_answer(first, "know", "match"))
+    correction = {"showing": first["showing"], "field": "self_grade", "new": "miss"}
+    correction |= {"number": 1765962009000, "time": CORRECTED_AT}
+    for _ in range(2):  # sent twice: taken once
+        response = client.post("/reader/word-block/correction", json=correction)
+        assert response.status_code == 200 and response.json() == {"recorded": True}
+        assert response.headers["cache-control"] == "no-store"
+        assert not MARKERS.search(response.text)
+    (line,) = logged(blocks, "answer_correction")
+    assert (line["old"], line["new"], line["grade"]) == ("match", "miss", "AGAIN")
+    # a reload shows the same item, and Back shows the corrected answers
+    reloaded = client.get(f"/reader/books/{BOOK}/chapters/0/word-block").json()
+    assert reloaded["item"] == step.json()["item"]
+    assert reloaded["previous"]["responses"] == {"answer": "know", "self_grade": "miss"}
+    refused = {**correction, "number": 2, "new": "recognized"}
+    assert client.post("/reader/word-block/correction", json=refused).status_code == 422
+    missing = {**correction, "showing": "0" * 32}
+    assert client.post("/reader/word-block/correction", json=missing).status_code == 404
+    assert client.post("/reader/word-block/correction", json={}).status_code == 422
+    assert len(logged(blocks, "answer_correction")) == 1
+
+
+def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
+    client = TestClient(app)
+
+    def item_screens(page: str, leave: str) -> str:
+        html = client.get(page).text
+        start, end = html.index('<div class="stage">'), html.index(leave)
+        return html[start:end]
+
+    quiz = item_screens("/quiz", 'id="finish-early"')
+    assert quiz == item_screens("/reader", 'id="word-block-later"')
+    assert quiz == item_screens("/dev/reader", 'id="word-block-later"')
+    for element_id in ("word", "prompt", "meaning", "answer-row", "grade-row", "next", "back"):
+        assert f'id="{element_id}"' in quiz  # what static/quiz_screens.js drives
 
 
 def test_the_dev_view_has_blocks_and_a_log_of_its_own_and_gives_no_evidence(app, lexicon):
@@ -573,15 +929,25 @@ def test_the_dev_view_has_blocks_and_a_log_of_its_own_and_gives_no_evidence(app,
     dev.candidates = FakeCandidates(lexicon)
     dev.now = Clock()
     client = TestClient(app)
-    html = client.get(f"/dev/reader/books/{BOOK}/chapters/0/word-block").text
-    assert 'hx-post="/dev/reader/word-block/answer"' in html
-    run_block(dev, dev.resume(next(iter(dev.state.blocks.values())), dev.now()), lambda w: GOOD)
+    first = client.get(f"/dev/reader/books/{BOOK}/chapters/0/word-block").json()
+    body = posted_answer(first["item"], "know", "match")
+    step = client.post("/dev/reader/word-block/answer", json=body).json()
+    assert step["previous"]["item"] == first["item"]
+    dev.correct(first["item"]["showing"], "self_grade", "miss", 1, CORRECTED_AT)
+    assert logged(dev, "answer_correction")[0]["observation_correction"] is None
+    block = next(iter(dev.state.blocks.values()))
+    run_block(dev, dev.current_step(block, dev.now()), lambda word: GOOD)
     assert dev.log.parent.name == "dev" and logged(dev, "card_answer")
     assert {answer["observation"] for answer in logged(dev, "card_answer")} == {None}
     assert not app.state.settings.observations.exists()
     assert not app.state.word_blocks.log.exists()
+    # the reader leaves a block with Later
+    later = client.get(f"/dev/reader/books/{BOOK}/chapters/1/word-block").json()
+    showing = {"showing": later["item"]["showing"]}
+    assert client.post("/dev/reader/word-block/later", json=showing).json()["done"] is True
+    assert logged(dev, "block_end")[-1]["reason"] == "left_by_reader"
     # a book that is not a retelling has no block
-    assert "HX-Trigger" in client.get("/reader/books/story/chapters/0/word-block").headers
+    assert client.get("/reader/books/story/chapters/0/word-block").json()["done"] is True
 
 
 # ---- the learner model -------------------------------------------------------------------
@@ -595,6 +961,10 @@ def test_card_answers_are_quiz_evidence_and_the_fit_takes_nothing_else(blocks, a
     def mixed(word):
         return policy.setdefault(word, (GOOD, AGAIN, ("familiar", "recognized"))[len(policy) % 3])
 
+    # time for every item: this test is about the evidence, not the time budget
+    blocks.settings = replace(
+        blocks.settings, fallback_block_seconds=1e6, block_share_of_reading_time=1e3
+    )
     run_block(blocks, blocks.start(BOOK, 0), mixed)
     blocks.now.tick(days=7, minutes=1)
     read_page(blocks, 1, [words_of(blocks, "C", chapter=0)[0], "끝"])
@@ -730,4 +1100,4 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     lanes = Counter(word["lane"] for word in first["words"])
     assert lanes["B"] + lanes["C"] + lanes["D"] == len(first["in_text_pool"]) <= 12
     assert lanes["A"] + lanes["E"] == 1  # the one bank word that is nowhere in the book
-    assert first["rewrite_run"] == str(run) and step.screen == SCREEN_ASK
+    assert first["rewrite_run"] == str(run) and not step.done

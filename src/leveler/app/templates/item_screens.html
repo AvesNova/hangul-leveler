@@ -1,0 +1,29 @@
+{#- The screens of one vocabulary item: the word, the prompt and the meaning, then the answer
+    row, the self-grade row and Next, and under them Back (change the previous item) beside
+    the link that leaves. The vocabulary quiz page and the reader's word block both include
+    this, and static/quiz_screens.js drives it by these ids on either page.
+    `leave_id`, `leave_label`: the id and the text of the link that leaves. -#}
+<div class="stage">
+  <div id="word" class="word" lang="ko"></div>
+  <p id="prompt" class="prompt"></p>
+  <p id="meaning" class="revealed" hidden></p>
+</div>
+<div class="actions">
+  <div class="pinned">
+    <div id="answer-row" class="button-row" hidden>
+      {% for name in answers %}
+      <button type="button" class="choice answer {{ name }}" data-answer="{{ name }}">{{ name|capitalize }}</button>
+      {% endfor %}
+    </div>
+    <div id="grade-row" class="button-row" hidden>
+      {% for name, label in self_grade_labels.items() %}
+      <button type="button" class="choice grade {{ name|replace('_', '-') }}" data-grade="{{ name }}">{{ label }}</button>
+      {% endfor %}
+    </div>
+    <button type="button" id="next" class="choice primary" hidden>Next</button>
+  </div>
+  <div class="links">
+    <button type="button" id="back" class="link" hidden>Back</button>
+    <button type="button" id="{{ leave_id }}" class="link">{{ leave_label }}</button>
+  </div>
+</div>

@@ -57,7 +57,11 @@
     </section>
     <section id="word-block" class="word-block" aria-label="Words" hidden>
       <p id="word-block-status" class="word-block-status" role="status"></p>
-      <div id="word-block-body" class="word-block-body"></div>
+      <div id="word-block-session" class="session" hidden>
+        {% with leave_id="word-block-later", leave_label="Later" %}
+        {% include "item_screens.html" %}
+        {% endwith %}
+      </div>
     </section>
   </div>
   <footer id="reader-status" class="reader-status" role="status">{% if not data.books %}The private book checkout is unavailable.{% endif %}</footer>

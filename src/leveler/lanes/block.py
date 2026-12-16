@@ -87,5 +87,7 @@ def draw_next_item(
     return choices[int(generator.integers(len(choices)))], len(waiting)
 
 
-def budget_is_spent(block: Block, now: datetime) -> bool:
-    return (now - block.started).total_seconds() >= block.budget_seconds
+def budget_is_spent(block: Block) -> bool:
+    """Whether the block's finished items have used its time budget. Only time with an item
+    on screen counts, so a block left with Later and resumed keeps what is left of it."""
+    return block.seconds_spent() >= block.budget_seconds
