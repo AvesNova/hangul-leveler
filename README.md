@@ -89,10 +89,32 @@ five-lane experiment, which measures how reading and flashcards affect each othe
 assigned to lanes at random (`src/leveler/lanes/assignment.py`), cards are scheduled with FSRS-7
 (`src/leveler/lanes/memory.py`), and the server picks every item (`src/leveler/app/word_block.py`):
 the page asks for one item at a time and runs it with the vocabulary quiz's screen code
-(`static/quiz_screens.js`, markup in `templates/item_screens.html`), Back button included; it
-is never told what an item is. Everything is logged to `reader/word_lanes.jsonl` in the private
-repo, from which the server's state is rebuilt; a changed answer is a new `answer_correction`
-line, never an edit.
+(`static/quiz_screens.js`, markup in `templates/item_screens.html`), Back button included.
+Everything is logged to `reader/word_lanes.jsonl` in the private repo, from which the server's
+state is rebuilt; a changed answer is a new `answer_correction` line, never an edit.
+
+An item comes in one of three formats, which look different on purpose; a line above the word
+says which:
+
+- **New word** (the first card of a tracked word, which has no memory state yet): the word
+  with Know / Familiar / New, then the meaning and a self-grade. Good only for Know and then a
+  match; anything else is Again.
+- **Card: try to recall it** (every later card of the word): the word and one button, "Show
+  answer"; then the meaning with "Didn't know" (Again) and "Knew it" (Good). One decision a
+  card, and the time to "Show answer" is logged as a screen of its own.
+- **Quick check: your first guess** (a probe of a tracked word, or an extra item): the word
+  with Know / Familiar / New, and for three in ten the meaning and a self-grade. It measures;
+  it asks for no effort.
+
+The format is all the page is told about an item: never the lane, the timing arm, or whether a
+quick check is a probe or an extra item (the two are the same JSON). The log names the format
+in `item_shown` and `card_answer` (`format`: `first_meeting`, `recall`, `quick_check`; lines
+written before formats existed have none and were all in the first-meeting format), and a
+recall card's answer in `recalled` (`knew` or `did_not_know`; `answer` and `self_grade` are
+null). A first card and an extra item are written to the observation log as ordinary
+vocabulary-quiz answers. A recall card is not, for now: the learner model has no reading for
+"knew it after seeing the answer", and recording it as Know, Familiar or New would invent an
+answer that was never given. Its `card_answer` line holds what a later conversion needs.
 
 A word block has no time limit (its time is measured and logged, nothing more). It ends when no
 card should be shown before the next reading, which each card's schedule decides
@@ -114,18 +136,26 @@ The next opportunity is the next block, at now + T. For the lane whose readings 
 when the block starts, and logged in `block_start` (`reading_review_returns`). This is the
 only place where the lane enters a decision.
 
-Two limits hold a card back whatever its schedule says: it is shown at most three times in a
-block, and a word comes back only after two other items were shown since its last showing,
-whatever the kinds of the items (a new card right after its own word's probe waits too). A
-card is *showable* when spacing lets it through and it is a new card of the block, or due and
-under the cap; it is *waiting* when it is a new card held back by spacing, or a card under the
-cap that is due now or within 60 seconds and not showable (spacing holds it back, or it is not
-due yet). Every draw is random and seeded, so the log reproduces it. The next item:
+There is no cap on how often a card is shown in a block: the schedule alone decides. A card
+that keeps failing stays due and comes back; it leaves the block when it is passed and its next
+review falls after the reading. One thing delays it: a word comes back only after two other
+items were shown since its last showing, whatever the kinds of the items (a new card right
+after its own word's probe waits too). The one stop is the leech rule: a card failed (graded
+Again, counted after any corrections) 8 times in one block (`leech_failures_per_block`; 8 is
+Anki's default leech threshold, which there counts lapses over a card's life) is set aside for
+the rest of that block. It is not shown again in it and calls no fillers; one
+`card_set_aside` line is logged; its memory and due time are untouched, so it is due in the
+next block, where the count starts afresh.
+
+A card is *showable* when spacing lets it through and it is a new card of the block, or due;
+it is *waiting* when it is a new card held back by spacing, or a card that is due now or
+within 60 seconds and not showable (spacing holds it back, or it is not due yet); a card set
+aside is neither. Every draw is random and seeded, so the log reproduces it. The next item:
 
 1. a showable card;
 2. else, if a card is waiting, a gap filler: a due probe ("spacer"), or when no probe is due an
-   extra item;
-3. else a card that is better early and let through by both limits;
+   extra item, as many as the wait takes;
+3. else a card that is better early and let through by spacing;
 4. else a due probe (every due probe is shown before a block ends);
 5. else the block ends.
 
@@ -133,15 +163,17 @@ An extra item is a word that is not tracked, drawn uniformly from the quiz-bank 
 occur nowhere in the book and were never an extra item, and shown exactly like a probe (the
 word and the three answers; for three in ten also the meaning and the self-grade). Its answer
 is ordinary vocabulary-quiz evidence (source `word-block-extra/...`), it touches no tracked
-word, and its word is never assigned to a lane later. A block shows at most twenty; only when
-that limit is reached, or no word can be drawn, is a waiting card left for after the reading.
+word, and its word is never assigned to a lane later. A block shows as many as its waits
+take; only when no word can be drawn (the pool is empty, or there is no learner model to list
+it with) is a waiting card left for after the reading.
 
 Each `item_shown` line says why the item was shown (`new`, `due`, `better_early`, `probe`,
 `spacer`, `extra`), at which step, how many items of each kind the decision saw, the card's
 due time and its recall now and at its next opportunity, and for an extra item the draw of its
 word; each `block_end` line lists the cards not shown again, each with its reason
-(`due_after_return`, `closer_after_reading`, `spacing`, `no_spacer_before_due`, `cap`) and the
-same numbers.
+(`due_after_return`, `closer_after_reading`, `spacing`, `no_spacer_before_due`, `leech`; `cap`
+in blocks from the time a card was shown three times at most), its showings and failures in the
+block, and the same numbers.
 
 Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 `-` to read from stdin.

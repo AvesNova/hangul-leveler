@@ -50,13 +50,14 @@ class LaneSettings:
     pre_teach_probability: float = 0.5
     probe_delay_days: tuple[float, float] = (1.0, 7.0)  # drawn log-uniformly between these
     probe_verified_share: float = 0.30  # probes that reveal the answer and ask right or wrong
-    showings_per_card_per_block: int = 3
     # Other items that must be shown in a block between two showings of one word.
     items_between_showings: int = 2
     # A card due within this many seconds is waited for: due probes are shown as spacers.
     seconds_worth_waiting: float = 60.0
-    # Extra items (untracked words shown like probes to fill a wait) a block shows at most.
-    extra_items_per_block: int = 20
+    # A card failed (graded Again, after corrections) this many times in one block is set aside
+    # for the rest of that block: a leech. 8 is Anki's default leech threshold; there it counts
+    # a card's lapses over its whole life, here the failures within one block.
+    leech_failures_per_block: int = 8
     # The expected time until the next block when no page time was logged for the section.
     fallback_expected_return_seconds: float = FALLBACK_EXPECTED_RETURN_SECONDS
     # A page left open counts at most this long towards a section's reading time.

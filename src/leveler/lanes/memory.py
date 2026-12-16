@@ -37,11 +37,24 @@ FUZZ_RANGES = ((2.5, 7.0, 0.15), (7.0, 20.0, 0.10), (20.0, float("inf"), 0.05))
 
 READING_GRADES = {NO_TAP: Grade.GOOD, CHECK: Grade.HARD, TAP: Grade.AGAIN}
 
+# The two answers of a card in recall format, given after the meaning was shown.
+RECALLED_DID_NOT_KNOW = "did_not_know"
+RECALLED_KNEW = "knew"
+# Each with the text of its button, in the order the buttons stand.
+RECALL_ANSWER_LABELS = {RECALLED_DID_NOT_KNOW: "Didn't know", RECALLED_KNEW: "Knew it"}
+RECALL_ANSWERS = tuple(RECALL_ANSWER_LABELS)
+
 
 def card_grade(answer: str, self_grade: str) -> Grade:
-    """The scheduler grade of a card: "know" then "match" (known, then right) is Good; every
-    other combination, familiar then recognized included, is Again. Never Hard or Easy."""
+    """The scheduler grade of a card in first-meeting format: "know" then "match" (known, then
+    right) is Good; every other combination, familiar then recognized included, is Again.
+    Never Hard or Easy."""
     return Grade.GOOD if answer == "know" and self_grade == MATCH_GRADES[1] else Grade.AGAIN
+
+
+def recall_grade(recalled: str) -> Grade:
+    """The scheduler grade of a card in recall format: "knew" is Good, "did_not_know" Again."""
+    return Grade.GOOD if recalled == RECALLED_KNEW else Grade.AGAIN
 
 
 def fuzz_delta(interval_days: float) -> float:

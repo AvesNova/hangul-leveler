@@ -11,7 +11,10 @@ request also hold `first_answer` lines: they are skipped like any unknown kind, 
 that had only its first answer is still unanswered and is asked again whole. Blocks started
 while a block had a time budget have no `expected_return_seconds` in their `block_start`:
 `expected_return_of` takes it from the reading time they logged. Their budget fields, and
-the budget settings of that time, are read by nothing.
+the budget settings of that time, are read by nothing; nor are the settings of the time a
+block had a cap on showings and on extra items, or the "cap" reasons its end logged. Items
+shown before cards had formats have no `format` in their `item_shown`: `format_of` reads a
+card of that time as first-meeting format, which they all were.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ KIND_EXTRA_ANSWER = "extra_answer"
 KIND_ANSWER_CORRECTION = "answer_correction"
 KIND_READING_REVIEW = "reading_review"
 KIND_OUT_OF_TEXT_WORD_SEEN = "out_of_text_word_seen"
+KIND_CARD_SET_ASIDE = "card_set_aside"
 KIND_BLOCK_END = "block_end"
 
 ITEM_CARD = "card"
@@ -42,6 +46,15 @@ ITEM_PROBE = "probe"
 # A gap filler: a word that is not tracked, shown like a probe while a card waits and no probe
 # is due.
 ITEM_EXTRA = "extra"
+
+# How an item is put on screen, fixed when it is shown.
+# A card of a word that has no memory state yet: know / familiar / new, then the meaning and
+# a self-grade.
+FORMAT_FIRST_MEETING = "first_meeting"
+# Every later card of the word: the word, "Show answer", then the meaning and knew it or not.
+FORMAT_RECALL = "recall"
+# A probe or an extra item: know / familiar / new, and for some the meaning and a self-grade.
+FORMAT_QUICK_CHECK = "quick_check"
 
 
 @dataclass
@@ -85,9 +98,14 @@ class Showing:
     word: str
     item: str  # ITEM_CARD, ITEM_PROBE or ITEM_EXTRA
     shown_at: datetime
+    format: str  # FORMAT_FIRST_MEETING, FORMAT_RECALL or FORMAT_QUICK_CHECK
     done: bool = False
-    answer: str | None = None  # know, familiar or new, after any corrections
-    self_grade: str | None = None  # after any corrections; None when no meaning was shown
+    # After any corrections. Recall format: `recalled` (memory.RECALL_ANSWERS) and no other.
+    # The other formats: `answer` (know, familiar or new) and, when the meaning was shown,
+    # `self_grade`.
+    answer: str | None = None
+    self_grade: str | None = None
+    recalled: str | None = None
     grade: Grade | None = None  # a finished card's scheduler grade, after any corrections
     # A finished card's answer event: the review's time, the memory before it and the fuzz
     # draw, from which a correction computes the review again.
@@ -116,6 +134,8 @@ class Block:
     # with the word, for the words whose readings are reviews and that occur in the next
     # section; fixed when the block starts.
     reading_review_returns: dict[str, float] = field(default_factory=dict)
+    # The words whose card was set aside in this block (a `card_set_aside` line was written).
+    set_aside: set[str] = field(default_factory=set)
 
     def return_seconds(self, word: str) -> float:
         """The expected seconds until the word's next opportunity for a review: its first
@@ -129,6 +149,11 @@ class Block:
 
     def finished_cards(self, word: str) -> list[Showing]:
         return [s for s in self.showings if s.word == word and s.item == ITEM_CARD and s.done]
+
+    def card_failures(self, word: str) -> int:
+        """How many times the word's card was failed in this block: its finished showings
+        whose grade, after any corrections, is Again."""
+        return sum(showing.grade == Grade.AGAIN for showing in self.finished_cards(word))
 
     def pending(self) -> Showing | None:
         """The showing still on screen, if the last one was never finished."""
@@ -208,6 +233,7 @@ class LaneState:
             event["word"],
             event["item"],
             datetime.fromisoformat(event["time"]),
+            format_of(event),
         )
         self.showings[showing.id] = showing
         self.blocks[showing.block].showings.append(showing)
@@ -226,6 +252,7 @@ class LaneState:
         showing = self.showings[event["showing"]]
         showing.done = True
         showing.answer, showing.self_grade = event["answer"], event["self_grade"]
+        showing.recalled = event.get("recalled")
         showing.grade = Grade[event["grade"]]
         showing.card_answer = event
         showing.seconds_on_screen = seconds_on_screen(event)
@@ -251,9 +278,13 @@ class LaneState:
         showing = self.showings[event["showing"]]
         showing.corrections.add(event["correction"])
         showing.answer, showing.self_grade = event["answer"], event["self_grade"]
+        showing.recalled = event.get("recalled")
         if event["item"] == ITEM_CARD:
             showing.grade = Grade[event["grade"]]
             self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
+
+    def _apply_card_set_aside(self, event: dict) -> None:
+        self.blocks[event["block"]].set_aside.add(event["word"])
 
     def _apply_reading_review(self, event: dict) -> None:
         self.reading_reviews.add(event["review"])
@@ -272,6 +303,15 @@ def expected_return_of(block_start: dict) -> float:
     if logged is not None:
         return logged
     return block_start.get("reading_seconds") or FALLBACK_EXPECTED_RETURN_SECONDS
+
+
+def format_of(item_shown: dict) -> str:
+    """The format of a showing, as its `item_shown` line logged it. Lines written before
+    cards had formats name none: every card was then shown in first-meeting format."""
+    logged = item_shown.get("format")
+    if logged is not None:
+        return logged
+    return FORMAT_FIRST_MEETING if item_shown["item"] == ITEM_CARD else FORMAT_QUICK_CHECK
 
 
 def seconds_on_screen(answer_event: dict) -> float:

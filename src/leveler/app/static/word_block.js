@@ -2,8 +2,10 @@
 // The server decides every item, so there is no plan as in the vocabulary quiz: this script
 // asks for the item, walks its screens with the quiz's screen components (quiz_screens.js),
 // posts what the reader did with the screen timeline (quiz_timeline.js) and gets the next
-// item in the reply. Back shows the item answered before, as on the quiz page; a change made
-// there is posted as a correction. No model or scheduling logic lives here.
+// item in the reply. An item's list of screens is its format (a first card, a card to recall,
+// a quick check) and its label says so on screen; the script knows nothing else about it.
+// Back shows the item answered before, as on the quiz page; a change made there is posted as
+// a correction. No model or scheduling logic lives here.
 "use strict";
 
 import { base } from "/static/reader_mode.js";
@@ -18,8 +20,9 @@ const NOT_SAVED = "Could not save. Tap again.";
 let open = false;
 let finished = null;
 let startedAt = ""; // local ISO time the block was opened on this page
-let item = null; // the item on show: {showing, word, follow_up: {screens, meaning}}
-let previous = null; // the item answered before it: {item, responses: {answer, self_grade}}
+let item = null; // the item on show: {showing, word, label, follow_up: {screens, meaning}}
+// The item answered before it: {item, responses: {answer, self_grade, recalled}}.
+let previous = null;
 let responses = null;
 let timeline = null; // when each screen of the item on show was shown and answered
 let screenIndex = 0;
@@ -122,8 +125,11 @@ function advance() {
     timeline.answer(CHOICE_OF[screens[screenIndex]](responses));
     screenIndex += 1;
     if (screenIndex < screens.length) return showScreen();
+    // A card in recall format has the recall answer alone; any other item has the first
+    // answer and, when its meaning was shown, the self-grade.
     unsent = {
-      showing: item.showing, answer: responses.answer, self_grade: responses.self_grade ?? null,
+      showing: item.showing, answer: responses.answer ?? null,
+      self_grade: responses.self_grade ?? null, recalled: responses.recalled ?? null,
       screen_times: timeline.toRecord(),
     };
   }

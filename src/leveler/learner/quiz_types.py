@@ -35,6 +35,10 @@ SCREEN_ANSWER = "answer"
 SCREEN_REVEAL = "reveal"
 SCREEN_SELF_GRADE = "self_grade"
 SCREEN_MADE_UP = "made_up"
+# The reader's word block only (a card in recall format): the word with "Show answer", then
+# the meaning with "Didn't know" / "Knew it".
+SCREEN_SHOW_ANSWER = "show_answer"
+SCREEN_RECALL_GRADE = "recall_grade"
 
 
 @dataclass(frozen=True)

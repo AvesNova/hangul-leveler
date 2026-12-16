@@ -4,8 +4,9 @@ The server decides every item (`app/word_block.py`), so there is no plan to send
 the vocabulary quiz does: the page asks for the block's item, runs its screens with the
 quiz's screen code, posts what the reader did in one request and gets the next item. Every
 reply is one step: `{"done", "item", "previous"}`, where an item is `{"showing", "word",
-"follow_up": {"screens", "meaning"}}` (a quiz plan item's shape, with the opaque id of what
-is on show) and `previous` is the item answered before it with its answers, for Back.
+"label", "follow_up": {"screens", "meaning"}}` (a quiz plan item's shape, with the opaque id
+of what is on show and the line that says what the item is for) and `previous` is the item
+answered before it with its answers, for Back.
 """
 
 from __future__ import annotations
@@ -24,11 +25,13 @@ router = APIRouter(prefix="/reader")
 
 
 class AnswerBody(BaseModel):
-    """What the reader did on one item: the self-grade only when the meaning was shown."""
+    """What the reader did on one item. A card in recall format: `recalled` alone. Any other
+    item: `answer`, and the self-grade only when the meaning was shown."""
 
     showing: str
-    answer: str
+    answer: str | None = None
     self_grade: str | None = None
+    recalled: str | None = None
     screen_times: ScreenTimesBody
 
 
@@ -69,7 +72,9 @@ def answer_item(request: Request, body: AnswerBody):
     answer again is harmless: it is recorded once and gets the same reply."""
     try:
         times = ScreenTimes.from_dict(body.screen_times.model_dump())
-        step = word_blocks_of(request).answer(body.showing, body.answer, body.self_grade, times)
+        step = word_blocks_of(request).answer(
+            body.showing, body.answer, body.self_grade, times, body.recalled
+        )
     except UnknownShowing as error:
         raise HTTPException(status_code=404, detail="Nothing is on show") from error
     except ValueError as error:

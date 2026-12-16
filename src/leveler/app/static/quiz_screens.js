@@ -1,11 +1,11 @@
-// One component per screen type of a quiz item (answer, reveal, self_grade, made_up), plus the
-// edit view of the previous item. Each shows itself and calls `done()` when it is finished; none
-// knows what comes next or anything about the model: the server's plan lists an item's screens
-// in order.
+// One component per screen type of an item (answer, reveal, self_grade, made_up, and the word
+// block's show_answer and recall_grade), plus the edit view of the previous item. Each shows
+// itself and calls `done()` when it is finished; none knows what comes next or anything about
+// the model: the server lists an item's screens in order.
 "use strict";
 
 const element = (id) => document.getElementById(id);
-const ZONES = ["answer-row", "grade-row", "next"];
+const ZONES = ["answer-row", "grade-row", "show-answer", "recall-row", "next"];
 
 // Shows only the given action zones (the buttons at the bottom).
 function showZones(...visible) {
@@ -21,7 +21,11 @@ export function newResponses() {
   return { shownAt: performance.now() };
 }
 
+// `item.label`: the line above the word that says what the item is for (the word block's
+// items have one; a quiz item has none and the line stays hidden).
 export function clearItem(item) {
+  element("item-label").textContent = item.label ?? "";
+  element("item-label").hidden = !item.label;
   element("word").textContent = item.word;
   element("prompt").textContent = "";
   element("meaning").hidden = true;
@@ -45,11 +49,7 @@ function answer(item, responses, done) {
 // Shows the meaning. When the item goes on (a self-grade follows), the meaning stays on screen
 // and the next screen takes over.
 function reveal(item, responses, done, isLast) {
-  const { meaning } = item.follow_up;
-  if (meaning) {
-    element("meaning").textContent = meaning;
-    element("meaning").hidden = false;
-  }
+  if (item.follow_up.meaning) showMeaning(item);
   showZones(...(isLast ? ["next"] : []));
   if (isLast) onTap(element("next"), done);
   else done();
@@ -75,6 +75,27 @@ function selfGrade(item, responses, done) {
   }
 }
 
+function showMeaning(item) {
+  element("meaning").textContent = item.follow_up.meaning;
+  element("meaning").hidden = false;
+}
+
+// A card in recall format, first screen: the word alone. The reader tries to recall the
+// meaning and asks for the answer; nothing is decided here.
+function showAnswer(item, responses, done) {
+  showZones("show-answer");
+  onTap(element("show-answer"), done);
+}
+
+// A card in recall format, second screen: the meaning, and whether the reader knew it.
+function recallGrade(item, responses, done) {
+  showMeaning(item);
+  showZones("recall-row");
+  for (const button of element("recall-row").children) {
+    onTap(button, () => { responses.recalled = button.dataset.recalled; done(); });
+  }
+}
+
 function madeUp(item, responses, done) {
   element("prompt").textContent = "Not a real Korean word.";
   element("meaning").textContent = "That was a made-up word.";
@@ -87,14 +108,13 @@ function madeUp(item, responses, done) {
 // for each change; `done` leaves the view. A first answer changed to or from Know changes
 // which question the meaning is graded by (a misclicked New on a word that was known must be
 // able to become Know and Yes), so the self-grade is then asked again before going on.
+// A card in recall format shows its meaning and the two recall answers, nothing else.
 export function editPrevious(item, responses, changed, done) {
   clearItem(item);
   const { screens, meaning } = item.follow_up;
   const hasGrade = screens.includes("self_grade");
-  if (meaning) {
-    element("meaning").textContent = meaning;
-    element("meaning").hidden = false;
-  }
+  const isRecall = screens.includes("recall_grade");
+  if (meaning) showMeaning(item);
   const choose = (field, value) => {
     if (value !== responses[field]) changed(field, responses[field], value);
     responses[field] = value;
@@ -108,7 +128,8 @@ export function editPrevious(item, responses, changed, done) {
     }
   };
   const show = () => {
-    select(element("answer-row").children, "answer", "answer");
+    if (isRecall) select(element("recall-row").children, "recalled", "recalled");
+    else select(element("answer-row").children, "answer", "answer");
     let prompt = "Change an answer?";
     let graded = true;
     if (hasGrade) {
@@ -122,13 +143,14 @@ export function editPrevious(item, responses, changed, done) {
     element("next").disabled = !graded;
   };
   show();
-  showZones("answer-row", ...(hasGrade ? ["grade-row"] : []), "next");
+  showZones(isRecall ? "recall-row" : "answer-row", ...(hasGrade ? ["grade-row"] : []), "next");
   element("next").textContent = "Continue";
   onTap(element("next"), done);
 }
 
 export const SCREENS = {
   answer, reveal, self_grade: selfGrade, made_up: madeUp,
+  show_answer: showAnswer, recall_grade: recallGrade,
 };
 // What was pressed on each screen, for the item's timeline (null: the screen asks nothing).
 export const CHOICE_OF = {
@@ -136,6 +158,8 @@ export const CHOICE_OF = {
   reveal: () => null,
   self_grade: (responses) => responses.self_grade,
   made_up: () => null,
+  show_answer: () => null,
+  recall_grade: (responses) => responses.recalled,
 };
 // Screens that ask the learner something: the answer is sent once the last of them is done.
 export const INPUT_SCREENS = ["answer", "self_grade"];
