@@ -2,7 +2,10 @@
 
 The learner is the static (constant-learner) model fitted on all quiz and reading evidence, with
 the repeat curve fitted on the reading log's (present, later occurrence) pairs
-(`rolling_origin.py`). Reading forecasts are for one book: a book with reading evidence uses
+(`rolling_origin.py`). A reading forecast is three-way and ordered (ordered_readout.py): P(tap),
+P(check), P(no tap); the gloss is opened on a tap or a check, so the expected gloss openings
+of a text are the sum of 1 - P(no tap) over its words. Reading forecasts are for one book: a
+book with reading evidence uses
 its own tap-rate offset (strength_models), any other book the offset of the book read most
 recently.
 """
@@ -35,6 +38,7 @@ from leveler.learner.event_replay import (
 )
 from leveler.learner.features import LexicalDesign, WordFeatures, WordFeatureSource
 from leveler.learner.observations import read_observations
+from leveler.learner.ordered_readout import NO_TAP_INDEX, TAP_INDEX
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import PageResolver, reading_evidence
 from leveler.learner.repeat_curve import PlacedUnit, ReadingTerms, RepeatCurve, repeat_counts
@@ -42,7 +46,10 @@ from leveler.learner.strength_models import CONTINUOUS_POINTS, StrengthModel
 from leveler.text.lexicon.table import Lexicon, Resolved
 from leveler.text.scorer import unit_reading_probability
 
-MODEL_VERSION = 5
+# Part of every cached fit's key: bump it when the fitting code or the meaning of a fitted
+# parameter changes, so older cached fits are refitted, never read as current ones.
+# 6: the reading outcome is three-way and ordered (a check is no longer read as a no-tap).
+MODEL_VERSION = 6
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 
@@ -102,26 +109,26 @@ class StrengthLearner:
             return self.books.index(book) + 1
         return len(self.books)
 
-    def reading(
+    def reading_outcomes(
         self,
         words: Sequence[str],
         repeats: Sequence[int] | None = None,
         book: str | None = None,
     ) -> np.ndarray:
-        """Averaged-context no-tap probabilities in `book` (see book_slot). `repeats` is each
-        occurrence's repeat count k (repeat_curve.py; default 0: the static readout)."""
+        """(words, 3): averaged-context P(tap), P(check), P(no tap) in `book` (see book_slot).
+        `repeats` is each occurrence's repeat count k (repeat_curve.py; default 0: the static
+        readout)."""
         if not len(words):
-            return np.empty(0)
+            return np.empty((0, 3))
         counts = np.zeros(len(words)) if repeats is None else np.asarray(repeats, dtype=float)
         batches = []
         for start in range(0, len(words), BATCH_WORDS):
             batch = words[start : start + BATCH_WORDS]
             lexical, evidence = self._input(batch)
             batches.append(
-                self.fit.predict(
+                self.fit.reading_outcomes(
                     lexical,
                     evidence,
-                    np.zeros(len(batch), dtype=int),
                     np.full(len(batch), self.book_slot(book)),
                     counts[start : start + BATCH_WORDS],
                     self.curve,
@@ -129,8 +136,18 @@ class StrengthLearner:
             )
         return np.concatenate(batches)
 
+    def reading(
+        self,
+        words: Sequence[str],
+        repeats: Sequence[int] | None = None,
+        book: str | None = None,
+    ) -> np.ndarray:
+        """Averaged-context no-tap probabilities (the gloss stays closed: neither a lookup nor
+        a check), the no-tap column of `reading_outcomes`."""
+        return self.reading_outcomes(words, repeats, book)[:, NO_TAP_INDEX]
+
     def reading_terms(self, words: Sequence[str], book: str | None) -> ReadingTerms:
-        """The static no-tap readout of each word in `book`, for fitting the repeat curve."""
+        """The static reading readout of each word in `book`, for fitting the repeat curve."""
         parts = []
         for start in range(0, len(words), BATCH_WORDS):
             batch = words[start : start + BATCH_WORDS]
@@ -139,12 +156,14 @@ class StrengthLearner:
             parts.append(self.fit.reading_terms(lexical, evidence, slot))
         return ReadingTerms.stacked(parts)
 
-    def unit_no_tap(
+    def unit_outcomes(
         self, units: Sequence[Resolved | str], repeats: Sequence[int], book: str | None
-    ) -> list[float]:
-        """The no-tap probability of each content unit at its repeat count, as the level scorer
-        reads it (`unit_reading_probability`; a bare lemma is read as itself). One batched
-        model call for every (lemma, repeat count) needed."""
+    ) -> np.ndarray:
+        """(units, 3): P(tap), P(check), P(no tap) of each content unit at its repeat count, as
+        the level scorer reads it (`unit_reading_probability`; a bare lemma is read as itself).
+        The scorer's rule is applied to both cumulative probabilities: a compound is read
+        without a tap when every part is, and without a lookup when no part is looked up. One
+        batched model call for every (lemma, repeat count) needed."""
         needed = sorted(
             {
                 (lemma, count)
@@ -152,21 +171,36 @@ class StrengthLearner:
                 for lemma in _scored_lemmas(unit)
             }
         )
-        values = self.reading([lemma for lemma, _ in needed], [k for _, k in needed], book)
-        probabilities = dict(zip(needed, values.tolist(), strict=True))
-        return [
-            probabilities[unit, count]
-            if isinstance(unit, str)
-            else unit_reading_probability(
-                unit, lambda lemma, repeats: probabilities.get((lemma, repeats)), count
+        values = self.reading_outcomes([lemma for lemma, _ in needed], [k for _, k in needed], book)
+        no_tap = dict(zip(needed, values[:, NO_TAP_INDEX].tolist(), strict=True))
+        not_looked_up = dict(zip(needed, (1 - values[:, TAP_INDEX]).tolist(), strict=True))
+        outcomes = np.empty((len(units), 3))
+        for row, (unit, count) in enumerate(zip(units, repeats, strict=True)):
+            closed, clear = (
+                probabilities[unit, count]
+                if isinstance(unit, str)
+                else unit_reading_probability(
+                    unit,
+                    lambda lemma, repeats, known=probabilities: known.get((lemma, repeats)),
+                    count,
+                )
+                for probabilities in (no_tap, not_looked_up)
             )
-            for unit, count in zip(units, repeats, strict=True)
-        ]
+            outcomes[row] = (1 - clear, clear - closed, closed)
+        return outcomes
+
+    def unit_no_tap(
+        self, units: Sequence[Resolved | str], repeats: Sequence[int], book: str | None
+    ) -> list[float]:
+        """The no-tap probability of each content unit at its repeat count: the no-tap column
+        of `unit_outcomes`. One minus it is the chance its gloss is opened (lookup or check)."""
+        return self.unit_outcomes(units, repeats, book)[:, NO_TAP_INDEX].tolist()
 
     def forecast_reading(
         self, before: Sequence[PlacedUnit], units: Sequence[PlacedUnit], book: str | None
     ) -> list[float]:
-        """The no-tap probability of each content unit of a text in `book`, given in reading
+        """The no-tap probability (gloss not opened: no lookup, no check) of each content unit
+        of a text in `book`, given in reading
         order and placed from the text's start: `before` are the content units of the text
         before it within one section's length (`repeat_curve.units_before`, placed before 0).
         Each unit's repeat count is `repeat_counts` of those and of the text's earlier units.
@@ -180,6 +214,7 @@ class StrengthLearner:
         return self.unit_no_tap([placed.unit for placed in units], counts, book)
 
     def _word_reading(self, word: str, repeats: int = 0, book: str | None = None) -> float:
+        """P(no tap) of one word (cached as `word_reading`)."""
         return float(self.reading([word], [repeats], book)[0])
 
     def readout(
@@ -313,6 +348,19 @@ class CachedStaticFits:
                 Path(temporary.name).unlink(missing_ok=True)
 
 
+def fit_identity(facts: bytes, lexicon: Lexicon, source: WordFeatureSource) -> bytes:
+    """What every cached static fit depends on besides its own evidence: the model version,
+    the quadrature size, the word facts and the lexicon. A change to any makes every cached
+    fit's key new, so it is refitted."""
+    identity = hashlib.sha256(f"shared-strength/{MODEL_VERSION}/{CONTINUOUS_POINTS}".encode())
+    identity.update(facts)
+    lexicon_identity = (lexicon.meta or {}).get("fingerprint")
+    if lexicon_identity is None:
+        lexicon_identity = sorted((word, source.frequency_rank(word)) for word in lexicon.by_lemma)
+    identity.update(json.dumps(lexicon_identity, ensure_ascii=False).encode())
+    return identity.digest()
+
+
 def current_strength(
     lexicon: Lexicon,
     quiz_log: Path,
@@ -329,15 +377,11 @@ def current_strength(
     quizzes = read_observations(quiz_log) if quiz_log.exists() else []
     facts = facts_path.read_bytes() if facts_path.is_file() else b"{}"
     source = WordFeatureSource(lexicon, json.loads(facts))
-    identity = hashlib.sha256(f"shared-strength/{MODEL_VERSION}/{CONTINUOUS_POINTS}".encode())
-    identity.update(facts)
-    lexicon_identity = (lexicon.meta or {}).get("fingerprint")
-    if lexicon_identity is None:
-        lexicon_identity = sorted((word, source.frequency_rank(word)) for word in lexicon.by_lemma)
-    identity.update(json.dumps(lexicon_identity, ensure_ascii=False).encode())
     all_occasions = occasions(reading_evidence(events, resolve_page), quizzes)
     with _FIT_LOCK:
-        fits = CachedStaticFits(source, identity.digest(), cache_dir / "static_fits.pickle")
+        fits = CachedStaticFits(
+            source, fit_identity(facts, lexicon, source), cache_dir / "static_fits.pickle"
+        )
         known = len(fits.fits)
         pairs = repeat_curve_pairs(events, resolve_page, all_occasions, fits.fit)
         learner = fits.fit(all_occasions, pairs.last_fit)

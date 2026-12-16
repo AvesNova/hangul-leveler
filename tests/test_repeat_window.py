@@ -24,9 +24,12 @@ class MadeUpLearner:
 
     forecast_reading = StrengthLearner.forecast_reading
     unit_no_tap = StrengthLearner.unit_no_tap
+    unit_outcomes = StrengthLearner.unit_outcomes
 
-    def reading(self, words, repeats=None, book=None):
-        return np.array([1 - 0.5 / (1 + count) for count in repeats])
+    def reading_outcomes(self, words, repeats=None, book=None):
+        """(tap, check, no tap): the gloss is opened half by lookups, half by checks."""
+        opened = np.array([0.5 / (1 + count) for count in repeats])
+        return np.column_stack((opened / 2, opened / 2, 1 - opened))
 
 
 SCHOOL = "학교에 갔다."

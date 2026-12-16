@@ -10,7 +10,8 @@ For a present n, each later occurrence m of the book's text, from the page shown
 of the section `SECTIONS_AHEAD` sections past n's (as far ahead as the rewriter writes), is a
 pair: the static readout of m's lemma at n, its repeat count k (`repeat_curve.repeat_counts`:
 the uses of the lemma within one section's length of text before m, read or not, section and
-chapter breaks ignored) and whether m was tapped. The book's text here is what the log shows of
+chapter breaks ignored) and m's outcome: tap, check or no tap. The book's text here is what the
+log shows of
 it: the pages read, in book order (reader chapter, first page group), each occurrence placed on
 the page group it starts in, counted through the chapters read (a chapter's length is the
 furthest page group read in it). An occurrence on a page first shown before n was read before n
@@ -38,8 +39,10 @@ from leveler.books.blocks import PAGE_GROUP
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner
 from leveler.learner.event_replay import Occasion
+from leveler.learner.ordered_readout import CHECK_INDEX, READING_OUTCOMES, TAP_INDEX
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import (
+    CHECK,
     GLOSSED,
     TAP,
     PageResolver,
@@ -74,7 +77,12 @@ class BookOccurrence:
 
     @property
     def tapped(self) -> bool:
+        """Looked up (a tap kept as a tap): not a check."""
         return self.outcome == TAP
+
+    @property
+    def checked(self) -> bool:
+        return self.outcome == CHECK
 
 
 @dataclass(frozen=True)
@@ -216,26 +224,26 @@ class RepeatCurvePairs:
         return self.texts[present.book][self.occurrence_index[row]]
 
     def arrays(self) -> tuple[ReadingTerms, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Every pair's static terms, repeat count, tap, present time and outcome time (as
-        POSIX seconds)."""
+        """Every pair's static terms, repeat count, outcome (its index in `READING_OUTCOMES`),
+        present time and outcome time (as POSIX seconds)."""
         rows = range(len(self.counts))
         occurrences = [self.occurrence(row) for row in rows]
         return (
             ReadingTerms.stacked(self.term_parts) if self.term_parts else _no_terms(),
             np.array(self.counts, dtype=float),
-            np.array([occurrence.tapped for occurrence in occurrences], dtype=bool),
+            np.array([READING_OUTCOMES.index(o.outcome) for o in occurrences], dtype=int),
             np.array([self.presents[i].at.timestamp() for i in self.present_index]),
             np.array([occurrence.available_at.timestamp() for occurrence in occurrences]),
         )
 
     def fit_curve(self) -> RepeatCurve:
         """The repeat curve fitted on every pair."""
-        terms, counts, tapped, _, _ = self.arrays()
-        return fit_repeat_curve(terms, counts, tapped)
+        terms, counts, outcomes, _, _ = self.arrays()
+        return fit_repeat_curve(terms, counts, outcomes)
 
 
 def _no_terms() -> ReadingTerms:
-    return ReadingTerms(np.empty((0, 1)), np.empty((0, 1)), np.empty(0), np.empty(0))
+    return ReadingTerms(np.empty((0, 1)), np.empty((0, 1)), np.empty(0), np.empty(0), np.empty(0))
 
 
 def repeat_curve_pairs(
@@ -290,19 +298,29 @@ class PairForecast:
     repeat_count: int
     pages_ahead: int  # pages read between the present's page and the occurrence's
     sections_ahead: int
-    tap: float  # forecast P(tap)
+    tap: float  # forecast P(tap): looked up
+    check: float  # forecast P(check): tapped, then marked "just checking"
     curve: RepeatCurve  # the curve the forecast used
+
+    @property
+    def gloss_opened(self) -> float:
+        """Forecast P(tap or check): what the retelling's budget counts."""
+        return self.tap + self.check
 
     @property
     def tapped(self) -> bool:
         return self.occurrence.tapped
 
+    @property
+    def checked(self) -> bool:
+        return self.occurrence.checked
+
 
 def causal_forecasts(pairs: RepeatCurvePairs) -> list[PairForecast]:
     """Forecast each present's pairs with its static fit and the repeat curve fitted on the
     pairs whose outcome was known before the present (each curve fit warm-started from the
-    previous one). The forecast is the level scorer's (`StrengthLearner.unit_no_tap`)."""
-    terms, counts, tapped, _, available = pairs.arrays()
+    previous one). The forecast is the level scorer's (`StrengthLearner.unit_outcomes`)."""
+    terms, counts, outcomes, _, available = pairs.arrays()
     rows_of = np.asarray(pairs.present_index)
     forecasts = []
     curve = RepeatCurve()
@@ -314,17 +332,17 @@ def causal_forecasts(pairs: RepeatCurvePairs) -> list[PairForecast]:
         training = np.flatnonzero(available < present.at.timestamp())
         if len(training) != known:
             curve = fit_repeat_curve(
-                terms.take(training), counts[training], tapped[training], curve
+                terms.take(training), counts[training], outcomes[training], curve
             )
             known = len(training)
         learner = pairs.learners[number].with_curve(curve)
         occurrences = [pairs.occurrence(row) for row in rows]
-        no_tap = learner.unit_no_tap(
+        forecast = learner.unit_outcomes(
             [o.unit.resolved or o.unit.lemma for o in occurrences],
             [pairs.counts[row] for row in rows],
             present.book,
         )
-        for row, occurrence, probability in zip(rows, occurrences, no_tap, strict=True):
+        for row, occurrence, probabilities in zip(rows, occurrences, forecast, strict=True):
             forecasts.append(
                 PairForecast(
                     present,
@@ -332,7 +350,8 @@ def causal_forecasts(pairs: RepeatCurvePairs) -> list[PairForecast]:
                     pairs.counts[row],
                     occurrence.page - present.page,
                     occurrence.section - present.section,
-                    1 - probability,
+                    float(probabilities[TAP_INDEX]),
+                    float(probabilities[CHECK_INDEX]),
                     curve,
                 )
             )

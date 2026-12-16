@@ -10,6 +10,7 @@ from leveler.learner.event_replay import occasions
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import FollowUp, Observation
 from leveler.learner.page_forecast import forecast_pages
+from leveler.learner.page_forecast_report import format_page_report
 from leveler.learner.reading_events import BOOK, ReadingEvent
 from leveler.learner.reading_evidence import (
     ResolvedSpan,
@@ -122,7 +123,7 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
     second = {f"0:{3 * index}": word for index, word in enumerate(words[2:5])}
     third = {f"0:{3 * index}": word for index, word in enumerate(words[2:5])}
     events = (
-        page_events(first, START, [("tap", "0:0")])
+        page_events(first, START, [("tap", "0:0"), ("tap", "0:3"), ("check", "0:3")])
         + page_events(second, START + timedelta(hours=1), start=2)
         + page_events(third, START + timedelta(hours=2), chapter=1)
     )
@@ -132,11 +133,21 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
     # Each page is forecast at its own page turn: it knows the pages completed before it.
     assert [page.book_reading for page in pages] == [0, 3, 6]
     assert [page.training_quiz for page in pages] == [6, 6, 6]
-    assert [[o.tapped for o in page.occurrences] for page in pages] == [
-        [True, False, False],
-        [False, False, False],
-        [False, False, False],
+    assert [[o.outcome for o in page.occurrences] for page in pages] == [
+        ["tap", "check", "no_tap"],
+        ["no_tap", "no_tap", "no_tap"],
+        ["no_tap", "no_tap", "no_tap"],
     ]
+    # the forecast is three-way; the gloss-opening chance is lookups plus checks
+    for occurrence in (o for page in pages for o in page.occurrences):
+        assert occurrence.forecast_tap > 0 and occurrence.forecast_check > 0
+        assert occurrence.forecast_gloss_opened == pytest.approx(
+            occurrence.forecast_tap + occurrence.forecast_check
+        )
+        assert occurrence.forecast_gloss_opened < 1
+    report = format_page_report(pages, BOOK)
+    assert "9 content occurrences, 1 lookups and 1 checks" in report
+    assert "| Lookups | Forecast lookups | Checks | Forecast checks |" in report
     # Every occurrence ahead of a page turn, up to SECTIONS_AHEAD sections on, is a pair; its
     # repeat count counts the lemma's uses within one section's length before it, read or not.
     all_occasions = occasions(reading_evidence(events, word_per_token_resolver), quizzes)
@@ -171,9 +182,10 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
         for row in range(len(pairs.counts))
         if pairs.occurrence(row).available_at < pairs.presents[-1].at
     ]
-    terms, counts, tapped, _, _ = pairs.arrays()
+    terms, counts, outcomes, _, _ = pairs.arrays()
+    assert sorted(set(outcomes.tolist())) == [0, 1, 2]  # tap, check, no tap
     expected = fit_repeat_curve(
-        terms.take(known_at_last), counts[known_at_last], tapped[known_at_last]
+        terms.take(known_at_last), counts[known_at_last], outcomes[known_at_last]
     )
     assert forecasts[-1].curve.shift == pytest.approx(expected.shift, abs=1e-4)
 

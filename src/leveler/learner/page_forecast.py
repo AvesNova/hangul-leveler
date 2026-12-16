@@ -6,9 +6,11 @@ reading outcomes known before the page was shown, the repeat curve fitted on the
 before then, and each occurrence's repeat count over one section's length of text before it
 (`repeat_curve.repeat_counts`). The page's stored
 text is re-resolved with the current analysis and each content occurrence is scored the way the
-reader and the rewriter score it (`StrengthLearner.unit_no_tap`: a compound is the product of
-its parts, an unmatched word counts as unknown). The forecast P(tap) of an occurrence is 1 minus
-that no-tap probability.
+reader and the rewriter score it (`StrengthLearner.unit_outcomes`: a compound is the product of
+its parts, an unmatched word counts as unknown). The forecast is three-way: P(tap) (looked up),
+P(check) (tapped, then marked "just checking") and P(no tap). The gloss is opened on a tap or a
+check, so P(gloss opened) = P(tap) + P(check) = 1 - P(no tap): what the retelling's budget
+counts.
 
 Alongside the chronological forecast each occurrence carries the in-sample forecast (the model
 and curve fitted on everything, including this page) and the forecast logged when the page was
@@ -30,6 +32,7 @@ from leveler.learner.current_strength import fit_strength_learner
 from leveler.learner.event_replay import READING, occasions
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import Observation
+from leveler.learner.ordered_readout import CHECK_INDEX, TAP_INDEX
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import PageResolver, reading_evidence
 from leveler.learner.rolling_origin import causal_forecasts, repeat_curve_pairs
@@ -46,15 +49,38 @@ class OccurrenceForecast:
     lemma: str
     match: str  # the resolver's match kind, or UNALIGNED
     rank: int | None  # frequency rank of the lemma (None: unranked or not in the lexicon)
-    forecast_tap: float  # chronological: fitted on evidence known before the page was shown
-    in_sample_tap: float  # fitted on all evidence, this page included
-    logged_tap: float | None  # 1 - the baseline logged when the page was shown, if any
+    # chronological: fitted on evidence known before the page was shown
+    forecast_tap: float
+    forecast_check: float
+    # in-sample: fitted on all evidence, this page included
+    in_sample_tap: float
+    in_sample_check: float
+    # 1 - the no-tap baseline logged when the page was shown, if any: the model of that time
+    # (before the three-way readout a check was read as a no-tap, so it forecast lookups only)
+    logged_tap: float | None
     outcome: str  # tap | check | no_tap
 
     @property
     def tapped(self) -> bool:
-        """A check (the reader confirmed a guess) is not a tap: the forecast is of taps."""
+        """Looked up: a tap kept as a tap."""
         return self.outcome == "tap"
+
+    @property
+    def checked(self) -> bool:
+        """Tapped, then marked "just checking"."""
+        return self.outcome == "check"
+
+    @property
+    def gloss_opened(self) -> bool:
+        return self.tapped or self.checked
+
+    @property
+    def forecast_gloss_opened(self) -> float:
+        return self.forecast_tap + self.forecast_check
+
+    @property
+    def in_sample_gloss_opened(self) -> float:
+        return self.in_sample_tap + self.in_sample_check
 
 
 @dataclass(frozen=True)
@@ -96,13 +122,13 @@ def forecast_pages(
     pages = []
     for present, forecasts in groupby(own_page, key=lambda forecast: forecast.present):
         forecasts = list(forecasts)
-        in_sample_no_tap = in_sample.unit_no_tap(
+        in_sample_outcomes = in_sample.unit_outcomes(
             [f.occurrence.unit.resolved or f.occurrence.unit.lemma for f in forecasts],
             [f.repeat_count for f in forecasts],
             book,
         )
         occurrences = []
-        for forecast, no_tap in zip(forecasts, in_sample_no_tap, strict=True):
+        for forecast, fitted in zip(forecasts, in_sample_outcomes, strict=True):
             occurrence = forecast.occurrence
             unit = occurrence.unit
             occurrences.append(
@@ -113,7 +139,9 @@ def forecast_pages(
                     unit.resolved.match if unit.resolved else UNALIGNED,
                     unit.resolved.rank if unit.resolved else source.frequency_rank(unit.lemma),
                     forecast.tap,
-                    1 - no_tap,
+                    forecast.check,
+                    float(fitted[TAP_INDEX]),
+                    float(fitted[CHECK_INDEX]),
                     occurrence.logged_tap,
                     occurrence.outcome,
                 )

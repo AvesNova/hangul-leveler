@@ -13,6 +13,7 @@ from leveler.learner.repeat_curve import (
     TextUnits,
     fit_repeat_curve,
     no_tap_probability,
+    outcome_probabilities,
     repeat_counts,
     units_before,
 )
@@ -58,7 +59,14 @@ def terms(rows: int, seed: int = 0) -> ReadingTerms:
         np.broadcast_to(nodes, (rows, 5)).copy(),
         generator.normal(1.0, 0.5, size=rows),
         np.full(rows, 0.8),
+        np.full(rows, 0.9),
     )
+
+
+def drawn_outcomes(probabilities: np.ndarray, seed: int) -> np.ndarray:
+    """One outcome index per row, drawn from its (tap, check, no tap) probabilities."""
+    uniform = np.random.default_rng(seed).random(len(probabilities))
+    return (uniform[:, None] > probabilities.cumsum(axis=1)).sum(axis=1).clip(max=2)
 
 
 def test_the_curve_gradient_matches_finite_differences(monkeypatch):
@@ -71,9 +79,9 @@ def test_the_curve_gradient_matches_finite_differences(monkeypatch):
     monkeypatch.setattr(repeat_curve, "minimize", capture)
     rows = 50
     counts = np.random.default_rng(2).integers(0, 6, size=rows)
-    tapped = np.random.default_rng(3).random(rows) < 0.3
+    outcomes = np.random.default_rng(3).integers(0, 3, size=rows)  # taps, checks and no taps
     with pytest.raises(StopIteration):
-        fit_repeat_curve(terms(rows), counts, tapped)
+        fit_repeat_curve(terms(rows), counts, outcomes)
     objective = captured["objective"]
     point = np.array([0.4, -0.3])
     _, gradient = objective(point)
@@ -86,9 +94,9 @@ def test_the_curve_recovers_a_planted_shift_and_count_zero_is_the_static_readout
     planted = RepeatCurve(shift=1.0, decay=-0.3)
     readouts = terms(rows, seed=1)
     counts = np.random.default_rng(4).integers(0, 8, size=rows)
-    no_tap = no_tap_probability(readouts, counts, planted)
-    tapped = np.random.default_rng(5).random(rows) > no_tap
-    fitted = fit_repeat_curve(readouts, counts, tapped, RepeatCurve(0.5, 0.0))
+    outcomes = drawn_outcomes(outcome_probabilities(readouts, counts, planted), seed=5)
+    assert set(outcomes) == {0, 1, 2}
+    fitted = fit_repeat_curve(readouts, counts, outcomes, RepeatCurve(0.5, 0.0))
     assert fitted.shift == pytest.approx(planted.shift, abs=0.2)
     assert fitted.decay == pytest.approx(planted.decay, abs=0.3)
     # at k = 0 every curve gives the static readout
@@ -96,3 +104,32 @@ def test_the_curve_recovers_a_planted_shift_and_count_zero_is_the_static_readout
     np.testing.assert_allclose(
         no_tap_probability(readouts, zero, fitted), no_tap_probability(readouts, zero, planted)
     )
+
+
+def test_one_curve_moves_all_three_outcomes_along_the_one_scale():
+    """A repeat that helps (shift > 0) lowers P(tap) and raises P(no tap); the three still sum
+    to one, and the gloss-opening chance the budget counts is 1 - P(no tap) = P(tap) +
+    P(check)."""
+    readouts = terms(200, seed=2)
+    curve = RepeatCurve(shift=0.8, decay=-0.2)
+    first, repeated = (
+        outcome_probabilities(readouts, np.full(200, count), curve) for count in (0, 3)
+    )
+    for outcomes in (first, repeated):
+        np.testing.assert_allclose(outcomes.sum(axis=1), 1.0)
+    assert (repeated[:, 0] < first[:, 0]).all()
+    assert (repeated[:, 2] > first[:, 2]).all()
+    np.testing.assert_allclose(
+        1 - no_tap_probability(readouts, np.full(200, 3), curve), repeated[:, :2].sum(axis=1)
+    )
+
+
+def test_checks_pull_the_curve_less_than_taps_do():
+    """The same repeated occurrences fitted three times: all untapped, all checked, all
+    tapped. A check is read between the two, so its fitted shift lies between theirs."""
+    readouts = terms(400, seed=3)
+    counts = np.full(400, 4)
+    shifts = [
+        fit_repeat_curve(readouts, counts, np.full(400, outcome)).shift for outcome in (0, 1, 2)
+    ]
+    assert shifts[0] < shifts[1] < shifts[2]

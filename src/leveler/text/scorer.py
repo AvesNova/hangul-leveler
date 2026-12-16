@@ -1,6 +1,7 @@
 """Coverage arithmetic.
 
-The word probability estimates a no-tap while reading in averaged context, for a word with a
+The word probability estimates a no-tap (the gloss stays closed: neither a lookup nor a "just
+checking" tap; learner/ordered_readout.py) while reading in averaged context, for a word with a
 given number of earlier appearances in the scored text: their outcomes are unknown when the text
 is scored, and the learner model fits how much easier a repeat is (see strength_models).
 Coverage is computed as an expected count:

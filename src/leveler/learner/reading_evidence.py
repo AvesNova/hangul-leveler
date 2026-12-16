@@ -96,7 +96,7 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
 
 # Outcomes of an occurrence, from the reader's last action on it (see PageView.outcome).
 TAP = "tap"
-CHECK = "check"  # tapped to confirm a guess, then marked "just checking": the reader knew it
+CHECK = "check"  # tapped, then marked "just checking": not totally sure, between tap and no tap
 NO_TAP = "no_tap"
 GLOSSED = "glossed"  # shown with an inline English gloss: no evidence, whatever the reader did
 MARK_KINDS = frozenset({"tap", "undo", "check"})

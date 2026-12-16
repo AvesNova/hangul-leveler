@@ -1,4 +1,5 @@
-"""The static strength model's objective, its warm start and its book offsets."""
+"""The static strength model's objective, its ordered reading readout, its warm start and its
+book offsets."""
 
 import numpy as np
 import pytest
@@ -6,24 +7,29 @@ from scipy.optimize import approx_fprime
 
 from leveler.learner import strength_models
 from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS, READING_GROUP
+from leveler.learner.ordered_readout import READING_OUTCOMES, ordered_probabilities
 from leveler.learner.strength_models import StrengthModel
+
+THRESHOLDS = (-0.5, 0.7)  # planted c_low, c_high on the reading scale
 
 
 def evidence(seed: int = 0, words: int = 40, book_shift: float = 0.0, scale: float = 1.0):
     """Random lexical features and (words, 3 slots, emissions) counts: quiz-like noise in slot 0
-    and reading outcomes in two books. Book 2 is easier to read by `book_shift` on the no-tap
-    log-odds."""
+    and three-way reading outcomes in two books, drawn from an ordered readout of the feature
+    with `THRESHOLDS`. Book 2 is easier to read by `book_shift` on the reading scale."""
     generator = np.random.default_rng(seed)
     lexical = np.column_stack((np.ones(words), generator.normal(size=words)))
     counts = np.zeros((words, 3, len(EMISSIONS)))
     counts[:, 0] = generator.poisson(0.3, size=(words, len(EMISSIONS)))
-    # Reading outcomes that depend on the feature, so the readout slope is positive.
+    reading = [EMISSION_INDEX[READING_GROUP, outcome] for outcome in READING_OUTCOMES]
     for slot, shift in ((1, 0.0), (2, book_shift)):
-        no_tap = 1 / (1 + np.exp(-(lexical[:, 1] + shift)))
+        scale_position = lexical[:, 1] + shift
+        probabilities = ordered_probabilities(
+            scale_position - THRESHOLDS[1], THRESHOLDS[1] - THRESHOLDS[0]
+        )
         trials = generator.poisson(4 * scale, size=words)
-        kept = generator.binomial(trials, no_tap)
-        counts[:, slot, EMISSION_INDEX[READING_GROUP, "no_tap"]] += kept
-        counts[:, slot, EMISSION_INDEX[READING_GROUP, "tap"]] += trials - kept
+        for word in range(words):
+            counts[word, slot, reading] += generator.multinomial(trials[word], probabilities[word])
     return lexical, counts
 
 
@@ -78,3 +84,40 @@ def test_a_single_slot_has_no_offsets():
     lexical, counts = evidence()
     model = StrengthModel.fit(lexical, counts.sum(axis=1, keepdims=True), points=9)
     assert model.offsets.size == 0
+
+
+def test_the_fitted_reading_readout_is_ordered_and_its_outcomes_sum_to_one():
+    lexical, counts = evidence(words=400)
+    model = StrengthModel.fit(lexical, counts, points=9)
+    low, high = model.reading_thresholds
+    assert low < high
+    assert model.check_width == pytest.approx(high - low)
+    # the planted thresholds are 1.2 apart on a scale the fit may stretch: the width is clear
+    assert model.check_width > 0.3
+    outcomes = model.reading_outcomes(lexical, counts, np.full(len(lexical), 1))
+    np.testing.assert_allclose(outcomes.sum(axis=1), 1.0)
+    assert (outcomes > 0).all()
+    # the yes/no reading forecast is the no-tap column: the gloss stays closed
+    no_tap = model.predict(lexical, counts, np.zeros(len(lexical), int), np.full(len(lexical), 1))
+    np.testing.assert_allclose(no_tap, outcomes[:, 2])
+    # the fit reproduces the share of each outcome in the evidence
+    reading = [EMISSION_INDEX[READING_GROUP, outcome] for outcome in READING_OUTCOMES]
+    observed = counts[:, 1:, reading].sum(axis=(0, 1))
+    np.testing.assert_allclose(outcomes.mean(axis=0), observed / observed.sum(), atol=0.04)
+
+
+def test_a_check_is_evidence_between_a_tap_and_no_tap():
+    """Three words alike but for one more reading outcome: the one tapped is forecast to be
+    read with a closed gloss least often, the one not tapped most often, the checked one
+    between them; and the same order holds for not being looked up."""
+    lexical, counts = evidence(words=400)
+    model = StrengthModel.fit(lexical, counts, points=9)
+    word = np.tile(lexical[:1], (3, 1))
+    seen = np.zeros((3, 3, len(EMISSIONS)))
+    for row, outcome in enumerate(READING_OUTCOMES):
+        seen[row, 1, EMISSION_INDEX[READING_GROUP, outcome]] = 1
+    tap, check, no_tap = model.reading_outcomes(word, seen, np.full(3, 1))
+    assert tap[2] < check[2] < no_tap[2]  # P(no tap) next time
+    assert tap[0] > check[0] > no_tap[0]  # P(tap) next time
+    means = (model.reading_terms(word, seen).posterior * model.nodes).sum(axis=1)
+    assert means[0] < means[1] < means[2]  # the posterior mean of the strength itself

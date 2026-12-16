@@ -1,7 +1,11 @@
 """How hard a section is for the learner, and whether it meets the rewrite budget.
 
 Every content unit gets its expected tap, 1 - P(no tap), from the learner model at its repeat
-count: its lemma's uses within one section's length of text before it, the text before the
+count. A tap here is a gloss opening: the learner model's reading outcome is three-way (lookup,
+check, no tap; learner/ordered_readout.py), and the gloss is opened on a lookup or on a check
+("just checking": not totally sure), so an expected tap is P(lookup) + P(check) and every
+budget below counts lookups plus checks. The repeat count is its lemma's uses within one
+section's length of text before it, the text before the
 section included (`SectionScorer.units_before`, `learner/repeat_curve.py`), as the reader
 scores it. Each unit is placed on the eojeol it starts in, so expected taps become a sequence
 over the section's eojeol.
@@ -49,8 +53,9 @@ class AnalysedUnit(Protocol):
 
 
 AnalyseParagraphs = Callable[[list[str]], list[list[AnalysedUnit]]]
-# (units before, units) -> the no-tap probability of each of `units`, placed from the text's
-# start, read after the units before it (StrengthLearner.forecast_reading)
+# (units before, units) -> the no-tap probability (gloss not opened: neither a lookup nor a
+# check) of each of `units`, placed from the text's start, read after the units before it
+# (StrengthLearner.forecast_reading)
 ForecastReading = Callable[[Sequence[PlacedUnit], Sequence[PlacedUnit]], list[float]]
 
 
@@ -102,7 +107,8 @@ class WordTap:
     eojeol: int  # index of the eojeol it starts in, counted over the whole section
     surface: str
     lemma: str
-    tap: float  # expected tap as counted: 1 - P(no tap), reduced for a cue
+    # expected tap (gloss opening: lookup or check) as counted: 1 - P(no tap), reduced for a cue
+    tap: float
     model_tap: float  # 1 - P(no tap) from the learner model, before any support mark
     support: str = ""  # cue | gloss (marks.py) | empty
 
@@ -131,7 +137,7 @@ class Problem:
 class Difficulty:
     paragraphs: list[str]
     paragraph_starts: list[int]  # eojeol index where each paragraph starts
-    taps: np.ndarray  # expected taps per eojeol of the section
+    taps: np.ndarray  # expected taps (gloss openings) per eojeol of the section
     words: list[WordTap] = field(default_factory=list)
 
     @property
@@ -140,6 +146,7 @@ class Difficulty:
 
     @property
     def expected_taps(self) -> float:
+        """Expected gloss openings of the section: lookups plus checks."""
         return float(self.taps.sum())
 
     @property

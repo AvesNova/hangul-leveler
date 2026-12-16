@@ -38,7 +38,8 @@ class LaneSettings:
     block start, and `desired_retention` into every scheduling decision."""
 
     words_per_lane: int = 4
-    # Forecast tap chance (at assignment) a tracked word must lie in; the later bands are tried
+    # Forecast tap chance (at assignment; the chance its gloss is opened, by a lookup or a
+    # check) a tracked word must lie in; the later bands are tried
     # in turn, and logged, when a band holds too few in-text candidates.
     tap_chance_bands: tuple[tuple[float, float], ...] = (
         (0.10, 0.70),

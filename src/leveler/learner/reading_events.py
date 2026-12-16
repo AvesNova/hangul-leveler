@@ -29,8 +29,8 @@ class ReadingEvent(BaseModel):
     version: str = Field(pattern=r"^[0-9a-f]{16}$")
     time: AwareDatetime
     elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
-    # undo: the tap was a misclick (counts as no tap); check: the reader tapped to confirm a guess
-    # and marked it "just checking" (they knew the word).
+    # undo: the tap was a misclick (counts as no tap); check: the reader tapped, saw the gloss
+    # and marked it "just checking" (not totally sure: between a lookup and no tap).
     kind: Literal["shown", "advance", "tap", "gloss", "undo", "check", "hidden", "visible"]
     page_view: UUID
     start: int = Field(ge=0)

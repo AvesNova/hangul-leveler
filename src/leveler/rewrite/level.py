@@ -20,7 +20,8 @@ from .prompts import ENGLISH, WriterTexts
 RANK_BANDS = ((1, 1000), (1001, 2000), (2001, 3000), (3001, 5000), (5001, 10_000), (10_001, 20_000))
 EXAMPLE_RANKS = 10_000  # examples come from the words at least this common
 EXAMPLES_PER_GROUP = 30
-KNOWN_BELOW, EDGE, UNKNOWN_ABOVE = 0.05, (0.35, 0.65), 0.90  # first-meeting tap chance
+# first-meeting tap chance: the chance the gloss is opened, by a lookup or a check
+KNOWN_BELOW, EDGE, UNKNOWN_ABOVE = 0.05, (0.35, 0.65), 0.90
 EXAMPLE_SEED = 20261213
 # What a rewriter can be told of the reader's level, by name (`--reader`):
 #   level       the share of known words per frequency band, and example words

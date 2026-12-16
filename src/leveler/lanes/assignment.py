@@ -48,7 +48,9 @@ class Candidate:
     word: str
     part_of_speech: str | None
     frequency_rank: int
-    tap_chance: float  # the learner model's chance of a tap at a first meeting
+    # the learner model's chance that the gloss is opened at a first meeting: 1 - P(no tap),
+    # a lookup or a check
+    tap_chance: float
     gloss: str  # the meaning a card or verified probe reveals
     plan_group: str | None = None  # "kept" or "introduced" by the section's vocabulary plan
 

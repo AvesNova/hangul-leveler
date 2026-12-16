@@ -134,6 +134,7 @@ def _sections(args: argparse.Namespace) -> None:
     print(
         f"target: {budget.target.low:g}-{budget.target.high:g} expected taps per 100 eojeol; "
         + ", ".join(f"at most {c.taps:g} in any {c.eojeol} eojeol" for c in budget.target.caps)
+        + " (an expected tap is an expected gloss opening: a lookup or a check)"
     )
     # the source as it is, read from the start of the chosen chapters
     for index, section in enumerate(sections):

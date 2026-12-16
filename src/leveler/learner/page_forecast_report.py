@@ -1,15 +1,20 @@
 """Markdown report of `page_forecast`: does the level scorer forecast the learner's taps?
 
+A word's gloss is opened by a lookup (a tap kept as a tap) or a check (a tap then marked "just
+checking"). The retelling's budget counts gloss openings, so calibration, ranking and scores
+are on gloss openings; lookups and checks are also shown apart wherever the model forecasts
+them apart (the chronological and in-sample forecasts).
+
 Three questions, each answered on the chronological forecast and, for comparison, the in-sample
 and logged forecasts:
 
-- Calibration: are forecast tap counts right on average, per page and per probability band? A
-  page's tap count is a sum of independent Bernoulli draws under the model (Poisson binomial),
-  so its standard deviation is sqrt(sum p(1-p)) and z = (observed - forecast) / sd. A mean z^2
-  near 1 means pages scatter as the model expects; well above 1 means page effects the model
-  does not have (or a bias).
-- Ranking: does the forecast tap rate order pages from easy to hard? Spearman's rho across
-  pages, with a bootstrap interval over pages.
+- Calibration: are forecast counts right on average, per page and per probability band? A
+  page's count of gloss openings is a sum of independent Bernoulli draws under the model
+  (Poisson binomial), so its standard deviation is sqrt(sum p(1-p)) and z = (observed -
+  forecast) / sd. A mean z^2 near 1 means pages scatter as the model expects; well above 1
+  means page effects the model does not have (or a bias).
+- Ranking: does the forecast rate of gloss openings order pages from easy to hard? Spearman's
+  rho across pages, with a bootstrap interval over pages.
 - Where it is wrong: frequency-rank bands, resolver match kinds, and the lemmas with the largest
   summed surprise in each direction.
 """
@@ -27,9 +32,14 @@ from leveler.learner.page_forecast import OccurrenceForecast, PageForecast
 
 KOREA = timezone(timedelta(hours=9))
 FORECASTS: dict[str, Callable[[OccurrenceForecast], float | None]] = {
-    "chronological": lambda occurrence: occurrence.forecast_tap,
-    "in-sample": lambda occurrence: occurrence.in_sample_tap,
+    "chronological": lambda occurrence: occurrence.forecast_gloss_opened,
+    "in-sample": lambda occurrence: occurrence.in_sample_gloss_opened,
     "logged at the time": lambda occurrence: occurrence.logged_tap,
+}
+# The forecasts that split a gloss opening into (lookup, check).
+SPLIT_FORECASTS: dict[str, Callable[[OccurrenceForecast], tuple[float, float]]] = {
+    "chronological": lambda occurrence: (occurrence.forecast_tap, occurrence.forecast_check),
+    "in-sample": lambda occurrence: (occurrence.in_sample_tap, occurrence.in_sample_check),
 }
 PROBABILITY_BANDS = (0.0, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0)
 RANK_BANDS = ((1, 1000), (1001, 3000), (3001, 10000), (10001, 30000), (30001, None))
@@ -51,21 +61,25 @@ def format_page_report(pages: Sequence[PageForecast], book: str, seed: int = 0) 
         f"# Level scorer against the reading log: {book}",
         "",
         f"{len(scored)} completed pages with content words, {len(occurrences)} content "
-        f"occurrences, {sum(o.tapped for o in occurrences)} taps "
-        f"(checks and undone taps count as no tap; attachment taps are left out). Times are KST.",
+        f"occurrences, {sum(o.tapped for o in occurrences)} lookups and "
+        f"{sum(o.checked for o in occurrences)} checks (a check: tapped, then marked "
+        f'"just checking"; an undone tap counts as no tap; attachment taps are left out). A '
+        f"gloss opening is a lookup or a check. Times are KST.",
         "",
         "Chronological forecast: the static model refitted when each page was shown, on the "
         "quiz answers and the reading outcomes of every book known before then, with the repeat "
-        "curve fitted on the pairs known before then; the level scorer's no-tap probability of "
-        "each occurrence with this book's tap-rate offset, its repeat count counted from the "
-        "page's start. In-sample: the same model fitted on all "
-        "evidence, this page included. Logged: the baseline the reader stored when it showed the "
-        "page (an older model; missing values count as 0).",
+        "curve fitted on the pairs known before then; the level scorer's three-way forecast "
+        "(lookup, check, no tap) of each occurrence with this book's tap-rate offset, its repeat "
+        "count counted from the page's start. In-sample: the same model fitted on all "
+        "evidence, this page included. Logged: 1 - the no-tap baseline the reader stored when it "
+        "showed the page (the model of that time: before the three-way readout it read a check "
+        "as no tap, so it forecast lookups only; missing values count as 0).",
         "",
         "## Totals",
         "",
-        "| Forecast | Pages | Words | Observed taps | Forecast taps | Ratio | z |",
-        "|---|---|---:|---:|---:|---:|---:|",
+        "| Forecast | Pages | Words | Lookups | Forecast lookups | Checks | Forecast checks "
+        "| Gloss openings | Forecast openings | Ratio | z |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name, forecast in FORECASTS.items():
         for label, sample in (("all", occurrences), ("after reading in this book", later)):
@@ -73,15 +87,20 @@ def format_page_report(pages: Sequence[PageForecast], book: str, seed: int = 0) 
                 continue
             observed, predicted = _arrays(sample, forecast)
             sd = np.sqrt((predicted * (1 - predicted)).sum())
+            z = (observed.sum() - predicted.sum()) / sd if sd else 0.0
+            lookups, checks = _split_totals(sample, name)
             lines.append(
-                f"| {name} | {label} | {len(sample)} | {observed.sum():.0f} | "
-                f"{predicted.sum():.1f} | {predicted.sum() / max(observed.sum(), 1):.2f} | "
-                f"{(observed.sum() - predicted.sum()) / sd:+.1f} |"
+                f"| {name} | {label} | {len(sample)} | {sum(o.tapped for o in sample)} | "
+                f"{lookups} | {sum(o.checked for o in sample)} | {checks} | "
+                f"{observed.sum():.0f} | {predicted.sum():.1f} | "
+                f"{predicted.sum() / max(observed.sum(), 1):.2f} | "
+                f"{z:+.1f} |"
             )
     lines += [
         "",
-        "Ratio is forecast / observed. z uses the Poisson-binomial sd of the total; it ignores "
-        "the uncertainty of the fitted model itself, so it overstates significance.",
+        "Ratio is forecast / observed gloss openings. z uses the Poisson-binomial sd of the "
+        "total; it ignores the uncertainty of the fitted model itself, so it overstates "
+        "significance.",
         "",
         *_page_table(scored),
         "",
@@ -91,9 +110,9 @@ def format_page_report(pages: Sequence[PageForecast], book: str, seed: int = 0) 
         "",
         *_bands(
             "Calibration by forecast probability (chronological)",
-            "Forecast P(tap)",
+            "Forecast P(gloss opened)",
             occurrences,
-            lambda occurrence: _band_label(occurrence.forecast_tap),
+            lambda occurrence: _band_label(occurrence.forecast_gloss_opened),
         ),
         "",
         *_bands("By frequency rank", "Rank", occurrences, _rank_label, RANK_LABELS),
@@ -111,18 +130,28 @@ def _arrays(
     occurrences: Sequence[OccurrenceForecast],
     forecast: Callable[[OccurrenceForecast], float | None],
 ) -> tuple[np.ndarray, np.ndarray]:
-    observed = np.array([occurrence.tapped for occurrence in occurrences], dtype=float)
+    """Whether each gloss was opened (lookup or check) and its forecast probability."""
+    observed = np.array([occurrence.gloss_opened for occurrence in occurrences], dtype=float)
     predicted = np.array([forecast(occurrence) or 0.0 for occurrence in occurrences])
     return observed, predicted
+
+
+def _split_totals(occurrences: Sequence[OccurrenceForecast], name: str) -> tuple[str, str]:
+    """Forecast lookups and forecast checks of a named forecast, "–" if it does not split."""
+    if name not in SPLIT_FORECASTS:
+        return "–", "–"
+    lookups, checks = np.sum([SPLIT_FORECASTS[name](o) for o in occurrences], axis=0)
+    return f"{lookups:.1f}", f"{checks:.1f}"
 
 
 def _page_table(pages: Sequence[PageForecast]) -> list[str]:
     lines = [
         "## Pages",
         "",
-        "| # | Shown | Ch. | Groups | Words | Book read before | Taps | Chronological ± sd "
-        "| z | In-sample | Logged |",
-        "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| # | Shown | Ch. | Groups | Words | Book read before | Lookups | Checks "
+        "| Forecast lookups | Forecast checks | Forecast openings ± sd | z | In-sample openings "
+        "| Logged |",
+        "|---:|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     squared = []
     for number, page in enumerate(pages):
@@ -131,15 +160,21 @@ def _page_table(pages: Sequence[PageForecast]) -> list[str]:
         z = (observed.sum() - predicted.sum()) / sd if sd else 0.0
         if page.book_reading:
             squared.append(z * z)
-        in_sample = sum(occurrence.in_sample_tap for occurrence in page.occurrences)
+        in_sample = sum(occurrence.in_sample_gloss_opened for occurrence in page.occurrences)
+        lookups, checks = _split_totals(page.occurrences, "chronological")
         logged = sum(occurrence.logged_tap or 0.0 for occurrence in page.occurrences)
         lines.append(
             f"| {number} | {page.shown_at.astimezone(KOREA):%m-%d %H:%M} | {page.chapter} | "
             f"{page.start}–{page.end} | {len(page.occurrences)} | {page.book_reading} | "
-            f"{observed.sum():.0f} | {predicted.sum():.1f} ± {sd:.1f} | {z:+.1f} | "
+            f"{sum(o.tapped for o in page.occurrences)} | "
+            f"{sum(o.checked for o in page.occurrences)} | {lookups} | {checks} | "
+            f"{predicted.sum():.1f} ± {sd:.1f} | {z:+.1f} | "
             f"{in_sample:.1f} | {logged:.1f} |"
         )
     lines += [
+        "",
+        "The forecasts in this table are chronological except the last two columns; z is of "
+        "gloss openings (lookups + checks) against the forecast openings.",
         "",
         f"Mean z² over the {len(squared)} pages after reading in this book: "
         f"{np.mean(squared):.2f} (1 if pages scatter only by chance under the model).",
@@ -160,14 +195,14 @@ def _ranking(pages: Sequence[PageForecast], seed: int) -> list[str]:
     lines = [
         "## Ranking pages by difficulty",
         "",
-        f"Spearman's rho between forecast and observed tap rate over the {len(ranked)} pages with "
-        f"at least {RANKING_MINIMUM_WORDS} content words; 95% interval from "
-        f"{BOOTSTRAP_RESAMPLES} bootstrap resamples of pages.",
+        f"Spearman's rho between forecast and observed rate of gloss openings over the "
+        f"{len(ranked)} pages with at least {RANKING_MINIMUM_WORDS} content words; 95% interval "
+        f"from {BOOTSTRAP_RESAMPLES} bootstrap resamples of pages.",
         "",
         "| Forecast | rho | 95% interval |",
         "|---|---:|---:|",
     ]
-    observed = np.array([np.mean([o.tapped for o in page.occurrences]) for page in ranked])
+    observed = np.array([np.mean([o.gloss_opened for o in page.occurrences]) for page in ranked])
     for name, forecast in FORECASTS.items():
         predicted = np.array(
             [np.mean([forecast(o) or 0.0 for o in page.occurrences]) for page in ranked]
@@ -180,21 +215,22 @@ def _ranking(pages: Sequence[PageForecast], seed: int) -> list[str]:
 
 
 def _scores(pages: Sequence[PageForecast]) -> list[str]:
-    """Per-occurrence log loss and Brier score on pages after reading in this book, against a
-    forecast that knows nothing about words: the tap rate of all earlier pages."""
+    """Per-occurrence log loss and Brier score of "gloss opened" on pages after reading in this
+    book, against a forecast that knows nothing about words: the rate of all earlier pages."""
     rows = []
     taps = words = 0
     for page in pages:
         if page.book_reading:
             rows += [(o, taps / words) for o in page.occurrences]
-        taps += sum(o.tapped for o in page.occurrences)
+        taps += sum(o.gloss_opened for o in page.occurrences)
         words += len(page.occurrences)
-    observed = np.array([o.tapped for o, _ in rows], dtype=float)
+    observed = np.array([o.gloss_opened for o, _ in rows], dtype=float)
     lines = [
         "## Occurrence scores (pages after reading in this book)",
         "",
-        "Lower is better. The running tap rate forecasts every word on a page with the tap rate "
-        "of all earlier pages: a model must beat it to be using what it knows about words.",
+        'Of the yes/no outcome "gloss opened" (lookup or check); lower is better. The running '
+        "rate forecasts every word on a page with the rate of gloss openings of all earlier "
+        "pages: a model must beat it to be using what it knows about words.",
         "",
         "| Forecast | Log loss | Brier |",
         "|---|---:|---:|",
@@ -202,7 +238,7 @@ def _scores(pages: Sequence[PageForecast]) -> list[str]:
     candidates = {
         name: [forecast(o) or 0.0 for o, _ in rows] for name, forecast in FORECASTS.items()
     }
-    candidates["running tap rate"] = [rate for _, rate in rows]
+    candidates["running rate"] = [rate for _, rate in rows]
     for name, values in candidates.items():
         predicted = np.clip(np.array(values), 1e-6, 1 - 1e-6)
         loss = -np.mean(observed * np.log(predicted) + (1 - observed) * np.log1p(-predicted))
@@ -236,28 +272,33 @@ def _bands(
     label: Callable[[OccurrenceForecast], str],
     order: Sequence[str] = (),
 ) -> list[str]:
-    """Observed and forecast taps per group; groups in `order`, else alphabetically."""
+    """Observed and forecast lookups and checks per group; groups in `order`, else
+    alphabetically."""
     groups = defaultdict(list)
     for occurrence in occurrences:
         groups[label(occurrence)].append(occurrence)
     lines = [
         f"## {title}",
         "",
-        f"| {heading} | Words | Observed taps | Chronological | In-sample | Observed rate "
+        f"| {heading} | Words | Lookups | Forecast lookups | Checks | Forecast checks "
+        "| In-sample lookups | In-sample checks | Observed rate of gloss openings "
         "(95% interval) |",
-        "|---|---:|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for key in order or sorted(groups):
         if key not in groups:
             continue
         group = groups[key]
-        taps = sum(o.tapped for o in group)
-        low, high = _wilson(taps, len(group))
+        lookups, checks = (sum(o.tapped for o in group), sum(o.checked for o in group))
+        low, high = _wilson(lookups + checks, len(group))
         lines.append(
-            f"| {key} | {len(group)} | {taps} | {sum(o.forecast_tap for o in group):.1f} | "
-            f"{sum(o.in_sample_tap for o in group):.1f} | {taps / len(group):.3f} "
-            f"({low:.3f}–{high:.3f}) |"
+            f"| {key} | {len(group)} | {lookups} | {sum(o.forecast_tap for o in group):.1f} | "
+            f"{checks} | {sum(o.forecast_check for o in group):.1f} | "
+            f"{sum(o.in_sample_tap for o in group):.1f} | "
+            f"{sum(o.in_sample_check for o in group):.1f} | "
+            f"{(lookups + checks) / len(group):.3f} ({low:.3f}–{high:.3f}) |"
         )
+    lines += ["", "Forecast columns are chronological unless marked in-sample."]
     return lines
 
 
@@ -276,55 +317,64 @@ def _wilson(successes: int, trials: int, z: float = 1.96) -> tuple[float, float]
 
 
 def _ratings(occurrences: Sequence[OccurrenceForecast]) -> list[str]:
-    looked_up = [o for o in occurrences if o.outcome in {"tap", "check"}]
     groups = defaultdict(list)
-    for occurrence in looked_up:
+    for occurrence in occurrences:
         groups[occurrence.outcome].append(occurrence)
     lines = [
-        "## What the taps meant",
+        "## What the outcomes meant",
         "",
-        'Words tapped and kept as taps, against words tapped and marked "just checking" (a '
-        "confirmed guess, scored as no tap). Their mean forecast says how far a check sits "
-        "between a tap and no tap.",
+        "The mean chronological forecast of the words that ended in each outcome. The model "
+        "reads a check as lying between a lookup and no tap on one scale; if that holds, the "
+        "forecast P(lookup) of checked words lies between that of looked-up and untapped words.",
         "",
-        "| Outcome | Occurrences | Mean chronological P(tap) |",
-        "|---|---:|---:|",
+        "| Outcome | Occurrences | Mean P(lookup) | Mean P(check) | Mean P(no tap) |",
+        "|---|---:|---:|---:|---:|",
     ]
-    for outcome, group in sorted(groups.items()):
-        mean = np.mean([o.forecast_tap for o in group])
-        lines.append(f"| {outcome} | {len(group)} | {mean:.2f} |")
+    for outcome, name in (("tap", "lookup"), ("check", "check"), ("no_tap", "no tap")):
+        group = groups.get(outcome)
+        if not group:
+            continue
+        lookup = np.mean([o.forecast_tap for o in group])
+        check = np.mean([o.forecast_check for o in group])
+        lines.append(
+            f"| {name} | {len(group)} | {lookup:.2f} | {check:.2f} | {1 - lookup - check:.2f} |"
+        )
     return lines
 
 
 def _surprises(occurrences: Sequence[OccurrenceForecast]) -> list[str]:
-    """Lemmas whose summed (observed - forecast) taps are largest, in each direction."""
+    """Lemmas whose summed (observed - forecast) gloss openings are largest, in each
+    direction."""
     by_lemma = defaultdict(list)
     for occurrence in occurrences:
         by_lemma[occurrence.lemma].append(occurrence)
     rows = []
     for lemma, group in by_lemma.items():
-        taps = sum(o.tapped for o in group)
-        forecast = sum(o.forecast_tap for o in group)
+        lookups, checks = sum(o.tapped for o in group), sum(o.checked for o in group)
+        forecast = sum(o.forecast_gloss_opened for o in group)
         surfaces = sorted(
             {o.surface for o in group}, key=lambda s: -sum(o.surface == s for o in group)
         )
-        rows.append((taps - forecast, lemma, group[0], len(group), taps, forecast, surfaces))
+        difference = lookups + checks - forecast
+        rows.append((difference, lemma, group[0], len(group), lookups, checks, forecast, surfaces))
     lines = []
     for title, ordered in (
-        ("Tapped more than forecast (forecast too easy)", sorted(rows, key=lambda r: -r[0])),
-        ("Tapped less than forecast (forecast too hard)", sorted(rows, key=lambda r: r[0])),
+        ("Gloss opened more than forecast (forecast too easy)", sorted(rows, key=lambda r: -r[0])),
+        ("Gloss opened less than forecast (forecast too hard)", sorted(rows, key=lambda r: r[0])),
     ):
         lines += [
             f"## {title}",
             "",
-            "| Lemma | Surfaces | Match | Rank | Words | Taps | Chronological | Difference |",
-            "|---|---|---|---:|---:|---:|---:|---:|",
+            "| Lemma | Surfaces | Match | Rank | Words | Lookups | Checks | Forecast openings "
+            "| Difference |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|",
         ]
-        for difference, lemma, first, count, taps, forecast, surfaces in ordered[:SURPRISE_ROWS]:
+        for row in ordered[:SURPRISE_ROWS]:
+            difference, lemma, first, count, lookups, checks, forecast, surfaces = row
             lines.append(
                 f"| {lemma} | {', '.join(surfaces[:3])} | {first.match} | "
-                f"{first.rank if first.rank is not None else '–'} | {count} | {taps} | "
-                f"{forecast:.1f} | {difference:+.1f} |"
+                f"{first.rank if first.rank is not None else '–'} | {count} | {lookups} | "
+                f"{checks} | {forecast:.1f} | {difference:+.1f} |"
             )
         lines.append("")
     return lines[:-1]

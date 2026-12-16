@@ -84,8 +84,8 @@ class Interruptions:
     book: str
     chapter: int
     eojeol: int | None  # of the chapter's text, for the rates; None when unknown
-    counted_taps: int  # content words left tapped: what the learner model counts as taps
-    checks: int  # content words marked "just checking" (scored as no tap)
+    counted_taps: int  # content words left tapped: the learner model's tap outcome (lookups)
+    checks: int  # content words marked "just checking": the learner model's check outcome
     undone: int  # content words whose tap was undone (a misclick, scored as no tap)
     grammar_taps: int  # first taps on grammar units, or converted attachment taps
     name_taps: int  # first taps on names and titles

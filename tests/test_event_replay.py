@@ -18,7 +18,7 @@ from leveler.learner.event_replay import (
 )
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_evidence import reading_evidence
+from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
@@ -156,3 +156,29 @@ def test_reading_evidence_is_counted_per_book_slot_most_recent_book_last():
     assert counts[2, EMISSION_INDEX[READING_GROUP, "no_tap"]] == 1
     # Without books, every reading outcome is pooled into slot 0.
     assert word_emission_counts(events)["가"][0, EMISSION_INDEX[READING_GROUP, "tap"]] == 2
+
+
+def test_a_check_is_its_own_reading_outcome_between_tap_and_no_tap():
+    """The model's reading outcome is three-way: a check is neither read as a no-tap nor as a
+    tap. The yes/no target of an occasion is "read without opening the gloss". A glossed
+    word stays no evidence."""
+    assert EMISSIONS[:3] == tuple((READING_GROUP, o) for o in ("tap", "check", "no_tap"))
+    evidence = [
+        ReadingEvidence("가", "book", 0, NOW + timedelta(seconds=number), NOW, outcome)
+        for number, outcome in enumerate(("tap", "check", "no_tap", "gloss"))
+    ]
+    events = occasions(evidence, [])
+    assert [event.emissions for event in events] == [
+        ((READING_GROUP, "tap"),),
+        ((READING_GROUP, "check"),),
+        ((READING_GROUP, "no_tap"),),
+        (("exposure", "gloss"),),
+    ]
+    assert [event.result for event in events] == [False, False, True, None]
+    counts = word_emission_counts(events)["가"][0]
+    assert [counts[EMISSION_INDEX[READING_GROUP, o]] for o in ("tap", "check", "no_tap")] == [
+        1,
+        1,
+        1,
+    ]
+    assert counts.sum() == 3  # the gloss exposure is not an emission

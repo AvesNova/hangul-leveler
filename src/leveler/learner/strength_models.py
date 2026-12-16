@@ -1,14 +1,21 @@
 """Gaussian word strengths and categorical readouts, integrated by quadrature.
 
 Evidence is counted per slot: slot 0 holds evidence with no book (quiz answers), and slot b >= 1
-the reading outcomes in book b. A book has its own tap-rate offset delta_b, added to every no-tap
-logit of its reading outcomes:
+the reading outcomes in book b. A reading outcome is ordered (ordered_readout.py): a tap, a
+check or no tap, read off one scale eta with two thresholds c_low < c_high. A book has its own
+tap-rate offset delta_b on that scale:
 
-    logit P(no tap | strength s, book b) = intercept + delta_b + slope * s
+    eta = delta_b + slope * s
+    logit P(no tap | strength s, book b)         = eta - c_high
+    logit P(check or no tap | strength s, book b) = eta - c_low
 
 so word strengths are learned from every book while each book keeps its own readiness to tap
 (its text, genre, the reader's practice when reading it). The offsets share the ridge penalty
 of every other parameter: a N(0, 1 / REGULARIZATION) prior.
+
+The reading group's three intercept slots hold the thresholds: the no-tap slot is -c_high, the
+check slot a raw width r with c_high - c_low = log(1 + exp(r)) > 0, the tap slot is unused (0).
+The quiz groups are free categorical (softmax) readouts.
 
 This is the static (constant-learner) model: every reading outcome is one draw of the same
 readout. What repeats ahead of a forecast's present do is the repeat curve (repeat_curve.py),
@@ -23,12 +30,17 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.polynomial.hermite import hermgauss
 from scipy.optimize import minimize
-from scipy.special import logsumexp
+from scipy.special import expit, logsumexp
 
 from leveler.learner.class_model import Readout
-from leveler.learner.comparison_models import GROUP_SLICES, REGULARIZATION, _log_probabilities
+from leveler.learner.comparison_models import GROUP_SLICES, REGULARIZATION
 from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS, READING_GROUP
-from leveler.learner.repeat_curve import ReadingTerms, RepeatCurve, no_tap_probability
+from leveler.learner.ordered_readout import (
+    NO_TAP_INDEX,
+    ordered_log_probabilities,
+    ordered_logit_gradients,
+)
+from leveler.learner.repeat_curve import ReadingTerms, RepeatCurve, outcome_probabilities
 
 # Each conditional group has a reference slope of zero. For the first response, the
 # low-strength options may decrease and Know may increase, allowing Familiar a middle peak.
@@ -44,7 +56,10 @@ SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
 EMISSION_CHANNEL = np.array([int(group != READING_GROUP) for group, _ in EMISSIONS])
 CONTINUOUS_POINTS = 17
 READ_TAP = EMISSION_INDEX[READING_GROUP, "tap"]
+READ_CHECK = EMISSION_INDEX[READING_GROUP, "check"]
 READ_NO_TAP = EMISSION_INDEX[READING_GROUP, "no_tap"]
+READING_SLICE = np.array([READ_TAP, READ_CHECK, READ_NO_TAP])
+QUIZ_GROUP_SLICES = tuple(indices for indices in GROUP_SLICES if READ_TAP not in indices)
 QUIZ_FIRST = EMISSION_INDEX["first", "know"]
 QUIZ_MATCH = EMISSION_INDEX["after_know", "match"]
 
@@ -153,11 +168,22 @@ class StrengthModel:
 
             # (words, nodes, slots, emissions): d log-likelihood / d logit, posterior-weighted
             score_gradient = np.broadcast_to(counts[:, None], log_emissions.shape).copy()
-            for indices in GROUP_SLICES:
+            for indices in QUIZ_GROUP_SLICES:
                 group_counts = counts[:, :, indices].sum(axis=2)
                 score_gradient[..., indices] -= group_counts[:, None, :, None] * np.exp(
                     log_emissions[..., indices]
                 )
+            # the ordered reading group: its no-tap slot carries the gradient by the no-tap
+            # logit, its check slot the gradient by the raw check width, its tap slot nothing
+            by_logit, by_width = ordered_logit_gradients(
+                model._no_tap_logits(strengths), model.check_width
+            )
+            reading_counts = counts[:, None, :, READING_SLICE]
+            score_gradient[..., READ_TAP] = 0.0
+            score_gradient[..., READ_CHECK] = (reading_counts * by_width).sum(axis=-1) * expit(
+                model.intercepts[READ_CHECK]
+            )
+            score_gradient[..., READ_NO_TAP] = (reading_counts * by_logit).sum(axis=-1)
             score_gradient *= posterior[:, :, None, None]
             by_emission = score_gradient.sum(axis=2)  # every slot shares intercepts and slopes
 
@@ -209,19 +235,45 @@ class StrengthModel:
             return np.zeros(len(EMISSIONS), dtype=int)
         return EMISSION_CHANNEL
 
-    def _slot_intercepts(self) -> np.ndarray:
-        """(slots, emissions): the intercepts with each slot's book offset on its no-tap logit."""
-        intercepts = np.tile(self.intercepts, (len(self.offsets) + 1, 1))
-        intercepts[1:, READ_NO_TAP] += self.offsets
-        return intercepts
+    @property
+    def check_width(self) -> float:
+        """c_high - c_low > 0: how far the check outcome reaches below the no-tap threshold."""
+        return float(np.logaddexp(0.0, self.intercepts[READ_CHECK]))
+
+    @property
+    def reading_thresholds(self) -> tuple[float, float]:
+        """(c_low, c_high) on the reading scale eta = book offset + slope * strength: a tap
+        below c_low, no tap above c_high, a check between."""
+        high = -float(self.intercepts[READ_NO_TAP])
+        return high - self.check_width, high
+
+    def _no_tap_logits(self, strengths: np.ndarray) -> np.ndarray:
+        """(words, nodes, slots): the no-tap logit at each strength node in each slot."""
+        dimension = self._emission_dimensions()[READ_NO_TAP]
+        slot_base = self.intercepts[READ_NO_TAP] + np.r_[0.0, self.offsets]
+        return self.slopes[READ_NO_TAP] * strengths[..., dimension, None] + slot_base
+
+    def _log_emissions(self, strengths: np.ndarray) -> np.ndarray:
+        """(words, nodes, slots, emissions): softmax within each quiz group, the ordered
+        readout for the reading group."""
+        logits = self.slopes * strengths[..., self._emission_dimensions()] + self.intercepts
+        slots = len(self.offsets) + 1
+        logits = np.broadcast_to(logits[:, :, None, :], (*logits.shape[:2], slots, len(EMISSIONS)))
+        log_emissions = np.empty(logits.shape)
+        for indices in QUIZ_GROUP_SLICES:
+            group = logits[..., indices]
+            log_emissions[..., indices] = group - logsumexp(group, axis=-1, keepdims=True)
+        log_emissions[..., READING_SLICE] = ordered_log_probabilities(
+            self._no_tap_logits(strengths), self.check_width
+        )
+        return log_emissions
 
     def _posterior(
         self, strengths: np.ndarray, counts: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Log emission probabilities (words, nodes, slots, emissions), the posterior over
         nodes and each word's log marginal likelihood."""
-        slopes = self.slopes * strengths[..., self._emission_dimensions()]
-        log_emissions = _log_probabilities(slopes[:, :, None, :] + self._slot_intercepts())
+        log_emissions = self._log_emissions(strengths)
         log_scores = self.log_weights + np.einsum("wse,wnse->wn", counts, log_emissions)
         totals = logsumexp(log_scores, axis=1)
         return log_emissions, np.exp(log_scores - totals[:, None]), totals
@@ -229,8 +281,9 @@ class StrengthModel:
     def reading_terms(
         self, lexical: np.ndarray, counts: np.ndarray, slot: np.ndarray | None = None
     ) -> ReadingTerms:
-        """The no-tap readout of each row in its book slot (default 0: no offset), for the
-        repeat curve: P(no tap) = sigmoid(base + slope * s) averaged over the posterior of s."""
+        """The ordered reading readout of each row in its book slot (default 0: no offset), for
+        the repeat curve: P(no tap) = sigmoid(base + slope * s) and P(check or no tap) =
+        sigmoid(base + check_width + slope * s), averaged over the posterior of s."""
         _, posterior, _ = self._posterior(self._strengths(lexical), counts)
         slot = np.zeros(len(lexical), dtype=int) if slot is None else np.asarray(slot)
         offsets = np.r_[0.0, self.offsets][slot]
@@ -238,8 +291,26 @@ class StrengthModel:
         return ReadingTerms(
             posterior,
             self._strengths(lexical)[..., 0],
-            self.intercepts[READ_NO_TAP] - self.intercepts[READ_TAP] + offsets,
+            self.intercepts[READ_NO_TAP] + offsets,
             np.full(rows, self.slopes[READ_NO_TAP]),
+            np.full(rows, self.check_width),
+        )
+
+    def reading_outcomes(
+        self,
+        lexical: np.ndarray,
+        counts: np.ndarray,
+        slot: np.ndarray | None = None,
+        repeats: np.ndarray | None = None,
+        curve: RepeatCurve | None = None,
+    ) -> np.ndarray:
+        """(rows, 3): P(tap), P(check), P(no tap) of each row in book slot `slot` (default 0:
+        no offset) at repeat count `repeats` (default 0: the static readout) along `curve`,
+        averaged over the word's strength posterior."""
+        return outcome_probabilities(
+            self.reading_terms(lexical, counts, slot),
+            np.zeros(len(lexical)) if repeats is None else repeats,
+            curve or RepeatCurve(),
         )
 
     def predict(
@@ -252,20 +323,15 @@ class StrengthModel:
         curve: RepeatCurve | None = None,
     ) -> np.ndarray:
         """Average the channel's success probability over the word's strength posterior. For
-        reading rows (channel 0): no tap in book slot `slot` (default 0: no offset) at repeat
-        count `repeats` (default 0: the static readout) along `curve`; quiz rows: recall."""
+        reading rows (channel 0): no tap (the gloss stays closed; see `reading_outcomes`);
+        quiz rows: recall."""
         emissions, posterior, _ = self._posterior(self._strengths(lexical), counts)
-        rows = len(channel)
         quiz = np.einsum(
             "wn,wn->w",
             posterior,
             np.exp(emissions[:, :, 0, QUIZ_FIRST] + emissions[:, :, 0, QUIZ_MATCH]),
         )
-        read = no_tap_probability(
-            self.reading_terms(lexical, counts, slot),
-            np.zeros(rows) if repeats is None else repeats,
-            curve or RepeatCurve(),
-        )
+        read = self.reading_outcomes(lexical, counts, slot, repeats, curve)[:, NO_TAP_INDEX]
         return np.where(np.asarray(channel) == 0, read, quiz)
 
     def quiz_readout(self, lexical: np.ndarray, counts: np.ndarray) -> Readout:

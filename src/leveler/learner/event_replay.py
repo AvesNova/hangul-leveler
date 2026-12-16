@@ -17,6 +17,7 @@ from leveler.learner.observations import (
     meaning_was_shown,
     quiz_window,
 )
+from leveler.learner.ordered_readout import READING_OUTCOMES
 from leveler.learner.quiz_types import SCREEN_REVEAL
 from leveler.learner.reading_evidence import ReadingEvidence
 from leveler.learner.validation_draw import delay_band
@@ -29,11 +30,14 @@ HISTORY_MODES = {"joint": CHANNELS, "reading-only": (READING,), "quiz-only": (QU
 # that first answer: match or miss after know, recognized or not after familiar or new.
 # A reading outcome is one draw of the word's static (constant-learner) readout: every outcome
 # before a forecast's present is evidence about the word, wherever in a book it appeared. What
-# the repeats between the present and an occurrence do to its tap chance is the repeat curve
+# the repeats between the present and an occurrence do to its outcome is the repeat curve
 # (learner/repeat_curve.py), fitted apart on (present, later occurrence) pairs.
+# The reading outcomes are ordered, weakest knowledge first: a tap (looked up), a check (tapped,
+# then marked "just checking": not totally sure), no tap. The strength model reads them on one
+# scale with two thresholds (learner/strength_models.py).
 READING_GROUP = "reading"
 GROUPS = {
-    READING_GROUP: ("tap", "no_tap"),
+    READING_GROUP: READING_OUTCOMES,
     "first": ANSWERS,
     "after_know": ("miss", "match"),
     "after_familiar": ("unrecognized", "recognized"),
@@ -105,19 +109,15 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
     result = [_quiz_occasion(quiz) for quiz in quizzes if quiz.is_real_word]
     for item in reading:
         is_gloss = item.outcome == "gloss"
-        # A check (tapped to confirm a guess) is read as a no-tap: with its slope tied to the
-        # no-tap readout's, a separate check category would carry the same evidence about the
-        # word, its intercept only absorbing how often the reader checks. The log keeps checks
-        # apart, so they can get their own readout once there are enough of them.
-        outcome = "no_tap" if item.outcome == "check" else item.outcome
         result.append(
             Occasion(
                 item.word,
                 READING,
                 item.time,
                 item.available_at,
-                None if is_gloss else outcome == "no_tap",
-                (("exposure", "gloss"),) if is_gloss else ((READING_GROUP, outcome),),
+                # the yes/no target of a reading occasion: read without opening the gloss
+                None if is_gloss else item.outcome == "no_tap",
+                (("exposure", "gloss"),) if is_gloss else ((READING_GROUP, item.outcome),),
                 f"{item.book}/{item.chapter}",
                 book=item.book,
             )

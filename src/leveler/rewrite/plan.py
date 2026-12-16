@@ -16,7 +16,8 @@ dictionary word (lemma) of a section falls into one group:
 
 Numbers per lemma:
 
-  tap chance  the learner model's chance of a tap at the word's first appearance here
+  tap chance  the learner model's chance that the word's gloss is opened at its first
+              appearance here: 1 - P(no tap), a lookup or a check (difficulty.py)
   keep cost   expected taps over all its appearances in the section if it is kept
   keep value  appearances in this section and the next `near_eojeol` of the book, plus
               `far_weight` times the appearances in the rest of the book; ties go to the more
@@ -81,7 +82,9 @@ class PlannedWord:
 @dataclass
 class SectionPlan:
     section: Section
-    budget_taps: float  # the target tap rate times the section's length
+    # the target tap rate times the section's length: the expected gloss openings (lookups
+    # plus checks) the section may cost
+    budget_taps: float
     source_taps: float  # expected taps of the source as it is, after the text before it
     # what the plan scored the section after: the text before it within one section's length,
     # as written or as planned (see the module docstring)
@@ -225,7 +228,7 @@ def _word_line(word: PlannedWord) -> str:
 def plan_report(plans: Sequence[SectionPlan], shown: int = 40) -> str:
     """The plans as text: per section its budget, each group's expected taps and words (at
     most `shown` per group, the costliest first)."""
-    lines = []
+    lines = ["An expected tap is an expected gloss opening: a lookup or a check."]
     for plan in plans:
         section = plan.section
         lines.append(

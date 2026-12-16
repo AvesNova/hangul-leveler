@@ -530,7 +530,9 @@ class Reader:
         learner: StrengthLearner,
     ) -> dict[str, float]:
         """The no-tap forecast of each content unit of a chapter (word id -> probability): the
-        one scoring of the reader page and the word block. A unit's repeat count counts its
+        one scoring of the reader page and the word block. No tap means the gloss stays closed
+        (neither a lookup nor a check), so 1 - forecast is the chance of a gloss opening. A
+        unit's repeat count counts its
         lemma's uses within one section's length before it, read or not, in this chapter and
         the ones before it (`before`, from `page_text`)."""
         earlier = [
