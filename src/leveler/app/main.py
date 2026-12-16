@@ -11,8 +11,10 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from leveler.app.assets import asset_version
 from leveler.app.backup_scheduler import BackgroundBackup
 from leveler.app.comparisons import Comparisons
 from leveler.app.comparisons import router as comparisons_router
@@ -116,14 +118,11 @@ def create_app(
 
     app.mount("/static", RevalidatedStaticFiles(directory=PACKAGE_DIR / "static"), name="static")
 
-    @app.get("/sync/assets")
-    def sync_assets() -> list[str]:
-        """Every page script and style, for the Sync button to fetch fresh."""
-        return sorted(
-            f"/static/{path.name}"
-            for path in (PACKAGE_DIR / "static").iterdir()
-            if path.suffix in {".js", ".css"}
-        )
+    @app.get("/app-version")
+    def app_version() -> JSONResponse:
+        """The version of the pages as the server would send them now; an open page compares
+        it with the version it was built from (static/app_version.js)."""
+        return JSONResponse({"version": asset_version()}, headers={"Cache-Control": "no-store"})
 
     app.include_router(router)
     app.include_router(quiz_router)

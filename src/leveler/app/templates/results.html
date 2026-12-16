@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Results{% endblock %}
 {% block scripts %}
-  <script src="/static/vega.min.js"></script>
-  <script src="/static/vega-lite.min.js"></script>
-  <script src="/static/vega-embed.min.js"></script>
-  <script type="module" src="/static/charts.js"></script>
+  <script src="{{ asset_url('vega.min.js') }}"></script>
+  <script src="{{ asset_url('vega-lite.min.js') }}"></script>
+  <script src="{{ asset_url('vega-embed.min.js') }}"></script>
+  <script type="module" src="{{ asset_url('charts.js') }}"></script>
 {% endblock %}
 {% block content %}
 <h1>Results</h1>

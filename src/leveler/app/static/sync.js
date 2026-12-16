@@ -1,6 +1,6 @@
 // The home page's Sync button: send everything still waiting in this browser (reading events of
-// both reader views, quiz answers), then reload with fresh copies of every page script, so the
-// phone never keeps running an old version of the app.
+// both reader views, quiz answers), then reload the page: a page names its scripts by the app's
+// version, so the reload brings the newest ones.
 "use strict";
 
 import { flush } from "/static/quiz_queue.js";
@@ -29,12 +29,6 @@ async function sendReading() {
   return { sent, left };
 }
 
-async function refreshScripts() {
-  const response = await fetch("/sync/assets", { cache: "no-store" });
-  const assets = await response.json();
-  await Promise.all(assets.map((path) => fetch(path, { cache: "reload" })));
-}
-
 const button = document.getElementById("sync");
 const status = document.getElementById("sync-status");
 button?.addEventListener("click", async () => {
@@ -49,7 +43,6 @@ button?.addEventListener("click", async () => {
       return;
     }
     status.textContent = `Sent ${reading.sent} reading events. Updating the app…`;
-    await refreshScripts();
     location.reload();
   } catch {
     status.textContent = "Could not reach the server; nothing was lost. Try again.";

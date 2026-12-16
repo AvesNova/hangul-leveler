@@ -6,8 +6,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600&family=Noto+Serif+KR:wght@400;600&display=swap">
-  <link rel="stylesheet" href="/static/reader.css">
-  <script type="module" src="/static/reader.js"></script>
+  <link rel="stylesheet" href="{{ asset_url('reader.css') }}">
+  <script type="module" src="{{ asset_url('reader.js') }}"></script>
 {% endblock %}
 {% block content %}
 <section class="reader{% if dev %} dev{% endif %}" aria-label="Reader">

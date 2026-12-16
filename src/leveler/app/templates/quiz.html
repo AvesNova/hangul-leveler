@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ quiz_type.title }}{% endblock %}
-{% block scripts %}<script type="module" src="/static/quiz.js"></script>{% endblock %}
+{% block scripts %}<script type="module" src="{{ asset_url('quiz.js') }}"></script>{% endblock %}
 {% block content %}
 <div id="quiz" class="quiz" data-purpose="{{ quiz_type.purpose }}"
   data-flag="{{ 'true' if quiz_type.offers_flag else 'false' }}"

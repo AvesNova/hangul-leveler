@@ -301,3 +301,44 @@ def test_stop_makes_a_final_backup_of_unsaved_answers(tmp_path):
     assert calls == [1]
     backup.stop(final_backup=True)  # nothing new since: no second backup
     assert calls == [1]
+
+
+def test_pages_name_their_scripts_by_the_app_version(client):
+    """A page carries the app's version and asks for every script and style at an address
+    that holds it, and the import map sends the scripts' imports of each other there too."""
+    import json
+    import re
+
+    from leveler.app.assets import asset_version
+
+    version = asset_version()
+    assert client.get("/app-version").json() == {"version": version}
+    assert client.get("/app-version").headers["cache-control"] == "no-store"
+    for address in ("/", "/reader", "/quiz", "/results"):
+        page = client.get(address).text
+        assert f'<meta name="app-version" content="{version}">' in page
+        addresses = re.findall(r'(?:src|href)="(/static/[^"]+\.(?:js|css)[^"]*)"', page)
+        assert addresses and all(found.endswith(f"?v={version}") for found in addresses)
+        assert page.index('type="importmap"') < page.index('type="module"')
+    imports = json.loads(re.search(r'<script type="importmap">(.*?)</script>', page).group(1))
+    assert imports["imports"]["/static/word_block.js"] == f"/static/word_block.js?v={version}"
+    assert client.get(f"/static/word_block.js?v={version}").status_code == 200
+
+
+def test_app_version_follows_the_files(tmp_path, monkeypatch):
+    from leveler.app import assets
+
+    static, templates = tmp_path / "static", tmp_path / "templates"
+    static.mkdir()
+    templates.mkdir()
+    (static / "reader.js").write_text("one")
+    (templates / "base.html").write_text("page")
+    monkeypatch.setattr(assets, "STATIC_DIR", static)
+    monkeypatch.setattr(assets, "TEMPLATE_DIR", templates)
+    before = assets.asset_version()
+    assert assets.asset_version() == before
+    (static / "reader.js").write_text("two, longer")
+    assert assets.asset_version() != before
+    changed = assets.asset_version()
+    (templates / "base.html").write_text("another page")
+    assert assets.asset_version() != changed

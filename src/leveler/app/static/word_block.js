@@ -60,6 +60,7 @@ async function post(action, body) {
   return response.json();
 }
 
+const FAULT_SHOWN_MS = 4000; // how long a fault of the app stays on screen before reading goes on
 const unlessRefused = (error) => { if (!error.refused) throw error; };
 
 // Opens the block after the section `content` once `ready` has resolved; `onFinished()` runs
@@ -74,15 +75,27 @@ export async function openWordBlock(content, onFinished, ready) {
     element("word-block").hidden = false;
   }, SLOW_MS);
   const url = `${base}/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/word-block`;
+  let step;
   try {
     const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) throw new Error(`word block: ${response.status}`);
-    startedAt = localIsoNow();
-    take(await response.json());
+    step = await response.json();
   } catch {
-    close();
+    return close();
   } finally {
     clearTimeout(slow);
+  }
+  // Outside the try: an error in showing an item is a fault of the app, and it must not look
+  // like a section without a block.
+  startedAt = localIsoNow();
+  try {
+    take(step);
+  } catch (error) {
+    console.error(error);
+    element("word-block-session").hidden = true;
+    element("word-block").hidden = false;
+    showStatus(`The word cards could not be shown: ${error.message}. Reading goes on.`);
+    setTimeout(close, FAULT_SHOWN_MS);
   }
 }
 

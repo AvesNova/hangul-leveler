@@ -23,6 +23,6 @@
 <p><label for="comment">이유 (안 쓰셔도 됩니다)</label><br>
   <textarea id="comment" rows="2" lang="ko"></textarea></p>
 <p id="comparison-status" class="prompt" role="status"></p>
-<script type="module" src="/static/compare.js"></script>
+<script type="module" src="{{ asset_url('compare.js') }}"></script>
 {% endif %}
 {% endblock %}

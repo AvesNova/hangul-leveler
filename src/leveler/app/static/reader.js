@@ -1,3 +1,4 @@
+import { reloadIfOutOfDate } from "/static/app_version.js";
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
@@ -19,6 +20,7 @@ const cache = new Map(); // section -> the request for it, made during this visi
 const fetched = new Map(); // section -> its content, once a request of this visit has answered
 const NEXT_RETRY_MS = 20000;
 let nextRetry;
+let endingSection = false; // between the last page turn and the quiz or block it opens
 const queueKey = stateKey("events");
 const resumeKey = (book) => stateKey(`${book}:resume`);
 
@@ -373,7 +375,7 @@ function paginate() {
 }
 
 function turn(direction) {
-  if (!data || menu.open || loading || quizOpen() || wordBlockOpen()) return;
+  if (!data || menu.open || loading || endingSection || quizOpen() || wordBlockOpen()) return;
   const page = pages[current];
   if (page && direction > 0) {
     const key = `${page.start}:${page.end}`;
@@ -404,8 +406,15 @@ function turn(direction) {
       const section = data;
       // The block waits for the page times just logged: its length follows them.
       const wordBlock = () => void openWordBlock(section, go, queueSent());
-      if (quizPending(section.quiz)) openQuiz(section, wordBlock);
-      else wordBlock();
+      // An out-of-date page reloads here, before the quiz and the block, which need the
+      // server's newest scripts; the reader comes back to this page and turns it again.
+      // (The events still to send are kept in this browser, so a reload loses none.)
+      endingSection = true;
+      void reloadIfOutOfDate().then(() => {
+        endingSection = false;
+        if (quizPending(section.quiz)) openQuiz(section, wordBlock);
+        else wordBlock();
+      });
     } else {
       go();
     }
@@ -426,9 +435,11 @@ function showMark(button, mark) {
   showRun(button.dataset.lookup);
 }
 
-// A grammar point marked as a whole is drawn as one highlight: its units lose their inner
-// corners, and a unit after a space reaches back over it (run-gap). A unit of a grammar point
-// marked on its own (a word tapped by itself) keeps its own highlight.
+// A grammar point marked as a whole is drawn as one highlight where its units touch: touching
+// units lose their inner corners, and a unit right after a space reaches back over it
+// (run-gap). Units with other text between them (a number, another word) are separate pieces
+// with their own round corners. A unit of a grammar point marked on its own (a word tapped by
+// itself) keeps its own highlight.
 let groupOf = new Map();
 
 function indexGroups() {
@@ -438,18 +449,32 @@ function indexGroups() {
   }
 }
 
+// How `later` follows `earlier` on the page: "touching" (nothing between them), "space" (the
+// end of one eojeol and the start of the next), or null (something else stands between).
+function joint(earlier, later) {
+  if (!earlier || !later) return null;
+  if (earlier.nextSibling === later) return "touching";
+  const acrossSpace = earlier.parentElement !== later.parentElement
+    && earlier.parentElement.lastChild === earlier
+    && later.parentElement.firstChild === later
+    && earlier.parentElement.nextElementSibling === later.parentElement;
+  return acrossSpace ? "space" : null;
+}
+
 function showRun(word) {
   const group = groupOf.get(word);
   const button = flow.querySelector(`[data-lookup="${word}"]`);
   if (!button) return;
   const mark = state.marked[word];
-  const whole = group && mark && group.every((unit) => state.marked[unit] === mark);
+  const whole = Boolean(group && mark && group.every((unit) => state.marked[unit] === mark));
   const index = whole ? group.indexOf(word) : -1;
+  const unit = (position) => flow.querySelector(`[data-lookup="${group[position]}"]`);
+  const before = index > 0 ? joint(unit(index - 1), button) : null;
+  const after = whole && index < group.length - 1 ? joint(button, unit(index + 1)) : null;
   button.classList.toggle("run", whole);
-  button.classList.toggle("run-first", index === 0);
-  button.classList.toggle("run-last", whole && index === group.length - 1);
-  const previous = index > 0 ? flow.querySelector(`[data-lookup="${group[index - 1]}"]`) : null;
-  button.classList.toggle("run-gap", Boolean(previous) && previous.parentElement !== button.parentElement);
+  button.classList.toggle("run-first", whole && !before);
+  button.classList.toggle("run-last", whole && !after);
+  button.classList.toggle("run-gap", before === "space");
 }
 
 // The units a tap on `word` looks up: a grammar point of several units (-기도 전에) is one.
@@ -633,7 +658,11 @@ readingPreference("reader-spacing", "reader:spacing", "1.65", (value) => {
 readingPreference("reader-font", "reader:font", "serif", (value) => { flow.dataset.font = value; });
 readingPreference("reader-gloss", "reader:gloss", "inline", (value) => { flow.dataset.gloss = value; });
 
-document.addEventListener("visibilitychange", () => record(document.hidden ? "hidden" : "visible"));
+document.addEventListener("visibilitychange", () => {
+  record(document.hidden ? "hidden" : "visible");
+  // Coming back to the reader is a good moment to pick up a server update: nothing is open.
+  if (!document.hidden && !quizOpen() && !wordBlockOpen()) void reloadIfOutOfDate();
+});
 window.addEventListener("online", sendQueued);
 setSize(textSize);
 flow.style.textAlign = alignment;
