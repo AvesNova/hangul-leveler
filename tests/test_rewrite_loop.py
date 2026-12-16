@@ -14,11 +14,12 @@ from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
     FACTS_SYSTEM,
     PLAN_DRAFT_FORMAT,
+    QUIZ_OPTIONS_SYSTEM,
     QUIZ_SYSTEM,
 )
 from leveler.rewrite.providers import FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
-from leveler.rewrite.run import continue_run, rewrite_sections, write_book
+from leveler.rewrite.run import continue_run, rewrite_sections, section_record, write_book
 from leveler.rewrite.sections import Section
 from leveler.text import tags
 
@@ -166,6 +167,8 @@ def test_the_closed_book_filter_sees_names_masked_and_drops_are_counted(tmp_path
         "kept": 1,
         "answer_longest": 0,
         "answer_longest_kept": 0,
+        "answer_stands_out": 0,
+        "answer_stands_out_kept": 0,
     }
     assert set(result.quiz_written.masks) == {"민지", "Minji"}
 
@@ -250,3 +253,253 @@ def test_a_right_option_longer_than_every_wrong_one_is_flagged():
     assert flag(["a", "a long right answer", "b", "c", "d"], "B")
     assert not flag(["aaaa", "bbbb", "c", "d", "e"], "B")  # a tie is no tell
     assert not flag(["a much longer wrong one", "bb", "c", "d", "e"], "B")
+
+
+def test_a_right_option_stands_out_only_past_both_the_ratio_and_the_margin():
+    from leveler.rewrite.option_lengths import (
+        ANSWER_LENGTH_MARGIN,
+        ANSWER_LENGTH_RATIO,
+        answer_stands_out,
+        standing_out,
+    )
+    from leveler.rewrite.questions import Question
+
+    assert (ANSWER_LENGTH_RATIO, ANSWER_LENGTH_MARGIN) == (1.25, 8)
+
+    def question(options, answer):
+        return Question("q?", tuple(options), answer, ())
+
+    def flag(right_length, longest_wrong_length, answer="C"):
+        options = ["w" * longest_wrong_length, "w", "w", "w", "w" * longest_wrong_length]
+        options["ABCDE".index(answer)] = "r" * right_length
+        return answer_stands_out(question(options, answer))
+
+    assert flag(40, 32)  # exactly 1.25 times as long and 8 characters longer
+    assert not flag(39, 32)  # 7 longer and under 1.25 times
+    assert flag(20, 12) and not flag(19, 12)  # the margin decides: 8 longer, 7 longer
+    assert flag(50, 40) and not flag(49, 40)  # the ratio decides: 1.25 times, 1.225 times
+    assert not flag(48, 40)  # 8 longer, but only 1.2 times as long
+    assert not flag(6, 5) and not flag(9, 2)  # short answers: under the margin
+    assert not flag(30, 30) and not flag(20, 30)  # a tie, a longer wrong option
+    assert flag(40, 32, answer="A") and flag(40, 32, answer="E")
+
+    # lengths are of the stripped text
+    assert not answer_stands_out(question(["a" * 12, "b" * 12 + " " * 10, "c", "d", "e"], "B"))
+    assert answer_stands_out(question(["a" * 12 + " " * 10, "b" * 20, "c", "d", "e"], "B"))
+    # no options (a yes/no fact check), an answer beyond the options
+    assert not answer_stands_out(question([], "yes"))
+    assert not answer_stands_out(question(["a" * 30, "b"], "E"))
+    plain = question(["one", "two", "three", "four", "five"], "A")
+    long_answer = question(["a" * 30, "b", "c", "d", "e"], "A")
+    assert standing_out([plain, long_answer, plain, long_answer]) == [2, 4]
+
+
+def test_a_repair_replaces_the_options_unless_it_is_malformed_or_changes_the_answer():
+    from leveler.rewrite.option_lengths import merge_repairs, repair_listing
+    from leveler.rewrite.questions import Question
+
+    questions = [
+        Question(f"question {n}?", ("a" * 30, "b", "c", "d", "e"), "A", (n,)) for n in range(1, 8)
+    ]
+    even = ["a" * 12, "b" * 11, "c" * 12, "d" * 13, "e" * 12]
+    reply = [
+        {"number": 1, "options": even, "answer": "A"},
+        {"number": 2, "options": even, "answer": "B"},  # the answer letter changed
+        {"number": 3, "options": even[:4], "answer": "A"},  # an option is missing
+        {"number": 4, "options": [*even[:4], "  "], "answer": "A"},  # an empty option
+        {"number": 5, "options": even, "answer": "A"},
+        {"number": 5, "options": even, "answer": "A"},  # given twice
+        {"number": 7, "options": even, "answer": "A"},  # not sent for repair
+        {"number": 9, "options": even, "answer": "A"},  # no such question
+        "not an item",
+    ]  # and nothing for question 6
+    merged, replaced = merge_repairs(questions, [1, 2, 3, 4, 5, 6], reply)
+    assert replaced == [1]
+    assert merged[0] == Question("question 1?", tuple(even), "A", (1,))
+    assert merged[1:] == questions[1:]
+    assert questions[0].options[0] == "a" * 30  # the originals are untouched
+
+    listing = repair_listing(questions, [2, 5])
+    assert listing.startswith("2. question 2?\n   A. " + "a" * 30 + "\n   B. b\n")
+    assert "   Correct: A\n   Source paragraphs: 2\n5. question 5?" in listing
+    assert "question 1?" not in listing
+
+
+LONG_ANSWER_QUIZ = {
+    "question": "What did 민지 buy?",
+    "options": ["a pear", "the hard apples she saw at the market", "rice", "tea", "fish"],
+    "answer": "B",
+}
+EVEN_OPTIONS = ["some pears", "hard apples", "a rice bag", "Mina's tea", "fresh fish"]
+
+
+def _quiz_model(written: list[dict], repaired: list[dict]):
+    """The scripted model, writing `written` as the quiz and `repaired` as the option repair."""
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        numbers = range(1, len(written) + 1)
+        if system == QUIZ_OPTIONS_SYSTEM:
+            return json.dumps({"questions": repaired, "names": ["Mina"]})
+        if system.startswith(QUIZ_SYSTEM[:40]):
+            questions = [{**q, "paragraphs": [1]} for q in written]
+            return json.dumps({"questions": questions, "names": ["Minji"]})
+        if system == ANSWER_BLIND_SYSTEM:
+            return json.dumps({"answers": [{"number": n, "answer": "A"} for n in numbers]})
+        if "<passage>" in text and "Where did" in text:  # open-book filter, final answerer
+            return json.dumps({"answers": [{"number": n, "answer": "B"} for n in numbers]})
+        return _model(system, messages)
+
+    return model
+
+
+def _quiz_calls(calls):
+    """(role, kind of call) of the quiz writer's and the filters' calls, in the order made."""
+    lines = (calls.directory / "calls.jsonl").read_text().splitlines()
+    systems = {path.stem: path.read_text() for path in (calls.directory / "prompts").iterdir()}
+    kinds = {QUIZ_OPTIONS_SYSTEM: "repair", ANSWER_BLIND_SYSTEM: "closed book"}
+    return [
+        (call["role"], kinds.get(systems[call["system"]], "other"))
+        for call in map(json.loads, lines)
+        if call["role"] in ("quiz_writer", "quiz_filter")
+    ]
+
+
+def test_flagged_questions_are_repaired_once_before_the_filters(tmp_path):
+    repaired = [{"number": 2, "options": EVEN_OPTIONS, "answer": "B"}]
+    calls = _calls(tmp_path, _quiz_model([QUIZ, LONG_ANSWER_QUIZ], repaired))
+    section = Section(0, "장", 1, 1, SOURCE)
+    result = rewrite_section(
+        calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
+    )
+    assert _quiz_calls(calls) == [
+        ("quiz_writer", "other"),
+        ("quiz_writer", "repair"),
+        ("quiz_filter", "closed book"),
+        ("quiz_filter", "other"),
+    ]
+    # the repair is sent the source and only the flagged question, under its number
+    request = content_text(calls.providers["quiz_writer"].calls[1][1][0]["content"])
+    assert "<section>\n[1] 민지는 시장에" in request
+    assert "2. What did 민지 buy?" in request and "Correct: B" in request
+    assert "Where did 민지 go first?" not in request
+    # both filters see the repaired options, with the repair's names masked too
+    closed, opened = (
+        content_text(messages[0]["content"])
+        for system, messages in calls.providers["quiz_filter"].calls
+    )
+    for seen in (closed, opened):
+        assert "hard apples" in seen and "she saw at the market" not in seen
+    assert "Mina's tea" in opened and "Mina" not in closed
+    assert result.quiz_written.questions[1].question.options == tuple(EVEN_OPTIONS)
+    assert [q.options[1] for q in result.quiz_option_repair.written] == [
+        "the market",
+        "the hard apples she saw at the market",
+    ]
+    # the reader's quiz is the repaired one
+    assert result.quiz_answers[1].question.options == tuple(EVEN_OPTIONS)
+
+    record = json.loads(json.dumps(section_record(result, BUDGET, 0.0)))  # as it reads back
+    assert record["quiz_option_repair"] == {"flagged": [2], "replaced": [2]}
+    assert record["quiz_written_before_option_repair"][1]["options"] == LONG_ANSWER_QUIZ["options"]
+    assert record["quiz_written"][1]["options"] == EVEN_OPTIONS
+    assert record["quiz_written"][1]["answer_stands_out"] is False
+    statistics = record["quiz_filter"]
+    assert statistics["answer_stands_out_before_repair"] == 1
+    assert statistics["option_repairs_replaced"] == 1
+    assert statistics["answer_stands_out"] == 0 and statistics["answer_stands_out_kept"] == 0
+    assert record["quiz_names"] == ["Minji", "Mina"]
+
+
+def test_an_unusable_repair_keeps_the_question_and_is_not_tried_again(tmp_path):
+    repaired = [{"number": 2, "options": EVEN_OPTIONS, "answer": "C"}]
+    calls = _calls(tmp_path, _quiz_model([QUIZ, LONG_ANSWER_QUIZ], repaired))
+    section = Section(0, "장", 1, 1, SOURCE)
+    result = rewrite_section(
+        calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
+    )
+    assert [role for role, kind in _quiz_calls(calls)].count("quiz_writer") == 2
+    assert result.quiz_written.questions[1].question.options == tuple(LONG_ANSWER_QUIZ["options"])
+    statistics = section_record(result, BUDGET, 0.0)["quiz_filter"]
+    assert statistics["answer_stands_out_before_repair"] == 1
+    assert statistics["option_repairs_replaced"] == 0
+    assert statistics["answer_stands_out"] == 1 and statistics["answer_stands_out_kept"] == 1
+
+
+def test_a_repair_reply_cut_off_at_the_output_limit_keeps_the_quiz_as_written():
+    from leveler.rewrite.questions import Question, repair_option_lengths
+    from leveler.rewrite.roles import ReplyCutOff
+
+    class CutOff:
+        def json(self, *arguments):
+            raise ReplyCutOff("stopped at the output limit")
+
+    quiz = [Question.from_json({**LONG_ANSWER_QUIZ, "paragraphs": [1]})]
+    repair = repair_option_lengths(CutOff(), Section(0, "장", 1, 1, SOURCE), quiz)
+    assert repair.questions == quiz and repair.flagged == [1] and repair.replaced == []
+
+
+def test_no_repair_call_is_made_when_no_question_is_flagged(tmp_path):
+    calls = _calls(tmp_path)
+    section = Section(0, "장", 1, 1, SOURCE)
+    result = rewrite_section(
+        calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
+    )
+    assert _quiz_calls(calls) == [
+        ("quiz_writer", "other"),
+        ("quiz_filter", "closed book"),
+        ("quiz_filter", "other"),
+    ]
+    record = json.loads(json.dumps(section_record(result, BUDGET, 0.0)))  # as it reads back
+    assert record["quiz_option_repair"] == {"flagged": [], "replaced": []}
+    assert record["quiz_written_before_option_repair"] == [{**QUIZ, "paragraphs": [1]}]
+    assert record["quiz_filter"]["answer_stands_out_before_repair"] == 0
+
+
+def test_a_record_written_before_the_option_repair_is_still_read(tmp_path):
+    """Old run records stay on disk: a run resumes past them, the book and its quiz are
+    published from them, and the closed-book recheck reads their written questions."""
+    from leveler.books.rewritten import section_quiz
+    from leveler.rewrite.questions import Question
+
+    sections = [Section(0, "장", 1, 2, SOURCE), Section(0, "장", 2, 2, ("민지는 잤다",))]
+    old_question = {**QUIZ, "paragraphs": [1]}
+    old_record = {
+        "id": sections[0].id,
+        "title": "0-1",
+        "number": 1,
+        "accepted": True,
+        "source": list(SOURCE),
+        "quiz_written": [
+            {**old_question, "closed_book": "A", "open_book": "B", "answer_longest": False}
+        ],
+        "quiz_names": ["Minji"],
+        "quiz_filter": {"written": 1, "kept": 1, "answer_longest": 0, "answer_longest_kept": 0},
+        "quiz": [old_question],
+        "quiz_model_answers": ["B"],
+        "paragraphs": ["민지는 시장에 갔다"],
+    }
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "sections.jsonl").write_text(json.dumps(old_record, ensure_ascii=False) + "\n")
+    books = tmp_path / "books"
+    records = rewrite_sections(
+        sections,
+        _scorer(),
+        _calls(run_dir),
+        BUDGET,
+        "책",
+        lambda chapter: (),
+        {section.id: _arm(section) for section in sections},
+        None,
+        lambda finished: write_book(books, "story", run_dir, finished),
+        lambda message: None,
+    )
+    assert records[0] == old_record  # kept as written, not written again
+    assert "quiz_written_before_option_repair" in records[1]
+    # as `leveler rewrite quiz-filter` reads the written questions
+    assert [Question.from_json(q) for q in records[0]["quiz_written"]] == [
+        Question(QUIZ["question"], tuple(QUIZ["options"]), "B", (1,))
+    ]
+    book = books / "story-rewrite" / "book.md"
+    assert section_quiz(book, 0) == {"section": sections[0].id, "questions": [old_question]}

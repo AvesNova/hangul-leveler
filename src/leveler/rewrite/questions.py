@@ -8,7 +8,9 @@ at fault there, not the rewrite.
 The quiz (A-E) is held out: the rewriter never sees it. A question is kept only if a model
 without the text guesses it wrong (closed book; otherwise it is answerable from general
 knowledge or the options) and a model with the source answers it right (open book; otherwise
-it is ambiguous or wrongly keyed). The closed-book model sees the story's names replaced by
+it is ambiguous or wrongly keyed). Before the filters, questions whose correct option stands
+out by its length (option_lengths.py) go back to the quiz writer once, to even out their
+options. The closed-book model sees the story's names replaced by
 placeholders (masking.py), so it cannot answer from memory of the published novel. The quiz
 is answered once by a model from the final rewrite and later by the owner after reading.
 
@@ -20,17 +22,28 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 from .masking import mask_names
+from .option_lengths import answer_stands_out, merge_repairs, repair_listing, standing_out
 from .prompts import (
     ANSWER_BLIND_SYSTEM,
     ANSWER_FROM_TEXT_SYSTEM,
     ANSWERS_SCHEMA,
     FACTS_SCHEMA,
     FACTS_SYSTEM,
+    QUIZ_OPTIONS_SCHEMA,
+    QUIZ_OPTIONS_SYSTEM,
     QUIZ_SCHEMA,
     QUIZ_SYSTEM,
     numbered,
 )
-from .roles import ANSWERER, CHECKER, FACT_WRITER, QUIZ_FILTER, QUIZ_WRITER, Calls
+from .roles import (
+    ANSWERER,
+    CHECKER,
+    FACT_WRITER,
+    QUIZ_FILTER,
+    QUIZ_WRITER,
+    Calls,
+    ReplyCutOff,
+)
 from .sections import Section
 
 EOJEOL_PER_FACT = 40  # dense while the loop is being checked; can be cut later
@@ -100,6 +113,49 @@ def write_quiz(
     )
     questions = [Question.from_json(q) for q in reply["questions"] if q["options"]]
     return questions, list(reply["names"])
+
+
+@dataclass(frozen=True)
+class OptionRepair:
+    """The quiz before and after the one repair of options that stand out by length."""
+
+    written: list[Question]  # the quiz as the writer first wrote it
+    questions: list[Question]  # the quiz with the repaired options put in
+    flagged: list[int]  # numbers (from 1) of the questions sent for repair
+    replaced: list[int]  # numbers of the questions whose repair was usable and put in
+    names: list[str]  # the names as the writer spelled them in the repaired options
+
+    def counts(self) -> dict:
+        return {
+            "answer_stands_out_before_repair": len(self.flagged),
+            "option_repairs_replaced": len(self.replaced),
+        }
+
+
+def repair_option_lengths(calls: Calls, section: Section, quiz: list[Question]) -> OptionRepair:
+    """The quiz with the options rewritten of every question whose correct option stands out
+    by length: one call to the quiz writer, made only when a question is flagged, and never
+    repeated (a question still flagged afterwards is counted, in `FilteredQuiz.counts`). A
+    reply cut off at the output limit repairs nothing: the quiz stays as written, since a
+    flaw in the quiz must not stop the section from being written."""
+    flagged = standing_out(quiz)
+    if not flagged:
+        return OptionRepair(quiz, quiz, [], [], [])
+    listing = repair_listing(quiz, flagged)
+    content = f"{_source_message(section)}\n\n<questions>\n{listing}\n</questions>"
+    try:
+        reply = calls.json(
+            QUIZ_WRITER,
+            QUIZ_OPTIONS_SYSTEM,
+            [{"role": "user", "content": content}],
+            section.id,
+            QUIZ_OPTIONS_SCHEMA,
+        )
+    except ReplyCutOff:
+        return OptionRepair(quiz, quiz, flagged, [], [])
+    repaired, replaced = merge_repairs(quiz, flagged, reply.get("questions") or [])
+    names = [name for name in reply.get("names") or [] if isinstance(name, str)]
+    return OptionRepair(quiz, repaired, flagged, replaced, names)
 
 
 def answer(
@@ -177,6 +233,7 @@ class QuizFilter:
             "closed_book": self.closed_book,
             "open_book": self.open_book,
             "answer_longest": self.answer_longest,
+            "answer_stands_out": answer_stands_out(self.question),
         }
 
 
@@ -198,6 +255,10 @@ class FilteredQuiz:
             "kept": sum(f.kept for f in self.questions),
             "answer_longest": sum(f.answer_longest for f in self.questions),
             "answer_longest_kept": sum(f.answer_longest and f.kept for f in self.questions),
+            "answer_stands_out": sum(answer_stands_out(f.question) for f in self.questions),
+            "answer_stands_out_kept": sum(
+                answer_stands_out(f.question) and f.kept for f in self.questions
+            ),
         }
 
 

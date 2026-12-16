@@ -5,6 +5,8 @@ rewritten book the reader shows.
       config.json      settings, roles, budget, prompt version, code version
       calls.jsonl      every model call (roles.py), prompts/ the system prompts
       sections.jsonl   one record per finished section: questions, attempts, the chosen one
+                       (`quiz_written`: the quiz the filters saw, after the option repair;
+                       `quiz_written_before_option_repair`: as the writer first wrote it)
   <private repo>/books/<book>-rewrite/
       book.md          the run's finished sections in book order, one chapter each
       rewrite.json     source book, run, and each section's id, title and quiz
@@ -59,8 +61,19 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         },
         "facts": [g.to_json() for g in result.facts_written],
         "quiz_written": [f.to_json() for f in result.quiz_written.questions],
+        "quiz_written_before_option_repair": [
+            q.to_json() for q in result.quiz_option_repair.written
+        ],
+        "quiz_option_repair": {
+            "flagged": result.quiz_option_repair.flagged,
+            "replaced": result.quiz_option_repair.replaced,
+        },
         "quiz_names": result.quiz_names,
-        "quiz_filter": {**result.quiz_written.counts(), "masks": result.quiz_written.masks},
+        "quiz_filter": {
+            **result.quiz_written.counts(),
+            **result.quiz_option_repair.counts(),
+            "masks": result.quiz_written.masks,
+        },
         "quiz": [g.question.to_json() for g in result.quiz_answers],
         "quiz_model_answers": [g.answered for g in result.quiz_answers],
         "attempts": [a.summary(budget, result.source) for a in result.attempts],

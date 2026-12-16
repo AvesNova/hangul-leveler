@@ -523,7 +523,12 @@ words the reader probably does not know).
    and A–D questions, about one per 40 eojeol while the loop is being checked, each with the source paragraphs it rests on. The
    checker answers them from the *source*; a question it gets wrong there is dropped.
 2. **Held-out quiz** (quiz writer, sees the source): twenty A–E questions in English on causes,
-   motives, sequence and reveals, and the names as it spelled them. Kept only if a model guesses
+   motives, sequence and reveals, and the names as it spelled them. A question whose correct
+   option stands out by length (strictly the longest, at least 1.25 times and at least 8
+   characters longer than the longest wrong option; `rewrite/option_lengths.py`) goes back to
+   the quiz writer once, with the source, to have its five options evened out; a repair that
+   is malformed or changes the answer letter is not used, and the record keeps the quiz as
+   first written (`quiz_written_before_option_repair`) and the counts before and after. Kept only if a model guesses
    it wrong without the text (closed book) and answers it right with the source (open book); the
    first eight kept are the quiz. In the closed-book test only, every name and invented term
    (the chapter's names list and the writer's spellings) is replaced by an invented placeholder,

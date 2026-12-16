@@ -1,6 +1,7 @@
 """Every prompt of the rewrite loop, and the JSON schemas of its structured replies.
 
-Roles (docs/SPEC.md, Rewriter): the fact writer and the quiz writer read the source section;
+Roles (docs/SPEC.md, Rewriter): the fact writer and the quiz writer read the source section
+(the quiz writer also evens out the options of questions whose answer stands out by length);
 the quiz filters answer the quiz without the text (closed book) and with the source (open
 book); the rewriter writes the section and repairs it; the checker answers the fact checks
 from the rewrite alone; the final answerer answers the quiz from the final rewrite.
@@ -412,7 +413,9 @@ action, a detail from a different moment, a true event given the wrong cause. Ne
 question's own words point to the answer, and never make the wrong options absurd or \
 off-topic.
 
-Use Korean names as written in the text. Spread the correct answers over A to E. `paragraphs` \
+Use Korean names as written in the text. Spread the correct answers over A to E. Each \
+`question` and each option is final text as the learner will see it, with no false starts, \
+self-corrections or notes. `paragraphs` \
 lists the numbers of the source paragraphs the answer rests on. `names` lists every name, \
 invented word and title of the story exactly as you spelled them in the questions and options \
 (the closed-book test replaces them with placeholders)."""
@@ -431,6 +434,50 @@ QUIZ_SCHEMA = {
                     "paragraphs": {"type": "array", "items": {"type": "integer"}},
                 },
                 "required": ["question", "options", "answer", "paragraphs"],
+                "additionalProperties": False,
+            },
+        },
+        "names": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["questions", "names"],
+    "additionalProperties": False,
+}
+
+QUIZ_OPTIONS_SYSTEM = """\
+You repair multiple-choice comprehension questions about one section of a Korean novel. An \
+adult learner answers them after reading a simplified rewrite of the section. In each question \
+you are given, the correct option is clearly longer than the four wrong ones, so someone who \
+has not read the section can pick it by its length alone.
+
+Rewrite the five options of each question so that all five have similar length and detail and \
+none stands out. You may shorten the correct option, lengthen the wrong ones, or both. The \
+question itself stays as it is. Keep the meaning of the correct option and keep it under the \
+same letter: it must still be the one correct answer, with nothing added that the section \
+does not state. Keep every wrong option wrong, tempting to a careless reader and clearly \
+wrong to one who understood. Build what you add to a wrong option from things that really are \
+in the section: another character's action, a detail from a different moment, a true event \
+given the wrong cause. Never make a wrong option absurd or off-topic.
+
+Write in simple English and spell names as the questions spell them. Each option is final \
+text as the learner will see it, with no false starts, self-corrections or notes. Reply with \
+every question you were given, under its `number`: its five `options` in order A to E and its \
+`answer` letter, which does not change. `names` lists every name, invented word and title of \
+the story exactly as you spelled them in the options (the closed-book test replaces them with \
+placeholders)."""
+
+QUIZ_OPTIONS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "questions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "number": {"type": "integer"},
+                    "options": {"type": "array", "items": {"type": "string"}},
+                    "answer": {"type": "string", "enum": ["A", "B", "C", "D", "E"]},
+                },
+                "required": ["number", "options", "answer"],
                 "additionalProperties": False,
             },
         },
@@ -565,6 +612,8 @@ PROMPT_VERSION = hashlib.sha256(
             FACTS_SCHEMA,
             QUIZ_SYSTEM,
             QUIZ_SCHEMA,
+            QUIZ_OPTIONS_SYSTEM,
+            QUIZ_OPTIONS_SCHEMA,
             ANSWER_FROM_TEXT_SYSTEM,
             ANSWER_BLIND_SYSTEM,
             ANSWERS_SCHEMA,

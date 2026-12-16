@@ -1,8 +1,8 @@
 """The rewrite loop for one section (docs/SPEC.md, Rewriter, The loop):
 
   1. fact checks from the source, kept if the checker answers them right from the source;
-     a held-out quiz, kept if a model without the text (names masked) gets it wrong and one
-     with it right
+     a held-out quiz, its options evened out once where the answer stands out by length,
+     kept if a model without the text (names masked) gets it wrong and one with it right
   2. the retelling (retelling.py): the rewriter follows the section's vocabulary plan
      (planned.py) through the arm's passes, each checked against the plan and the fact checks
   3. the quiz is answered from the final text by a model
@@ -43,9 +43,11 @@ from .questions import (
     QUIZ_KEPT,
     FilteredQuiz,
     Graded,
+    OptionRepair,
     checkable_facts,
     filter_quiz,
     final_answers,
+    repair_option_lengths,
     write_facts,
     write_quiz,
 )
@@ -150,8 +152,9 @@ def thread_turn(request: str, cached: bool) -> dict:
 class SectionResult:
     section: Section
     facts_written: list[Graded]  # the checker's answers from the source
-    quiz_written: FilteredQuiz
+    quiz_written: FilteredQuiz  # the quiz after the option repair, as the filters saw it
     quiz_names: list[str]  # the names as the quiz writer spelled them
+    quiz_option_repair: OptionRepair  # the quiz as first written, and what was repaired
     source: Difficulty
     attempts: list[Attempt] = field(default_factory=list)
     chosen: int = 0
@@ -179,10 +182,14 @@ def rewrite_section(
     facts_written = checkable_facts(calls, section, write_facts(calls, section))
     facts = [g.question for g in facts_written if g.correct]
     questions, quiz_names = write_quiz(calls, section)
-    quiz_written = filter_quiz(calls, section, questions, [*context.names, *quiz_names])
+    option_repair = repair_option_lengths(calls, section, questions)
+    quiz_names = list(dict.fromkeys([*quiz_names, *option_repair.names]))
+    quiz_written = filter_quiz(
+        calls, section, option_repair.questions, [*context.names, *quiz_names]
+    )
     quiz = quiz_written.kept[:QUIZ_KEPT]
     source = scorer.difficulty(section.paragraphs, units_before)
-    result = SectionResult(section, facts_written, quiz_written, quiz_names, source)
+    result = SectionResult(section, facts_written, quiz_written, quiz_names, option_repair, source)
 
     aimed = budget.for_rewriter()
     book = book_message(context)
