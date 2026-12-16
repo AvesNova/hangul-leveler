@@ -4,10 +4,12 @@ Invented Korean text and names only."""
 
 import json
 import threading
+from functools import lru_cache
 
 import pytest
 from kiwipiepy import Kiwi
 
+from leveler.app.main import create_app
 from leveler.books.annotation.steps import book_steps, written_words
 from leveler.books.glossary.decisions import Decisions, TermDecision, WordFix, sentence_key
 from leveler.books.glossary.reader import GlossaryRun, reader_step, shown_units
@@ -448,3 +450,56 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     layout = reader.rendered_chapter("book", 0)["layout"]
     context = page_snapshot(layout, 0, len(layout.groups)).context_text
     assert {u.lemma for u in reader.resolve_page_in_book("book", context)} >= {"일거리", "친구"}
+
+
+def test_a_page_built_while_the_glossary_changes_is_not_saved_as_the_new_glossarys(
+    tmp_path, lexicon_path
+):
+    """A build that started before a words record was written saves its page under the
+    glossary it read: after a restart the page is built with the record, not served stale."""
+    reader, book = make_reader(tmp_path, lexicon_path, text="# 장\n\n친구가 일이 됬다.\n")
+    title, body = reader.chapters(book)[0]
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    store.create(make_run_json(store.run_id, {}))
+    store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
+    set_active(glossary_dir(book), store.run_id)
+    text_before_the_record = reader.page_text(book, 0, title, body)
+    record = {"step": 1, "piece": 1, "chapter": 0, "accepted": [
+        fix("친구가 일이 됬다.", "일이", "slang", "일거리", gloss="work").to_json()]}  # fmt: skip
+    store.append_word_record(record)
+    reader.build_page(book, 0, text_before_the_record, None)  # the build ends after the change
+
+    restarted = create_app(reader.settings).state.reader
+    words = restarted.chapter_data(book, 0, title, body)["words"].values()
+    assert "일거리" in {row["lemma"] for row in words}
+
+
+def test_two_threads_asking_for_the_glossary_at_once_get_the_same_run(tmp_path, lexicon_path):
+    """Pages are compared by the glossary object they were built with: a run loaded twice at
+    the same stamp would make a page just built look like a page of another text."""
+    reader, book = make_reader(tmp_path, lexicon_path, text="# 장\n\n친구가 일이 됬다.\n")
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    store.create(make_run_json(store.run_id, {}))
+    store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
+    set_active(glossary_dir(book), store.run_id)
+    # Both loads would meet here if two could run at once; one alone gives up waiting.
+    both_loading = threading.Barrier(2, timeout=1)
+    load_run = reader.load_glossary.__wrapped__
+
+    def load_when_both_are_here_or_alone(*arguments):
+        try:
+            both_loading.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return load_run(*arguments)
+
+    reader.load_glossary = lru_cache(maxsize=4)(load_when_both_are_here_or_alone)
+    loaded = []
+    threads = [
+        threading.Thread(target=lambda: loaded.append(reader.glossary(book))) for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert loaded[0] is not None and loaded[0] is loaded[1]

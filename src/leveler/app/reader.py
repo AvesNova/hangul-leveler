@@ -101,12 +101,28 @@ class TappableUnit(NamedTuple):
     gloss: str | None = None  # the glossary's meaning of an invented term or a corrected word
 
 
+class PageText(NamedTuple):
+    """Everything a section's page is built from (`Reader.page_text`)."""
+
+    title: str
+    body: str
+    # (index, title, body) of the chapters before it its words' repeat counts reach into
+    before: tuple[tuple[int, str, str], ...]
+    glossary: GlossaryRun | None
+    lexicon_revision: int | None
+    # `run_stamp` of the glossary files when `glossary` was loaded: names it across restarts
+    glossary_stamp: tuple[int | None, ...]
+
+    def digest(self) -> str:
+        """Identifies the text a page was built from across restarts of the server."""
+        identity = [self.title, self.body, self.before, self.glossary_stamp, self.lexicon_revision]
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
 class BuiltPage(NamedTuple):
     """A section's page as last built: from which text and with which learner model."""
 
-    # title, body, the chapters before it its words' repeat counts reach into
-    # (Reader.page_text), glossary run and lexicon revision
-    text: tuple
+    text: PageText
     learner: object  # a StrengthLearner, None (no evidence yet) or FROM_DISK
     data: dict
 
@@ -162,6 +178,7 @@ class Reader:
         self.reading_log = ReadingLog(settings.private_repo / "reader")
         self.dev_log = ReadingLog(settings.private_repo / "reader" / "dev")
         self.preparation_lock = Lock()
+        self.glossary_lock = Lock()
         self.model_lock = Lock()
         self.load_chapters = lru_cache(maxsize=16)(self._load_chapters)
         self.lexicon = lru_cache(maxsize=2)(self._load_lexicon)
@@ -237,10 +254,15 @@ class Reader:
         """The book's active glossary run (reloaded when its files change), or None. The same
         object is returned while nothing changed, so it can key the caches below. A rewritten
         book uses its source book's run, every term at once (no steps)."""
+        return self.stamped_glossary(path)[0]
+
+    def stamped_glossary(self, path: Path) -> tuple[GlossaryRun | None, tuple[int | None, ...]]:
+        """`glossary` and the `run_stamp` it was loaded at. One thread at a time, so two
+        threads asking at the same stamp get the same object, not a run loaded twice."""
         source = rewrite_source(path)
-        if source is not None:
-            return self.load_glossary(source, run_stamp(source), False)
-        return self.load_glossary(path, run_stamp(path), True)
+        with self.glossary_lock:
+            stamp = run_stamp(source or path)
+            return self.load_glossary(source or path, stamp, source is None), stamp
 
     def learner(self) -> StrengthLearner | None:
         """Return the cached joint model for the current evidence logs."""
@@ -270,19 +292,29 @@ class Reader:
         background: what the reader sees may be one model behind, never one wait behind."""
         book = path.parent.name
         text = self.page_text(path, chapter, title, body)
-        built = self.pages.get((book, chapter))
-        if built is None or built.text != text:
-            built = self.saved_page(path, chapter, text) or self.build_page(
-                path, chapter, text, self.learner_at_hand()
-            )
+        built = self.page_in_memory(book, chapter, text)
+        if built is None:
+            # Under the lock a build holds: a page being built now is finished and found in
+            # memory, not read back from the file that build has just written.
+            with self.preparation_lock:
+                built = self.page_in_memory(book, chapter, text) or self.saved_page(
+                    path, chapter, text
+                )
+        if built is None:
+            built = self.build_page(path, chapter, text, self.learner_at_hand())
         self.prepare_ahead(book, chapter)
         return built.data
 
-    def page_text(self, path: Path, chapter: int, title: str, body: str) -> tuple:
+    def page_in_memory(self, book: str, chapter: int, text: PageText) -> BuiltPage | None:
+        """The section's page as built or loaded last, if it is of this text."""
+        built = self.pages.get((book, chapter))
+        return built if built is not None and built.text == text else None
+
+    def page_text(self, path: Path, chapter: int, title: str, body: str) -> PageText:
         """Everything a section's page is built from: its title and body, the (index, title,
         body) of each chapter before it that lies within one section's length of its start
-        (`REPEAT_WINDOW_EOJEOL`; their words count in its repeat counts), the glossary run and
-        the lexicon revision."""
+        (`REPEAT_WINDOW_EOJEOL`; their words count in its repeat counts), the glossary run (and
+        the stamp it was loaded at) and the lexicon revision."""
         chapters = self.chapters(path)
         before: list[tuple[int, str, str]] = []
         length = 0
@@ -292,19 +324,14 @@ class Reader:
             earlier_title, earlier_body = chapters[index]
             before.insert(0, (index, earlier_title, earlier_body))
             length += page_group_count(earlier_body, earlier_title)
-        return (title, body, tuple(before), self.glossary(path), revision(self.settings.lexicon))
+        glossary, glossary_stamp = self.stamped_glossary(path)
+        lexicon_revision = revision(self.settings.lexicon)
+        return PageText(title, body, tuple(before), glossary, lexicon_revision, glossary_stamp)
 
     def page_file(self, book: str, chapter: int) -> Path:
         return self.settings.cache_dir / "reader-pages" / f"{book}-{chapter}.json"
 
-    def text_digest(self, path: Path, text: tuple) -> str:
-        """Identifies the text a page was built from across restarts of the server."""
-        title, body, before, _glossary, lexicon_revision = text
-        stamp = run_stamp(rewrite_source(path) or path)
-        identity = json.dumps([title, body, before, stamp, lexicon_revision])
-        return hashlib.sha256(identity.encode()).hexdigest()
-
-    def saved_page(self, path: Path, chapter: int, text: tuple) -> BuiltPage | None:
+    def saved_page(self, path: Path, chapter: int, text: PageText) -> BuiltPage | None:
         """The page saved by an earlier run of the server, if it was built from this text. It
         is shown at once after a restart; it may come from older code or an older model, and
         is built again in the background like every page."""
@@ -313,7 +340,7 @@ class Reader:
             saved = json.loads(self.page_file(book, chapter).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        if saved.get("text") != self.text_digest(path, text):
+        if saved.get("text") != text.digest():
             return None
         built = BuiltPage(text, FROM_DISK, saved["data"])
         self.pages[book, chapter] = built
@@ -347,16 +374,27 @@ class Reader:
             self.build_page(path, chapter, text, learner)
 
     def build_page(
-        self, path: Path, chapter: int, text: tuple, learner: StrengthLearner | None
+        self, path: Path, chapter: int, text: PageText, learner: StrengthLearner | None
     ) -> BuiltPage:
         book = path.parent.name
         with self.preparation_lock:  # also: one writer of the page's file at a time
-            data = self.prepare(book, chapter, *text, learner)
+            data = self.prepare(
+                book,
+                chapter,
+                text.title,
+                text.body,
+                text.before,
+                text.glossary,
+                text.lexicon_revision,
+                learner,
+            )
             built = BuiltPage(text, learner, data)
             self.pages[book, chapter] = built
             file = self.page_file(book, chapter)
             file.parent.mkdir(parents=True, exist_ok=True)
-            saved = {"text": self.text_digest(path, text), "data": data}
+            # The digest of the text the page was built from, not of the files as they are
+            # now: a glossary changed during the build must not have this page as its own.
+            saved = {"text": text.digest(), "data": data}
             # A name of its own: another server (or test app) may write the same page now.
             temporary = file.with_name(f"{file.name}.{uuid4().hex}.writing")
             temporary.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
@@ -468,10 +506,17 @@ class Reader:
         if not 0 <= chapter < len(chapters):
             return None
         title, body = chapters[chapter]
-        _, _, before, glossary, lexicon_revision = self.page_text(path, chapter, title, body)
+        text = self.page_text(path, chapter, title, body)
         with self.preparation_lock:
             return self.content_forecasts(
-                path.parent.name, chapter, title, body, before, glossary, lexicon_revision, learner
+                path.parent.name,
+                chapter,
+                title,
+                body,
+                text.before,
+                text.glossary,
+                text.lexicon_revision,
+                learner,
             )
 
     def content_forecasts(

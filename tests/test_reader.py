@@ -4,6 +4,7 @@ import json
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from threading import Event
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -418,9 +419,16 @@ def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path
     restarted = create_app(app.state.settings)
     again = restarted.state.reader
     again.prepare = None
-    assert TestClient(restarted).get("/dev/reader/books/story/chapters/1").json() == second
-    assert again.pages["story", 1].learner is FROM_DISK
-    again.prepare = lru_cache(maxsize=8)(again._prepare)
+    # Background jobs run one at a time, in order: the rebuild the request queues cannot start
+    # (and find nothing to build with) before the test has looked at the page from disk.
+    rebuild_may_start = Event()
+    again.background.submit("held back by the test", rebuild_may_start.wait)
+    try:
+        assert TestClient(restarted).get("/dev/reader/books/story/chapters/1").json() == second
+        assert again.pages["story", 1].learner is FROM_DISK
+        again.prepare = lru_cache(maxsize=8)(again._prepare)
+    finally:
+        rebuild_may_start.set()
     again.background.wait()
     assert again.pages["story", 1].learner is None  # built again, with the current model (none)
     book.write_text(
@@ -434,3 +442,43 @@ def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path
     book.write_text(book.read_text(encoding="utf-8") + "\n\n## 셋\n\n밤이다.", encoding="utf-8")
     assert client.get("/dev/reader/books/story/chapters/2").json()["chapters"][-1] == "셋"
     assert client.get("/dev/reader/books/story/chapters/3").status_code == 404
+
+
+def test_a_page_built_in_the_background_during_a_request_is_served_from_memory(
+    tmp_path, lexicon_path
+):
+    """The request looks for the page, finds none, and the background build finishes before it
+    looks on disk: it serves the page just built, not the copy of it read back from the file
+    (which would count as built by an unknown model and be built a second time)."""
+    private = tmp_path / "external"
+    settings = AppSettings(
+        lexicon=lexicon_path,
+        private_repo=private,
+        data_dir=tmp_path,
+        observations=tmp_path / "no-observations.jsonl",
+        cache_dir=tmp_path / "cache",
+        prepare_plans_on_startup=False,
+    )
+    reader = create_app(settings).state.reader
+    book = private / "books" / "story" / "book.md"
+    book.parent.mkdir(parents=True)
+    book.write_text("# 책\n\n## 하나\n\n민지가 학교에 갔다.", encoding="utf-8")
+
+    class PagesBuiltRightAfterTheFirstLook(dict):
+        looked = False
+
+        def get(self, key, default=None):
+            found = super().get(key, default)
+            if not self.looked:
+                self.looked = True
+                reader.prepare_ahead(*key)
+                reader.background.wait()
+            return found
+
+    reader.pages = PagesBuiltRightAfterTheFirstLook()
+    title, body = reader.chapters(book)[0]
+    data = reader.page(book, 0, title, body)
+    reader.background.wait()
+    built = reader.pages["story", 0]
+    assert reader.page_file("story", 0).is_file()
+    assert built.learner is not FROM_DISK and data is built.data
