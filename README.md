@@ -94,6 +94,55 @@ is never told what an item is. Everything is logged to `reader/word_lanes.jsonl`
 repo, from which the server's state is rebuilt; a changed answer is a new `answer_correction`
 line, never an edit.
 
+A word block has no time limit (its time is measured and logged, nothing more). It ends when no
+card should be shown before the next reading, which each card's schedule decides
+(`src/leveler/lanes/block.py`). With T the expected seconds until the next block (the reading
+seconds per eojeol measured on the section just read times the length of the next section; the
+reading seconds of the section just read when the next one is not written yet; 1800 seconds when
+no page time was logged; fixed and logged when the block starts), a card that was answered
+before is, at the moment of a decision:
+
+- **due** when its due time has come;
+- **better early** when it is not due yet and a review now is closer to the desired retention
+  (0.80) than one at its next opportunity: |R(now) - 0.80| < |R(next opportunity) - 0.80|,
+  with R the FSRS-7 recall chance from the card's memory state;
+- otherwise left for a later block.
+
+The next opportunity is the next block, at now + T. For the lane whose readings are reviews
+(lane C) it is the word's first occurrence in the next section when it has one, at now + T x
+(eojeol position of that occurrence / eojeol of the section); the positions are found once,
+when the block starts, and logged in `block_start` (`reading_review_returns`). This is the
+only place where the lane enters a decision.
+
+Two limits hold a card back whatever its schedule says: it is shown at most three times in a
+block, and a word comes back only after two other items were shown since its last showing,
+whatever the kinds of the items (a new card right after its own word's probe waits too). A
+card is *showable* when spacing lets it through and it is a new card of the block, or due and
+under the cap; it is *waiting* when it is a new card held back by spacing, or a card under the
+cap that is due now or within 60 seconds and not showable (spacing holds it back, or it is not
+due yet). Every draw is random and seeded, so the log reproduces it. The next item:
+
+1. a showable card;
+2. else, if a card is waiting, a gap filler: a due probe ("spacer"), or when no probe is due an
+   extra item;
+3. else a card that is better early and let through by both limits;
+4. else a due probe (every due probe is shown before a block ends);
+5. else the block ends.
+
+An extra item is a word that is not tracked, drawn uniformly from the quiz-bank words that
+occur nowhere in the book and were never an extra item, and shown exactly like a probe (the
+word and the three answers; for three in ten also the meaning and the self-grade). Its answer
+is ordinary vocabulary-quiz evidence (source `word-block-extra/...`), it touches no tracked
+word, and its word is never assigned to a lane later. A block shows at most twenty; only when
+that limit is reached, or no word can be drawn, is a waiting card left for after the reading.
+
+Each `item_shown` line says why the item was shown (`new`, `due`, `better_early`, `probe`,
+`spacer`, `extra`), at which step, how many items of each kind the decision saw, the card's
+due time and its recall now and at its next opportunity, and for an extra item the draw of its
+word; each `block_end` line lists the cards not shown again, each with its reason
+(`due_after_return`, `closer_after_reading`, `spacing`, `no_spacer_before_due`, `cap`) and the
+same numbers.
+
 Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
 `-` to read from stdin.
 

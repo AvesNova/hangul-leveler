@@ -8,7 +8,10 @@ Lines are never rewritten. A change of mind about an answered item is an `answer
 line that carries the item's answers and, for a card, its grade and the word's memory as they
 are after the change. Logs written before an item's answer and self-grade arrived in one
 request also hold `first_answer` lines: they are skipped like any unknown kind, so an item
-that had only its first answer is still unanswered and is asked again whole.
+that had only its first answer is still unanswered and is asked again whole. Blocks started
+while a block had a time budget have no `expected_return_seconds` in their `block_start`:
+`expected_return_of` takes it from the reading time they logged. Their budget fields, and
+the budget settings of that time, are read by nothing.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from leveler.lanes.memory import CardMemory
+from leveler.lanes.settings import FALLBACK_EXPECTED_RETURN_SECONDS
 from leveler.scheduling.fsrs7 import Grade
 
 KIND_ASSIGNMENT = "assignment"
@@ -27,6 +31,7 @@ KIND_BLOCK_START = "block_start"
 KIND_ITEM_SHOWN = "item_shown"
 KIND_CARD_ANSWER = "card_answer"
 KIND_PROBE_ANSWER = "probe_answer"
+KIND_EXTRA_ANSWER = "extra_answer"
 KIND_ANSWER_CORRECTION = "answer_correction"
 KIND_READING_REVIEW = "reading_review"
 KIND_OUT_OF_TEXT_WORD_SEEN = "out_of_text_word_seen"
@@ -34,6 +39,9 @@ KIND_BLOCK_END = "block_end"
 
 ITEM_CARD = "card"
 ITEM_PROBE = "probe"
+# A gap filler: a word that is not tracked, shown like a probe while a card waits and no probe
+# is due.
+ITEM_EXTRA = "extra"
 
 
 @dataclass
@@ -56,6 +64,18 @@ class TrackedWord:
     seen_in_text: bool = False  # an out-of-text word that turned up in a read section
 
 
+@dataclass(frozen=True)
+class ExtraItem:
+    """The word of an extra item, as its showing logged it."""
+
+    word: str
+    part_of_speech: str | None
+    gloss: str
+    verified: bool  # the meaning is shown and a self-grade asked, as for a verified probe
+    verified_probability: float  # the chance the draw of `verified` had of coming out so
+    pool_size: int  # the words it was drawn from, uniformly
+
+
 @dataclass
 class Showing:
     """One time an item was put on screen."""
@@ -63,7 +83,7 @@ class Showing:
     id: str
     block: str
     word: str
-    item: str  # ITEM_CARD or ITEM_PROBE
+    item: str  # ITEM_CARD, ITEM_PROBE or ITEM_EXTRA
     shown_at: datetime
     done: bool = False
     answer: str | None = None  # know, familiar or new, after any corrections
@@ -73,6 +93,8 @@ class Showing:
     # draw, from which a correction computes the review again.
     card_answer: dict | None = None
     corrections: set[str] = field(default_factory=set)  # the corrections already taken
+    # A finished extra item's observation in the learner's log (None: none was written).
+    observation: str | None = None
     seconds_on_screen: float = 0.0  # a finished item's screens, as the page timed them
 
 
@@ -84,10 +106,21 @@ class Block:
     book: str
     chapter: int  # the section just read
     started: datetime
-    budget_seconds: float
+    # The expected time from a decision of this block to the next block: the expected reading
+    # time of the next section, fixed when the block starts.
+    expected_return_seconds: float
     seed: int
     showings: list[Showing] = field(default_factory=list)
     ended: bool = False
+    # word -> the expected seconds from a decision of this block to the reader's next meeting
+    # with the word, for the words whose readings are reviews and that occur in the next
+    # section; fixed when the block starts.
+    reading_review_returns: dict[str, float] = field(default_factory=dict)
+
+    def return_seconds(self, word: str) -> float:
+        """The expected seconds until the word's next opportunity for a review: its first
+        occurrence in the next section when its readings are reviews, else the next block."""
+        return self.reading_review_returns.get(word, self.expected_return_seconds)
 
     def seconds_spent(self) -> float:
         """The time the block's finished items were on screen. Time away from the block (the
@@ -112,7 +145,13 @@ class LaneState:
         self.blocks: dict[str, Block] = {}
         self.block_of_section: dict[tuple[str, int], str] = {}
         self.showings: dict[str, Showing] = {}
+        self.extra_items: dict[str, ExtraItem] = {}  # by the id of the showing
         self.reading_reviews: set[str] = set()  # ids of the reading reviews already logged
+
+    @property
+    def extra_words(self) -> set[str]:
+        """The words that were extra items: never drawn again, never assigned to a lane."""
+        return {extra.word for extra in self.extra_items.values()}
 
     @classmethod
     def from_log(cls, path: Path) -> LaneState:
@@ -151,9 +190,11 @@ class LaneState:
             event["book"],
             event["chapter"],
             datetime.fromisoformat(event["time"]),
-            event["budget_seconds"],
+            expected_return_of(event),
             int(event["seed"]),
         )
+        for entry in event.get("reading_review_returns", ()):
+            block.reading_review_returns[entry["word"]] = entry["seconds"]
         self.blocks[block.id] = block
         self.block_of_section[block.book, block.chapter] = block.id
 
@@ -170,6 +211,16 @@ class LaneState:
         )
         self.showings[showing.id] = showing
         self.blocks[showing.block].showings.append(showing)
+        if showing.item == ITEM_EXTRA:
+            extra = event["extra"]
+            self.extra_items[showing.id] = ExtraItem(
+                showing.word,
+                extra["part_of_speech"],
+                extra["gloss"],
+                extra["verified"],
+                extra["verified_probability"],
+                extra["pool_size"],
+            )
 
     def _apply_card_answer(self, event: dict) -> None:
         showing = self.showings[event["showing"]]
@@ -186,6 +237,13 @@ class LaneState:
         showing.answer, showing.self_grade = event["answer"], event["self_grade"]
         showing.seconds_on_screen = seconds_on_screen(event)
         self.words[event["word"]].probe_done = True
+
+    def _apply_extra_answer(self, event: dict) -> None:
+        showing = self.showings[event["showing"]]
+        showing.done = True
+        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
+        showing.seconds_on_screen = seconds_on_screen(event)
+        showing.observation = event["observation"]
 
     def _apply_answer_correction(self, event: dict) -> None:
         """A finished item's answers as corrected. A card also takes the grade and the memory
@@ -204,6 +262,16 @@ class LaneState:
 
     def _apply_out_of_text_word_seen(self, event: dict) -> None:
         self.words[event["word"]].seen_in_text = True
+
+
+def expected_return_of(block_start: dict) -> float:
+    """A block's expected seconds until the next block, as its start logged them. A block
+    started under the time budget logged none: it takes the reading time of the section just
+    read, or the fallback when no page time was logged."""
+    logged = block_start.get("expected_return_seconds")
+    if logged is not None:
+        return logged
+    return block_start.get("reading_seconds") or FALLBACK_EXPECTED_RETURN_SECONDS
 
 
 def seconds_on_screen(answer_event: dict) -> float:

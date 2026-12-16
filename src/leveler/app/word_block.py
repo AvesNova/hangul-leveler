@@ -4,12 +4,15 @@ One `WordBlocks` per reading log (real reading, and the dev view with a log of i
 ties the experiment's pure parts (`leveler.lanes`) to the reader: when a section's last page
 is turned and its comprehension quiz is done, `start` feeds the readings logged since the
 last block to the scheduler (lane C), assigns words for the sections that have none yet, and
-opens a block; `answer` records what the reader did on an item and returns the next one;
-`correct` takes a change of mind about the item answered last. The page gets each item in the
-shape of a vocabulary quiz's plan item (the word and its list of screens) and runs it with
-the quiz's screen code. Every decision is made here and written to the append-only log
-`word_lanes.jsonl` next to the reading log; nothing about lanes, buckets, timing or probes
-reaches the page.
+opens a block (which has no time limit: `leveler.lanes.block` ends it when no card should be
+shown before the next reading, and fills the wait for a card with extra items: words that
+are not tracked, shown like probes, whose answers are quiz evidence); `answer` records what
+the reader did on an item and returns the next one; `correct` takes a change of mind about
+the item answered last. The page gets
+each item in the shape of a vocabulary quiz's plan item (the word and its list of screens)
+and runs it with the quiz's screen code. Every decision is made here and written to the
+append-only log `word_lanes.jsonl` next to the reading log; nothing about lanes, buckets,
+timing or probes reaches the page.
 
 Clocks: cards and blocks use the server's clock; reading reviews use the times the phone
 logged for pages and taps. Both are written to the log.
@@ -29,10 +32,19 @@ from uuid import uuid4
 
 from leveler.app.reader import Reader, ReadingLog
 from leveler.app.word_candidates import WordCandidates
+from leveler.books.blocks import page_group_count
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, section_quiz
 from leveler.lanes import state as events
 from leveler.lanes.assignment import SectionDraw, draw_section
-from leveler.lanes.block import budget_is_spent, draw_next_item, left_over
+from leveler.lanes.block import (
+    LEFT_BY_DECISION,
+    SHOWN_EXTRA,
+    block_generator,
+    cards_left,
+    draw_next_item,
+    left_over,
+    timing_fields,
+)
 from leveler.lanes.memory import READING_GRADES, CardMemory, card_grade, fuzz_delta, review
 from leveler.lanes.reading_reviews import (
     ReadingReview,
@@ -40,7 +52,7 @@ from leveler.lanes.reading_reviews import (
     section_reading_seconds,
 )
 from leveler.lanes.settings import POOL_OUT_OF_TEXT, READING_REVIEW_LANE, LaneSettings
-from leveler.lanes.state import ITEM_CARD, Block, LaneState, Showing
+from leveler.lanes.state import ITEM_CARD, ITEM_EXTRA, Block, ExtraItem, LaneState, Showing
 from leveler.learner.log_annotations import (
     CORRECTABLE_FIELDS,
     FIELD_ANSWER,
@@ -55,6 +67,7 @@ from leveler.learner.observations import (
     FollowUp,
     Observation,
     Record,
+    Selection,
     self_grade_corrections,
     self_grades_for,
 )
@@ -67,6 +80,9 @@ from leveler.text.tags import KIND_CONTENT
 
 LOG_FILE = "word_lanes.jsonl"
 OBSERVATION_SOURCE = "word-block"
+# The source and the selection design of an extra item's answer in the observation log.
+EXTRA_OBSERVATION_SOURCE = "word-block-extra"
+EXTRA_DESIGN = "word_block_extra_uniform"
 
 # An item's screens, in the vocabulary quiz's names (`static/quiz_screens.js` runs them): the
 # word alone with the three answers, then, when the meaning is shown, the meaning and the two
@@ -75,7 +91,9 @@ SCREENS_WITH_MEANING = (SCREEN_ANSWER, SCREEN_REVEAL, SCREEN_SELF_GRADE)
 SCREENS_WITHOUT_MEANING = (SCREEN_ANSWER,)
 
 END_EMPTY = "nothing_left"
-END_BUDGET = "time_budget_spent"
+# Nothing can be shown, and at least one card that could have been shown before the reading
+# was held back: by the comparison of recall now and at the return, by spacing or by the cap.
+END_CARDS_HELD_BACK = "cards_left_for_after_the_reading"
 END_LEFT = "left_by_reader"
 END_REPLACED = "another_block_started"
 
@@ -221,7 +239,6 @@ class WordBlocks:
             seconds = section_reading_seconds(
                 views, book, chapter, self.settings.longest_counted_page_seconds
             )
-            budget = self.settings.block_share_of_reading_time * seconds
             block_id = uuid4().hex
             self.write(
                 events.KIND_BLOCK_START,
@@ -230,8 +247,8 @@ class WordBlocks:
                 book=book,
                 chapter=chapter,
                 reading_seconds=seconds,
-                budget_seconds=budget if seconds > 0 else self.settings.fallback_block_seconds,
-                budget_from="page_times" if seconds > 0 else "fallback",
+                **(expected := self.expected_return(path, chapter, seconds)),
+                reading_review_returns=self.reading_review_returns(path, chapter, expected),
                 seed=str(self.new_seed()),
                 settings=self.settings.to_dict(),
             )
@@ -251,6 +268,8 @@ class WordBlocks:
                 check_answer(self.shown_item(showing), answer, self_grade, times)
                 if showing.item == ITEM_CARD:
                     self.finish_card(showing, block, answer, self_grade, times, now)
+                elif showing.item == ITEM_EXTRA:
+                    self.finish_extra(showing, block, answer, self_grade, times, now)
                 else:
                     self.finish_probe(showing, answer, self_grade, times, now)
             return self.current_step(block, now)
@@ -280,17 +299,28 @@ class WordBlocks:
             if new == old:
                 return
             answers[field] = new
-            word = self.state.words[showing.word]
+            tracked = self.state.words.get(showing.word)  # None for an extra item
             review_fields = {}
             if showing.item == ITEM_CARD:
                 review_fields = self.review_again(showing, block, answers, field, old, correction)
+            elif showing.item == ITEM_EXTRA:
+                record = self.evidence_correction(
+                    showing.observation,
+                    EXTRA_OBSERVATION_SOURCE,
+                    block,
+                    correction,
+                    field,
+                    old,
+                    new,
+                )
+                review_fields = {"observation_correction": record.id if record else None}
             self.write(
                 events.KIND_ANSWER_CORRECTION,
                 self.now(),
                 block=block.id,
                 showing=showing.id,
-                word=word.word,
-                lane=word.lane,
+                word=showing.word,
+                lane=tracked.lane if tracked else None,
                 item=showing.item,
                 correction=correction.key,
                 number=number,
@@ -320,8 +350,13 @@ class WordBlocks:
         return showing, self.state.blocks[showing.block]
 
     def shown_item(self, showing: Showing) -> ShownItem:
-        """A showing as the page gets it. A card shows its meaning, and so does a probe drawn
-        to be verified; any other probe is the word and the three answers alone."""
+        """A showing as the page gets it. A card shows its meaning, and so does a probe or an
+        extra item drawn to be verified; any other is the word and the three answers alone."""
+        if showing.item == ITEM_EXTRA:
+            extra = self.state.extra_items[showing.id]
+            if extra.verified:
+                return ShownItem(showing.id, extra.word, SCREENS_WITH_MEANING, extra.gloss)
+            return ShownItem(showing.id, extra.word, SCREENS_WITHOUT_MEANING, None)
         word = self.state.words[showing.word]
         if showing.item == ITEM_CARD or word.probe_verified:
             return ShownItem(showing.id, word.word, SCREENS_WITH_MEANING, word.gloss)
@@ -345,31 +380,66 @@ class WordBlocks:
         return self.step(block, pending) if pending else self.next_step(block, now)
 
     def next_step(self, block: Block, now: datetime) -> Step:
-        """Draw and log the block's next item, or end the block: when nothing waits, or when
-        the time budget is spent (checked only here, between items, never inside a card)."""
-        item, waiting = draw_next_item(self.state, block, now, self.settings)
-        if item is None:
-            self.end_block(block, END_EMPTY, now)
+        """Draw and log the block's next item, or end the block when nothing can be shown."""
+        draw = draw_next_item(self.state, block, now, self.settings)
+        extra = None
+        if draw.reason == SHOWN_EXTRA:
+            extra = self.draw_extra_item(block)
+            if extra is None:  # no word to fill the wait with: the rule goes on without
+                draw = draw_next_item(self.state, block, now, self.settings, False)
+        if draw.reason is None:
+            left = cards_left(self.state, block, now, self.settings)
+            held_back = any(card["reason"] in LEFT_BY_DECISION for card in left)
+            self.end_block(block, END_CARDS_HELD_BACK if held_back else END_EMPTY, now)
             return Step()
-        if budget_is_spent(block):
-            self.end_block(block, END_BUDGET, now)
-            return Step()
-        word, kind = item
-        memory = self.state.words[word].memory
+        item = draw.item
+        tracked = self.state.words[item.word] if item else None
         showing_id = uuid4().hex
         self.write(
             events.KIND_ITEM_SHOWN,
             now,
             block=block.id,
             showing=showing_id,
-            word=word,
-            item=kind,
-            lane=self.state.words[word].lane,
+            word=item.word if item else extra["word"],
+            item=item.item if item else ITEM_EXTRA,
+            lane=tracked.lane if tracked else None,
             number_in_block=len(block.showings) + 1,
-            waiting=waiting,
-            memory=memory.to_dict() if memory else None,
+            reason=draw.reason,
+            step=draw.step,
+            candidates=draw.candidates,
+            expected_return_seconds=block.expected_return_seconds,
+            **timing_fields(item.timing if item else None),
+            memory=tracked.memory.to_dict() if tracked and tracked.memory else None,
+            extra=extra,
         )
         return self.step(block, self.state.showings[showing_id])
+
+    def draw_extra_item(self, block: Block) -> dict | None:
+        """The `extra` field of the showing of a new extra item: a word drawn uniformly, with
+        the block's generator, from the out-of-text candidates that are not tracked and were
+        never an extra item, and whether its meaning is shown (as often as a probe's). None
+        when there is no such word (or no learner model to list the candidates with)."""
+        state = self.state
+        path = self.reader.books()[block.book]
+        pool = self.candidates.out_of_text(path, set(state.words) | state.extra_words)
+        if not pool:
+            return None
+        generator = block_generator(block)
+        index = int(generator.integers(len(pool)))
+        share = self.settings.probe_verified_share
+        verified = bool(generator.random() < share)
+        chosen = pool[index]
+        return {
+            "word": chosen.word,
+            "part_of_speech": chosen.part_of_speech,
+            "gloss": chosen.gloss,
+            "frequency_rank": chosen.frequency_rank,
+            "pool_size": len(pool),
+            "pool_index": index,
+            "selection_probability": 1.0 / len(pool),
+            "verified": verified,
+            "verified_probability": share if verified else 1.0 - share,
+        }
 
     def end_block(self, block: Block, reason: str, now: datetime) -> None:
         self.write(
@@ -377,13 +447,63 @@ class WordBlocks:
             now,
             block=block.id,
             reason=reason,
-            cut_short_by_budget=reason == END_BUDGET,
             elapsed_seconds=(now - block.started).total_seconds(),
             seconds_on_screen=block.seconds_spent(),
-            budget_seconds=block.budget_seconds,
+            expected_return_seconds=block.expected_return_seconds,
             showings=len(block.showings),
             left=left_over(self.state, block, now),
+            cards_left=cards_left(self.state, block, now, self.settings),
         )
+
+    def expected_return(self, book_path: Path, chapter: int, reading_seconds: float) -> dict:
+        """The `block_start` fields for the expected seconds until the next block: the pace
+        measured on the section just read (its reading seconds per eojeol) times the length
+        of the next section; the reading seconds themselves when the next section is not
+        written yet; the fallback when no page time was logged."""
+        chapters = self.reader.chapters(book_path)
+        title, body = chapters[chapter]
+        section = page_group_count(body, title)
+        next_section = None  # not written yet
+        if chapter + 1 < len(chapters):
+            next_title, next_body = chapters[chapter + 1]
+            next_section = page_group_count(next_body, next_title)
+        fields = {"section_eojeol": section, "next_section_eojeol": next_section}
+        if reading_seconds <= 0:
+            seconds = self.settings.fallback_expected_return_seconds
+            return fields | {"expected_return_seconds": seconds, "expected_return_from": "fallback"}
+        if not next_section or not section:
+            return fields | {
+                "expected_return_seconds": reading_seconds,
+                "expected_return_from": "section_just_read",
+            }
+        pace = reading_seconds / section
+        return fields | {
+            "reading_seconds_per_eojeol": pace,
+            "expected_return_seconds": pace * next_section,
+            "expected_return_from": "pace_and_next_section",
+        }
+
+    def reading_review_returns(self, book_path: Path, chapter: int, expected: dict) -> list[dict]:
+        """The `block_start` field for the words whose readings are reviews and that occur in
+        the next section: the eojeol position of the word's first occurrence there and the
+        seconds from the block to it, at the pace the expected return uses (the expected
+        return is the time for the whole section, so a word at eojeol k of n is met after
+        k / n of it)."""
+        length = expected["next_section_eojeol"]
+        if not length:
+            return []
+        words = [w.word for w in self.state.words.values() if w.lane == READING_REVIEW_LANE]
+        positions = self.candidates.first_occurrences(book_path, chapter + 1, words)
+        seconds_per_eojeol = expected["expected_return_seconds"] / length
+        return [
+            {
+                "word": word,
+                "first_occurrence_eojeol": positions[word],
+                "seconds": positions[word] * seconds_per_eojeol,
+            }
+            for word in words
+            if word in positions
+        ]
 
     # ---- answers --------------------------------------------------------------------------
 
@@ -468,6 +588,62 @@ class WordBlocks:
             assigned_at=word.assigned_at.isoformat(),
         )
 
+    def finish_extra(
+        self,
+        showing: Showing,
+        block: Block,
+        answer: str,
+        self_grade: str | None,
+        times: ScreenTimes,
+        now: datetime,
+    ) -> None:
+        """Log an extra item and write its answer as ordinary vocabulary-quiz evidence. It
+        touches no tracked word."""
+        extra = self.state.extra_items[showing.id]
+        observation = None
+        if self.record_evidence is not None:
+            observation = extra_observation(showing, block, extra, answer, self_grade, times, now)
+            self.record_evidence(observation)
+        self.write(
+            events.KIND_EXTRA_ANSWER,
+            now,
+            block=block.id,
+            showing=showing.id,
+            word=extra.word,
+            answer=answer,
+            verified=extra.verified,
+            self_grade=self_grade,
+            **screen_time_fields(times),
+            observation=observation.id if observation else None,
+        )
+
+    def evidence_correction(
+        self,
+        observation: str | None,
+        source: str,
+        block: Block,
+        correction: Correction,
+        field: str,
+        old: str | None,
+        new: str | None,
+    ) -> CorrectionRecord | None:
+        """Write a changed answer into the learner's observation log as a correction of the
+        observation it was recorded as, the way the vocabulary quiz records one. None when no
+        evidence is written (the dev view) or the answer was never evidence."""
+        if self.record_evidence is None or observation is None:
+            return None
+        record = CorrectionRecord(
+            id=f"{observation}-correction-{correction.number}",
+            time=correction.corrected_at,
+            source=f"{source}/{block.id}",
+            target=observation,
+            field=field,
+            old=old,
+            new=new,
+        )
+        self.record_evidence(record)
+        return record
+
     def review_again(
         self,
         showing: Showing,
@@ -493,18 +669,9 @@ class WordBlocks:
         memory, elapsed_days = review(
             before, grade, reviewed_at, card["desired_retention"], card["fuzz_draw"]
         )
-        record = None
-        if self.record_evidence is not None and card["observation"] is not None:
-            record = CorrectionRecord(
-                id=f"{card['observation']}-correction-{correction.number}",
-                time=correction.corrected_at,
-                source=f"{OBSERVATION_SOURCE}/{block.id}",
-                target=card["observation"],
-                field=field,
-                old=old,
-                new=answers[field],
-            )
-            self.record_evidence(record)
+        record = self.evidence_correction(
+            card["observation"], OBSERVATION_SOURCE, block, correction, field, old, answers[field]
+        )
         return {
             "grade_before": showing.grade.name,
             "grade": grade.name,
@@ -643,7 +810,8 @@ class WordBlocks:
 
     def assign_section(self, book_path: Path, chapter: int, late: bool, now: datetime) -> None:
         book = book_path.parent.name
-        tracked = set(self.state.words)
+        # a word that was an extra item is never assigned to a lane
+        tracked = set(self.state.words) | self.state.extra_words
         in_text = self.candidates.in_text(book_path, chapter, tracked)
         out_of_text = self.candidates.out_of_text(book_path, tracked)
         if in_text is None or out_of_text is None:
@@ -669,6 +837,39 @@ class WordBlocks:
             rewrite_run=rewrite_run(book_path),
             **assignment_fields(draw, excluded, now),
         )
+
+
+def extra_observation(
+    showing: Showing,
+    block: Block,
+    extra: ExtraItem,
+    answer: str,
+    self_grade: str | None,
+    times: ScreenTimes,
+    now: datetime,
+) -> Observation:
+    """An extra item's answer as a vocabulary-quiz observation: the word was drawn uniformly
+    from `pool_size` words, and its meaning was shown with the probe's share."""
+    if extra.verified:
+        probability = extra.verified_probability
+        follow_up = FollowUp(PATH_SELF_TEST, probability, True, None, self_grade, "conditioned")
+    else:
+        follow_up = FollowUp.none(extra.verified_probability)
+    return Observation(
+        id=f"{EXTRA_OBSERVATION_SOURCE}-{showing.id}",
+        time=now.isoformat(timespec="milliseconds"),
+        source=f"{EXTRA_OBSERVATION_SOURCE}/{block.id}",
+        kind=KIND_VOCABULARY_ANSWER,
+        word=extra.word,
+        part_of_speech=extra.part_of_speech,
+        is_real_word=True,
+        answer=answer,
+        response_ms=times.screens[0].duration_ms,
+        purpose=PURPOSE_GENERAL,
+        selection=Selection(EXTRA_DESIGN, {"pool_size": extra.pool_size}, 1.0 / extra.pool_size),
+        follow_up=follow_up,
+        screen_times=times,
+    )
 
 
 def check_answer(item: ShownItem, answer: str, self_grade: str | None, times: ScreenTimes) -> None:

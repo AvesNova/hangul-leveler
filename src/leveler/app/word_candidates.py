@@ -37,6 +37,8 @@ class WordCandidates:
         self.lemma_cache = reader.settings.cache_dir / "word-block" / "chapter-lemmas.json"
         self.chapter_lemmas: dict[str, list[str]] | None = None  # text digest -> lemmas
         self.lock = Lock()
+        # (book, its chapters, learner model) and the candidates outside that book
+        self.out_of_book: tuple[tuple, list[Candidate]] | None = None
 
     def frequency_rank(self, lemma: str) -> int | None:
         """The smallest rank over the lexicon's entries of the lemma (as the learner model)."""
@@ -102,23 +104,59 @@ class WordCandidates:
                 )
         return candidates, dict(excluded)
 
+    def first_occurrences(
+        self, book_path: Path, chapter: int, lemmas: Collection[str]
+    ) -> dict[str, int]:
+        """lemma -> the eojeol position of its first occurrence in the section's published
+        text (0 for the section's first eojeol; eojeol as the reader pages them, the unit of
+        `page_group_count`), for those of `lemmas` that occur in it as a content word outside
+        an English gloss: the occurrences that the reading reviews count. Empty when there is
+        no such section."""
+        rendered = self.reader.rendered_chapter(book_path.parent.name, chapter)
+        if rendered is None:
+            return {}
+        layout = rendered["layout"]
+        groups_of_paragraph: dict[int, list[tuple[int, int, int]]] = {}
+        for index, group in enumerate(layout.groups):
+            groups_of_paragraph.setdefault(group.paragraph, []).append(
+                (group.start, group.end, index)
+            )
+        glossed_in_paragraph = [glossed_word_spans(text) for text in layout.paragraph_texts]
+        wanted = set(lemmas)
+        positions: dict[str, int] = {}
+        for key, unit in rendered["units"].items():
+            lemma = unit.resolved.lemma
+            if unit.kind != tags.KIND_CONTENT or lemma not in wanted:
+                continue
+            place = layout.word_places[key]
+            if any(
+                start <= place.start < end for start, end in glossed_in_paragraph[place.paragraph]
+            ):
+                continue
+            for start, end, index in groups_of_paragraph.get(place.paragraph, ()):
+                if start <= place.start < end:
+                    positions[lemma] = min(index, positions.get(lemma, index))
+        return positions
+
     def out_of_text(self, book_path: Path, tracked: Collection[str]) -> list[Candidate] | None:
         """Quiz-bank words with a meaning that occur nowhere in the book or its source, with
         their first-meeting tap chance in the book. None without a learner model."""
         learner = self.reader.learner_at_hand()
         if learner is None:
             return None
-        in_book = self.book_lemmas(book_path)
-        items = [
-            item
-            for item in self.bank().items
-            if item.gloss and item.word not in in_book and item.word not in tracked
-        ]
-        no_tap = learner.reading([item.word for item in items], None, book_path.parent.name)
-        return [
-            Candidate(item.word, item.pos, item.rank, 1.0 - float(probability), item.gloss)
-            for item, probability in zip(items, no_tap, strict=True)
-        ]
+        # A block asks for this list at every extra item: the list for a book as it stands
+        # under a learner model is made once and kept.
+        key = (str(book_path), len(self.reader.chapters(book_path)), learner.fingerprint)
+        if self.out_of_book is None or self.out_of_book[0] != key:
+            in_book = self.book_lemmas(book_path)
+            items = [item for item in self.bank().items if item.gloss and item.word not in in_book]
+            no_tap = learner.reading([item.word for item in items], None, book_path.parent.name)
+            candidates = [
+                Candidate(item.word, item.pos, item.rank, 1.0 - float(probability), item.gloss)
+                for item, probability in zip(items, no_tap, strict=True)
+            ]
+            self.out_of_book = (key, candidates)
+        return [candidate for candidate in self.out_of_book[1] if candidate.word not in tracked]
 
     def book_lemmas(self, book_path: Path) -> set[str]:
         """Every lemma (of any kind, compounds' parts included) the reader's analysis finds in

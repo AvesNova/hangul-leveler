@@ -19,8 +19,11 @@ from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
 from leveler.app.word_block import Step, WordBlocks
+from leveler.books.blocks import page_group_count
 from leveler.lanes.assignment import Candidate
+from leveler.lanes.block import block_generator, draw_next_item, recall_at
 from leveler.lanes.memory import fuzz_delta, review
+from leveler.lanes.settings import LaneSettings
 from leveler.lanes.state import LaneState, read_events
 from leveler.learner.item_bank import Item
 from leveler.learner.observations import read_log
@@ -63,6 +66,8 @@ class FakeCandidates:
             if any(entry.rank for entry in entries)
         )
         self.ranked = ranked[:2000]
+        # lemma -> eojeol position of its first occurrence in the next section, set by tests
+        self.first_occurrence_of: dict[str, int] = {}
 
     def candidate(self, number: int) -> Candidate:
         rank, lemma = self.ranked[number]
@@ -77,11 +82,16 @@ class FakeCandidates:
         found = [self.candidate(number) for number in range(1000, 1400)]
         return [c for c in found if c.word not in tracked]
 
+    def first_occurrences(self, book_path, chapter, lemmas):
+        return {w: at for w, at in self.first_occurrence_of.items() if w in lemmas}
+
     def book_lemmas(self, book_path):
         return set()
 
 
 def rewritten_book(private: Path, sections: int = 3) -> None:
+    """A rewritten book of `sections` sections of one three-eojeol paragraph; the second
+    section has two (six eojeol)."""
     source = private / "books" / "story" / "book.md"
     source.parent.mkdir(parents=True)
     source.write_text("# 장\n\n민지가 학교에 갔다.", encoding="utf-8")
@@ -93,7 +103,7 @@ def rewritten_book(private: Path, sections: int = 3) -> None:
             "title": f"장 ({number + 1}/{sections})",
             "accepted": True,
             "quiz": [question],
-            "paragraphs": ["민지가 학교에 갔다."],
+            "paragraphs": ["민지가 학교에 갔다."] * (2 if number == 1 else 1),
         }
         for number in range(sections)
     ]
@@ -243,7 +253,9 @@ def test_the_first_block_assigns_the_section_just_read_late_and_the_next_one(blo
     assert {w["timing_probability"] for w in second["words"] if w["lane"] in "BC"} == {0.5}
     assert len(blocks.state.words) == 40  # a word is tracked once
     start = logged(blocks, "block_start")[0]
-    assert start["budget_seconds"] == 300.0 and start["budget_from"] == "fallback"
+    assert "budget_seconds" not in start and "budget_from" not in start
+    assert "block_share_of_reading_time" not in start["settings"]
+    assert start["settings"]["items_between_showings"] == 2
     # the block after the last written section says that the next one is not written yet
     run_block(blocks, step, lambda word: GOOD)
     blocks.start(BOOK, 1)
@@ -276,8 +288,14 @@ def test_a_block_shows_new_cards_once_when_known_and_lanes_d_and_e_never(blocks)
         assert answer["fuzz_draw"] == 0.5
         assert answer["fuzz_delta_days"] == pytest.approx(fuzz_delta(after["interval_days"]))
     end = logged(blocks, "block_end")[0]
-    assert end["reason"] == "nothing_left" and end["cut_short_by_budget"] is False
+    assert end["reason"] == "nothing_left" and "cut_short_by_budget" not in end
     assert end["left"] == {"probes": 0, "due_cards": 0, "new_cards": 0}
+    # every card shown is listed with why it is not shown again: due long after the return
+    assert {card["word"] for card in end["cards_left"]} == expected
+    assert {card["reason"] for card in end["cards_left"]} == {"due_after_return"}
+    for shown_event in logged(blocks, "item_shown"):
+        assert shown_event["reason"] == "new" and shown_event["due"] is None
+        assert shown_event["candidates"]["showable"] >= 1 and shown_event["step"] == 1
     assert blocks.start(BOOK, 0).done  # a section has one block
 
 
@@ -297,74 +315,502 @@ def test_the_fuzz_draw_is_logged_and_moves_the_due_time_inside_the_bounds(blocks
         assert due == reviewed + timedelta(days=after["fuzzed_interval_days"])
 
 
-def test_a_failed_card_comes_back_in_the_block_three_times_at_most_never_twice_running(blocks):
+def test_failed_cards_come_back_spaced_by_two_other_items_and_three_times_at_most(blocks):
     shown = run_block(blocks, blocks.start(BOOK, 0), lambda word: AGAIN, seconds_per_item=2.0)
     counts = Counter(shown)
-    assert set(counts.values()) == {3}
-    # never twice running, until the last failed card is all that is left of the block
-    tail = len(shown)
-    while tail > 1 and shown[tail - 2] == shown[-1]:
-        tail -= 1
-    body = shown[:tail]
-    assert all(first != second for first, second in zip(body, body[1:], strict=False))
+    assert max(counts.values()) == 3 and Counter(counts.values())[3] >= len(counts) - 2
+    for index, word in enumerate(shown):  # at least two other items between two showings
+        assert word not in shown[index + 1 : index + 3]
     answers = logged(blocks, "card_answer")
     assert {answer["grade"] for answer in answers} == {"AGAIN"}
     repeats = [answer for answer in answers if answer["memory_before"] is not None]
-    assert len(repeats) == 2 * len(counts)
+    assert len(repeats) == len(shown) - len(counts)
     for answer in repeats:
         # the real time since the word's last showing went into the model, however short
         before = datetime.fromisoformat(answer["memory_before"]["last_review"])
         after = datetime.fromisoformat(answer["memory_after"]["last_review"])
         assert answer["elapsed_days"] == pytest.approx((after - before).total_seconds() / 86400)
         assert answer["memory_after"]["interval_days"] * 86400 < 60  # no minimum interval
+    again = [event for event in logged(blocks, "item_shown") if event["memory"] is not None]
+    assert {event["reason"] for event in again} <= {"due", "better_early"}
     end = logged(blocks, "block_end")[0]
-    # every failed card is due again within the minute (the last one answered, not quite yet)
-    assert end["reason"] == "nothing_left" and end["left"]["due_cards"] >= len(counts) - 1
+    # the block ends although every card is due within the minute: each was shown three
+    # times, or is one of the last ones, which no other item is left to space
+    assert end["reason"] == "cards_left_for_after_the_reading"
+    reasons = {card["word"]: card["reason"] for card in end["cards_left"]}
+    assert set(reasons) == set(counts) and set(reasons.values()) <= {"cap", "spacing"}
+    assert all((reasons[word] == "cap") == (counts[word] == 3) for word in counts)
     # what is still due carries to the next block
     blocks.now.tick(minutes=30)
     again = run_block(blocks, blocks.start(BOOK, 1), lambda word: GOOD)
     assert set(counts) <= set(again)
 
 
-def test_a_single_failed_card_is_shown_again_at_once_when_nothing_else_is_left(blocks):
-    step, (keep,) = block_with_cards_of(blocks, 1)
-    shown = run_block(blocks, step, lambda word: AGAIN)
-    assert shown == [keep] * 3
-
-
-def test_the_time_budget_ends_a_block_between_items_and_never_inside_a_card(blocks):
-    for number in range(3):  # three pages of 200 seconds: the block gets a fifth, 120 seconds
-        read_page(blocks, 0, ["가", "나"], seconds=200.0, first_group=2 * number)
-    step = blocks.start(BOOK, 0)
-    start = logged(blocks, "block_start")[0]
-    assert start["reading_seconds"] == 600.0 and start["budget_seconds"] == pytest.approx(120.0)
-    assert start["budget_from"] == "page_times"
-    step = give(blocks, step, *GOOD)
-    assert not step.done
-    # a slow card: 41 seconds on each of its three screens takes the block past 120 seconds
-    assert give(blocks, step, *GOOD, milliseconds_per_screen=41_000).done  # finished, no more
+def test_a_card_is_shown_three_times_in_a_block_at_most(blocks):
+    step, keep = block_with_cards_of(blocks, 3)
+    shown = run_block(blocks, step, lambda word: AGAIN, seconds_per_item=20.0)
+    # after the first round the spacing leaves one card at a time: the same order again
+    assert shown == shown[:3] * 3 and set(shown) == set(keep)
     end = logged(blocks, "block_end")[0]
-    assert end["reason"] == "time_budget_spent" and end["cut_short_by_budget"] is True
-    assert end["seconds_on_screen"] == pytest.approx(127.5)
-    assert end["left"]["new_cards"] > 0 and end["showings"] == 2
-    assert len(logged(blocks, "card_answer")) == 2
+    assert end["reason"] == "cards_left_for_after_the_reading"
+    assert [card["reason"] for card in end["cards_left"]] == ["cap"] * 3
+    assert {card["showings_in_block"] for card in end["cards_left"]} == {3}
+    assert end["left"]["due_cards"] == 2  # failed 40 and 20 seconds ago; the third just now
 
 
-def test_time_away_from_a_block_does_not_use_its_time_budget(blocks):
-    for number in range(3):  # a budget of 120 seconds, as above
+def answers_in_turn(word: str, answers: list) -> callable:
+    """A policy for `run_block`: `word` gets `answers` in turn, every other word Good."""
+    turn = iter(answers)
+    return lambda shown: next(turn) if shown == word else GOOD
+
+
+def test_a_typical_new_card_fails_comes_back_when_due_and_then_waits_for_hours(blocks):
+    step, keep = block_with_cards_of(blocks, 3)
+    failed = step.item.word
+    policy = answers_in_turn(failed, [AGAIN, GOOD])
+    shown = run_block(blocks, step, policy, seconds_per_item=20.0)
+    # two other items, forty seconds: the failed card (interval 36 seconds) is due
+    assert shown[0] == shown[3] == failed and len(shown) == 4
+    back = logged(blocks, "item_shown")[-1]
+    assert (back["word"], back["reason"]) == (failed, "due")
+    assert datetime.fromisoformat(back["due"]) <= datetime.fromisoformat(back["time"])
+    assert back["candidates"] == {
+        "probes_due": 0,
+        "showable": 1,
+        "waiting": 0,
+        "better_early": 0,
+        "extra_items_shown": 0,
+    }
+    assert back["step"] == 1 and back["return_seconds"] == 1800.0
+    assert back["recall_now"] < 0.80 and back["expected_return_seconds"] == 1800.0
+    # answered Good, it is due hours later: after the return, half an hour away
+    memory = blocks.state.words[failed].memory
+    assert timedelta(hours=5) < memory.due - blocks.now() < timedelta(hours=8)
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "nothing_left" and end["expected_return_seconds"] == 1800.0
+    assert {card["word"] for card in end["cards_left"]} == set(keep)
+    assert {card["reason"] for card in end["cards_left"]} == {"due_after_return"}
+    left = next(card for card in end["cards_left"] if card["word"] == failed)
+    assert left["showings_in_block"] == 2 and left["due"] == memory.due.isoformat()
+    assert left["recall_now"] > left["recall_at_return"] > 0.80
+
+
+def test_a_card_that_falls_due_during_the_reading_is_left_when_the_return_is_closer(blocks):
+    step, _ = block_with_cards_of(blocks, 3)
+    failed = step.item.word
+    run_block(blocks, step, answers_in_turn(failed, [AGAIN, GOOD]), seconds_per_item=20.0)
+    memory = blocks.state.words[failed].memory
+    # the next block starts 20 minutes before the card is due; the return is 30 minutes away
+    blocks.now.time = memory.due - timedelta(minutes=20)
+    shown = run_block(blocks, blocks.start(BOOK, 1), lambda word: GOOD, seconds_per_item=1.0)
+    assert failed not in shown
+    end = logged(blocks, "block_end")[1]
+    assert end["reason"] == "cards_left_for_after_the_reading"
+    (left,) = [card for card in end["cards_left"] if card["word"] == failed]
+    assert left["reason"] == "closer_after_reading" and left["showings_in_block"] == 0
+    at = datetime.fromisoformat(end["time"])
+    assert at < datetime.fromisoformat(left["due"]) < at + timedelta(seconds=1800)
+    assert left["recall_now"] == recall_at(memory, at)
+    assert left["recall_at_return"] == recall_at(memory, at + timedelta(seconds=1800))
+    assert abs(left["recall_now"] - 0.80) >= abs(left["recall_at_return"] - 0.80)
+    assert left["recall_now"] > 0.80 > left["recall_at_return"]
+    # the same card five minutes before it is due: now is closer, and it is shown early
+    blocks.now.time = memory.due - timedelta(minutes=5)
+    shown = run_block(blocks, blocks.start(BOOK, 2), lambda word: GOOD, seconds_per_item=1.0)
+    assert failed in shown
+    early = next(e for e in logged(blocks, "item_shown")[::-1] if e["word"] == failed)
+    assert early["reason"] == "better_early"
+    assert abs(early["recall_now"] - 0.80) < abs(early["recall_at_return"] - 0.80)
+
+
+# ---- gap fillers: probes, then extra items -----------------------------------------------
+
+
+def make_probes_due(blocks: WordBlocks, count: int, keep: list[str]) -> set[str]:
+    """Make the probes of `count` words that have no card in the test due now."""
+    others = [word for word in blocks.state.words.values() if word.word not in keep]
+    for word in others[:count]:
+        word.probe_due = blocks.now()
+    return {word.word for word in others[:count]}
+
+
+def shown_lines(blocks: WordBlocks, after: int = 0) -> list[tuple[str, str]]:
+    """(item kind, reason) of the block's items in the order shown, from number `after` on."""
+    return [(e["item"], e["reason"]) for e in logged(blocks, "item_shown")[after:]]
+
+
+def test_a_single_failed_card_gets_extra_items_until_it_can_be_shown_again(blocks, app):
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    before = len(logged(blocks, "item_shown"))
+    pool = blocks.candidates.out_of_text(None, set(blocks.state.words))
+    blocks.now.tick(seconds=20)
+    step = give(blocks, step, *AGAIN)  # due 36 seconds later; no probe is due
+    shown = [keep]
+    for _ in range(2):  # two other items, forty seconds: spaced, and due
+        shown.append(step.item.word)
+        blocks.now.tick(seconds=20)
+        step = give(blocks, step, "familiar", "recognized")
+    shown.append(step.item.word)
+    assert shown[3] == keep and len(set(shown)) == 3  # never the same word twice running
+    assert shown_lines(blocks, before) == [("extra", "extra")] * 2 + [("card", "due")]
+    first, second = logged(blocks, "item_shown")[before : before + 2]
+    assert (first["step"], first["lane"], first["memory"]) == (2, None, None)
+    assert first["candidates"] == {
+        "probes_due": 0,
+        "showable": 0,
+        "waiting": 1,
+        "better_early": 0,
+        "extra_items_shown": 0,
+    }
+    # the word: not tracked, drawn uniformly from the out-of-text words, never drawn again
+    for number, line in enumerate((first, second)):
+        extra = line["extra"]
+        assert extra["word"] == line["word"] and line["word"] not in blocks.state.words
+        assert extra["pool_size"] == len(pool) - number
+        assert extra["selection_probability"] == 1 / extra["pool_size"]
+        assert extra["gloss"] == f"({line['word']})" and extra["part_of_speech"] == "NOUN"
+        assert extra["verified_probability"] == (0.30 if extra["verified"] else 0.70)
+    assert first["word"] in {c.word for c in pool} and blocks.state.extra_words == set(shown[1:3])
+    answers = logged(blocks, "extra_answer")
+    assert [answer["word"] for answer in answers] == shown[1:3]
+    blocks.now.tick(seconds=5)
+    assert give(blocks, step, *GOOD).done
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "nothing_left"
+    assert [card["reason"] for card in end["cards_left"]] == ["due_after_return"]
+    # its answers are quiz evidence like any other, and say where they come from
+    evidence = read_log(app.state.settings.observations).observations
+    extras = [o for o in evidence if o.source.startswith("word-block-extra/")]
+    assert [o.word for o in extras] == shown[1:3]
+    for observation, answer, line in zip(extras, answers, (first, second), strict=True):
+        assert observation.id == answer["observation"] == f"word-block-extra-{line['showing']}"
+        assert observation.kind == "vocabulary_answer" and observation.answer == "familiar"
+        assert observation.selection.design == "word_block_extra_uniform"
+        assert observation.selection.probability == line["extra"]["selection_probability"]
+        assert observation.selection.parameters == {"pool_size": line["extra"]["pool_size"]}
+        verified = line["extra"]["verified"]
+        assert observation.follow_up.path == ("self_test" if verified else "none")
+        assert observation.follow_up.self_grade == ("recognized" if verified else None)
+        assert observation.follow_up.path_probability == line["extra"]["verified_probability"]
+    # the state rebuilt from the log knows the extra items
+    replayed = LaneState.from_log(blocks.log)
+    assert replayed.extra_items == blocks.state.extra_items
+    assert replayed.showings == blocks.state.showings
+
+
+def test_a_single_failed_card_is_left_with_reason_spacing_when_no_filler_can_be_had(blocks):
+    blocks.settings = replace(blocks.settings, extra_items_per_block=0)
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    blocks.now.tick(seconds=3)
+    assert give(blocks, step, *AGAIN).done  # the reading is the spacer
+    assert [event["word"] for event in logged(blocks, "item_shown")].count(keep) == 1
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "cards_left_for_after_the_reading"
+    (card,) = end["cards_left"]
+    assert (card["word"], card["reason"], card["showings_in_block"]) == (keep, "spacing", 1)
+    memory = blocks.state.words[keep].memory
+    assert card["due"] == memory.due.isoformat() and card["return_seconds"] == 1800.0
+    assert memory.due - blocks.now() < timedelta(minutes=1)  # due long before the return
+    assert card["recall_at_return"] == recall_at(memory, blocks.now() + timedelta(seconds=1800))
+    # after the reading it is due, and shown
+    blocks.now.tick(minutes=30)
+    assert keep in run_block(blocks, blocks.start(BOOK, 1), lambda word: GOOD)
+
+
+def test_a_block_shows_twenty_extra_items_at_most_and_they_look_like_probes(blocks):
+    """With a clock that stands still a failed card never falls due: the limit ends the wait."""
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    before = len(logged(blocks, "item_shown"))
+    step = give(blocks, step, *AGAIN)
+    sent = []
+    while not step.done:
+        sent.append(step.to_dict()["item"])
+        step = give(blocks, step, "know", "match")
+    lines = logged(blocks, "item_shown")[before:]
+    assert [line["item"] for line in lines] == ["extra"] * 20
+    assert [line["candidates"]["extra_items_shown"] for line in lines] == list(range(20))
+    words = [line["word"] for line in lines]
+    assert len(set(words)) == 20 and not set(words) & set(blocks.state.words)
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "cards_left_for_after_the_reading"
+    (card,) = end["cards_left"]  # spaced by now, but not due yet and nothing left to fill with
+    assert (card["word"], card["reason"]) == (keep, "no_spacer_before_due")
+    # what the page got: a probe's JSON, with the meaning for about three in ten
+    shapes = Counter()
+    for item, line in zip(sent, lines, strict=True):
+        assert set(item) == {"showing", "word", "follow_up"}
+        verified = line["extra"]["verified"]
+        expected = {"screens": list(WITH_MEANING if verified else ["answer"])}
+        assert item["follow_up"] == expected | {
+            "meaning": f"({item['word']})" if verified else None
+        }
+        shapes[verified] += 1
+        assert not MARKERS.search(json.dumps(item, ensure_ascii=False))
+    assert shapes[True] and shapes[False]
+
+
+def test_a_card_due_in_forty_seconds_gets_fillers_until_it_is_due(blocks):
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    (probed,) = make_probes_due(blocks, 1, [keep])
+    before = len(logged(blocks, "item_shown"))
+    blocks.now.tick(seconds=10)
+    failed_at = blocks.now()
+    step = give(blocks, step, *AGAIN)  # due 36 seconds later
+    shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=10.0)
+    lines = logged(blocks, "item_shown")[before:]
+    # the due probe first, then extra items: two fillers for the spacing, two more for the time
+    assert [(line["item"], line["reason"]) for line in lines] == [
+        ("probe", "spacer"),
+        ("extra", "extra"),
+        ("extra", "extra"),
+        ("extra", "extra"),
+        ("card", "due"),
+    ]
+    assert shown[0] == probed and shown[-1] == keep and len(set(shown)) == 5
+    assert [line["candidates"]["waiting"] for line in lines[:4]] == [1] * 4
+    assert [line["step"] for line in lines] == [2, 2, 2, 2, 1]
+    assert datetime.fromisoformat(lines[-1]["time"]) == failed_at + timedelta(seconds=40)
+    assert logged(blocks, "block_end")[0]["reason"] == "nothing_left"
+
+
+def test_probes_fill_the_wait_before_any_extra_item_and_the_rest_come_at_the_end(blocks):
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    probed = make_probes_due(blocks, 4, [keep])
+    before = len(logged(blocks, "item_shown"))
+    blocks.now.tick(seconds=20)
+    step = give(blocks, step, *AGAIN)
+    shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=20.0)
+    assert shown[2] == keep and set(shown) == probed | {keep}
+    assert shown_lines(blocks, before) == [
+        ("probe", "spacer"),
+        ("probe", "spacer"),
+        ("card", "due"),
+        ("probe", "probe"),
+        ("probe", "probe"),
+    ]
+    assert [line["step"] for line in logged(blocks, "item_shown")[before:]] == [2, 2, 1, 4, 4]
+    assert not blocks.state.extra_items and not logged(blocks, "extra_answer")
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "nothing_left" and end["left"]["probes"] == 0
+
+
+def test_every_due_probe_is_shown_and_no_extra_item_when_no_card_is_waiting(blocks):
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    probed = make_probes_due(blocks, 3, [keep])
+    before = len(logged(blocks, "item_shown"))
+    shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=2.0)
+    assert shown == [keep, *shown[1:]] and set(shown[1:]) == probed
+    lines = logged(blocks, "item_shown")[before:]
+    assert [(line["item"], line["reason"], line["step"]) for line in lines] == [
+        ("probe", "probe", 4)
+    ] * 3
+    assert [line["candidates"]["probes_due"] for line in lines] == [3, 2, 1]
+    assert not blocks.state.extra_items
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "nothing_left" and end["left"]["probes"] == 0
+
+
+def test_a_word_that_was_an_extra_item_is_never_assigned_to_a_lane(blocks):
+    step, _ = block_with_cards_of(blocks, 1)
+    step = give(blocks, step, *AGAIN)
+    run_block(blocks, step, lambda word: GOOD, seconds_per_item=20.0)
+    extras = blocks.state.extra_words
+    assert len(extras) == 2
+    asked_with = []
+    out_of_text = blocks.candidates.out_of_text
+
+    def recorded(book_path, tracked):
+        asked_with.append(set(tracked))
+        return out_of_text(book_path, tracked)
+
+    blocks.candidates.out_of_text = recorded
+    blocks.now.tick(minutes=30)
+    blocks.start(BOOK, 1)  # assigns section 2
+    assignment = logged(blocks, "assignment")[-1]
+    assert assignment["chapter"] == 2 and asked_with and extras <= asked_with[0]
+    assert not extras & {word["word"] for word in assignment["words"]}
+    assert not extras & set(blocks.state.words)
+    assert LaneState.from_log(blocks.log).extra_words == extras  # known after a restart too
+
+
+def test_an_extra_item_can_be_corrected_and_the_correction_reaches_the_evidence(blocks, app):
+    step, _ = block_with_cards_of(blocks, 1)
+    blocks.now.tick(seconds=20)
+    extra_step = give(blocks, step, *AGAIN)
+    blocks.now.tick(seconds=20)
+    following = give(blocks, extra_step, "new", "unrecognized")
+    showing = extra_step.item.showing
+    assert following.previous.item == extra_step.item and following.previous.answer == "new"
+    memories = {word.word: word.memory for word in blocks.state.words.values()}
+    blocks.correct(showing, "answer", "know", 1, CORRECTED_AT)
+    (line,) = logged(blocks, "answer_correction")
+    assert (line["item"], line["lane"], line["word"]) == ("extra", None, extra_step.item.word)
+    assert (line["old"], line["new"], line["answer"]) == ("new", "know", "know")
+    assert blocks.state.showings[showing].answer == "know"
+    assert {word.word: word.memory for word in blocks.state.words.values()} == memories
+    evidence = read_log(app.state.settings.observations)
+    (correction,) = evidence.corrections
+    assert correction.id == line["observation_correction"]
+    assert correction.target == f"word-block-extra-{showing}"
+    assert (correction.field, correction.old, correction.new) == ("answer", "new", "know")
+    assert LaneState.from_log(blocks.log).showings[showing] == blocks.state.showings[showing]
+
+
+def test_extra_items_of_the_dev_view_are_no_evidence(app, lexicon):
+    dev = app.state.dev_word_blocks
+    dev.candidates = FakeCandidates(lexicon)
+    dev.now = Clock()
+    step, _ = block_with_cards_of(dev, 1)
+    step = give(dev, step, *AGAIN)
+    run_block(dev, step, lambda word: GOOD, seconds_per_item=20.0)
+    answers = logged(dev, "extra_answer")
+    assert len(answers) == 2 and {answer["observation"] for answer in answers} == {None}
+    assert not app.state.settings.observations.exists()
+
+
+# ---- the next opportunity of a word whose readings are reviews ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("lane", "first_occurrence", "outcome"),
+    [
+        ("B", 1, "better_early"),  # the scheduler is not told about reading: the next block
+        ("C", None, "better_early"),  # not in the next section: the next block
+        ("C", 1, "closer_after_reading"),  # read ten minutes from now: that is closer
+        ("C", 0, "due_after_return"),  # read at once: before it is due
+        ("C", 2, "better_early"),  # read twenty minutes from now: now is closer
+    ],
+)
+def test_a_word_read_early_in_the_next_section_is_left_for_the_reading(
+    blocks, lane, first_occurrence, outcome
+):
+    step, _ = block_with_cards_of(blocks, 3)
+    failed = step.item.word
+    run_block(blocks, step, answers_in_turn(failed, [AGAIN, GOOD]), seconds_per_item=20.0)
+    memory = blocks.state.words[failed].memory  # the same memory state in every case
+    blocks.state.words[failed].lane = lane
+    if first_occurrence is not None:
+        blocks.candidates.first_occurrence_of[failed] = first_occurrence
+    # eight minutes before the card is due; the next block is expected half an hour later, and
+    # the next section has three eojeol: ten minutes each
+    blocks.now.time = memory.due - timedelta(minutes=8)
+    shown = run_block(blocks, blocks.start(BOOK, 1), lambda word: GOOD, seconds_per_item=1.0)
+    start = logged(blocks, "block_start")[1]
+    assert (start["expected_return_seconds"], start["next_section_eojeol"]) == (1800.0, 3)
+    seconds = 1800.0
+    if lane == "C" and first_occurrence is not None:
+        seconds = 600.0 * first_occurrence
+        assert start["reading_review_returns"] == [
+            {"word": failed, "first_occurrence_eojeol": first_occurrence, "seconds": seconds}
+        ]
+    else:
+        assert start["reading_review_returns"] == []
+    assert LaneState.from_log(blocks.log).blocks[start["block"]].return_seconds(failed) == seconds
+    assert (failed in shown) == (outcome == "better_early")
+    if outcome == "better_early":
+        line = next(e for e in logged(blocks, "item_shown")[::-1] if e["word"] == failed)
+        assert line["reason"] == "better_early"
+        assert abs(line["recall_now"] - 0.80) < abs(line["recall_at_return"] - 0.80)
+    else:
+        end = logged(blocks, "block_end")[1]
+        left = [card for card in end["cards_left"] if card["word"] == failed]
+        if outcome == "due_after_return":  # no decision: the block does not list the card
+            assert left == []
+            return
+        (line,) = left
+        assert line["reason"] == outcome
+        assert abs(line["recall_now"] - 0.80) >= abs(line["recall_at_return"] - 0.80)
+    at = datetime.fromisoformat(line["time"] if "time" in line else end["time"])
+    assert line["return_seconds"] == seconds
+    assert line["recall_now"] == recall_at(memory, at)
+    assert line["recall_at_return"] == recall_at(memory, at + timedelta(seconds=seconds))
+    assert line["recall_now"] > 0.80
+
+
+# ---- the expected time until the next block ----------------------------------------------
+
+
+def test_the_expected_return_is_the_measured_pace_times_the_length_of_the_next_section(blocks):
+    for number in range(3):  # three pages of 200 seconds over the section's three eojeol
         read_page(blocks, 0, ["가", "나"], seconds=200.0, first_group=2 * number)
-    step = give(blocks, blocks.start(BOOK, 0), *GOOD)
-    blocks.now.tick(seconds=3600)  # the page stays closed for an hour with an item on show
+    blocks.start(BOOK, 0)
+    start = logged(blocks, "block_start")[0]
+    assert start["reading_seconds"] == 600.0
+    assert (start["section_eojeol"], start["next_section_eojeol"]) == (3, 6)
+    assert start["reading_seconds_per_eojeol"] == pytest.approx(200.0)
+    assert start["expected_return_seconds"] == pytest.approx(1200.0)
+    assert start["expected_return_from"] == "pace_and_next_section"
+    (block,) = blocks.state.blocks.values()
+    assert block.expected_return_seconds == start["expected_return_seconds"]
+    # rebuilt from the log, the block keeps it
+    (replayed,) = LaneState.from_log(blocks.log).blocks.values()
+    assert replayed.expected_return_seconds == start["expected_return_seconds"]
+    assert logged(blocks, "item_shown")[0]["expected_return_seconds"] == pytest.approx(1200.0)
+
+
+def test_the_expected_return_is_the_reading_time_when_the_next_section_is_not_written(blocks):
+    read_page(blocks, 2, ["가", "나"], seconds=450.0)
+    blocks.start(BOOK, 2)  # the last section written
+    start = logged(blocks, "block_start")[0]
+    assert (start["section_eojeol"], start["next_section_eojeol"]) == (3, None)
+    assert start["reading_seconds"] == start["expected_return_seconds"] == 450.0
+    assert start["expected_return_from"] == "section_just_read"
+
+
+def test_the_expected_return_falls_back_on_half_an_hour_when_no_page_time_was_logged(blocks):
+    blocks.start(BOOK, 0)
+    start = logged(blocks, "block_start")[0]
+    assert start["reading_seconds"] == 0.0 and start["expected_return_seconds"] == 1800.0
+    assert start["expected_return_from"] == "fallback"
+    assert start["settings"]["fallback_expected_return_seconds"] == 1800.0
+
+
+def test_no_amount_of_time_ends_a_block(blocks):
+    for number in range(3):  # ten minutes of reading: a fifth of it was once the block's limit
+        read_page(blocks, 0, ["가", "나"], seconds=200.0, first_group=2 * number)
     step = blocks.start(BOOK, 0)
-    assert not step.done
-    assert not give(blocks, step, *GOOD).done  # 9 seconds on screen so far: the block goes on
+    expected = logged(blocks, "block_start")[0]
+    shown = []
+    while not step.done:
+        shown.append(step.item.word)
+        blocks.now.tick(hours=1)  # an hour passes before every answer
+        step = give(blocks, step, *GOOD, milliseconds_per_screen=600_000)  # ten minutes a screen
+    state = blocks.state
+    new_cards = {
+        word.word
+        for word in state.words.values()
+        if word.lane == "A"
+        or (word.lane in "BC" and (word.chapter == 0 or word.timing == "pre_teach"))
+    }
+    assert set(shown) == new_cards and len(shown) == len(new_cards) > 10
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "nothing_left" and end["showings"] == len(shown)
+    assert end["elapsed_seconds"] == 3600.0 * len(shown)
+    assert end["seconds_on_screen"] == pytest.approx(1800.0 * len(shown))
+    assert end["seconds_on_screen"] > 10 * expected["expected_return_seconds"]
+    assert end["left"] == {"probes": 0, "due_cards": 0, "new_cards": 0}
+
+
+def test_time_away_from_a_block_does_not_end_it(blocks):
+    step = give(blocks, blocks.start(BOOK, 0), *GOOD)
+    blocks.now.tick(days=2)  # the page stays closed for two days with an item on show
+    again = blocks.start(BOOK, 0)
+    assert again.item == step.item
+    assert not give(blocks, again, *GOOD).done
     assert not logged(blocks, "block_end")
 
 
 def test_the_reader_can_leave_a_block_and_what_is_left_stays_due(blocks):
     step = blocks.start(BOOK, 0)
+    blocks.now.tick(seconds=5)
+    step = give(blocks, step, *AGAIN)
+    failed = logged(blocks, "card_answer")[0]["word"]
     assert blocks.leave(step.item.showing).done
-    assert logged(blocks, "block_end")[0]["reason"] == "left_by_reader"
+    end = logged(blocks, "block_end")[0]
+    assert end["reason"] == "left_by_reader" and end["left"]["new_cards"] > 10
+    # the cards the block had shown: the failed one, and the one left on show
+    reasons = {card["word"]: card["reason"] for card in end["cards_left"]}
+    assert reasons == {failed: "spacing", step.item.word: "on_show_unanswered"}
     assert blocks.start(BOOK, 0).done
     assert not blocks.start(BOOK, 1).done
 
@@ -449,6 +895,7 @@ def test_an_out_of_text_word_that_turns_up_in_a_read_page_is_logged_and_keeps_it
 
 
 def test_every_word_is_probed_once_and_probes_reach_neither_scheduler_nor_learner(blocks, app):
+    blocks.settings = replace(blocks.settings, extra_items_per_block=0)  # tracked words only
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     state = blocks.state
     memories = {word.word: word.memory for word in state.words.values()}
@@ -542,6 +989,111 @@ def test_the_state_is_rebuilt_from_the_log_and_a_block_goes_on_after_a_restart(b
     assert (check["outcome"], check["grade"]) == ("check", "HARD")
 
 
+def test_every_draw_of_a_block_can_be_made_again_from_the_log(blocks):
+    policy = {}
+
+    def mixed(word):
+        return policy.setdefault(word, (GOOD, AGAIN, ("familiar", "recognized"))[len(policy) % 3])
+
+    run_block(blocks, blocks.start(BOOK, 0), mixed, seconds_per_item=1.0)
+    blocks.now.tick(days=7, minutes=1)  # probes, due cards and new cards in one block
+    run_block(blocks, blocks.start(BOOK, 1), mixed, seconds_per_item=3.0)
+    state, settings = LaneState(), LaneSettings()
+    reasons = Counter()
+    for event in read_events(blocks.log):
+        # the state as the log gives it up to this line draws the item the line names
+        if event["kind"] in ("item_shown", "block_end"):
+            block = state.blocks[event["block"]]
+            draw = draw_next_item(state, block, datetime.fromisoformat(event["time"]), settings)
+        if event["kind"] == "item_shown":
+            assert (draw.reason, draw.step) == (event["reason"], event["step"])
+            assert draw.candidates == event["candidates"]
+            if event["item"] == "extra":  # the word: the same generator over the logged pool
+                generator = block_generator(block)
+                extra = event["extra"]
+                assert int(generator.integers(extra["pool_size"])) == extra["pool_index"]
+                assert bool(generator.random() < 0.30) == extra["verified"]
+            else:
+                assert (draw.item.word, draw.item.item) == (event["word"], event["item"])
+            reasons[event["reason"]] += 1
+        if event["kind"] == "block_end":
+            assert draw.item is None
+        state.apply(event)
+    assert comparable(state) == comparable(blocks.state)
+    assert reasons["new"] and reasons["probe"] and reasons["due"]
+    assert reasons["spacer"] and reasons["extra"]
+
+
+def test_a_log_from_the_time_budget_is_read_and_its_block_goes_on_without_a_time_limit(blocks, app):
+    """The log as it was written while a block had a time budget: `budget_seconds` and
+    `budget_from` in `block_start` and no expected return, the budget's settings, `waiting`
+    in `item_shown`, and a block that the budget ended."""
+    for number in range(3):
+        read_page(blocks, 0, ["가", "나"], seconds=200.0, first_group=2 * number)
+    step = blocks.start(BOOK, 0)
+    blocks.now.tick(seconds=3)
+    pending = give(blocks, step, *AGAIN)  # the server stops with the second item on show
+
+    old_settings = {"block_share_of_reading_time": 0.20, "fallback_block_seconds": 300.0}
+    old_lines = [
+        {"id": "1", "kind": "block_start", "time": START.isoformat(), "block": "budgeted"}
+        | {"book": BOOK, "chapter": 2, "reading_seconds": 0.0, "seed": "7"}
+        | {"budget_seconds": 300.0, "budget_from": "fallback", "settings": old_settings},
+        {"id": "2", "kind": "block_end", "time": START.isoformat(), "block": "budgeted"}
+        | {"reason": "time_budget_spent", "cut_short_by_budget": True, "budget_seconds": 300.0}
+        | {"elapsed_seconds": 400.0, "seconds_on_screen": 301.0, "showings": 0}
+        | {"left": {"probes": 0, "due_cards": 0, "new_cards": 12}},
+    ]
+    for event in read_events(blocks.log):
+        if "settings" in event:
+            del event["settings"]["items_between_showings"]
+            del event["settings"]["seconds_worth_waiting"]
+            del event["settings"]["extra_items_per_block"]
+            del event["settings"]["fallback_expected_return_seconds"]
+            event["settings"] |= old_settings
+        if event["kind"] == "block_start":
+            assert event["expected_return_seconds"] == pytest.approx(1200.0)  # the new rule's
+            for field in ("expected_return_seconds", "expected_return_from", "section_eojeol"):
+                del event[field]
+            del event["next_section_eojeol"], event["reading_seconds_per_eojeol"]
+            del event["reading_review_returns"]
+            event |= {"budget_seconds": 120.0, "budget_from": "page_times"}
+        if event["kind"] == "item_shown":
+            for field in ("reason", "candidates", "expected_return_seconds", "due"):
+                del event[field]
+            del event["recall_now"], event["recall_at_return"]
+            del event["step"], event["return_seconds"], event["extra"]
+            event["waiting"] = 16
+        old_lines.append(event)
+    blocks.log.write_text(
+        "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in old_lines),
+        encoding="utf-8",
+    )
+
+    restarted = WordBlocks(app.state.reader, blocks.reading_log, lambda: QuizBank([], []), None)
+    restarted.candidates, restarted.now = blocks.candidates, blocks.now
+    restarted.fuzz_draw = blocks.fuzz_draw
+    state = restarted.state
+    assert state.blocks["budgeted"].ended  # no page time was logged for it: the fallback
+    assert state.blocks["budgeted"].expected_return_seconds == 1800.0
+    block = state.blocks[state.block_of_section[BOOK, 0]]
+    # the block in progress expects the return after the reading time it logged
+    assert not block.ended and block.expected_return_seconds == 600.0
+    again = restarted.start(BOOK, 0)
+    assert again == pending
+    shown = run_block(restarted, again, lambda word: GOOD, seconds_per_item=30.0)
+    assert step.item.word in shown  # the failed card came back, under the new rule
+    events = read_events(blocks.log)
+    back = next(e for e in events[::-1] if e["kind"] == "item_shown")
+    assert back["reason"] in ("new", "due") and back["expected_return_seconds"] == 600.0
+    end = events[-1]
+    assert (end["kind"], end["reason"]) == ("block_end", "nothing_left")
+    assert end["expected_return_seconds"] == 600.0 and "budget_seconds" not in end
+    assert {card["reason"] for card in end["cards_left"]} == {"due_after_return"}
+    assert restarted.start(BOOK, 2).done  # the section whose block the budget ended has one
+    assert comparable(LaneState.from_log(blocks.log)) == comparable(state)
+
+
 def test_an_answer_posted_twice_is_recorded_once(blocks):
     step = blocks.start(BOOK, 0)
     following = give(blocks, step, *GOOD)
@@ -586,13 +1138,13 @@ def test_a_card_logs_when_each_screen_was_shown_and_tapped(blocks):
 def test_a_corrected_card_is_reviewed_again_as_if_the_new_grade_was_given_then(
     blocks, app, first, field, new, grade
 ):
-    step, keep = block_with_cards_of(blocks, 2)
+    step, keep = block_with_cards_of(blocks, 4)
     word = step.item.word
-    (other,) = set(keep) - {word}
+    others = set(keep) - {word}
     blocks.now.tick(seconds=5)
     answered_at = blocks.now()
     following = give(blocks, step, *first)
-    assert following.item.word == other
+    assert following.item.word in others
     uncorrected = blocks.state.words[word].memory
     blocks.now.tick(seconds=20)  # the correction comes later; the review keeps its own time
     for _ in range(2):  # sent twice: taken once
@@ -646,14 +1198,19 @@ def test_a_corrected_card_is_reviewed_again_as_if_the_new_grade_was_given_then(
     assert current.item == following.item
     assert (current.previous.answer, current.previous.self_grade) == effective
     # and the rest of the block follows the corrected grade: a failed card comes back
-    rest = run_block(blocks, current, lambda word: GOOD)
-    assert rest == ([other, word] if grade == Grade.AGAIN else [other])
+    rest = run_block(blocks, current, lambda word: GOOD, seconds_per_item=10.0)
+    assert set(rest[:3]) == others
+    assert rest[3:] == ([word] if grade == Grade.AGAIN else [])
 
 
 def test_a_correction_of_a_later_review_starts_from_the_memory_before_it(blocks):
-    step, (keep,) = block_with_cards_of(blocks, 1)
+    step, _ = block_with_cards_of(blocks, 3)
+    keep = step.item.word
     blocks.now.tick(seconds=5)
-    second = give(blocks, step, *AGAIN)  # the only card: it comes back at once
+    second = give(blocks, step, *AGAIN)
+    while second.item.word != keep:  # the two other cards, then the failed one comes back
+        blocks.now.tick(seconds=5)
+        second = give(blocks, second, *GOOD)
     before = blocks.state.words[keep].memory
     blocks.now.tick(seconds=30)
     answered_at = blocks.now()
@@ -663,12 +1220,12 @@ def test_a_correction_of_a_later_review_starts_from_the_memory_before_it(blocks)
     assert blocks.state.words[keep].memory == expected
     (line,) = logged(blocks, "answer_correction")
     assert line["memory_before"] == before.to_dict() and line["elapsed_days"] == elapsed_days
-    assert elapsed_days == pytest.approx(30 / 86400)
-    # the card that was already on show is answered; the first one can no longer be changed
-    assert third.item.word == keep
+    assert elapsed_days == pytest.approx((answered_at - before.last_review).total_seconds() / 86400)
+    assert elapsed_days > 36 / 86400  # it came back when it was due
+    # the first showing can no longer be changed: the word was reviewed again since
+    assert third.item.word != keep
     with pytest.raises(ValueError, match="reviewed again"):
         blocks.correct(step.item.showing, "answer", "know", 2, CORRECTED_AT)
-    assert give(blocks, third, *GOOD).done
     assert len(logged(blocks, "answer_correction")) == 1
 
 
@@ -797,7 +1354,7 @@ def test_a_log_in_the_old_shape_is_read_and_its_block_goes_on(blocks, app):
     restarted.correct(step.item.showing, "self_grade", "miss", 1, CORRECTED_AT)
     expected, _ = review(None, Grade.AGAIN, answered_at, 0.80, 0.5)
     assert restarted.state.words[step.item.word].memory == expected
-    shown = run_block(restarted, again, lambda word: GOOD)
+    shown = run_block(restarted, again, lambda word: GOOD, seconds_per_item=2.0)
     assert shown[0] == pending.item.word and step.item.word in shown  # the failed card is back
     assert restarted.start(BOOK, 0).done
     kinds = Counter(event["kind"] for event in read_events(blocks.log))
@@ -961,10 +1518,7 @@ def test_card_answers_are_quiz_evidence_and_the_fit_takes_nothing_else(blocks, a
     def mixed(word):
         return policy.setdefault(word, (GOOD, AGAIN, ("familiar", "recognized"))[len(policy) % 3])
 
-    # time for every item: this test is about the evidence, not the time budget
-    blocks.settings = replace(
-        blocks.settings, fallback_block_seconds=1e6, block_share_of_reading_time=1e3
-    )
+    blocks.settings = replace(blocks.settings, extra_items_per_block=0)  # cards only
     run_block(blocks, blocks.start(BOOK, 0), mixed)
     blocks.now.tick(days=7, minutes=1)
     read_page(blocks, 1, [words_of(blocks, "C", chapter=0)[0], "끝"])
@@ -1090,6 +1644,15 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     assert [candidate.word for candidate in outside] == ["하늘"]
     assert outside[0].gloss == "sky" and 0.0 <= outside[0].tap_chance <= 1.0
     assert {"바다", "나무", "학교"} <= candidates.book_lemmas(path)
+
+    # where a word is first read in a section, in eojeol as the reader pages the section
+    wanted = {"학교", "친구", "읽다", "가운", "하늘"}
+    positions = candidates.first_occurrences(path, 0, wanted)
+    assert set(positions) == {"학교", "친구", "읽다"}  # not the glossed word, not an absent one
+    assert positions["친구"] == positions["학교"] + 1  # its first use, not the second
+    title, body = app.state.reader.chapters(path)[0]
+    assert positions["읽다"] == page_group_count(body, title) - 1  # the section's last eojeol
+    assert candidates.first_occurrences(path, 5, wanted) == {}  # no such section
     assert (settings.cache_dir / "word-block" / "chapter-lemmas.json").is_file()
 
     # and a whole first block on them: too few words, so every band is tried and lanes shrink

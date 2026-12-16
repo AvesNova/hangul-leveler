@@ -3,13 +3,21 @@ random assignment, reading reviews with their estimated times, and the block's n
 
 import math
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 
 from leveler.lanes.assignment import BUCKETS, Candidate, bucket_quotas, draw_section
-from leveler.lanes.block import card_waits, draw_next_item, waiting_items
+from leveler.lanes.block import (
+    block_items,
+    card_item,
+    card_timing,
+    cards_left,
+    draw_next_item,
+    recall_at,
+)
 from leveler.lanes.memory import card_grade, fuzz_delta, fuzzed_interval, review
 from leveler.lanes.reading_reviews import (
     page_anchors,
@@ -17,7 +25,7 @@ from leveler.lanes.reading_reviews import (
     section_reading_seconds,
 )
 from leveler.lanes.settings import IN_TEXT_LANES, OUT_OF_TEXT_LANES, LaneSettings
-from leveler.lanes.state import ITEM_CARD, ITEM_PROBE, LaneState
+from leveler.lanes.state import ITEM_CARD, ITEM_PROBE, LaneState, expected_return_of
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import page_views
 from leveler.scheduling.fsrs7 import STABILITY_MAX, Grade, initial_state, interval_for_retention
@@ -337,11 +345,41 @@ def state_with(words: list[dict], chapter: int = 1) -> LaneState:
             "block": "b1",
             "book": "story",
             "chapter": 0,
-            "budget_seconds": 300.0,
+            "expected_return_seconds": 1800.0,
             "seed": "99",
         }
     )
     return state
+
+
+def showable(state: LaneState, at: datetime) -> list[tuple[str, str, str]]:
+    """(word, item kind, standing) of what the block "b1" could show at `at`: the due probes,
+    the showable cards and the cards that are better early and let through by the limits."""
+    items = block_items(state, state.blocks["b1"], at, SETTINGS)
+    return [
+        (i.word, i.item, i.standing) for i in items if i.item == ITEM_PROBE or i.showable or i.early
+    ]
+
+
+def show(state: LaneState, word: str, item: str = ITEM_CARD) -> str:
+    """Log a showing of `word` in the block "b1"; returns the showing's id."""
+    showing = f"s{len(state.showings) + 1}"
+    shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": item}
+    state.apply({**shown, "showing": showing, "word": word})
+    return showing
+
+
+def answer_card(state: LaneState, word: str, grade: Grade, seconds: float) -> None:
+    """Show the card of `word` in the block "b1" and answer it `seconds` after the start."""
+    answered = {"kind": "card_answer", "block": "b1", "showing": show(state, word), "word": word}
+    answered |= {"answer": "know", "self_grade": "match", "screens": []}
+    state.apply(answered | card_review(grade, state.words[word].memory, seconds))
+
+
+def answer_probe(state: LaneState, word: str) -> None:
+    """Show the probe of `word` in the block "b1" and answer it."""
+    probe = {"kind": "probe_answer", "showing": show(state, word, ITEM_PROBE), "word": word}
+    state.apply(probe | {"answer": "new", "self_grade": None, "screens": []})
 
 
 def test_new_cards_start_in_the_block_their_timing_says_and_lanes_d_and_e_have_none():
@@ -354,41 +392,283 @@ def test_new_cards_start_in_the_block_their_timing_says_and_lanes_d_and_e_have_n
     ]
     state = state_with(words, chapter=1)
     block = state.blocks["b1"]  # the block after section 0: section 1 is not read yet
-    assert waiting_items(state, block, START, SETTINGS) == [("a", ITEM_CARD), ("pre", ITEM_CARD)]
+    assert showable(state, START) == [("a", ITEM_CARD, "new"), ("pre", ITEM_CARD, "new")]
     block.chapter = 1  # the block after the section that contains the words
-    waiting = waiting_items(state, block, START, SETTINGS)
-    assert waiting == [("a", ITEM_CARD), ("pre", ITEM_CARD), ("post", ITEM_CARD)]
+    assert [word for word, _, _ in showable(state, START)] == ["a", "pre", "post"]
 
 
 def test_a_probe_waits_from_its_time_on_and_holds_back_the_card_of_its_word():
     state = state_with([tracked("a", "A", probe_days=2.0), tracked("e", "E", probe_days=5.0)])
-    block = state.blocks["b1"]
     at = START + timedelta(days=2)
-    assert waiting_items(state, block, at, SETTINGS) == [("a", ITEM_PROBE)]
+    assert showable(state, at) == [("a", ITEM_PROBE, "probe")]
     state.words["a"].probe_done = True
-    assert waiting_items(state, block, at, SETTINGS) == [("a", ITEM_CARD)]
-    later = waiting_items(state, block, START + timedelta(days=6), SETTINGS)
-    assert ("e", ITEM_PROBE) in later
+    assert showable(state, at) == [("a", ITEM_CARD, "new")]
+    assert ("e", ITEM_PROBE, "probe") in showable(state, START + timedelta(days=6))
 
 
-def test_the_next_item_is_random_but_never_the_word_just_shown_unless_alone():
+def test_the_next_item_is_drawn_at_random_with_the_seed_of_the_block():
     state = state_with([tracked("a", "A"), tracked("b", "A"), tracked("c", "A")])
     block = state.blocks["b1"]
-    first, waiting = draw_next_item(state, block, START, SETTINGS)
-    assert waiting == 3 and first[1] == ITEM_CARD
-    assert draw_next_item(state, block, START, SETTINGS)[0] == first  # the same seed and place
-    seen = set()
-    for seed in range(40):
+    first = draw_next_item(state, block, START, SETTINGS)
+    assert first.candidates == {"probes_due": 0, "showable": 3, "waiting": 0} | {
+        "better_early": 0,
+        "extra_items_shown": 0,
+    }
+    assert (first.item.item, first.reason, first.step) == (ITEM_CARD, "new", 1)
+    assert draw_next_item(state, block, START, SETTINGS) == first  # the same seed and place
+    seen = Counter()
+    for seed in range(300):
         block.seed = seed
-        seen.add(draw_next_item(state, block, START, SETTINGS)[0][0])
-    assert seen == {"a", "b", "c"}
-    shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": ITEM_CARD}
-    state.apply({**shown, "showing": "s1", "word": "a"})
-    for seed in range(40):
+        seen[draw_next_item(state, block, START, SETTINGS).item.word] += 1
+    assert set(seen) == {"a", "b", "c"} and min(seen.values()) > 70  # uniform over the three
+
+
+def test_a_card_is_due_better_early_or_left_by_the_models_recall_now_and_at_the_return():
+    """A card failed and then known is due about 6.6 hours later (the model's own interval).
+    With the return half an hour away, whether it is shown before it is due depends on which
+    of now and the return has the recall closer to 0.80."""
+    failed, _ = review(None, Grade.AGAIN, START, 0.80, 0.5)
+    memory, _ = review(failed, Grade.GOOD, START + timedelta(seconds=40), 0.80, 0.5)
+    assert memory.due - memory.last_review == timedelta(days=memory.interval_days)  # no fuzz
+    assert timedelta(hours=6) < memory.due - memory.last_review < timedelta(hours=7)
+    half_an_hour = timedelta(seconds=1800)
+    standings = {}
+    for minutes_before_due in (120, 31, 30, 20, 16, 14, 5, 0, -10):
+        now = memory.due - timedelta(minutes=minutes_before_due)
+        timing = card_timing(memory, now, 1800.0, 0.80)
+        standings[minutes_before_due] = timing.standing
+        assert timing.due == memory.due
+        assert timing.recall_now == recall_at(memory, now)
+        assert timing.recall_at_return == recall_at(memory, now + half_an_hour)
+        assert timing.recall_now > timing.recall_at_return
+        now_is_closer = abs(timing.recall_now - 0.80) < abs(timing.recall_at_return - 0.80)
+        if minutes_before_due <= 0:
+            assert timing.standing == "due" and timing.recall_now <= 0.80 + 1e-9
+        elif minutes_before_due >= 30:
+            # still at or above the target at the return: never closer now
+            assert timing.standing == "due_after_return" and not now_is_closer
+        else:
+            assert timing.recall_now > 0.80 > timing.recall_at_return
+            expected = "better_early" if now_is_closer else "closer_after_reading"
+            assert timing.standing == expected
+    # the forgetting curve is close to straight over half an hour: the change is near the
+    # middle, a quarter of an hour before the card is due
+    assert standings[20] == standings[16] == "closer_after_reading"
+    assert standings[14] == standings[5] == "better_early"
+
+
+def test_a_due_card_comes_before_fillers_and_before_one_that_is_better_early():
+    state = state_with([tracked("a", "A"), tracked("b", "A"), tracked("c", "A")])
+    block = state.blocks["b1"]
+    for word, seconds in (("a", 0.0), ("b", 30.0), ("c", 32.0)):
+        answer_card(state, word, Grade.AGAIN, seconds)  # each due 36 seconds later
+    show(state, "c", ITEM_PROBE)  # a third item, so that spacing holds back neither a nor b
+    show(state, "c", ITEM_PROBE)
+    now = START + timedelta(seconds=40)
+    assert showable(state, now) == [("a", ITEM_CARD, "due"), ("b", ITEM_CARD, "better_early")]
+    for seed in range(20):  # the due card every time, whatever the seed
         block.seed = seed
-        assert draw_next_item(state, block, START, SETTINGS)[0][0] != "a"
+        draw = draw_next_item(state, block, now, SETTINGS)
+        assert (draw.item.word, draw.reason, draw.step) == ("a", "due", 1)
+        # both other cards are due within the minute: one not yet, one held back by spacing
+        assert draw.candidates == {"probes_due": 0, "showable": 1, "waiting": 2} | {
+            "better_early": 1,
+            "extra_items_shown": 0,
+        }
+    state.words["a"].lane = "E"  # without it: a filler for the two that wait
+    draw = draw_next_item(state, block, now, SETTINGS)
+    assert (draw.item, draw.reason, draw.step) == (None, "extra", 2)
+    # and when no filler can be had, the card that is better early
+    draw = draw_next_item(state, block, now, SETTINGS, extra_item_can_be_drawn=False)
+    assert (draw.item.word, draw.reason, draw.step) == ("b", "better_early", 3)
+    no_extras = replace(SETTINGS, extra_items_per_block=0)
+    assert draw_next_item(state, block, now, no_extras) == draw
+
+
+def test_spacing_holds_a_card_back_until_two_other_items_were_shown():
+    state = state_with([tracked("a", "A"), tracked("b", "A"), tracked("c", "A")])
+    block = state.blocks["b1"]
+    answer_card(state, "a", Grade.AGAIN, 10.0)
+    now = START + timedelta(seconds=60)  # the failed card is due
+    held = card_item(state.words["a"], block, now, SETTINGS)
+    assert (held.standing, held.left_because) == ("due", "spacing")
+    assert held.waiting and not held.showable
+    assert draw_next_item(state, block, now, SETTINGS).candidates["waiting"] == 1
+    answer_card(state, "b", Grade.GOOD, 20.0)
+    assert card_item(state.words["a"], block, now, SETTINGS).left_because == "spacing"
+    # with only the held-back card left, a filler is asked for; without one the block ends
+    state.words["c"].lane = "E"
+    assert draw_next_item(state, block, now, SETTINGS).reason == "extra"
+    ended = draw_next_item(state, block, now, SETTINGS, extra_item_can_be_drawn=False)
+    assert (ended.item, ended.reason, ended.step) == (None, None, 5)
+    left = {card["word"]: card for card in cards_left(state, block, now, SETTINGS)}
+    assert (left["a"]["reason"], left["a"]["can_be_shown"]) == ("spacing", False)
+    assert left["b"]["reason"] == "due_after_return"
+    state.words["c"].lane = "A"
+    answer_card(state, "c", Grade.GOOD, 30.0)
+    assert card_item(state.words["a"], block, now, SETTINGS).showable
+
+
+def test_a_word_is_never_shown_twice_within_two_other_items_whatever_the_items_are():
+    words = [tracked("a", "A", probe_days=0.0), tracked("b", "A"), tracked("c", "A")]
+    state = state_with(words)
+    block = state.blocks["b1"]
+    # the word's probe is due: its card is no item yet, and the other new cards come first
+    assert showable(state, START) == [("a", ITEM_PROBE, "probe"), ("b", ITEM_CARD, "new")] + [
+        ("c", ITEM_CARD, "new")
+    ]
+    assert draw_next_item(state, block, START, SETTINGS).step == 1
     state.words["b"].lane = state.words["c"].lane = "E"
-    assert draw_next_item(state, block, START, SETTINGS)[0] == ("a", ITEM_CARD)  # all that is left
+    draw = draw_next_item(state, block, START, SETTINGS)
+    assert (draw.item.word, draw.item.item, draw.reason, draw.step) == ("a", ITEM_PROBE, "probe", 4)
+    answer_probe(state, "a")
+    # its new card right after its probe: held back by spacing, and waiting, so fillers come
+    card = card_item(state.words["a"], block, START, SETTINGS)
+    assert (card.standing, card.showable, card.waiting) == ("new", False, True)
+    assert card.left_because == "spacing" and card.timing is None
+    assert draw_next_item(state, block, START, SETTINGS).reason == "extra"
+    ended = draw_next_item(state, block, START, SETTINGS, extra_item_can_be_drawn=False)
+    assert ended.reason is None
+    (left,) = cards_left(state, block, START, SETTINGS)
+    assert (left["word"], left["reason"], left["due"]) == ("a", "spacing", None)
+    show(state, "x", "extra_placeholder")
+    assert card_item(state.words["a"], block, START, SETTINGS).waiting
+    show(state, "y", "extra_placeholder")
+    assert card_item(state.words["a"], block, START, SETTINGS).showable  # never lost
+    # the other way round: a probe that falls due right after the word's card was shown
+    state = state_with([tracked("a", "A", probe_days=1.0), tracked("e", "E", probe_days=0.0)])
+    block = state.blocks["b1"]
+    answer_probe(state, "e")
+    answer_card(state, "a", Grade.GOOD, 10.0)
+    later = START + timedelta(days=1)
+    (probe,) = block_items(state, block, later, SETTINGS)
+    assert (probe.item, probe.waiting) == (ITEM_PROBE, True)
+    draw = draw_next_item(state, block, later, SETTINGS)
+    assert draw.reason == "extra" and draw.candidates["probes_due"] == 0
+
+
+def test_due_probes_are_fillers_for_a_card_that_is_waiting():
+    words = [tracked("a", "A")] + [tracked(e, "E", probe_days=0.0) for e in ("e1", "e2", "e3")]
+    state = state_with(words)
+    block = state.blocks["b1"]
+    answer_card(state, "a", Grade.AGAIN, 0.0)  # due 36 seconds after the start
+    at = START
+    for others_shown in range(3):
+        # held back by spacing, then not due yet: either way a probe fills the wait
+        at += timedelta(seconds=5)
+        card = card_item(state.words["a"], block, at, SETTINGS)
+        assert card.waiting and not card.showable
+        assert card.left_because == ("spacing" if others_shown < 2 else None)
+        draw = draw_next_item(state, block, at, SETTINGS)
+        assert (draw.item.item, draw.reason, draw.step) == (ITEM_PROBE, "spacer", 2)
+        assert draw.candidates["waiting"] == 1
+        answer_probe(state, draw.item.word)
+    # no probe is left: an extra item; and if there is none, the card is shown early rather
+    # than left (now is closer to the target)
+    assert draw_next_item(state, block, at, SETTINGS).reason == "extra"
+    draw = draw_next_item(state, block, at, SETTINGS, extra_item_can_be_drawn=False)
+    assert (draw.item.word, draw.reason, draw.step) == ("a", "better_early", 3)
+
+
+def test_the_limit_on_extra_items_ends_the_wait():
+    state = state_with([tracked("a", "A")])
+    block = state.blocks["b1"]
+    answer_card(state, "a", Grade.AGAIN, 0.0)
+    limited = replace(SETTINGS, extra_items_per_block=3)
+    for shown in range(3):
+        draw = draw_next_item(state, block, START, limited)
+        assert draw.reason == "extra" and draw.candidates["extra_items_shown"] == shown
+        extra = {"part_of_speech": "NOUN", "gloss": "meaning", "verified": False}
+        extra |= {"verified_probability": 0.7, "pool_size": 50}
+        line = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": "extra"}
+        state.apply(line | {"showing": f"x{shown}", "word": f"extra{shown}", "extra": extra})
+    assert state.extra_words == {"extra0", "extra1", "extra2"}
+    draw = draw_next_item(state, block, START, limited)  # the clock stood still: not due
+    assert (draw.reason, draw.step) == (None, 5)
+    (left,) = cards_left(state, block, START, limited)
+    assert left["reason"] == "no_spacer_before_due"
+
+
+def test_a_word_whose_readings_are_reviews_is_judged_at_its_next_reading():
+    """The same memory state in two words; one is read 600 seconds into the next section."""
+    state = state_with([tracked("b", "B", "pre_teach"), tracked("c", "C", "pre_teach")])
+    start = {"kind": "block_start", "time": START.isoformat(), "block": "b2", "book": "story"}
+    start |= {"chapter": 1, "seed": "5", "expected_return_seconds": 1800.0}
+    returns = [{"word": "c", "first_occurrence_eojeol": 250, "seconds": 600.0}]
+    state.apply(start | {"reading_review_returns": returns})
+    block = state.blocks["b2"]
+    assert (block.return_seconds("b"), block.return_seconds("c")) == (1800.0, 600.0)
+    failed, _ = review(None, Grade.AGAIN, START, 0.80, 0.5)
+    memory, _ = review(failed, Grade.GOOD, START + timedelta(seconds=40), 0.80, 0.5)
+    state.words["b"].memory = state.words["c"].memory = memory
+    now = memory.due - timedelta(minutes=8)
+    told, untold = (card_item(state.words[word], block, now, SETTINGS) for word in "cb")
+    assert untold.timing.return_seconds == 1800.0 and untold.early
+    assert untold.timing.recall_at_return == recall_at(memory, now + timedelta(seconds=1800))
+    assert told.timing.return_seconds == 600.0 and not told.early
+    assert told.left_because == "closer_after_reading"
+    assert told.timing.recall_at_return == recall_at(memory, now + timedelta(seconds=600))
+    assert told.timing.recall_now == untold.timing.recall_now > 0.80
+    assert abs(told.timing.recall_now - 0.80) >= abs(told.timing.recall_at_return - 0.80)
+    assert abs(untold.timing.recall_now - 0.80) < abs(untold.timing.recall_at_return - 0.80)
+    # read late enough in the section, now is closer for that word too
+    block.reading_review_returns["c"] = 1200.0
+    assert card_item(state.words["c"], block, now, SETTINGS).early
+    # read before it is due: due after its next opportunity
+    block.reading_review_returns["c"] = 60.0
+    assert card_item(state.words["c"], block, now, SETTINGS).left_because == "due_after_return"
+
+
+def test_a_card_due_within_the_minute_that_nothing_can_space_is_left_with_its_own_reason():
+    """A card that is not due yet, due within the waiting window and not better early: with
+    no probe to fill the wait the block ends, and the card says so."""
+    state = state_with([tracked("a", "A"), tracked("e", "E", probe_days=0.0)])
+    block = state.blocks["b1"]
+    block.expected_return_seconds = 45.0  # a return so soon that it is closer to the target
+    answer_card(state, "a", Grade.AGAIN, 0.0)
+    block.showings.clear()  # as if the card had been failed in an earlier block
+    now = START + timedelta(seconds=1)
+    card = card_item(state.words["a"], block, now, SETTINGS)
+    assert card.timing.standing == "closer_after_reading"
+    assert (card.waiting, card.early, card.left_because) == (True, False, "no_spacer_before_due")
+    assert draw_next_item(state, block, now, SETTINGS).reason == "spacer"  # the probe fills it
+    state.words["e"].probe_done = True
+    assert draw_next_item(state, block, now, SETTINGS).reason == "extra"
+    assert draw_next_item(state, block, now, SETTINGS, False).reason is None
+    not_waited_for = replace(SETTINGS, seconds_worth_waiting=10.0)
+    card = card_item(state.words["a"], block, now, not_waited_for)
+    assert (card.waiting, card.left_because) == (False, "closer_after_reading")
+
+
+def test_the_cap_holds_back_a_card_shown_three_times_only_if_it_would_be_shown():
+    state = state_with([tracked("a", "A"), tracked("b", "A"), tracked("c", "A")])
+    block = state.blocks["b1"]
+    for seconds in (0.0, 40.0, 80.0):
+        answer_card(state, "a", Grade.AGAIN, seconds)
+        answer_card(state, "b", Grade.GOOD, seconds + 1)
+        answer_card(state, "c", Grade.GOOD, seconds + 2)
+    now = START + timedelta(seconds=200)
+    capped = card_item(state.words["a"], block, now, SETTINGS)
+    assert (capped.standing, capped.left_because) == ("due", "cap")
+    # a card that is not due before the return is left for that, cap or no cap
+    assert card_item(state.words["b"], block, now, SETTINGS).left_because == "due_after_return"
+    more = replace(SETTINGS, showings_per_card_per_block=4)
+    assert card_item(state.words["a"], block, now, more).left_because is None
+
+
+def test_a_block_start_from_the_time_budget_gives_the_expected_return_from_its_reading_time():
+    old = {"kind": "block_start", "time": START.isoformat(), "block": "old", "book": "story"}
+    old |= {"chapter": 3, "seed": "5", "budget_seconds": 96.0, "budget_from": "page_times"}
+    old |= {"settings": {"block_share_of_reading_time": 0.2, "fallback_block_seconds": 300.0}}
+    assert expected_return_of(old | {"reading_seconds": 480.0}) == 480.0
+    assert expected_return_of(old | {"reading_seconds": 0.0}) == 1800.0  # no page time logged
+    assert expected_return_of(old | {"expected_return_seconds": 700.0}) == 700.0
+    state = LaneState()
+    state.apply(old | {"reading_seconds": 480.0})
+    assert state.blocks["old"].expected_return_seconds == 480.0 and not state.blocks["old"].ended
+    ended = {"kind": "block_end", "time": START.isoformat(), "block": "old"}
+    state.apply(ended | {"reason": "time_budget_spent", "cut_short_by_budget": True})
+    assert state.blocks["old"].ended
 
 
 # ---- the state folded from the log -------------------------------------------------------
@@ -440,7 +720,8 @@ def test_a_correction_line_replaces_the_answers_the_grade_and_the_memory_of_a_ca
     state.apply(answered | {"answer": "know", "self_grade": "match"} | card_review(Grade.GOOD))
     good = state.words["a"].memory
     block = state.blocks["b1"]
-    assert not card_waits(state.words["a"], block, START + timedelta(seconds=30), SETTINGS)
+    later = START + timedelta(seconds=30)
+    assert card_item(state.words["a"], block, later, SETTINGS).standing == "due_after_return"
 
     corrected = card_review(Grade.AGAIN)  # the same review, graded Again
     correction = {"kind": "answer_correction", "block": "b1", "showing": "s1", "word": "a"}
@@ -453,8 +734,8 @@ def test_a_correction_line_replaces_the_answers_the_grade_and_the_memory_of_a_ca
     memory = state.words["a"].memory
     assert memory.to_dict() == corrected["memory_after"] and memory.due < good.due
     assert memory.last_review == good.last_review  # the review's own time, not the correction's
-    # the block goes on from the corrected state: the failed card waits again
-    assert card_waits(state.words["a"], block, START + timedelta(seconds=30), SETTINGS)
+    # the block goes on from the corrected state: the failed card is to be shown again
+    assert card_item(state.words["a"], block, later, SETTINGS).standing == "better_early"
 
     # a probe's correction changes its logged answers and nothing else
     state.apply({**shown, "showing": "s2", "word": "e", "item": ITEM_PROBE})
