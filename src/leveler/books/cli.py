@@ -42,12 +42,12 @@ def _report(args: argparse.Namespace, markdown_path: Path) -> None:
     from leveler.books.intake_report import build_report
     from leveler.cli import load_lexicon
     from leveler.text import names as names_mod
-    from leveler.text.analyser import Analyser
+    from leveler.text.analyser import shared_analyser
     from leveler.text.resolver import Resolver
 
     settings = AppSettings()
     lexicon = load_lexicon(args.lexicon or settings.lexicon, args.data_dir or settings.data_dir)
-    plain = Resolver(Analyser(), lexicon, frozenset())
+    plain = Resolver(shared_analyser(), lexicon, frozenset())
     resolver = resolver_with_terms(plain, book_term_set(markdown_path, unmatched_words(plain)))
     markdown = names_mod.normalise(markdown_path.read_text(encoding="utf-8"))
     report = build_report(markdown_path.parent.name, markdown, resolver)

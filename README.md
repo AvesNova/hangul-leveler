@@ -353,6 +353,19 @@ The tests use only committed data. They do not need the gitignored full Kimchi
 list. `kiwipiepy` is pinned exactly because a different Kiwi model can change
 the scores.
 
+A test run has a memory budget: `PEAK_MEMORY_BUDGET_MEBIBYTES` in `tests/conftest.py`,
+2300 MiB of resident memory for the pytest process (a full run peaks near 1500 MiB, about
+1100 of it the two Kiwi models). Every run prints its peak, and a run over the budget fails
+even when all tests pass. The process keeps one analyser per Kiwi model
+(`leveler.text.analyser.shared_analyser`), one lexicon table per revision of its file
+(`leveler.cli.load_lexicon`) and one parsed KRDict gloss table per revision; a test or a
+reader that loads its own copy of any of these is what the budget is there to catch. To be
+safe while changing memory behaviour, run the suite under a hard limit:
+
+```bash
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 uv run pytest -q
+```
+
 ---
 
 Built with the assistance of AI coding agents.

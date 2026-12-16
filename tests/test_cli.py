@@ -91,6 +91,41 @@ def test_default_lexicon_is_rebuilt_when_sources_change(tmp_path, capsys):
     assert len(load_lexicon(path, data_dir=tmp_path).meta["sources"]) == 2  # no record: rebuilt
 
 
+def test_a_lexicon_is_parsed_once_per_revision_of_its_file_and_again_when_it_changes(tmp_path):
+    """Every caller shares one table of a file (the reader, the results page); an edited table
+    or an edited KRDict file is loaded again, and a reader keyed on the revision sees it."""
+    from leveler.app.reader import Reader, revision
+    from leveler.app.settings import AppSettings
+    from leveler.cli import build_lexicon, load_lexicon
+    from leveler.text.lexicon.krdict import KRDICT_FILE
+
+    topik = tmp_path / "topik_words.csv"
+    topik.write_text("Index|순위|단어|품사|풀이|등급\n1|2|하다01|동||A\n", encoding="utf-8")
+    path = tmp_path / "table.csv"
+    build_lexicon(path, overrides=[f"topik={topik}"], priority="topik", only="topik")
+    settings = AppSettings(lexicon=path, data_dir=tmp_path, private_repo=tmp_path / "private")
+    readers = [Reader(settings), Reader(settings)]
+    first = load_lexicon(path, tmp_path)
+    assert load_lexicon(path, tmp_path) is first and len(first) == 1
+    assert all(reader.lexicon(revision(path)) is first for reader in readers)
+
+    topik.write_text(topik.read_text(encoding="utf-8") + "2|5|먹다|동||A\n", encoding="utf-8")
+    build_lexicon(path, overrides=[f"topik={topik}"], priority="topik", only="topik")
+    second = load_lexicon(path, tmp_path)
+    assert second is not first and len(second) == 2 and len(first) == 1
+    assert all(reader.lexicon(revision(path)) is second for reader in readers)
+
+    (tmp_path / "external/glosses").mkdir(parents=True)
+    (tmp_path / KRDICT_FILE).write_text(
+        "lemma,pos,homonym,sense,equivalent,definition,level,krdict_id,source\n"
+        "연필,명사,0,1,pencil,A thing to write with.,초급,3,test\n",
+        encoding="utf-8",
+    )
+    third = load_lexicon(path, tmp_path)
+    assert third is not second and third.krdict.has_lemma("연필")
+    assert not second.krdict.has_lemma("연필")
+
+
 def test_explain(capsys, tmp_path, lexicon_path, joint_learner_args):
     names = tmp_path / "names.txt"
     names.write_text("철수  # the boy\n", encoding="utf-8")

@@ -1,11 +1,13 @@
 import math
+import resource
+import sys
 from pathlib import Path
 
 import pytest
 
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.model import LearnerModel
-from leveler.text.analyser import Analyser
+from leveler.text.analyser import Analyser, shared_analyser
 from leveler.text.lexicon.table import Lexicon
 from occasion_simulation import parametric_model
 from reading_snapshots import page_snapshot_fields
@@ -13,10 +15,44 @@ from reading_snapshots import page_snapshot_fields
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "tests" / "data"
 
+# The most resident memory the test process may ever hold, in MiB. A full run peaks near
+# 1500 MiB, most of it the two Kiwi models (the default one and the reader's), which
+# are loaded once each. A run above the budget fails: before the models and lexicons were shared
+# a full run held 6.7 GiB, and several runs at once exhausted the machine's memory.
+PEAK_MEMORY_BUDGET_MEBIBYTES = 2300
+
+
+def peak_memory_mebibytes() -> float:
+    """The largest resident set size this process has had (`ru_maxrss`: KiB on Linux, bytes
+    on macOS)."""
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 2**20 if sys.platform == "darwin" else peak / 2**10
+
+
+def pytest_sessionfinish(session):
+    """Fail a run whose process went over the memory budget, even if every test passed."""
+    if peak_memory_mebibytes() > PEAK_MEMORY_BUDGET_MEBIBYTES and session.exitstatus == 0:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+def pytest_terminal_summary(terminalreporter):
+    peak = peak_memory_mebibytes()
+    usage = f"peak memory {peak:.0f} MiB (budget {PEAK_MEMORY_BUDGET_MEBIBYTES} MiB)"
+    if peak <= PEAK_MEMORY_BUDGET_MEBIBYTES:
+        terminalreporter.write_line(usage)
+        return
+    terminalreporter.write_sep("=", "memory budget exceeded", red=True, bold=True)
+    terminalreporter.write_line(
+        f"{usage}: the run fails. Something holds memory it used to share or release: look "
+        "for a Kiwi model, a lexicon or a dictionary table loaded once per test or per reader "
+        "(tests/conftest.py, README: Development).",
+        red=True,
+    )
+
 
 @pytest.fixture(scope="session")
 def analyser() -> Analyser:
-    return Analyser()  # loading Kiwi takes about a second; share it
+    return shared_analyser()
 
 
 @pytest.fixture(scope="session")

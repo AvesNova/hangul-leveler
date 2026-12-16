@@ -9,10 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from leveler.app.results import Results
+from leveler.paths import FileSignature, file_signature
 
 logger = logging.getLogger(__name__)
 
-LogSignature = tuple[int, int] | None  # modification time (ns) and size; None if no file
+LogSignature = FileSignature
 
 
 @dataclass(frozen=True)
@@ -28,11 +29,7 @@ class Snapshot:
 
 def log_signature(log_path: Path) -> LogSignature:
     """Changes whenever the log file does (modification time and size); None if no file."""
-    try:
-        status = log_path.stat()
-    except FileNotFoundError:
-        return None
-    return status.st_mtime_ns, status.st_size
+    return file_signature(log_path)
 
 
 class ResultsCache:

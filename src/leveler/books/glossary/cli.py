@@ -58,16 +58,14 @@ def _book_path(args: argparse.Namespace) -> Path:
 
 
 def _resolver(args: argparse.Namespace):
-    from kiwipiepy import Kiwi
-
     from leveler.app.settings import AppSettings
     from leveler.cli import load_lexicon
-    from leveler.text.analyser import Analyser
+    from leveler.text.analyser import READER_MODEL, shared_analyser
     from leveler.text.resolver import Resolver
 
     settings = AppSettings()
     lexicon = load_lexicon(args.lexicon or settings.lexicon, args.data_dir or settings.data_dir)
-    return Resolver(Analyser(Kiwi(model_type="cong-global")), lexicon)  # the reader's analyser
+    return Resolver(shared_analyser(READER_MODEL), lexicon)
 
 
 def step_range(text: str) -> tuple[int, int]:

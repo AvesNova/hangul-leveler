@@ -75,7 +75,7 @@ from leveler.learner.repeat_curve import (
 )
 from leveler.paths import git_commit
 from leveler.text import tags
-from leveler.text.analyser import Analyser
+from leveler.text.analyser import READER_MODEL, Analyser, shared_analyser
 from leveler.text.lexicon import glosses
 from leveler.text.lexicon.table import Resolved
 from leveler.text.resolver import Resolver
@@ -196,11 +196,10 @@ class Reader:
         self.fitted = False
         self.last_learner: StrengthLearner | None = None
 
-    @cached_property
-    def analyser(self):
-        from kiwipiepy import Kiwi
-
-        return Analyser(Kiwi(model_type="cong-global"))
+    @property
+    def analyser(self) -> Analyser:
+        """The process's one analyser of the reader's model: every reader shares it."""
+        return shared_analyser(READER_MODEL)
 
     @cached_property
     def meanings(self):

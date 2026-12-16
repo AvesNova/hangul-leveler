@@ -1,8 +1,6 @@
 """Fallbacks for words the lexicon does not match, on a tiny hand-built lexicon."""
 
-from kiwipiepy import Kiwi
-
-from leveler.text.analyser import Analyser, Morph, units_from_morphs
+from leveler.text.analyser import READER_MODEL, Morph, shared_analyser, units_from_morphs
 from leveler.text.fallbacks import derive_adverb, split_compound
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
@@ -34,7 +32,7 @@ LEXICON = Lexicon(
 
 
 def _resolve(text, lexicon=LEXICON, names=frozenset()):
-    resolver = Resolver(Analyser(), lexicon, names)
+    resolver = Resolver(shared_analyser(), lexicon, names)
     return [r for r in resolver.resolve(text) if r.unit.category == "content"]
 
 
@@ -61,7 +59,7 @@ def test_derived_adverbs_use_their_base_word():
 
 def test_compound_is_the_product_of_its_parts():
     (unit,) = units_from_morphs([Morph("전학생", "NNG", 0, 3)])
-    resolver = Resolver(Analyser(Kiwi(model_type="cong-global")), LEXICON)
+    resolver = Resolver(shared_analyser(READER_MODEL), LEXICON)
     r = resolver.fall_back(LEXICON.resolve(unit))
     assert r.match == "compound"
     assert [e.lemma for e in r.parts] == ["전", "학생"]
@@ -78,7 +76,7 @@ def test_compound_is_the_product_of_its_parts():
 def test_proper_nouns_are_never_split_into_compounds():
     # names split into common pieces would look known; the book glossary decides them
     (unit,) = units_from_morphs([Morph("전학생", "NNP", 0, 3)])
-    resolver = Resolver(Analyser(Kiwi(model_type="cong-global")), LEXICON)
+    resolver = Resolver(shared_analyser(READER_MODEL), LEXICON)
     assert resolver.fall_back(LEXICON.resolve(unit)).match == "none"
 
 
@@ -112,18 +110,18 @@ def test_typo_correction_is_conservative():
 
 
 def test_kiwi_lemma_error_is_repaired_from_an_alternative_analysis():
-    kiwi = Kiwi(model_type="cong-global")
-    resolver = Resolver(Analyser(kiwi), LEXICON)
+    resolver = Resolver(shared_analyser(READER_MODEL), LEXICON)
     found = [r for r in resolver.resolve("손을 떠느라 컵을 놓쳤다.") if r.lemma == "떨다"]
     assert [(r.match, r.matched_from) for r in found] == [("exact", "떠다")]
     assert "떠다" not in {r.lemma for r in resolver.resolve("손을 떠느라")}
 
 
 def test_lemma_in_krdict_is_not_repaired():
-    kiwi = Kiwi(model_type="cong-global")
     krdict = KrdictIndex({"떠다": {"PRED": "고급"}})
     lexicon = Lexicon(list(LEXICON.entries.values()), krdict=krdict)
-    lemmas = {r.lemma for r in Resolver(Analyser(kiwi), lexicon).resolve("손을 떠느라")}
+    lemmas = {
+        r.lemma for r in Resolver(shared_analyser(READER_MODEL), lexicon).resolve("손을 떠느라")
+    }
     assert "떠다" in lemmas
 
 
@@ -162,7 +160,7 @@ def test_word_evidence_levels_and_is_word():
 
 def _joined(text, entries, krdict):
     lexicon = Lexicon(entries, krdict=KrdictIndex(krdict))
-    resolver = Resolver(Analyser(Kiwi(model_type="cong-global")), lexicon)
+    resolver = Resolver(shared_analyser(READER_MODEL), lexicon)
     return [r for r in resolver.resolve(text) if r.unit.category == "content"]
 
 
@@ -193,7 +191,7 @@ def test_a_lemma_only_in_the_rare_tail_does_not_join():
 
 def test_names_never_join():
     lexicon = Lexicon([], krdict=KrdictIndex({"도윤있다": {"PRED": "초급"}}))
-    resolver = Resolver(Analyser(Kiwi(model_type="cong-global")), lexicon, frozenset({"도윤"}))
+    resolver = Resolver(shared_analyser(READER_MODEL), lexicon, frozenset({"도윤"}))
     assert all("도윤있다" != r.lemma for r in resolver.resolve("도윤있다"))
 
 

@@ -14,6 +14,17 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("LEVELER_DATA_DIR") or REPO_ROOT / "data")
 
+FileSignature = tuple[int, int] | None  # modification time (ns) and size; None if no file
+
+
+def file_signature(path: Path) -> FileSignature:
+    """Changes whenever the file does (modification time and size); None if no file."""
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return None
+    return status.st_mtime_ns, status.st_size
+
 
 def git_commit() -> str | None:
     """The checked-out commit of this code, with "+dirty" when it has uncommitted changes."""

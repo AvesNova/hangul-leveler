@@ -7,7 +7,6 @@ import threading
 from functools import lru_cache
 
 import pytest
-from kiwipiepy import Kiwi
 
 from leveler.app.main import create_app
 from leveler.books.annotation.steps import book_steps, written_words
@@ -33,7 +32,7 @@ from leveler.books.glossary.words_run import WordsRequest, piece_sentences, run_
 from leveler.cli import main
 from leveler.learner.reading_pages import page_snapshot
 from leveler.rewrite.providers import Completion, FakeProvider
-from leveler.text.analyser import Analyser
+from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.resolver import Resolver
@@ -56,7 +55,7 @@ def base(analyser):
         ],
         krdict=KrdictIndex({"오색찬란하다": {"PRED": "고급"}}),
     )
-    return Resolver(Analyser(Kiwi(model_type="cong-global")), lexicon)
+    return Resolver(shared_analyser(READER_MODEL), lexicon)
 
 
 def term_list(*terms):

@@ -283,3 +283,15 @@ def test_titles_are_titles_only_right_after_a_name(analyser):
     assert kind_of("형은 갔다.", "형") == "content"  # "older brother" is a word
     assert kind_of("우리 선생님은 갔다.", "선생") == "content"
     assert kind_of("그 사람 씨는 갔다.", "씨") == "grammar"  # a bound noun, not after a name
+
+
+def test_one_analyser_per_model_serves_every_reader(analyser, tmp_path):
+    """A loaded Kiwi model is several hundred megabytes: the process keeps one of each."""
+    from leveler.app.reader import Reader
+    from leveler.app.settings import AppSettings
+    from leveler.text.analyser import READER_MODEL, shared_analyser
+
+    assert shared_analyser() is analyser
+    readers = [Reader(AppSettings(private_repo=tmp_path)) for _ in range(2)]
+    assert readers[0].analyser is readers[1].analyser is shared_analyser(READER_MODEL)
+    assert readers[0].analyser is not analyser

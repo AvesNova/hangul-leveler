@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from leveler.paths import FileSignature, file_signature
 from leveler.text import tags
 from leveler.text.lexicon.krdict import KRDICT_FILE
 from leveler.text.lexicon.sources import _read_pipe, normalise_headword
@@ -124,6 +125,14 @@ def _like(a: str, b: str) -> bool:
 
 
 def _krdict_rows(path: Path) -> dict[str, list[dict]]:
+    """The KRDict rows that have an English equivalent, by lemma: the file as it is now."""
+    return _krdict_rows_of_revision(path, file_signature(path))
+
+
+@lru_cache(maxsize=1)
+def _krdict_rows_of_revision(path: Path, _signature: FileSignature) -> dict[str, list[dict]]:
+    """Parsed once per revision of the file and shared (the rows of the whole dictionary are
+    large): nothing changes them after loading."""
     by_lemma: dict[str, list[dict]] = {}
     with open(path, encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):

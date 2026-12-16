@@ -211,6 +211,21 @@ def test_master_breaks_homograph_ties_and_fills_gaps(tmp_path):
     assert g[("학교", "NOUN")].text == "school" and g[("학교", "NOUN")].source == "master"
 
 
+def test_reader_meanings_follow_the_krdict_file(tmp_path):
+    """The parsed KRDict rows are shared per revision of the file: a lookup made after the
+    file changed reads the new rows, one made before keeps the rows it was made with."""
+    from leveler.text.lexicon import glosses
+
+    _glosses(tmp_path)
+    before = glosses.reader_meaning_lookup(tmp_path)
+    assert before("연필", "NOUN") == ("pencil",)
+    assert glosses.reader_meaning_lookup(tmp_path)("연필", "NOUN") == ("pencil",)
+    changed = _KRDICT_ROWS.replace("연필,명사,0,1,pencil,", "연필,명사,0,1,lead pencil,")
+    (tmp_path / glosses.KRDICT_FILE).write_text(changed, encoding="utf-8")
+    assert glosses.reader_meaning_lookup(tmp_path)("연필", "NOUN") == ("lead pencil",)
+    assert before("연필", "NOUN") == ("pencil",)
+
+
 def test_gloss_helpers():
     from leveler.text.lexicon import glosses
 

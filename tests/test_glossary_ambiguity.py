@@ -6,7 +6,6 @@ import json
 import re
 
 import pytest
-from kiwipiepy import Kiwi
 
 from leveler.books.annotation.steps import book_steps
 from leveler.books.glossary import ambiguity_run
@@ -40,7 +39,7 @@ from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
 from leveler.books.glossary.words_run import WordsRequest, run_words_pass
 from leveler.cli import main
 from leveler.rewrite.providers import Completion, FakeProvider
-from leveler.text.analyser import Analyser
+from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.resolver import Resolver
@@ -64,7 +63,7 @@ def small_lexicon(with_gal: bool = True) -> Lexicon:
 
 @pytest.fixture(scope="module")
 def base():
-    return Resolver(Analyser(Kiwi(model_type="cong-global")), small_lexicon())
+    return Resolver(shared_analyser(READER_MODEL), small_lexicon())
 
 
 def unit(sentence, written, lemma):

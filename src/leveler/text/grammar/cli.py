@@ -23,9 +23,9 @@ def _ranks(args: argparse.Namespace) -> KimchiRanks:
 
 
 def _sentences(text: str, args: argparse.Namespace):
-    from leveler.text.analyser import Analyser
+    from leveler.text.analyser import shared_analyser
 
-    return match_text(text, Analyser(), GrammarMatcher.load(args.patterns))
+    return match_text(text, shared_analyser(), GrammarMatcher.load(args.patterns))
 
 
 def _explain(args: argparse.Namespace) -> None:

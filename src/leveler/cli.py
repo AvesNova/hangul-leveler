@@ -6,11 +6,16 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from threading import Lock
+from typing import TYPE_CHECKING
 
 from leveler import __version__
-from leveler.paths import DATA_DIR
+from leveler.paths import DATA_DIR, file_signature
 from leveler.text import report
 from leveler.text.scorer import score
+
+if TYPE_CHECKING:
+    from leveler.text.lexicon.table import Lexicon
 
 DEFAULT_LEXICON = DATA_DIR / "lexicon.csv"
 
@@ -75,22 +80,39 @@ def build_lexicon(
     return f"read {used} -> {len(rows)} rows in {out}; rank priority {','.join(order)}"
 
 
-def load_lexicon(path: Path, data_dir: Path = DATA_DIR):
-    """Load a lexicon table. The default table (`<data_dir>/lexicon.csv`) is
-    built when missing and rebuilt when its recorded source fingerprint no
-    longer matches the source files on disk."""
-    from leveler.text.lexicon.krdict import KrdictIndex
+LOADED_LEXICONS_KEPT = 4  # tables of the files as they were at the last loads, newest last
+_loaded_lexicons: dict[tuple, Lexicon] = {}
+_loaded_lexicons_lock = Lock()
+
+
+def load_lexicon(path: Path, data_dir: Path = DATA_DIR) -> Lexicon:
+    """The lexicon table at `path` as it is on disk now. The default table
+    (`<data_dir>/lexicon.csv`) is built when missing and rebuilt when its recorded source
+    fingerprint no longer matches the source files on disk.
+
+    A table is parsed once per revision of its file and of the KRDict file: every caller in
+    the process (the reader, the results page, the command line) gets the same object until
+    one of the files changes. The table is never changed after loading, so sharing it is safe.
+    """
+    from leveler.text.lexicon.krdict import KRDICT_FILE, KrdictIndex
     from leveler.text.lexicon.provenance import FALLBACK_WARNING, fingerprint
     from leveler.text.lexicon.table import Lexicon, read_meta
 
-    if path == data_dir / "lexicon.csv":
-        paths = _source_paths([], None, data_dir)
-        expected = fingerprint(paths, _priority(paths, None))
-        meta = read_meta(path) if path.exists() else None
-        if meta is None or meta.get("fingerprint") != expected:
-            why = "missing" if not path.exists() else "stale (sources changed)"
-            print(f"lexicon {why}: " + build_lexicon(path, data_dir=data_dir), file=sys.stderr)
-    lex = Lexicon.load(path, KrdictIndex.load(data_dir))
+    with _loaded_lexicons_lock:  # one thread builds or parses; the others get its table
+        if path == data_dir / "lexicon.csv":
+            paths = _source_paths([], None, data_dir)
+            expected = fingerprint(paths, _priority(paths, None))
+            meta = read_meta(path) if path.exists() else None
+            if meta is None or meta.get("fingerprint") != expected:
+                why = "missing" if not path.exists() else "stale (sources changed)"
+                print(f"lexicon {why}: " + build_lexicon(path, data_dir=data_dir), file=sys.stderr)
+        revision = (path, data_dir, file_signature(path), file_signature(data_dir / KRDICT_FILE))
+        lex = _loaded_lexicons.pop(revision, None)
+        if lex is None:
+            lex = Lexicon.load(path, KrdictIndex.load(data_dir))
+        _loaded_lexicons[revision] = lex
+        while len(_loaded_lexicons) > LOADED_LEXICONS_KEPT:
+            del _loaded_lexicons[next(iter(_loaded_lexicons))]
     if lex.meta and not lex.meta.get("full_list"):
         print(f"warning: {FALLBACK_WARNING}", file=sys.stderr)
     return lex
@@ -103,11 +125,11 @@ def _names(args: argparse.Namespace) -> frozenset[str]:
 
 
 def _resolve(text: str, lexicon_path: Path, names: frozenset[str] = frozenset()):
-    from leveler.text.analyser import Analyser
+    from leveler.text.analyser import shared_analyser
     from leveler.text.resolver import Resolver
 
     lex = load_lexicon(lexicon_path)
-    return lex, Resolver(Analyser(), lex, names).resolve(text)
+    return lex, Resolver(shared_analyser(), lex, names).resolve(text)
 
 
 def _identity(lex, path: Path) -> dict:
@@ -132,10 +154,10 @@ def _lexicon_kimchi(args: argparse.Namespace) -> None:
 
 
 def _lexicon_match(args: argparse.Namespace) -> None:
-    from leveler.text.analyser import Analyser
+    from leveler.text.analyser import shared_analyser
     from leveler.text.lexicon.roundtrip import check, summarise
 
-    analyser = Analyser()
+    analyser = shared_analyser()
     result = {}
     for name, records in _load_records(_source_paths(args.source, args.sources)).items():
         outcomes = check(records, analyser)

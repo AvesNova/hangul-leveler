@@ -45,6 +45,7 @@ import bisect
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from threading import Lock
 from typing import NamedTuple
 
 from leveler.text import names as names_mod
@@ -307,8 +308,29 @@ def _clean_after(span: tuple[int, int], tokens, line: str) -> bool:
     return True
 
 
+READER_MODEL = "cong-global"  # the Kiwi model the reader and the glossary analyse with
+
+_shared_analysers: dict[str | None, Analyser] = {}
+_shared_analysers_lock = Lock()
+
+
+def shared_analyser(model_type: str | None = None) -> Analyser:
+    """The process's one analyser of a Kiwi model (`None`: Kiwi's default model), loaded at
+    the first call and kept for the life of the process. A loaded model holds several hundred
+    megabytes of native memory, so everything that analyses with the same model shares it."""
+    with _shared_analysers_lock:
+        if model_type not in _shared_analysers:
+            from kiwipiepy import Kiwi
+
+            kiwi = Kiwi() if model_type is None else Kiwi(model_type=model_type)
+            _shared_analysers[model_type] = Analyser(kiwi)
+        return _shared_analysers[model_type]
+
+
 class Analyser:
-    """Thin wrapper around a Kiwi instance (loading Kiwi takes ~1 s)."""
+    """Thin wrapper around a Kiwi instance (loading Kiwi takes ~1 s). It keeps no state between
+    calls and only reads the model, and `lock` lets one thread at a time into Kiwi, so one
+    analyser can serve every thread of the process (`shared_analyser`)."""
 
     def __init__(self, kiwi=None):
         if kiwi is None:
@@ -316,18 +338,20 @@ class Analyser:
 
             kiwi = Kiwi()
         self.kiwi = kiwi
+        self.lock = Lock()
 
     def _tokenize(self, line: str, pat):
-        found = names_mod.spans(line, pat)
-        if not found:
-            return self.kiwi.tokenize(line)
-        tokens = self.kiwi.tokenize(line, pretokenized=[(s, e, "NNP") for s, e in found])
-        good = [s for s in found if _clean_after(s, tokens, line)]
-        if len(good) == len(found):
-            return tokens
-        if not good:
-            return self.kiwi.tokenize(line)
-        return self.kiwi.tokenize(line, pretokenized=[(s, e, "NNP") for s, e in good])
+        with self.lock:
+            found = names_mod.spans(line, pat)
+            if not found:
+                return self.kiwi.tokenize(line)
+            tokens = self.kiwi.tokenize(line, pretokenized=[(s, e, "NNP") for s, e in found])
+            good = [s for s in found if _clean_after(s, tokens, line)]
+            if len(good) == len(found):
+                return tokens
+            if not good:
+                return self.kiwi.tokenize(line)
+            return self.kiwi.tokenize(line, pretokenized=[(s, e, "NNP") for s, e in good])
 
     def morphs(self, text: str, names: Iterable[str] = ()) -> list[Morph]:
         """Tokenise line by line (keeps memory flat on whole novels). `text`
@@ -362,7 +386,9 @@ class Analyser:
         text = names_mod.normalise(text)
         word_starts = [w.start() for w in _WORD.finditer(text)]
         result = []
-        for tokens, _score in self.kiwi.analyze(text, top_n=n):
+        with self.lock:
+            analyses = self.kiwi.analyze(text, top_n=n)
+        for tokens, _score in analyses:
             morphs = [Morph(t.form, t.tag, t.start, t.start + t.len) for t in tokens]
             result.append(units_from_morphs(morphs, word_starts))
         return result
