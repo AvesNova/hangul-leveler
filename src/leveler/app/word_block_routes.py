@@ -6,7 +6,8 @@ quiz's screen code, posts what the reader did in one request and gets the next i
 reply is one step: `{"done", "item", "previous"}`, where an item is `{"showing", "word",
 "label", "follow_up": {"screens", "meaning"}}` (a quiz plan item's shape, with the opaque id
 of what is on show and the line that says what the item is for) and `previous` is the item
-answered before it with its answers, for Back.
+answered before it with its answers, for Back. The reader's menu opens a block of what is
+due now ("study-now"); a done first step there means nothing is due.
 """
 
 from __future__ import annotations
@@ -50,6 +51,12 @@ class ShowingBody(BaseModel):
     showing: str
 
 
+class StudyNowBody(BaseModel):
+    """Where the reader is: the first eojeol of the page on show."""
+
+    position: int
+
+
 def word_blocks_of(request: Request) -> WordBlocks:
     """The dev view (/dev/reader) has word blocks and a log of its own."""
     state = request.app.state
@@ -64,6 +71,17 @@ def step_reply(step: Step) -> JSONResponse:
 def start_block(request: Request, book: BookId, chapter: int):
     """Open (or take up again) the block after a section: its item on show."""
     return step_reply(word_blocks_of(request).start(book, chapter))
+
+
+@router.post("/books/{book}/chapters/{chapter}/word-block/study-now")
+def study_now(request: Request, book: BookId, chapter: int, body: StudyNowBody):
+    """Open a block of what is due now, from the menu in the middle of a section: its first
+    item, or a done step when nothing is due."""
+    try:
+        step = word_blocks_of(request).study_now(book, chapter, body.position)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return step_reply(step)
 
 
 @router.post("/word-block/answer")

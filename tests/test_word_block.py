@@ -24,7 +24,7 @@ from leveler.lanes.assignment import Candidate
 from leveler.lanes.block import block_generator, draw_next_item, recall_at
 from leveler.lanes.memory import fuzz_delta, review
 from leveler.lanes.settings import LaneSettings
-from leveler.lanes.state import LaneState, read_events
+from leveler.lanes.state import Block, LaneState, read_events
 from leveler.learner.item_bank import Item
 from leveler.learner.observations import read_log
 from leveler.learner.quiz_session import QuizBank
@@ -86,8 +86,8 @@ class FakeCandidates:
         found = [self.candidate(number) for number in range(1000, 1400)]
         return [c for c in found if c.word not in tracked]
 
-    def first_occurrences(self, book_path, chapter, lemmas):
-        return {w: at for w, at in self.first_occurrence_of.items() if w in lemmas}
+    def first_occurrences(self, book_path, chapter, lemmas, start=0):
+        return {w: at for w, at in self.first_occurrence_of.items() if w in lemmas and at >= start}
 
     def book_lemmas(self, book_path):
         return set()
@@ -919,6 +919,149 @@ def test_the_reader_can_leave_a_block_and_what_is_left_stays_due(blocks):
     assert not blocks.start(BOOK, 1).done
 
 
+# ---- a block started from the menu ---------------------------------------------------------
+
+
+def due_now(blocks: WordBlocks) -> set[str]:
+    """The words with a due card or a due probe now."""
+    now = blocks.now()
+    return {
+        word.word
+        for word in blocks.state.words.values()
+        if (word.lane in "ABC" and word.memory is not None and word.memory.due <= now)
+        or (not word.probe_done and word.probe_due <= now)
+    }
+
+
+def test_a_block_from_the_menu_shows_what_is_due_and_the_section_block_still_comes(blocks):
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    blocks.now.tick(days=40)  # every card and every probe is due
+    read_page(blocks, 1, ["가", "나", "다"], seconds=60.0)  # half of the second section
+    due = due_now(blocks)
+    after_the_section = {
+        word.word
+        for word in blocks.state.words.values()
+        if word.lane in "BC" and word.chapter == 1 and word.timing == "after"
+    }
+    assert due and after_the_section
+    step = blocks.study_now(BOOK, 1, 3)
+    menu_start = logged(blocks, "block_start")[1]
+    assert (menu_start["trigger"], menu_start["chapter"]) == ("menu", 1)
+    assert logged(blocks, "block_start")[0]["trigger"] == "section_end"
+    assert (BOOK, 1) not in blocks.state.block_of_section
+    # the rest of the section at the pace of its first half: 20 seconds an eojeol
+    assert (menu_start["section_eojeol"], menu_start["position_eojeol"]) == (6, 3)
+    assert (menu_start["rest_of_section_eojeol"], menu_start["eojeol_read"]) == (3, 3)
+    assert menu_start["reading_seconds"] == 60.0
+    assert menu_start["reading_seconds_per_eojeol"] == pytest.approx(20.0)
+    assert menu_start["expected_return_seconds"] == pytest.approx(60.0)
+    assert menu_start["expected_return_from"] == "pace_in_section_so_far"
+    assert len(logged(blocks, "assignment")) == 2  # a block from the menu assigns no words
+    # what is due, by the same rule; the second section's own cards wait for its end
+    shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=2.0)
+    assert set(card_words(blocks, shown)) == due
+    end = logged(blocks, "block_end")[1]
+    assert end["reason"] == "nothing_left" and end["left"]["probes"] == 0
+    # their probes are due (a probe's time does not wait for the section), their cards are not
+    menu_items = [e for e in logged(blocks, "item_shown") if e["block"] == menu_start["block"]]
+    cards = {e["word"] for e in menu_items if e["item"] == "card"}
+    probes = {e["word"] for e in menu_items if e["item"] == "probe"}
+    assert not after_the_section & cards and after_the_section <= probes
+    # the block at the section's end comes as always, with the section's own new cards
+    step = blocks.start(BOOK, 1)
+    section_start = logged(blocks, "block_start")[2]
+    assert (section_start["trigger"], section_start["chapter"]) == ("section_end", 1)
+    assert blocks.state.block_of_section[BOOK, 1] == section_start["block"]
+    shown = run_block(blocks, step, lambda word: GOOD)
+    assert after_the_section <= set(shown)
+    replayed = LaneState.from_log(blocks.log)
+    assert comparable(replayed) == comparable(blocks.state)
+    assert replayed.blocks[menu_start["block"]].trigger == "menu"
+
+
+def test_a_block_from_the_menu_shows_the_items_a_block_at_a_section_end_would(blocks):
+    """Its first draw and that of a block after the last section read to its end (the first;
+    the reader left its block with Later), at the same moment."""
+    step = blocks.start(BOOK, 0)
+    blocks.leave(step.item.showing)
+    blocks.now.tick(days=3)  # some probes are due too
+    section_end = Block("trial", BOOK, 0, blocks.now(), 1800.0, 0, "section_end")
+    expected = draw_next_item(blocks.state, section_end, blocks.now(), blocks.settings)
+    first = blocks.study_now(BOOK, 1, 0)
+    shown = logged(blocks, "item_shown")[-1]
+    assert shown["showing"] == first.item.showing
+    assert shown["candidates"] == expected.candidates
+    assert expected.candidates["showable"] > 10 and expected.candidates["probes_due"] > 0
+
+
+def test_a_block_from_the_menu_is_written_only_when_something_is_due(blocks):
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    lines = len(read_events(blocks.log))
+    assert blocks.study_now(BOOK, 1, 0).done  # every card was just answered; no probe is due
+    assert len(read_events(blocks.log)) == lines
+    assert blocks.study_now("story", 0, 0).done  # a book that is not a retelling
+    with pytest.raises(ValueError):
+        blocks.study_now(BOOK, 1, 6)  # the section has six eojeol
+    assert not blocks.start(BOOK, 1).done
+
+
+def test_a_block_from_the_menu_expects_the_rest_of_the_section_at_the_last_pace(blocks):
+    for number in range(3):  # 200 seconds an eojeol in the first section
+        read_page(blocks, 0, ["가"], seconds=200.0, first_group=number)
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    lane_c = words_of(blocks, "C", 0)[0]
+    blocks.candidates.first_occurrence_of = {lane_c: 4, words_of(blocks, "C", 0)[1]: 1}
+    blocks.now.tick(days=40)
+    blocks.study_now(BOOK, 1, 2)  # nothing of the second section read yet
+    start = logged(blocks, "block_start")[1]
+    assert start["expected_return_from"] == "pace_of_section_before"
+    assert start["expected_return_seconds"] == pytest.approx(800.0)  # four eojeol left
+    # met two eojeol into the reading; the word read before the position is not met again
+    assert start["reading_review_returns"] == [
+        {"word": lane_c, "first_occurrence_eojeol": 4, "seconds": pytest.approx(400.0)}
+    ]
+
+
+def test_a_block_from_the_menu_falls_back_on_its_share_of_half_an_hour(blocks):
+    blocks.start(BOOK, 0)
+    blocks.now.tick(days=40)
+    blocks.study_now(BOOK, 1, 4)
+    start = logged(blocks, "block_start")[1]
+    assert start["expected_return_from"] == "fallback"
+    assert start["expected_return_seconds"] == pytest.approx(600.0)  # a third of the section
+    assert logged(blocks, "block_end")[0]["reason"] == "another_block_started"
+
+
+def test_the_menu_route_opens_a_block_of_the_dev_view_and_says_when_nothing_is_due(app, lexicon):
+    dev = app.state.dev_word_blocks
+    dev.candidates = FakeCandidates(lexicon)
+    dev.now = Clock()
+    client = TestClient(app)
+    page = client.get("/dev/reader").text
+    menu = page.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
+    assert '<button type="button" id="study-now" class="choice study-now" hidden>' in menu
+    data = json.loads(page.split('id="reader-data">')[1].split("</script>")[0])
+    # the menu offers the cards in a retelling only
+    assert (data["books"][BOOK]["word_blocks"], data["books"]["story"]["word_blocks"]) == (
+        True,
+        False,
+    )
+    url = f"/dev/reader/books/{BOOK}/chapters/1/word-block/study-now"
+    assert client.post(url, json={"position": 0}).json()["done"] is True  # no word tracked yet
+    assert not dev.log.exists()
+    first = client.get(f"/dev/reader/books/{BOOK}/chapters/0/word-block").json()
+    client.post("/dev/reader/word-block/later", json={"showing": first["item"]["showing"]})
+    # the cards the reader left with Later
+    step = client.post(url, json={"position": 3}).json()
+    assert step["done"] is False and step["item"]["label"] == NEW_WORD
+    assert [start["trigger"] for start in logged(dev, "block_start")] == ["section_end", "menu"]
+    assert not app.state.word_blocks.log.exists()
+    assert client.post(url, json={"position": 6}).status_code == 422
+    # the block at the section's end replaces the one left open
+    assert client.get(f"/dev/reader/books/{BOOK}/chapters/1/word-block").json()["done"] is False
+    assert logged(dev, "block_end")[-1]["reason"] == "another_block_started"
+
+
 # ---- reading as reviews ------------------------------------------------------------------
 
 
@@ -1142,6 +1285,7 @@ def test_a_log_from_the_time_budget_is_read_and_its_block_goes_on_without_a_time
     old_lines = [
         {"id": "1", "kind": "block_start", "time": START.isoformat(), "block": "budgeted"}
         | {"book": BOOK, "chapter": 2, "reading_seconds": 0.0, "seed": "7"}
+        | {"trigger": "section_end"}
         | {"budget_seconds": 300.0, "budget_from": "fallback", "settings": old_settings},
         {"id": "2", "kind": "block_end", "time": START.isoformat(), "block": "budgeted"}
         | {"reason": "time_budget_spent", "cut_short_by_budget": True, "budget_seconds": 300.0}

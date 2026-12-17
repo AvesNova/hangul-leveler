@@ -6,9 +6,11 @@ is turned and its comprehension quiz is done, `start` feeds the readings logged 
 last block to the scheduler (lane C), assigns words for the sections that have none yet, and
 opens a block (which has no time limit: `leveler.lanes.block` ends it when no card should be
 shown before the next reading, and fills the wait for a card with extra items: words that
-are not tracked, shown like probes, whose answers are quiz evidence); `answer` records what
-the reader did on an item and returns the next one; `correct` takes a change of mind about
-the item answered last. The page gets
+are not tracked, shown like probes, whose answers are quiz evidence); `study_now` opens one
+the reader asked for from the menu in the middle of a section (the same rule and items; the
+next reading is the rest of the section, and the block at its end still comes); `answer`
+records what the reader did on an item and returns the next one; `correct` takes a change of
+mind about the item answered last. The page gets
 each item in the shape of a vocabulary quiz's plan item (the word and its list of screens)
 with a label, and runs it with the quiz's screen code. Every decision is made here and
 written to the append-only log `word_lanes.jsonl` next to the reading log.
@@ -79,6 +81,7 @@ from leveler.lanes.memory import (
 from leveler.lanes.reading_reviews import (
     ReadingReview,
     page_reading_reviews,
+    section_eojeol_read,
     section_reading_seconds,
 )
 from leveler.lanes.settings import POOL_OUT_OF_TEXT, READING_REVIEW_LANE, LaneSettings
@@ -88,6 +91,8 @@ from leveler.lanes.state import (
     FORMAT_RECALL,
     ITEM_CARD,
     ITEM_EXTRA,
+    TRIGGER_MENU,
+    TRIGGER_SECTION_END,
     Block,
     ExtraItem,
     LaneState,
@@ -284,15 +289,13 @@ class WordBlocks:
             if path is not None and rewrite_source(path) is not None:
                 Thread(target=self.candidates.book_lemmas, args=(path,), daemon=True).start()
 
-    # ---- the four things the page can do -- -------------------------------------------------
+    # ---- the five things the page can do ---------------------------------------------------
 
     def start(self, book: str, chapter: int) -> Step:
         """The first item of the block after section `chapter` of `book` (or of what is left
         of it, after a reload); a done step when the section has no block (any more)."""
-        path = self.reader.books().get(book)
-        if path is None or rewrite_source(path) is None:
-            return Step()  # the experiment runs in rewritten books only
-        if not 0 <= chapter < len(self.reader.chapters(path)):
+        path = self.experiment_book(book, chapter)
+        if path is None:
             return Step()
         with self.lock:
             state = self.state
@@ -300,29 +303,55 @@ class WordBlocks:
             existing = state.blocks.get(state.block_of_section.get((book, chapter), ""))
             if existing is not None:
                 return self.current_step(existing, now)
-            for other in state.blocks.values():
-                if not other.ended:
-                    self.end_block(other, END_REPLACED, now)
             views = self.page_views()
             self.take_readings(views, now)
             self.assign_sections(path, chapter, now)
             seconds = section_reading_seconds(
                 views, book, chapter, self.settings.longest_counted_page_seconds
             )
-            block_id = uuid4().hex
-            self.write(
-                events.KIND_BLOCK_START,
-                now,
-                block=block_id,
-                book=book,
-                chapter=chapter,
-                reading_seconds=seconds,
-                **(expected := self.expected_return(path, chapter, seconds)),
-                reading_review_returns=self.reading_review_returns(path, chapter, expected),
-                seed=str(self.new_seed()),
-                settings=self.settings.to_dict(),
+            expected = self.expected_return(path, chapter, seconds)
+            returns = self.reading_review_returns(
+                path,
+                chapter + 1,
+                0,
+                expected["next_section_eojeol"],
+                expected["expected_return_seconds"],
             )
-            return self.next_step(state.blocks[block_id], now)
+            fields = {"reading_seconds": seconds, **expected}
+            block = self.open_block(book, chapter, TRIGGER_SECTION_END, now, fields, returns)
+            return self.next_step(block, now)
+
+    def study_now(self, book: str, chapter: int, position: int) -> Step:
+        """The first item of a block the reader started from the menu while reading the page
+        of section `chapter` that begins at eojeol `position`: what is due now, by the same
+        rule as a block at a section's end, with the rest of the section as the reading until
+        the next block. It is not the section's block (the one at its end still comes), and it
+        assigns no words (assignment goes with the end of a section). A done step, with no
+        block written, when it would show nothing. Raises ValueError for a position outside
+        the section."""
+        path = self.experiment_book(book, chapter)
+        if path is None:
+            return Step()
+        with self.lock:
+            now = self.now()
+            views = self.page_views()
+            self.take_readings(views, now)
+            expected = self.expected_return_in_section(path, chapter, position, views)
+            returns = self.reading_review_returns(
+                path,
+                chapter,
+                position,
+                expected["rest_of_section_eojeol"],
+                expected["expected_return_seconds"],
+            )
+            trial = Block(
+                "", book, chapter, now, expected["expected_return_seconds"], 0, TRIGGER_MENU
+            )
+            trial.reading_review_returns = {entry["word"]: entry["seconds"] for entry in returns}
+            if draw_next_item(self.state, trial, now, self.settings).reason is None:
+                return Step()
+            block = self.open_block(book, chapter, TRIGGER_MENU, now, expected, returns)
+            return self.next_step(block, now)
 
     def answer(
         self,
@@ -428,6 +457,48 @@ class WordBlocks:
             if not block.ended:
                 self.end_block(block, END_LEFT, self.now())
             return Step()
+
+    # ---- blocks ---------------------------------------------------------------------------
+
+    def experiment_book(self, book: str, chapter: int) -> Path | None:
+        """The path of `book` when it is a rewritten book that has section `chapter`: the
+        experiment runs in rewritten books only."""
+        path = self.reader.books().get(book)
+        if path is None or rewrite_source(path) is None:
+            return None
+        if not 0 <= chapter < len(self.reader.chapters(path)):
+            return None
+        return path
+
+    def open_block(
+        self,
+        book: str,
+        chapter: int,
+        trigger: str,
+        now: datetime,
+        reading_fields: dict,
+        reading_review_returns: list[dict],
+    ) -> Block:
+        """Log the start of a block, after ending any block still open (the reader left it
+        unfinished): one block is open at a time. `reading_fields`: the reading time and the
+        expected return, as `expected_return` or `expected_return_in_section` give them."""
+        for other in self.state.blocks.values():
+            if not other.ended:
+                self.end_block(other, END_REPLACED, now)
+        block_id = uuid4().hex
+        self.write(
+            events.KIND_BLOCK_START,
+            now,
+            block=block_id,
+            book=book,
+            chapter=chapter,
+            trigger=trigger,
+            **reading_fields,
+            reading_review_returns=reading_review_returns,
+            seed=str(self.new_seed()),
+            settings=self.settings.to_dict(),
+        )
+        return self.state.blocks[block_id]
 
     # ---- items ----------------------------------------------------------------------------
 
@@ -583,23 +654,72 @@ class WordBlocks:
             "expected_return_from": "pace_and_next_section",
         }
 
-    def reading_review_returns(self, book_path: Path, chapter: int, expected: dict) -> list[dict]:
+    def expected_return_in_section(
+        self, book_path: Path, chapter: int, position: int, views: list[PageView]
+    ) -> dict:
+        """The `block_start` fields for the expected seconds until the next block, for a block
+        started from the menu on the page of section `chapter` that begins at eojeol
+        `position`: the next block is the one at the section's end, after the rest of the
+        section (from that page on) is read. The pace is the one measured on the section's
+        pages completed so far; else the one of the section before; else the fallback, which
+        is meant for a whole section, for the share of the section that is left. Raises
+        ValueError for a position outside the section."""
+        book = book_path.parent.name
+        chapters = self.reader.chapters(book_path)
+        title, body = chapters[chapter]
+        section = page_group_count(body, title)
+        if not 0 <= position < section:
+            raise ValueError(f"eojeol {position} is not in a section of {section}")
+        rest = section - position
+        longest = self.settings.longest_counted_page_seconds
+        seconds = section_reading_seconds(views, book, chapter, longest)
+        eojeol_read = section_eojeol_read(views, book, chapter)
+        fields = {
+            "reading_seconds": seconds,
+            "eojeol_read": eojeol_read,
+            "section_eojeol": section,
+            "position_eojeol": position,
+            "rest_of_section_eojeol": rest,
+        }
+        before_seconds = before_eojeol = 0.0
+        if chapter > 0:
+            before_title, before_body = chapters[chapter - 1]
+            before_seconds = section_reading_seconds(views, book, chapter - 1, longest)
+            before_eojeol = page_group_count(before_body, before_title)
+        if seconds > 0 and eojeol_read:
+            pace, source = seconds / eojeol_read, "pace_in_section_so_far"
+        elif before_seconds > 0 and before_eojeol:
+            pace, source = before_seconds / before_eojeol, "pace_of_section_before"
+        else:
+            share = rest / section
+            return fields | {
+                "expected_return_seconds": self.settings.fallback_expected_return_seconds * share,
+                "expected_return_from": "fallback",
+            }
+        return fields | {
+            "reading_seconds_per_eojeol": pace,
+            "expected_return_seconds": pace * rest,
+            "expected_return_from": source,
+        }
+
+    def reading_review_returns(
+        self, book_path: Path, chapter: int, start: int, length: int | None, seconds: float
+    ) -> list[dict]:
         """The `block_start` field for the words whose readings are reviews and that occur in
-        the next section: the eojeol position of the word's first occurrence there and the
-        seconds from the block to it, at the pace the expected return uses (the expected
-        return is the time for the whole section, so a word at eojeol k of n is met after
-        k / n of it)."""
-        length = expected["next_section_eojeol"]
+        the reading until the next block: section `chapter` from eojeol `start` on, `length`
+        eojeol read in the expected `seconds`. Per word, the eojeol position of its first
+        occurrence there and the seconds from the block to it, at that pace (a word k eojeol
+        into the reading is met after k / length of the seconds)."""
         if not length:
             return []
         words = [w.word for w in self.state.words.values() if w.lane == READING_REVIEW_LANE]
-        positions = self.candidates.first_occurrences(book_path, chapter + 1, words)
-        seconds_per_eojeol = expected["expected_return_seconds"] / length
+        positions = self.candidates.first_occurrences(book_path, chapter, words, start)
+        seconds_per_eojeol = seconds / length
         return [
             {
                 "word": word,
                 "first_occurrence_eojeol": positions[word],
-                "seconds": positions[word] * seconds_per_eojeol,
+                "seconds": (positions[word] - start) * seconds_per_eojeol,
             }
             for word in words
             if word in positions

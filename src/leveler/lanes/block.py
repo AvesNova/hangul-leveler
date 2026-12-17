@@ -190,7 +190,7 @@ def new_card_has_started(word: TrackedWord, block: Block) -> bool:
     """Whether a card never answered may be shown in `block`."""
     if word.lane == LANE_A or word.timing == TIMING_PRE_TEACH:
         return True
-    return word.book == block.book and word.chapter <= block.chapter
+    return word.book == block.book and word.chapter <= block.last_section_read
 
 
 def spacing_holds_back(word: str, block: Block, settings: LaneSettings) -> bool:

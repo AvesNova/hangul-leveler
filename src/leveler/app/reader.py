@@ -875,7 +875,8 @@ def library(request: Request):
     with log.lock:
         last_views = log.history.last_views.copy()
     for book, path in reader.books().items():
-        if not dev and rewrite_source(path) is None:
+        rewritten = rewrite_source(path) is not None
+        if not dev and not rewritten:
             continue  # the reading view lists rewritten books only; the dev view lists all
         titles = [title for title, _ in reader.chapters(path)]
         if not titles:
@@ -886,6 +887,7 @@ def library(request: Request):
             "chapters": titles,
             "resume": last_view.chapter if last_view and last_view.chapter < len(titles) else None,
             "first": next((i for i, title in enumerate(titles) if title.startswith("프롤로그")), 0),
+            "word_blocks": rewritten,  # the word blocks of the experiment run in rewritten books
         }
     # Prefer the later log entry when two views have the same timestamp.
     recently_read = [event for book, event in reversed(last_views.items()) if book in books]

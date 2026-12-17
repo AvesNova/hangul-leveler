@@ -105,13 +105,13 @@ class WordCandidates:
         return candidates, dict(excluded)
 
     def first_occurrences(
-        self, book_path: Path, chapter: int, lemmas: Collection[str]
+        self, book_path: Path, chapter: int, lemmas: Collection[str], start: int = 0
     ) -> dict[str, int]:
-        """lemma -> the eojeol position of its first occurrence in the section's published
-        text (0 for the section's first eojeol; eojeol as the reader pages them, the unit of
-        `page_group_count`), for those of `lemmas` that occur in it as a content word outside
-        an English gloss: the occurrences that the reading reviews count. Empty when there is
-        no such section."""
+        """lemma -> the eojeol position of its first occurrence at or after eojeol `start` in
+        the section's published text (0 for the section's first eojeol; eojeol as the reader
+        pages them, the unit of `page_group_count`), for those of `lemmas` that occur there as
+        a content word outside an English gloss: the occurrences that the reading reviews
+        count. Empty when there is no such section."""
         rendered = self.reader.rendered_chapter(book_path.parent.name, chapter)
         if rendered is None:
             return {}
@@ -130,11 +130,12 @@ class WordCandidates:
                 continue
             place = layout.word_places[key]
             if any(
-                start <= place.start < end for start, end in glossed_in_paragraph[place.paragraph]
+                gloss_start <= place.start < gloss_end
+                for gloss_start, gloss_end in glossed_in_paragraph[place.paragraph]
             ):
                 continue
-            for start, end, index in groups_of_paragraph.get(place.paragraph, ()):
-                if start <= place.start < end:
+            for group_start, group_end, index in groups_of_paragraph.get(place.paragraph, ()):
+                if group_start <= place.start < group_end and index >= start:
                     positions[lemma] = min(index, positions.get(lemma, index))
         return positions
 

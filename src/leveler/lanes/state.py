@@ -56,6 +56,11 @@ FORMAT_RECALL = "recall"
 # A probe or an extra item: know / familiar / new, and for some the meaning and a self-grade.
 FORMAT_QUICK_CHECK = "quick_check"
 
+# How a block was started, logged as `trigger` in its `block_start`: by the last page turn of a
+# section (the section's block), or by the reader from the menu in the middle of a section.
+TRIGGER_SECTION_END = "section_end"
+TRIGGER_MENU = "menu"
+
 
 @dataclass
 class TrackedWord:
@@ -118,16 +123,21 @@ class Showing:
 
 @dataclass
 class Block:
-    """One word block: the items shown between two reading sections."""
+    """One word block: the items shown between two reading sections, or, started from the
+    reader's menu, in the middle of one. A block from the menu is not its section's block: the
+    block at the section's end still comes."""
 
     id: str
     book: str
-    chapter: int  # the section just read
+    # The section just read; for a block from the menu, the section being read.
+    chapter: int
     started: datetime
     # The expected time from a decision of this block to the next block: the expected reading
-    # time of the next section, fixed when the block starts.
+    # time of the next section (from the menu: of the rest of the section being read), fixed
+    # when the block starts.
     expected_return_seconds: float
     seed: int
+    trigger: str  # TRIGGER_SECTION_END or TRIGGER_MENU
     showings: list[Showing] = field(default_factory=list)
     ended: bool = False
     # word -> the expected seconds from a decision of this block to the reader's next meeting
@@ -136,6 +146,12 @@ class Block:
     reading_review_returns: dict[str, float] = field(default_factory=dict)
     # The words whose card was set aside in this block (a `card_set_aside` line was written).
     set_aside: set[str] = field(default_factory=set)
+
+    @property
+    def last_section_read(self) -> int:
+        """The last section read to its end when the block started: the section just read, or
+        the one before the section being read (-1 when that is the first)."""
+        return self.chapter if self.trigger == TRIGGER_SECTION_END else self.chapter - 1
 
     def return_seconds(self, word: str) -> float:
         """The expected seconds until the word's next opportunity for a review: its first
@@ -217,11 +233,13 @@ class LaneState:
             datetime.fromisoformat(event["time"]),
             expected_return_of(event),
             int(event["seed"]),
+            event["trigger"],
         )
         for entry in event.get("reading_review_returns", ()):
             block.reading_review_returns[entry["word"]] = entry["seconds"]
         self.blocks[block.id] = block
-        self.block_of_section[block.book, block.chapter] = block.id
+        if block.trigger == TRIGGER_SECTION_END:
+            self.block_of_section[block.book, block.chapter] = block.id
 
     def _apply_block_end(self, event: dict) -> None:
         self.blocks[event["block"]].ended = True

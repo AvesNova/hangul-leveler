@@ -156,6 +156,16 @@ def page_reading_reviews(view: PageView) -> list[ReadingReview]:
     return sorted(reviews, key=lambda review: review.time)
 
 
+def section_eojeol_read(views: Sequence[PageView], book: str, chapter: int) -> int:
+    """How many eojeol of a section were read: the groups of its pages' first completed views,
+    the pages whose time `section_reading_seconds` counts."""
+    return sum(
+        view.shown.end - view.shown.start
+        for view in views
+        if view.first_completion and (view.shown.book, view.shown.chapter) == (book, chapter)
+    )
+
+
 def section_reading_seconds(
     views: Sequence[PageView], book: str, chapter: int, longest_page_seconds: float
 ) -> float:

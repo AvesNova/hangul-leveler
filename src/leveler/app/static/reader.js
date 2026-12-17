@@ -2,7 +2,7 @@ import { reloadIfOutOfDate } from "/static/app_version.js";
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
-import { openWordBlock, wordBlockOpen } from "/static/word_block.js";
+import { openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 
 const element = (id) => document.getElementById(id);
@@ -290,6 +290,15 @@ function closeGloss(restoreFocus = false) {
   }
 }
 
+const showPageNumber = () => { status.textContent = `${current + 1} / ${pages.length}`; };
+const MESSAGE_SHOWN_MS = 2500;
+
+// A short message in the status line, in place of the page number for a moment.
+function flashStatus(message) {
+  status.textContent = message;
+  setTimeout(() => { if (visiblePage) showPageNumber(); }, MESSAGE_SHOWN_MS);
+}
+
 function showPage(index, preserveAnchor = false) {
   closeGloss();
   if (visiblePage) {
@@ -305,7 +314,7 @@ function showPage(index, preserveAnchor = false) {
   save(stateKey("book"), data.book);
   save(resumeKey(data.book), data.chapter);
   pageView = crypto.randomUUID();
-  status.textContent = `${index + 1} / ${pages.length}`;
+  showPageNumber();
   record("shown", {
     baseline_model: data.baseline_model,
     baseline: Object.fromEntries(page.words.map((word) => [word, data.words[word].baseline])),
@@ -571,7 +580,17 @@ element("check-lookup").addEventListener("click", () => {
 element("close-gloss").addEventListener("click", () => closeGloss(true));
 element("open-reader-menu").addEventListener("click", () => {
   closeGloss();
+  // The word cards are the experiment's, which runs in rewritten books only.
+  element("study-now").hidden = !(data && library.books[data.book]?.word_blocks);
   menu.showModal();
+});
+// The cards due now, in the middle of reading: the same word block as after a section, over
+// this page; the reader comes back to it.
+element("study-now").addEventListener("click", () => {
+  menu.close();
+  const page = pages[current];
+  if (!page || loading || endingSection || quizOpen() || wordBlockOpen()) return;
+  void studyNow(data, page.start, (message) => { if (message) flashStatus(message); }, queueSent());
 });
 menu.addEventListener("click", (event) => {
   const button = event.target.closest("[data-chapter]");

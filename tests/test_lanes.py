@@ -371,6 +371,7 @@ def state_with(words: list[dict], chapter: int = 1) -> LaneState:
             "chapter": 0,
             "expected_return_seconds": 1800.0,
             "seed": "99",
+            "trigger": "section_end",
         }
     )
     return state
@@ -627,6 +628,7 @@ def test_a_word_whose_readings_are_reviews_is_judged_at_its_next_reading():
     state = state_with([tracked("b", "B", "pre_teach"), tracked("c", "C", "pre_teach")])
     start = {"kind": "block_start", "time": START.isoformat(), "block": "b2", "book": "story"}
     start |= {"chapter": 1, "seed": "5", "expected_return_seconds": 1800.0}
+    start |= {"trigger": "section_end"}
     returns = [{"word": "c", "first_occurrence_eojeol": 250, "seconds": 600.0}]
     state.apply(start | {"reading_review_returns": returns})
     block = state.blocks["b2"]
@@ -720,7 +722,8 @@ def test_no_cap_a_failed_card_stays_in_the_block_until_the_eighth_failure_sets_i
     # the next block: the memory and the due time are as the last failure left them, the
     # count starts afresh, and the card is due and shown
     start = {"kind": "block_start", "time": now.isoformat(), "block": "b2", "book": "story"}
-    state.apply(start | {"chapter": 1, "seed": "5", "expected_return_seconds": 1800.0})
+    start |= {"chapter": 1, "seed": "5", "expected_return_seconds": 1800.0}
+    state.apply(start | {"trigger": "section_end"})
     following = state.blocks["b2"]
     assert state.words["a"].memory == failed and following.card_failures("a") == 0
     card = card_item(state.words["a"], following, now, SETTINGS)
@@ -793,7 +796,7 @@ def test_lines_from_the_time_of_the_cap_replay_and_their_settings_are_read_by_no
     state.apply(assignment | {"words": [tracked("a", "A")], "settings": old_settings})
     start = {"kind": "block_start", "time": START.isoformat(), "block": "b1", "book": "story"}
     start |= {"chapter": 0, "seed": "99", "expected_return_seconds": 1800.0}
-    state.apply(start | {"settings": old_settings})
+    state.apply(start | {"trigger": "section_end", "settings": old_settings})
     for seconds in (0.0, 40.0, 80.0):
         answer_card(state, "a", Grade.AGAIN, seconds)
     block = state.blocks["b1"]
@@ -811,6 +814,7 @@ def test_lines_from_the_time_of_the_cap_replay_and_their_settings_are_read_by_no
 def test_a_block_start_from_the_time_budget_gives_the_expected_return_from_its_reading_time():
     old = {"kind": "block_start", "time": START.isoformat(), "block": "old", "book": "story"}
     old |= {"chapter": 3, "seed": "5", "budget_seconds": 96.0, "budget_from": "page_times"}
+    old |= {"trigger": "section_end"}
     old |= {"settings": {"block_share_of_reading_time": 0.2, "fallback_block_seconds": 300.0}}
     assert expected_return_of(old | {"reading_seconds": 480.0}) == 480.0
     assert expected_return_of(old | {"reading_seconds": 0.0}) == 1800.0  # no page time logged

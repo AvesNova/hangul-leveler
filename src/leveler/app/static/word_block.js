@@ -1,4 +1,5 @@
-// The word block between two sections: a panel over the page that shows one word at a time.
+// The word block between two sections, or of what is due now when the reader asks for it from
+// the menu: a panel over the page that shows one word at a time.
 // The server decides every item, so there is no plan as in the vocabulary quiz: this script
 // asks for the item, walks its screens with the quiz's screen components (quiz_screens.js),
 // posts what the reader did with the screen timeline (quiz_timeline.js) and gets the next
@@ -36,7 +37,8 @@ export function wordBlockOpen() {
 
 const showStatus = (text) => { element("word-block-status").textContent = text; };
 
-function close() {
+// Closes the panel; `message` (for the reader's status line) says why nothing was shown.
+function close(message) {
   if (!open) return;
   open = false;
   element("word-block").hidden = true;
@@ -46,7 +48,7 @@ function close() {
   corrections = [];
   const done = finished;
   finished = null;
-  done();
+  done(message);
 }
 
 // Posts to the block and returns the reply; throws when the server did not take it
@@ -63,9 +65,26 @@ async function post(action, body) {
 const FAULT_SHOWN_MS = 4000; // how long a fault of the app stays on screen before reading goes on
 const unlessRefused = (error) => { if (!error.refused) throw error; };
 
+const blockUrl = (content) =>
+  `${base}/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/word-block`;
+
 // Opens the block after the section `content` once `ready` has resolved; `onFinished()` runs
 // when the block is over, when there is none, and when the server cannot be reached.
-export async function openWordBlock(content, onFinished, ready) {
+export function openWordBlock(content, onFinished, ready) {
+  const request = () => fetch(blockUrl(content), { cache: "no-store" });
+  return openBlock(request, onFinished, ready, false);
+}
+
+// Opens a block of the cards due now, asked for from the menu on the page of section `content`
+// that begins at eojeol `position`; the reader comes back to that page. When nothing is due or
+// the server cannot be reached, no panel opens and `onFinished(message)` gets a line that
+// says so.
+export function studyNow(content, position, onFinished, ready) {
+  const request = () => postJson(`${blockUrl(content)}/study-now`, { position });
+  return openBlock(request, onFinished, ready, true);
+}
+
+async function openBlock(request, onFinished, ready, fromMenu) {
   open = true;
   finished = onFinished;
   await ready;
@@ -74,17 +93,18 @@ export async function openWordBlock(content, onFinished, ready) {
     showStatus("Preparing words…");
     element("word-block").hidden = false;
   }, SLOW_MS);
-  const url = `${base}/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/word-block`;
   let step;
   try {
-    const response = await fetch(url, { cache: "no-store" });
+    const response = await request();
     if (!response.ok) throw new Error(`word block: ${response.status}`);
     step = await response.json();
   } catch {
-    return close();
+    // After a section reading simply goes on; from the menu the reader asked, so say so.
+    return close(fromMenu ? "Could not open the cards" : undefined);
   } finally {
     clearTimeout(slow);
   }
+  if (fromMenu && step.done) return close("No cards due");
   // Outside the try: an error in showing an item is a fault of the app, and it must not look
   // like a section without a block.
   startedAt = localIsoNow();
