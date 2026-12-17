@@ -221,6 +221,17 @@ def test_listed_name_inside_a_longer_word_is_not_the_name(analyser):
     assert "철수" not in _by_cat(units, "content")
 
 
+def test_invented_terms_match_after_a_digit_but_names_do_not(analyser):
+    """50박싱 counts coins of an invented currency; 5송이 counts flowers, not the name 송이."""
+    units = analyser.analyse(
+        "50박싱만 냈다. 장미 5송이를 샀다. 송이가 웃었다.",
+        names={"박싱", "송이"},
+        after_digits={"박싱"},
+    )
+    assert _by_cat(units, "proper") == ["박싱", "송이"]
+    assert "송이" in _by_cat(units, "content")
+
+
 def test_listed_name_with_hada_is_content(analyser):
     units = analyser.analyse("구글에서 찾았다. 구글했다.", names={"구글"})
     assert _by_cat(units, "proper") == ["구글"]

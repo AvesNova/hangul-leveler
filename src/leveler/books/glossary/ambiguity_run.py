@@ -37,7 +37,7 @@ from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import claim_pass_identity, existing_run_store
-from leveler.books.glossary.store import code_version, now, sha256_text
+from leveler.books.glossary.store import RunStore, code_version, now, sha256_text
 from leveler.books.glossary.terms import TermList
 from leveler.rewrite.providers import Provider
 from leveler.text.names import normalise
@@ -67,6 +67,7 @@ class AmbiguityOutcome:
     batches_done: int = 0  # recorded in this call, failed ones included
     failed_batches: list[tuple[int, int]] = field(default_factory=list)  # (step, batch)
     stopped: str | None = None  # why the pass stopped early (cost ceiling)
+    spent: float = 0.0  # US dollars, in this call
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,16 @@ def _identity(request: AmbiguityRequest, markdown: str, step_characters: int) ->
     }
 
 
+def steps_with_terms(store: RunStore) -> tuple[int, int] | None:
+    """The steps the ambiguity pass can ask about after the terms pass: from the first to the
+    last step whose own and earlier steps all have a terms record (None: not even step 1)."""
+    recorded = {record["step"] for record in store.records()}
+    last = 0
+    while last + 1 in recorded:
+        last += 1
+    return (1, last) if last else None
+
+
 def run_ambiguity_pass(
     request: AmbiguityRequest,
     base: Resolver,
@@ -209,6 +220,7 @@ def run_ambiguity_pass(
                 f"step {record['step']} batch {record['batch']}: {record['status']}, "
                 f"{len(record['accepted'])} decisions"
             )
+    outcome.spent = budget.spent
     store.update_run(
         ambiguity={**store.run()["ambiguity"], "updated": now(), "stopped": outcome.stopped}
     )

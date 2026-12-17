@@ -55,6 +55,19 @@ def code_version() -> dict:
     }
 
 
+def read_jsonl(path: Path) -> list[dict]:
+    """The records of an append-only JSON-lines file, in order; none when it does not exist."""
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def append_jsonl(path: Path, record: dict) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
 def glossary_dir(book_path: Path) -> Path:
     return book_path.parent / "glossary"
 
@@ -125,40 +138,24 @@ class RunStore:
         self.write_run({**self.run(), **fields})
 
     def records(self) -> list[dict]:
-        if not self.steps_path.exists():
-            return []
-        lines = self.steps_path.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
+        return read_jsonl(self.steps_path)
 
     def append(self, record: dict) -> None:
-        with self.steps_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-
-    @staticmethod
-    def _read_jsonl(path: Path) -> list[dict]:
-        if not path.exists():
-            return []
-        lines = path.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
-
-    @staticmethod
-    def _append_jsonl(path: Path, record: dict) -> None:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        append_jsonl(self.steps_path, record)
 
     def word_records(self) -> list[dict]:
         """The words pass's records (one per piece), in the order they were written."""
-        return self._read_jsonl(self.words_path)
+        return read_jsonl(self.words_path)
 
     def append_word_record(self, record: dict) -> None:
-        self._append_jsonl(self.words_path, record)
+        append_jsonl(self.words_path, record)
 
     def ambiguity_records(self) -> list[dict]:
         """The ambiguity pass's records (one per batch), in the order they were written."""
-        return self._read_jsonl(self.ambiguity_path)
+        return read_jsonl(self.ambiguity_path)
 
     def append_ambiguity_record(self, record: dict) -> None:
-        self._append_jsonl(self.ambiguity_path, record)
+        append_jsonl(self.ambiguity_path, record)
 
     def replay(self) -> TermList:
         """The running list rebuilt from the accepted items of every record, in step order."""

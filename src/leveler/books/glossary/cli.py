@@ -7,7 +7,10 @@ stored in `glossary/` next to it.
     leveler books glossary run my-book --model deepseek/deepseek-v4.1-flash --reasoning-effort low
     leveler books glossary run my-book --model ... --through-chapter 2   # chapters 0 to 2 only
     leveler books glossary run my-book --model ... --resume RUN_ID       # continue it
-    leveler books glossary ambiguity my-book --model ... --steps 1-4      # the ambiguity pass
+    leveler books glossary ambiguity my-book --model ... --steps 1-4      # the ambiguity pass alone
+
+`run` runs the ambiguity pass after the terms pass (name or word, ㄹ-irregular readings) over
+the steps listed so far, unless `--no-ambiguity`.
     leveler books glossary words my-book --model ... --steps 1-4          # the words pass
     leveler books glossary report my-book                                # the active run
 """
@@ -22,6 +25,7 @@ from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_RESPONSE_FORMAT
 from leveler.books.glossary.ambiguity_run import (
     AmbiguityRequest,
     run_ambiguity_pass,
+    steps_with_terms,
 )
 from leveler.books.glossary.calls import Prices
 from leveler.books.glossary.prompt import RESPONSE_FORMAT
@@ -130,8 +134,9 @@ def _run(args: argparse.Namespace) -> None:
         resume=args.resume,
         activate=args.activate,
     )
+    resolver = _resolver(args)
     try:
-        outcome = run_terms_pass(request, _resolver(args), provider)
+        outcome = run_terms_pass(request, resolver, provider)
     except ResumeRefused as refused:
         raise SystemExit(str(refused)) from None
     print(
@@ -140,6 +145,13 @@ def _run(args: argparse.Namespace) -> None:
     )
     if outcome.stopped:
         raise SystemExit(f"stopped: {outcome.stopped}")
+    if args.ambiguity:
+        # the name-or-word questions of the steps listed so far, as part of every run
+        store = RunStore(glossary_dir(book_path) / outcome.run_id)
+        steps = steps_with_terms(store)
+        left = None if args.max_cost is None else args.max_cost - outcome.spent
+        if steps is not None:
+            _run_ambiguity(args, book_path, outcome.run_id, steps, left, resolver)
 
 
 def _words(args: argparse.Namespace) -> None:
@@ -190,45 +202,59 @@ def _words(args: argparse.Namespace) -> None:
 
 
 def _ambiguity(args: argparse.Namespace) -> None:
+    _run_ambiguity(args, _book_path(args), args.run, args.steps, args.max_cost, _resolver(args))
+
+
+def _run_ambiguity(
+    args: argparse.Namespace,
+    book_path: Path,
+    run: str | None,
+    steps: tuple[int, int] | None,
+    max_cost: float | None,
+    resolver,
+) -> None:
+    """The ambiguity pass over `steps` of run `run`, with the provider options of `args` (of
+    `ambiguity`, or of `run` that chains it: its own reasoning effort and output limit)."""
     if args.provider != "fake" and not args.model:
         raise SystemExit("--model is required")
     quantizations = _quantizations(args.quantizations)
-    reasoning = args.reasoning_effort != "none"
-    temperature = None if reasoning else 0.0
+    effort = args.ambiguity_reasoning_effort
+    max_output_tokens = args.ambiguity_max_output_tokens
+    temperature = None if effort != "none" else 0.0
     provider = make_provider(
         args.provider,
         args.model,
-        max_tokens=args.max_output_tokens,
+        max_tokens=max_output_tokens,
         temperature=temperature,
-        effort=args.reasoning_effort,
+        effort=effort,
         response_format=AMBIGUITY_RESPONSE_FORMAT,
         ignore=args.ignore,
         quantizations=quantizations,
         fake_script=args.fake_script,
     )
     request = AmbiguityRequest(
-        book_path=_book_path(args),
+        book_path=book_path,
         model=provider.model,
         settings={
             "provider": args.provider,
-            "reasoning_effort": args.reasoning_effort,
+            "reasoning_effort": effort,
             "temperature": temperature,
-            "max_output_tokens": args.max_output_tokens,
+            "max_output_tokens": max_output_tokens,
             "quantizations": quantizations,
             "ignore": args.ignore or [],
         },
         concurrency=args.concurrency,
         prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
-        max_cost=args.max_cost,
-        steps=args.steps,
-        run=args.run,
+        max_cost=max_cost,
+        steps=steps,
+        run=run,
     )
     try:
-        outcome = run_ambiguity_pass(request, _resolver(args), provider)
+        outcome = run_ambiguity_pass(request, resolver, provider)
     except ResumeRefused as refused:
         raise SystemExit(str(refused)) from None
     print(
-        f"run {outcome.run_id}: {outcome.batches_done} batches recorded, "
+        f"ambiguity pass of run {outcome.run_id}: {outcome.batches_done} batches recorded, "
         f"{len(outcome.failed_batches)} failed {outcome.failed_batches or ''}".rstrip()
     )
     if outcome.stopped:
@@ -259,6 +285,16 @@ def _activate(args: argparse.Namespace) -> None:
 def _book_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("book", type=Path, help="A book slug, or the path of a book markdown file")
     parser.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
+
+
+def _ambiguity_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--ambiguity-reasoning-effort", choices=REASONING_EFFORTS, default="low")
+    parser.add_argument(
+        "--ambiguity-max-output-tokens",
+        type=int,
+        default=AMBIGUITY_MAX_OUTPUT_TOKENS,
+        help="Reply plus reasoning, per ambiguity batch",
+    )
 
 
 def add_parser(books_sub) -> None:
@@ -298,6 +334,15 @@ def add_parser(books_sub) -> None:
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
     p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
+    p.add_argument(
+        "--ambiguity",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Then run the ambiguity pass over the steps listed so far (default), sharing "
+        "--max-cost",
+    )
+    p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
+    _ambiguity_options(p)
     _report_options(p)
     p.set_defaults(handler=_run)
 
@@ -309,13 +354,7 @@ def add_parser(books_sub) -> None:
     p.add_argument("--run", help="Run id whose terms to use (default: the active run)")
     p.add_argument("--provider", choices=PROVIDER_CHOICES, default="openrouter")
     p.add_argument("--model", help="A pinned model id (e.g. an OpenRouter id with a snapshot)")
-    p.add_argument("--reasoning-effort", choices=REASONING_EFFORTS, default="low")
-    p.add_argument(
-        "--max-output-tokens",
-        type=int,
-        default=AMBIGUITY_MAX_OUTPUT_TOKENS,
-        help="Reply plus reasoning",
-    )
+    _ambiguity_options(p)
     p.add_argument(
         "--quantizations",
         help=f"Hosts' stated precisions to use, comma-separated, or {ANY_PRECISION!r} "

@@ -44,7 +44,7 @@ from leveler.learner.reading_evidence import PageResolver, reading_evidence
 from leveler.learner.repeat_curve import PlacedUnit, ReadingTerms, RepeatCurve, repeat_counts
 from leveler.learner.strength_models import CONTINUOUS_POINTS, StrengthModel
 from leveler.text.lexicon.table import Lexicon, Resolved
-from leveler.text.scorer import unit_reading_probability
+from leveler.text.scorer import scored_lemmas, unit_reading_probability
 
 # Part of every cached fit's key: bump it when the fitting code or the meaning of a fitted
 # parameter changes, so older cached fits are refitted, never read as current ones.
@@ -241,9 +241,7 @@ class StrengthLearner:
 
 
 def _scored_lemmas(unit: Resolved | str) -> list[str]:
-    if isinstance(unit, str):
-        return [unit]
-    return [entry.lemma for entry in unit.scored_entries]
+    return [unit] if isinstance(unit, str) else scored_lemmas(unit)
 
 
 @dataclass(frozen=True)

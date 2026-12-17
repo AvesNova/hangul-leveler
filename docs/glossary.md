@@ -230,6 +230,8 @@ chapter. The rest of the book follows in the background. In development a whole 
 
 ### 3.3 Ambiguity pass
 
+`leveler books glossary run` runs it after the terms pass, over the steps listed so far
+(`--no-ambiguity` to skip; `--max-cost` covers both passes). On its own:
 `leveler books glossary ambiguity BOOK [--run R] [--steps 1-4] [--concurrency 8] ...`, code in
 `ambiguity.py` (flags and items), `ambiguity_prompt.py` (system prompt, version
 `glossary-v0-ambiguity`, strict schema, user message), `ambiguity_reply.py` (parse and answer
@@ -274,7 +276,7 @@ resume). Each item is `Item I1. Choices: A = ...; B = ...`, the `(context)` line
 line with the marked word, and the `(context)` line after. The system prompt tells the model to
 judge only the marked word and to answer `A`, `B` or `neither` (then with a dictionary form in
 `lemma`). The reply is constrained JSON, `{"answers": [{"item", "choice", "lemma"}]}`. Defaults:
-low reasoning, fp8 routing, 16,000 output tokens (`--reasoning-effort low`). A thread pool
+low reasoning, fp8 routing, 16,000 output tokens (`--ambiguity-reasoning-effort low`). A thread pool
 (`--concurrency`, default 8), any order, resumable (a batch with a record is skipped), every
 request and reply stored whole in the run's `ambiguity.jsonl` with the fields of the other
 passes' records. One retry for a cut-off, unparseable or failed reply; then the batch is marked

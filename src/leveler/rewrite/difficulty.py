@@ -258,9 +258,26 @@ class Difficulty:
 class SectionScorer:
     """Scores section text with one analysis and one learner model (the reader's)."""
 
-    def __init__(self, analyse: AnalyseParagraphs, forecast_reading: ForecastReading):
+    def __init__(
+        self,
+        analyse: AnalyseParagraphs,
+        forecast_reading: ForecastReading,
+        chapter_analysis: Callable[[int], AnalyseParagraphs] | None = None,
+    ):
+        """`chapter_analysis`: the analysis of a source chapter's text (its names and invented
+        terms as listed by the end of that chapter, as the reader shows its rewrite); None: one
+        analysis for every chapter."""
         self.analyse = analyse
         self.forecast_reading = forecast_reading
+        self.chapter_analysis = chapter_analysis
+
+    def for_chapter(self, chapter: int) -> SectionScorer:
+        """This scorer for text of source chapter `chapter` (see `__init__`)."""
+        if self.chapter_analysis is None:
+            return self
+        return SectionScorer(
+            self.chapter_analysis(chapter), self.forecast_reading, self.chapter_analysis
+        )
 
     def content_units(self, paragraphs: Sequence[str]) -> list[list[Resolved]]:
         """The content units of each paragraph (plain text, no support marks), in order."""

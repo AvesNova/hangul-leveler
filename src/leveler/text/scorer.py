@@ -10,8 +10,10 @@ Coverage is computed as an expected count:
   type coverage  = sum over distinct content units of theta(first appearance) / distinct units
 
 Only `content` units count (see `tags.py` for what that includes); grammar is
-assumed known, listed names and `other` tokens are excluded. A partial or missing lexical
-match is scored as theta = 0.
+assumed known, listed names and `other` tokens are excluded. A Hangul unit with no lexical
+match is scored as its own lemma (`scored_lemmas`); a partial match, foreign script and hanja
+without a match are scored as theta = 0. Scoring every unmatched unit as 0 made the reading forecast
+certain of a lookup the learner did not make (an interjection such as 윽).
 
 With no content tokens, coverage is None, not 1.0: an empty, English-only
 or names-only text has not shown that it is readable. `Score.validity`
@@ -25,6 +27,7 @@ partial match, foreign script or hanja).
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -40,20 +43,32 @@ type WordProbability = Callable[[str, int], float | None]
 # A compound is read as the product of its parts' probabilities times this factor. 1.0 is the
 # plain product (knowing every part is assumed to be enough); a fitted discount goes here.
 COMPOUND_DISCOUNT = 1.0
+_HANGUL_WORD = re.compile(r"^[가-힣]+$")
+
+
+def scored_lemmas(r: Resolved) -> list[str]:
+    """The lemmas whose word probabilities make the unit's reading probability: its usable
+    lexical entries (a compound's parts); with no lexicon match at all, a Hangul unit's own
+    lemma (the learner model's estimate for a word without a rank); none for a partial match
+    (its lemma is only part of the word), foreign script or hanja."""
+    if r.scored_entries:
+        return [entry.lemma for entry in r.scored_entries]
+    unmatched_hangul = r.match == "none" and r.lemma and _HANGUL_WORD.match(r.lemma)
+    return [r.lemma] if unmatched_hangul else []
 
 
 def unit_reading_probability(
     r: Resolved, probability: WordProbability, appearance: int = 0
 ) -> float:
-    """Return the word prediction at its `appearance` (earlier appearances of the unit), treating
-    unusable lexical matches as unknown. A compound's probability is the product of its parts'
+    """Return the word prediction at its `appearance` (earlier appearances of the unit), made
+    of `scored_lemmas` (0 without any). A compound's probability is the product of its parts'
     at the compound's appearance."""
-    entries = r.scored_entries
-    if not entries:
+    lemmas = scored_lemmas(r)
+    if not lemmas:
         return 0.0
     result = COMPOUND_DISCOUNT if r.parts else 1.0
-    for entry in entries:
-        result *= probability(entry.lemma, appearance) or 0.0
+    for lemma in lemmas:
+        result *= probability(lemma, appearance) or 0.0
     return result
 
 

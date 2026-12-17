@@ -46,10 +46,12 @@ class Occurrence:
     homograph: bool  # the term is also a dictionary word: the name or the word here?
 
 
-def resolver_with_terms(base: Resolver, terms: Iterable[str]) -> Resolver:
-    """A Resolver with `terms` as its names, sharing the base's correction index (building it
-    takes a moment)."""
-    resolver = Resolver(base.analyser, base.lexicon, frozenset(terms))
+def resolver_with_terms(
+    base: Resolver, terms: Iterable[str], after_digits: Iterable[str] = ()
+) -> Resolver:
+    """A Resolver with `terms` as its names (`after_digits` those that may follow a digit),
+    sharing the base's correction index (building it takes a moment)."""
+    resolver = Resolver(base.analyser, base.lexicon, frozenset(terms), frozenset(after_digits))
     resolver.corrections = base.corrections
     return resolver
 

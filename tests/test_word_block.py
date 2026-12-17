@@ -2084,8 +2084,8 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     plan = {"words": [{"lemma": "친구", "group": "kept"}, {"lemma": "책", "group": "replace"}]}
     record = {"accepted": True, "quiz": []}
     records = [
-        {**record, "id": "s0", "title": "장 (1/2)", "paragraphs": [text], "plan": plan},
-        {**record, "id": "s1", "title": "장 (2/2)", "paragraphs": ["나무가 있다."]},
+        {**record, "id": "ch00-s00-x", "title": "장 (1/2)", "paragraphs": [text], "plan": plan},
+        {**record, "id": "ch00-s01-x", "title": "장 (2/2)", "paragraphs": ["나무가 있다."]},
     ]
     run = tmp_path / "run"
     run.mkdir()

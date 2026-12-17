@@ -353,10 +353,12 @@ class Analyser:
                 return self.kiwi.tokenize(line)
             return self.kiwi.tokenize(line, pretokenized=[(s, e, "NNP") for s, e in good])
 
-    def morphs(self, text: str, names: Iterable[str] = ()) -> list[Morph]:
+    def morphs(
+        self, text: str, names: Iterable[str] = (), after_digits: Iterable[str] = ()
+    ) -> list[Morph]:
         """Tokenise line by line (keeps memory flat on whole novels). `text`
         must already be normalised (`names.normalise`)."""
-        pat = names_mod.pattern(names)
+        pat = names_mod.pattern(names, after_digits)
         out: list[Morph] = []
         offset = 0
         for line in text.splitlines(keepends=True):
@@ -372,13 +374,16 @@ class Analyser:
         text: str,
         names: Iterable[str] = (),
         known_noun: Callable[[str], bool] | None = None,
+        after_digits: Iterable[str] = (),
     ) -> list[Unit]:
-        """Units of `text`. `names`: the names list (see `names.py`);
-        `known_noun`: lexicon membership for the compound join."""
+        """Units of `text`. `names`: the names list (see `names.py`), `after_digits` those of
+        them that may also follow a digit; `known_noun`: lexicon membership for the compound
+        join."""
         text = names_mod.normalise(text)
         names = frozenset(names_mod.normalise(n) for n in names)
+        after_digits = frozenset(names_mod.normalise(n) for n in after_digits)
         word_starts = [w.start() for w in _WORD.finditer(text)]
-        morphs = join_compounds(self.morphs(text, names), known_noun, names)
+        morphs = join_compounds(self.morphs(text, names, after_digits), known_noun, names)
         return units_from_morphs(morphs, word_starts, names)
 
     def analyse_top_n(self, text: str, n: int = 3) -> list[list[Unit]]:

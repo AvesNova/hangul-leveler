@@ -28,9 +28,11 @@ class Library:
         return path
 
     def scorer(self, glossary_book: Path) -> SectionScorer:
-        """Scores text with `glossary_book`'s names list (every term, whatever its step) and the
-        learner model fitted on all current evidence, forecasting reading in the book's
-        rewrite (its own tap-rate offset once it has been read)."""
+        """Scores text with `glossary_book`'s names list and the learner model fitted on all
+        current evidence, forecasting reading in the book's rewrite (its own tap-rate offset
+        once it has been read). Text of a chapter (`SectionScorer.for_chapter`) reads the
+        terms listed by the end of that chapter, as the reader shows the rewrite; otherwise
+        every term."""
         reader = self.reader
         glossary = reader.glossary(glossary_book)
         lexicon_revision = revision(self.settings.lexicon)
@@ -38,16 +40,23 @@ class Library:
         if learner is None:
             raise SystemExit("the learner model has no observations to fit")
 
-        def analyse(paragraphs: list[str]):
-            blocks = [Block(paragraph, scored=True) for paragraph in paragraphs]
-            return reader.analyse_blocks(blocks, glossary, [None] * len(blocks), lexicon_revision)
+        def analysis(step: int | None):
+            def analyse(paragraphs: list[str]):
+                blocks = [Block(paragraph, scored=True) for paragraph in paragraphs]
+                steps = [step] * len(blocks)
+                return reader.analyse_blocks(blocks, glossary, steps, lexicon_revision)
+
+            return analyse
+
+        def chapter_analysis(chapter: int):
+            return analysis(glossary.last_step_through_chapter(chapter) if glossary else None)
 
         reading_book = rewritten_slug(glossary_book.parent.name)
 
         def forecast_reading(before, units):
             return learner.forecast_reading(before, units, reading_book)
 
-        return SectionScorer(analyse, forecast_reading)
+        return SectionScorer(analysis(None), forecast_reading, chapter_analysis)
 
     def reader_level(
         self,

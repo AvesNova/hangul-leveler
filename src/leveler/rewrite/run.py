@@ -260,13 +260,14 @@ def rewrite_sections(
             chapter_source,
             voice_example,
         )
-        units_before = scorer.units_before(
+        section_scorer = scorer.for_chapter(section.chapter)
+        units_before = section_scorer.units_before(
             [done[earlier.id]["paragraphs"] for earlier in sections[:index]]
         )
         spent_before = calls.budget.spent
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
         result = rewrite_section(
-            calls, scorer, budget, section, context, plan_arms[section.id], units_before
+            calls, section_scorer, budget, section, context, plan_arms[section.id], units_before
         )
         record = section_record(result, budget, calls.budget.spent - spent_before)
         with open(path, "a", encoding="utf-8") as file:

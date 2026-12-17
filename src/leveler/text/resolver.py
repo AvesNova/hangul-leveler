@@ -48,6 +48,8 @@ class Resolver:
     analyser: Analyser
     lexicon: Lexicon
     names: frozenset[str] = frozenset()
+    # the names that may also follow a digit in their eojeol: invented terms (50박싱)
+    after_digits: frozenset[str] = frozenset()
 
     @cached_property
     def corrections(self) -> fallbacks.CorrectionIndex:
@@ -57,7 +59,7 @@ class Resolver:
         """Resolve every unit of `text`. Units are in text order; a repaired unit may become
         several units, and their morphemes' offsets are into the normalised text."""
         text = names_mod.normalise(text)
-        units = self.analyser.analyse(text, self.names, self.lexicon.has_noun)
+        units = self.analyser.analyse(text, self.names, self.lexicon.has_noun, self.after_digits)
         resolved = [self.lexicon.resolve(u, prefer_longest=prefer_longest) for u in units]
         out: list[Resolved] = []
         alternatives: dict[int, list[list[Unit]]] = {}

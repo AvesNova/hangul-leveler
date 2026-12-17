@@ -10,6 +10,8 @@ passes an explicit list for the text being scored: a book's glossary terms
   runs (a name of several words too, longest first), and forced to one NNP token, so Kiwi
   cannot split an invented word into real ones (숨돌 -> 숨 + 돌, 잔향술 -> 잔 + 향 + 술)
   and every occurrence is treated the same way;
+- a term in `after_digits` (an invented term, which may be a unit: 50박싱) may also start right
+  after a digit; a name may not (5송이 is five bunches, not the character 송이);
 - particles and endings may follow it in the same eojeol (숨돌을, 민지야). If
   anything else follows (철수세미 with 철수 listed), that occurrence is not
   the name and is analysed normally;
@@ -46,12 +48,24 @@ def load(path: Path) -> frozenset[str]:
     return parse(Path(path).read_text(encoding="utf-8").splitlines())
 
 
-def pattern(names: Iterable[str]) -> re.Pattern | None:
-    """Longest name first, only at the start of an eojeol (not after a letter)."""
+# A term starts where no letter or digit comes before it; a term in `after_digits` also
+# after a digit. ([^\W\d_] is a letter: a word character that is no digit or underscore.)
+_NOT_AFTER_WORD = r"(?<!\w)"
+_NOT_AFTER_LETTER = r"(?<![^\W\d_])"
+
+
+def pattern(names: Iterable[str], after_digits: Iterable[str] = ()) -> re.Pattern | None:
+    """Longest name first, only at the start of an eojeol: not after a letter or digit, or for
+    the terms in `after_digits` not after a letter."""
+    after_digits = frozenset(after_digits)
     terms = sorted(set(names), key=lambda t: (-len(t), t))
     if not terms:
         return None
-    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(t) for t in terms) + ")")
+    alternatives = (
+        (_NOT_AFTER_LETTER if term in after_digits else _NOT_AFTER_WORD) + re.escape(term)
+        for term in terms
+    )
+    return re.compile("|".join(alternatives))
 
 
 def spans(line: str, pat: re.Pattern | None) -> list[tuple[int, int]]:

@@ -117,6 +117,15 @@ class TermList:
                 names.add(entry.term)
         return frozenset(names)
 
+    def invented_set(self, through_step: int | None = None) -> frozenset[str]:
+        """The invented terms listed up to `through_step` (all when None): the terms that may
+        follow a digit in their eojeol, as a unit does (50박싱)."""
+        return frozenset(
+            entry.term
+            for entry in self
+            if entry.kind == KIND_INVENTED and (through_step is None or entry.step <= through_step)
+        )
+
     def is_title(self, entry: Term) -> bool:
         """A title, or an alias of one."""
         if entry.kind == KIND_ALIAS and entry.alias_of in self.by_term:

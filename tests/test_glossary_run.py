@@ -358,7 +358,9 @@ def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_
             *common,
         ]
     )
-    assert "3 steps recorded, 0 failed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "3 steps recorded, 0 failed" in out
+    assert "ambiguity pass of run" in out  # chained after the terms pass
     main(["books", "glossary", "report", str(book)])
     assert "terms listed: 5" in capsys.readouterr().out
     run_id = active_run(glossary_dir(book))
@@ -370,6 +372,19 @@ def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_
     other.write_text(BOOK, encoding="utf-8")
     with pytest.raises(SystemExit, match="no --run"):
         main(["books", "glossary", "report", str(other)])
+
+
+def test_cli_run_without_the_ambiguity_pass(book, lexicon_path, tmp_path, capsys):
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps([reply_for(t) for t in REPLIES], ensure_ascii=False), "utf-8")
+    main(
+        ["books", "glossary", "run", str(book), "--provider", "fake", "--fake-script",
+         str(script), "--no-ambiguity", "--lexicon", str(lexicon_path), "--data-dir",
+         str(tmp_path)]
+    )  # fmt: skip
+    assert "ambiguity pass" not in capsys.readouterr().out
+    store = RunStore(glossary_dir(book) / active_run(glossary_dir(book)))
+    assert store.ambiguity_records() == []
 
 
 def test_intake_report_uses_the_active_run_terms(book, lexicon_path, tmp_path, capsys):

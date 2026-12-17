@@ -69,6 +69,7 @@ class RunOutcome:
     steps_done: int = 0  # recorded in this call, failed ones included
     failed_steps: list[int] = field(default_factory=list)
     stopped: str | None = None  # why the run stopped early (cost ceiling)
+    spent: float = 0.0  # US dollars, in this call
 
 
 def existing_run_store(book_path: Path, run: str | None, directory: Path | None) -> RunStore:
@@ -226,6 +227,7 @@ def run_terms_pass(
             f"step {step.number} (chapter {step.chapter}): {record['status']}, "
             f"{len(record['accepted'])} items, {len(terms)} terms listed"
         )
+    outcome.spent = budget.spent
     if not store.terms_path.exists():
         store.write_terms(terms)
     store.update_run(updated=now(), stopped=outcome.stopped)

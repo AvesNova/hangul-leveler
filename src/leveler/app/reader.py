@@ -8,7 +8,6 @@ import sys
 import traceback
 from collections.abc import Callable, Hashable
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import replace
 from datetime import UTC, datetime
 from functools import cached_property, lru_cache, partial
 from pathlib import Path
@@ -38,6 +37,7 @@ from leveler.books.blocks import (
     split_chapters,
 )
 from leveler.books.glossary.reader import GlossaryRun, shown_units
+from leveler.books.glossary.rewrite_view import load_rewrite_glossary, rewrite_stamp
 from leveler.books.glossary.store import run_stamp
 from leveler.books.rewritten import (
     chapter_meanings,
@@ -243,25 +243,26 @@ class Reader:
     def _resolver(self, lexicon_revision: int | None) -> Resolver:
         return Resolver(self.analyser, self.lexicon(lexicon_revision))
 
-    def _load_glossary(self, path: Path, _stamp: tuple, steps: bool) -> GlossaryRun | None:
-        run = GlossaryRun.load(path)
-        if run is not None and not steps:
-            run = replace(run, step_of_block={}, step_of_text={})
-        return run
+    def _load_glossary(self, path: Path, _stamp: tuple) -> GlossaryRun | None:
+        if rewrite_source(path) is None:
+            return GlossaryRun.load(path)
+        return load_rewrite_glossary(path)
 
     def glossary(self, path: Path) -> GlossaryRun | None:
         """The book's active glossary run (reloaded when its files change), or None. The same
         object is returned while nothing changed, so it can key the caches below. A rewritten
-        book uses its source book's run, every term at once (no steps)."""
+        book reads its source book's run, each section the terms up to its source chapter
+        (`rewrite_view.py`)."""
         return self.stamped_glossary(path)[0]
 
     def stamped_glossary(self, path: Path) -> tuple[GlossaryRun | None, tuple[int | None, ...]]:
-        """`glossary` and the `run_stamp` it was loaded at. One thread at a time, so two
-        threads asking at the same stamp get the same object, not a run loaded twice."""
+        """`glossary` and the stamp it was loaded at (`run_stamp`; of a rewritten book, also
+        its text, sections and own ambiguity records). One thread at a time, so two threads
+        asking at the same stamp get the same object, not a run loaded twice."""
         source = rewrite_source(path)
         with self.glossary_lock:
-            stamp = run_stamp(source or path)
-            return self.load_glossary(source or path, stamp, source is None), stamp
+            stamp = run_stamp(source) + rewrite_stamp(path) if source else run_stamp(path)
+            return self.load_glossary(path, stamp), stamp
 
     def learner(self) -> StrengthLearner | None:
         """Return the cached joint model for the current evidence logs."""

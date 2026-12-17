@@ -33,6 +33,15 @@ from leveler.books.glossary.ambiguity_run import (
 from leveler.books.glossary.decisions import TermDecision, WordFix, sentence_key
 from leveler.books.glossary.reader import GlossaryRun, ReaderUnit, shown_units
 from leveler.books.glossary.report import format_report
+from leveler.books.glossary.rewrite_ambiguity import (
+    RewriteAmbiguityRequest,
+    run_rewrite_ambiguity_pass,
+)
+from leveler.books.glossary.rewrite_view import (
+    load_rewrite_glossary,
+    own_ambiguity_records,
+    source_chapter,
+)
 from leveler.books.glossary.run import ResumeRefused
 from leveler.books.glossary.store import RunStore, glossary_dir, set_active
 from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
@@ -479,3 +488,84 @@ def test_cli_ambiguity_then_report_with_the_fake_provider(book, lexicon_path, tm
     out = capsys.readouterr().out
     assert "Ambiguity pass of run" in out and "term word x" in out
     assert store.run()["ambiguity"]["settings"]["reasoning_effort"] == "low"
+
+
+# --- rewritten books -----------------------------------------------------------------------
+
+SKY = "그가 하늘을 보았다."
+
+
+@pytest.fixture
+def rewritten(tmp_path):
+    """A source book whose term 하늘 (also a word) is first listed in its second chapter, and its
+    rewrite: one section of each chapter, both saying `SKY`."""
+    from leveler.rewrite.run import write_book
+
+    source = tmp_path / "books" / "story" / "book.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(f"# 첫 장\n\n친구가 책을 샀다.\n\n# 둘째 장\n\n{SKY}\n", encoding="utf-8")
+    store = RunStore(glossary_dir(source) / "20260101-000000-test")
+    store.create(make_run_json(store.run_id, {"step_characters": 8000}))
+    terms = TermList()
+    terms.fold([Proposal(KIND_NAME, "하늘", "a man")], 2, 1)
+    store.write_terms(terms)
+    set_active(glossary_dir(source), store.run_id)
+    records = [
+        {"id": f"ch0{chapter}-s00-x", "title": "장", "accepted": True, "quiz": [],
+         "paragraphs": [SKY]}
+        for chapter in (0, 1)
+    ]  # fmt: skip
+    return write_book(tmp_path / "books", "story", tmp_path / "run", records)
+
+
+def shown_sky(base, view, step):
+    """(lemma, category) of the units of `SKY` as the reader shows them at `step`."""
+    return {
+        (u.resolved.lemma, u.resolved.unit.category) for u in shown_units(SKY, base, view, step)
+    }
+
+
+def test_a_rewritten_section_reads_the_terms_listed_by_the_end_of_its_source_chapter(
+    rewritten, base
+):
+    view = load_rewrite_glossary(rewritten)
+    assert view.step_of_block == {(0, 0): 1, (1, 0): 2}  # sections numbered as their chapters
+    assert ("하늘", "content") in shown_sky(base, view, 1)  # not listed yet: the word
+    assert ("하늘", "proper") in shown_sky(base, view, 2)
+    assert source_chapter("ch12-s03-1a2b3c4d") == 12
+    with pytest.raises(ValueError, match="not a section id"):
+        source_chapter("s0")
+
+
+def test_the_rewrite_ambiguity_pass_asks_each_section_once_and_the_reader_applies_it(
+    rewritten, base
+):
+    provider = answering(lambda is_term: "B")
+    request = RewriteAmbiguityRequest(book_path=rewritten, model="fake/model")
+    outcome = run_rewrite_ambiguity_pass(request, base, provider, progress=lambda m: None)
+    assert (outcome.source_run, outcome.batches_done, outcome.failed_batches) == (
+        "20260101-000000-test", 1, [],
+    )  # fmt: skip
+    records = own_ambiguity_records(rewritten)
+    # the first section is not asked about 하늘: its chapter has not listed the term yet
+    assert [(r["section"], r["step"], [i["kind"] for i in r["items"]]) for r in records] == [
+        ("ch01-s00-x", 2, [KIND_HOMOGRAPH])
+    ]
+    assert ("하늘", "content") in shown_sky(
+        base, load_rewrite_glossary(rewritten), 2
+    )  # B: the word
+
+    again = answering(lambda is_term: "B")
+    assert (
+        run_rewrite_ambiguity_pass(request, base, again, progress=lambda m: None).batches_done == 0
+    )
+    assert again.calls == []
+
+    # records made with another source run are not this run's: not applied, asked again
+    runs = glossary_dir(rewritten.parent.parent / "story" / "book.md")
+    other = RunStore(runs / "20260101-000000-new")
+    other.create(make_run_json(other.run_id, {"step_characters": 8000}))
+    other.write_terms(RunStore(runs / "20260101-000000-test").terms())
+    set_active(runs, other.run_id)
+    assert own_ambiguity_records(rewritten) == []
+    assert ("하늘", "proper") in shown_sky(base, load_rewrite_glossary(rewritten), 2)

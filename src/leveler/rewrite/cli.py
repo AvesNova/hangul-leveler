@@ -144,8 +144,9 @@ def _sections(args: argparse.Namespace) -> None:
                 f"\n[{section.chapter}] {section.chapter_title}: {total} eojeol, "
                 f"{section.count} sections"
             )
-        before = scorer.units_before([earlier.paragraphs for earlier in sections[:index]])
-        difficulty = scorer.difficulty(section.paragraphs, before)
+        section_scorer = scorer.for_chapter(section.chapter)
+        before = section_scorer.units_before([earlier.paragraphs for earlier in sections[:index]])
+        difficulty = section_scorer.difficulty(section.paragraphs, before)
         windows = ", ".join(
             f"max {difficulty.window_max(c.eojeol):.2f}/{c.eojeol} "
             f"({len(difficulty.dense_spots(c))} over)"
@@ -393,6 +394,7 @@ def _run(args: argparse.Namespace) -> None:
 def _next(args: argparse.Namespace) -> None:
     """Retell the next section of the book's reading run and publish it with its meanings:
     the steps `breaks`, `run` and `meanings`, each as its own command would run it."""
+    from leveler.books.glossary.rewrite_view import source_run_id
     from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
 
     from .ahead import READING_RUN, chapter_to_write
@@ -449,10 +451,71 @@ def _next(args: argparse.Namespace) -> None:
     written = len(read_records(run_dir / SECTIONS_FILE))
     if written == len(finished):
         raise SystemExit("no section was finished")
+    # names or words in the new section, before its meanings are written for the words (a
+    # source book without a glossary run has no terms to ask about)
+    if source_run_id(library.book_path(rewritten_slug(args.book))) is not None:
+        step(
+            *("ambiguity", rewritten_slug(args.book), "--chapter", str(written - 1)),
+            *("--max-cost", "0.1"),
+        )
     step(
         *("meanings", rewritten_slug(args.book), "--chapter", str(written - 1)),
         *("--kind", "words", "--kind", "grammar", "--max-cost", "0.5"),
     )
+
+
+def _ambiguity(args: argparse.Namespace) -> None:
+    """The ambiguity pass over a rewritten book's sections (`rewrite_ambiguity.py`), with the
+    source run's model at the ambiguity pass's measured settings unless --model is given."""
+    from leveler.app.reader import revision
+    from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_RESPONSE_FORMAT
+    from leveler.books.glossary.cli import AMBIGUITY_MAX_OUTPUT_TOKENS, DEFAULT_QUANTIZATIONS
+    from leveler.books.glossary.rewrite_ambiguity import (
+        RewriteAmbiguityRequest,
+        run_rewrite_ambiguity_pass,
+    )
+    from leveler.books.glossary.rewrite_view import source_run_id
+    from leveler.books.glossary.store import RunStore, glossary_dir
+    from leveler.books.rewritten import REWRITE_FILE, rewrite_source
+
+    from .library import Library
+    from .providers import make_provider
+
+    library = Library(library_settings(args))
+    path = library.book_path(args.book)
+    source, run_id = rewrite_source(path), source_run_id(path)
+    if source is None or run_id is None:
+        raise SystemExit(f"{args.book} is not a rewritten book whose source has a glossary run")
+    model = args.model or RunStore(glossary_dir(source) / run_id).run()["model"]
+    settings = {
+        "provider": "openrouter",
+        "reasoning_effort": "low",
+        "max_output_tokens": AMBIGUITY_MAX_OUTPUT_TOKENS,
+        "quantizations": DEFAULT_QUANTIZATIONS,
+    }
+    provider = make_provider(
+        "openrouter",
+        model,
+        max_tokens=AMBIGUITY_MAX_OUTPUT_TOKENS,
+        effort="low",
+        response_format=AMBIGUITY_RESPONSE_FORMAT,
+        quantizations=DEFAULT_QUANTIZATIONS,
+    )
+    sections = None
+    if args.chapter:
+        published = json.loads((path.parent / REWRITE_FILE).read_text(encoding="utf-8"))
+        sections = frozenset(published["sections"][index]["id"] for index in args.chapter)
+    request = RewriteAmbiguityRequest(
+        path, model, settings, max_cost=args.max_cost, sections=sections
+    )
+    resolver = library.reader.resolver(revision(library.settings.lexicon))
+    outcome = run_rewrite_ambiguity_pass(request, resolver, provider)
+    print(
+        f"ambiguity pass of {args.book}: {outcome.batches_done} batches recorded, "
+        f"{len(outcome.failed_batches)} failed, ${outcome.spent:.4f}"
+    )
+    if outcome.stopped:
+        raise SystemExit(f"stopped: {outcome.stopped}")
 
 
 def _quiz_filter(args: argparse.Namespace) -> None:
@@ -596,6 +659,20 @@ def add_parser(sub) -> None:
     model_arguments(p)
     p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
     p.set_defaults(handler=_meanings)
+
+    p = rewrite_sub.add_parser(
+        "ambiguity",
+        help="Ask whether each listed term in a rewritten book's sections is the name or the "
+        "word (model calls)",
+    )
+    p.add_argument("book", help="A rewritten book's slug (<source>-rewrite)")
+    p.add_argument("--chapter", type=int, action="append", help="Only this chapter (repeatable)")
+    p.add_argument("--model", help="Default: the model of the source book's glossary run")
+    p.add_argument("--max-cost", type=float, required=True, help="US dollars")
+    p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
+    model_arguments(p)
+    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
+    p.set_defaults(handler=_ambiguity)
 
     p = rewrite_sub.add_parser(
         "quiz-filter",

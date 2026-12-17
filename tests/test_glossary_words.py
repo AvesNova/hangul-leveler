@@ -212,6 +212,13 @@ def test_without_decisions_names_and_homographs_are_as_the_terms_say(base):
     assert names == [("하늘", None, True), ("도윤", "a boy", False), ("하늘", None, True)]
 
 
+def test_an_invented_term_after_a_digit_is_the_term_and_a_name_is_not(base):
+    sentence = "송이는 50반짝만 냈다. 장미 5송이를 샀다."
+    glossary = GlossaryRun(term_list((KIND_INVENTED, "반짝", "a coin"), (KIND_NAME, "송이", None)))
+    terms = [(u.term, u.gloss) for u in shown_units(sentence, base, glossary, 1) if u.term]
+    assert terms == [("송이", None), ("반짝", "a coin")]  # 5송이: five flowers
+
+
 def test_a_term_decided_as_the_word_is_ordinary_text_in_that_sentence_only(base):
     glossary = GlossaryRun(
         term_list((KIND_NAME, "하늘", None)),

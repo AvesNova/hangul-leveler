@@ -111,11 +111,10 @@ class BookWords:
         self.positions: dict[str, list[int]] = {}
         self.chapter_starts: list[int] = []
         position = 0
-        for chapter in chapters:
+        for index, chapter in enumerate(chapters):
             self.chapter_starts.append(position)
-            for paragraph, units in zip(
-                chapter.paragraphs, scorer.content_units(chapter.paragraphs), strict=True
-            ):
+            units_of = scorer.for_chapter(index).content_units(chapter.paragraphs)
+            for paragraph, units in zip(chapter.paragraphs, units_of, strict=True):
                 for resolved in units:
                     self.positions.setdefault(resolved.lemma, []).append(position)
                 position += eojeol(paragraph)
@@ -151,10 +150,11 @@ def plan_sections(
     for section in sections:
         start = book.chapter_starts[section.chapter] + within_chapter.get(section.chapter, 0)
         within_chapter[section.chapter] = within_chapter.get(section.chapter, 0) + section.eojeol
-        source = scorer.text_units(section.paragraphs)
+        section_scorer = scorer.for_chapter(section.chapter)
+        source = section_scorer.text_units(section.paragraphs)
         ranks = {placed.unit.lemma: placed.unit.rank for placed in source.units}
         before = units_before(as_scored)
-        difficulty = scorer.difficulty(section.paragraphs, before)
+        difficulty = section_scorer.difficulty(section.paragraphs, before)
         plan = SectionPlan(
             section, target_rate * section.eojeol / 100, difficulty.expected_taps, before
         )
@@ -206,7 +206,7 @@ def plan_sections(
             else:
                 plan.words.append(word)
         if section.id in written:
-            as_scored.append(scorer.text_units(written[section.id]))
+            as_scored.append(section_scorer.text_units(written[section.id]))
         else:
             as_scored.append(source.only(kept))
         plans.append(plan)

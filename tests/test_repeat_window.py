@@ -170,3 +170,30 @@ def test_a_sections_page_is_built_again_when_text_before_it_changes(tmp_path, le
     # in memory: the page is built again
     after = _page(reader, rewrite, 2)
     assert after["version"] == before["version"] and _school(after) == 0.75
+
+
+def test_the_rewrite_loop_reads_the_terms_listed_by_the_end_of_a_sections_chapter(
+    tmp_path, lexicon_path
+):
+    from leveler.books.glossary.store import RunStore, glossary_dir, set_active
+    from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
+
+    settings = _settings(tmp_path, lexicon_path)
+    source, _ = _write_rewrite(settings, SCHOOL)
+    store = RunStore(glossary_dir(source) / "20260101-000000-test")
+    store.create({"run_id": store.run_id})
+    terms = TermList()
+    terms.fold([Proposal(KIND_NAME, "학교", "a made-up name")], 2, 1)  # listed in chapter 1
+    store.write_terms(terms)
+    set_active(glossary_dir(source), store.run_id)
+
+    library = Library(settings)
+    library.reader.load_model = lambda key: MadeUpLearner()
+    scorer = library.scorer(source)
+
+    def content_lemmas(chapter: int) -> list[str]:
+        (units,) = scorer.for_chapter(chapter).content_units([SCHOOL])
+        return [unit.lemma for unit in units]
+
+    assert "학교" in content_lemmas(0)  # not a name yet: a word to score
+    assert "학교" not in content_lemmas(1)

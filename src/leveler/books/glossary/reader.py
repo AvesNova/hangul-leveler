@@ -87,6 +87,14 @@ class GlossaryRun:
         unmatched = self._unmatched.setdefault(id(base.lexicon), unmatched_words(base))
         return self.terms.term_set(unmatched, step)
 
+    def last_step_through_chapter(self, chapter: int) -> int:
+        """The last step holding a block of chapter `chapter` or an earlier one (0 before any):
+        the terms up to it are those listed by the end of that chapter."""
+        return max(
+            (step for (other, _), step in self.step_of_block.items() if other <= chapter),
+            default=0,
+        )
+
     @classmethod
     def load(cls, book_path: Path) -> GlossaryRun | None:
         """The book's active run, or None without one (or before its first terms step)."""
@@ -130,7 +138,9 @@ def shown_units(
     text = normalise(text)
     if glossary is None:
         return [_shown(r, base, None) for r in base.resolve(text, prefer_longest=True)]
-    resolver = resolver_with_terms(base, glossary.names(base, step))
+    resolver = resolver_with_terms(
+        base, glossary.names(base, step), glossary.terms.invented_set(step)
+    )
     units = [
         _shown(r, resolver, glossary.terms) for r in resolver.resolve(text, prefer_longest=True)
     ]
@@ -186,7 +196,9 @@ def _as_ordinary_text(
     """The flagged unit of `decision.term` in each written word `decision.word` of the sentence
     [start, end) analysed as ordinary text: from the term to the end of the word, resolved with
     the term no longer a name. The term's other words in the sentence stay names."""
-    ordinary = resolver_with_terms(resolver, resolver.names - {decision.term})
+    ordinary = resolver_with_terms(
+        resolver, resolver.names - {decision.term}, resolver.after_digits - {decision.term}
+    )
     for word_start, word_end, word in written_words(text[start:end]):
         if word != decision.word:
             continue
