@@ -85,32 +85,6 @@ def import_rank_word(path: Path, source: str = "kimchi") -> Iterator[Record]:
             yield Record(source, head, normalise_headword(head.replace("-", "")), None, rank)
 
 
-def kimchi_from_master(master_path: Path) -> list[tuple[int, str]]:
-    """Pull `(rank, word)` pairs out of hanbox's master_words.csv.
-
-    Stopgap until the full Kimchi list exists. The master list attached each
-    Kimchi rank to a *numbered* TOPIK homograph (있다1) by "lowest number
-    wins", which is arbitrary, so the number and the TOPIK POS are dropped:
-    Kimchi itself has neither.
-    """
-    best: dict[str, int] = {}
-    for row in _read_pipe(master_path):
-        rank = _parse_rank(row["Kimchi Rank"])
-        if rank is None:
-            continue
-        word = normalise_headword(row["Word"])
-        best[word] = min(rank, best.get(word, rank))
-    return sorted(((r, w) for w, r in best.items()), key=lambda rw: (rw[0], rw[1]))
-
-
-def write_rank_word(pairs: list[tuple[int, str]], path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write("Rank|Word\n")
-        for rank, word in pairs:
-            f.write(f"{rank}|{word}\n")
-
-
 @dataclass(frozen=True)
 class SourceSpec:
     importer: Callable[[Path], Iterator[Record]]
@@ -121,11 +95,12 @@ class SourceSpec:
 
 SOURCES: dict[str, SourceSpec] = {
     "topik": SourceSpec(import_topik, ("sources/topik_words.csv",)),
-    # The full Kimchi list lives in data/external/ (not redistributable, gitignored).
-    # Without it, fall back to the ~3.5k ranks extracted from master_words.csv.
+    # The Kimchi list lives only in the private data checkout (data/external/): it may not
+    # be redistributed. Without it, ranks come from TOPIK alone.
     "kimchi": SourceSpec(
         lambda p: import_rank_word(p, "kimchi"),
-        ("external/kimchi_words.csv", "sources/kimchi_from_master.csv"),
+        ("external/kimchi_words.csv",),
+        optional=True,
     ),
     # Words Kimchi Reader users are learning: a different ordering, not corpus
     # frequency. Kept as its own column; not in the default rank priority.
@@ -150,9 +125,5 @@ def default_paths(data_dir: Path) -> dict[str, Path]:
 
 
 def default_priority(paths: dict[str, Path]) -> list[str]:
-    """Full Kimchi list first when present. The master_words.csv stopgap ranks
-    are unreliable for many very common words (주다 56778, 그리고 36095), so
-    with only those, TOPIK's 2002 ranks go first."""
-    if "kimchi" in paths and paths["kimchi"].name == "kimchi_words.csv":
-        return ["kimchi", "topik"]
-    return ["topik", "kimchi"]
+    """The Kimchi list first when present, TOPIK's 2002 ranks for what it lacks."""
+    return ["kimchi", "topik"] if "kimchi" in paths else ["topik"]

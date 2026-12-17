@@ -6,7 +6,6 @@ from leveler.text.lexicon.sources import (
     default_priority,
     import_rank_word,
     import_topik,
-    kimchi_from_master,
     normalise_headword,
 )
 from leveler.text.lexicon.table import Lexicon
@@ -47,15 +46,6 @@ def test_import_rank_word(tmp_path):
         ("교수님", 900, None),  # Kimchi's morpheme-boundary hyphens are stripped
     ]
     assert recs[-1].headword == "교수-님"
-
-
-def test_kimchi_from_master(tmp_path):
-    p = tmp_path / "m.csv"
-    p.write_text(
-        "Word|Kimchi Rank|TOPIK POS\n있다1|1|보\n것1|2|의\n이3|9|대\n이5|7|관\n학생회관||\n",
-        encoding="utf-8",
-    )
-    assert kimchi_from_master(p) == [(1, "있다"), (2, "것"), (7, "이")]
 
 
 def _rows(records, priority):
@@ -139,11 +129,9 @@ def test_source_files_and_default_priority(tmp_path):
     (tmp_path / "sources").mkdir()
     (tmp_path / "external").mkdir()
     (tmp_path / "sources/topik_words.csv").write_text("x")
-    (tmp_path / "sources/kimchi_from_master.csv").write_text("x")
     paths = default_paths(tmp_path)
-    assert paths["kimchi"].name == "kimchi_from_master.csv"
-    assert "kimchi_community" not in paths  # optional, absent
-    assert default_priority(paths) == ["topik", "kimchi"]
+    assert set(paths) == {"topik"}  # the Kimchi lists are optional: private checkout only
+    assert default_priority(paths) == ["topik"]
 
     (tmp_path / "external/kimchi_words.csv").write_text("x")
     (tmp_path / "external/kimchi_community_words.csv").write_text("x")
@@ -186,7 +174,6 @@ def _glosses(tmp_path, master_text=None):
     (tmp_path / "external/glosses").mkdir(parents=True)
     (tmp_path / glosses.KRDICT_FILE).write_text(_KRDICT_ROWS, encoding="utf-8")
     if master_text is not None:
-        (tmp_path / "sources").mkdir()
         (tmp_path / glosses.MASTER_FILE).write_text(master_text, encoding="utf-8")
     return glosses.load(tmp_path)
 

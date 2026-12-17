@@ -7,8 +7,9 @@ Sources:
           Institute of Korean Language), one row per sense with a short English
           equivalent and an English definition. CC BY-SA 2.0 KR. Built in the
           private data repository (scripts/krdict_glosses.py); gitignored here.
-  master  `sources/master_words.csv`: hanbox's LLM-generated, hand-edited glosses
-          for about 3,000 common words. Used where KRDict has nothing.
+  master  `external/glosses/master_words.csv`: hanbox's LLM-generated, hand-edited
+          glosses for about 3,000 common words. Used where KRDict has nothing. Private:
+          the file also carries Kimchi ranks.
 
 Choosing one gloss for a (lemma, coarse POS) from KRDict:
   - the homograph: if one homograph has a better vocabularyLevel than all the
@@ -40,7 +41,7 @@ from leveler.text import tags
 from leveler.text.lexicon.krdict import KRDICT_FILE
 from leveler.text.lexicon.sources import _read_pipe, normalise_headword
 
-MASTER_FILE = "sources/master_words.csv"
+MASTER_FILE = "external/glosses/master_words.csv"
 
 KRDICT_POS = {
     "명사": tags.NOUN,

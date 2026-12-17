@@ -56,15 +56,18 @@ def test_testable_pos(analyser):
     }
 
 
-def test_build_bank_from_committed_data(analyser, lexicon_path):
+def test_build_bank_from_committed_data(analyser, lexicon_path, tmp_path):
+    master_path = tmp_path / "master_words.csv"  # an invented stand-in for the private file
+    master_path.write_text("Word|Kimchi Rank|English\n학교1|500|school\n", encoding="utf-8")
     paths = [ROOT / "data" / f for f in bank.LIST_FILES if f.startswith("sources/")]
-    master = glosses.load_master(ROOT / "data/sources/master_words.csv")
+    paths.append(master_path)
+    master = glosses.load_master(master_path)
     b = bank.build(lexicon_path, paths, master, analyser, n_pseudo=60)
     words = {i.word for i in b.items}
     assert {"공부하다", "학교", "먹다"} <= words
     assert not words & {"서울", "것"}
     assert [i.rank for i in b.items] == sorted(i.rank for i in b.items)
-    assert next(i for i in b.items if i.word == "학교").gloss  # from master_words.csv
+    assert next(i for i in b.items if i.word == "학교").gloss == "school"  # from master
     assert len(b.pseudos) >= 40
     listed = bank.list_words(paths)
     assert not {p["word"] for p in b.pseudos} & (listed | words)

@@ -145,14 +145,6 @@ def _lexicon_build(args: argparse.Namespace) -> None:
     print(build_lexicon(args.out, args.source, args.priority, args.sources))
 
 
-def _lexicon_kimchi(args: argparse.Namespace) -> None:
-    from leveler.text.lexicon.sources import kimchi_from_master, write_rank_word
-
-    pairs = kimchi_from_master(args.master)
-    write_rank_word(pairs, args.out)
-    print(f"wrote {len(pairs)} Kimchi ranks to {args.out}")
-
-
 def _lexicon_match(args: argparse.Namespace) -> None:
     from leveler.text.analyser import shared_analyser
     from leveler.text.lexicon.roundtrip import check, summarise
@@ -282,17 +274,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--priority",
         help="Comma-separated sources; the first with a rank sets `rank` "
-        "(default: kimchi,topik with the full Kimchi list, else topik,kimchi)",
+        "(default: kimchi,topik with the private Kimchi list, else topik)",
     )
     p.add_argument("--out", type=Path, default=DEFAULT_LEXICON)
     p.set_defaults(handler=_lexicon_build)
-
-    p = lsub.add_parser(
-        "kimchi-from-master", help="Extract a Rank|Word Kimchi list from master_words.csv"
-    )
-    p.add_argument("--master", type=Path, default=DATA_DIR / "sources/master_words.csv")
-    p.add_argument("--out", type=Path, default=DATA_DIR / "sources/kimchi_from_master.csv")
-    p.set_defaults(handler=_lexicon_kimchi)
 
     p = lsub.add_parser("match-report", help="How many source headwords round-trip through Kiwi")
     p.add_argument("--source", action="append", default=[], metavar="NAME=PATH", help=src_help)

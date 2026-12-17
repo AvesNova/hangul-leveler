@@ -46,7 +46,7 @@ def test_score_reports_lexicon_identity(capsys, lexicon_path, learner_args):
     s = _json(capsys, ["score", SAMPLE, "--lexicon", str(lexicon_path), *learner_args])
     lex = s["lexicon"]
     assert lex["rows"] > 5000 and len(lex["fingerprint"]) == 64
-    assert set(lex["sources"]) == {"topik", "kimchi"}
+    assert set(lex["sources"]) == {"topik"}
     assert lex["full_list"] is False and "unreliable" in lex["warning"]
     main(["score", SAMPLE, "--lexicon", str(lexicon_path), *learner_args])
     out = capsys.readouterr()
@@ -77,18 +77,17 @@ def test_default_lexicon_is_rebuilt_when_sources_change(tmp_path, capsys):
     (tmp_path / "sources").mkdir()
     topik = tmp_path / "sources/topik_words.csv"
     topik.write_text("Index|순위|단어|품사|풀이|등급\n1|2|하다01|동||A\n", encoding="utf-8")
-    (tmp_path / "sources/kimchi_from_master.csv").write_text("Rank|Word\n1|있다\n")
     path = tmp_path / "lexicon.csv"
     lex = load_lexicon(path, data_dir=tmp_path)
-    assert "missing" in capsys.readouterr().err and len(lex) == 2
+    assert "missing" in capsys.readouterr().err and len(lex) == 1
     assert lex.meta["full_list"] is False
     load_lexicon(path, data_dir=tmp_path)
     assert "stale" not in capsys.readouterr().err  # unchanged sources: no rebuild
     topik.write_text(topik.read_text(encoding="utf-8") + "2|5|먹다|동||A\n", encoding="utf-8")
     lex = load_lexicon(path, data_dir=tmp_path)
-    assert "stale" in capsys.readouterr().err and len(lex) == 3
+    assert "stale" in capsys.readouterr().err and len(lex) == 2
     path.write_text(path.read_text(encoding="utf-8").split("\n", 1)[1], encoding="utf-8")
-    assert len(load_lexicon(path, data_dir=tmp_path).meta["sources"]) == 2  # no record: rebuilt
+    assert load_lexicon(path, data_dir=tmp_path).meta is not None  # no record: rebuilt
 
 
 def test_a_lexicon_is_parsed_once_per_revision_of_its_file_and_again_when_it_changes(tmp_path):

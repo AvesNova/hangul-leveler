@@ -8,8 +8,8 @@
   priority     the rank priority used
   rows         rows in the table
   full_list    whether the full frequency list (data/external/kimchi_words.csv)
-               was used. Without it ranks come from TOPIK's 2002 survey and a
-               3.5k-word stopgap, and are unreliable beyond a few thousand words.
+               was used. Without it ranks come from TOPIK's 2002 survey alone and
+               are unreliable beyond a few thousand words.
 
 The default `data/lexicon.csv` is rebuilt automatically whenever the
 fingerprint of the current source files differs from the recorded one
@@ -26,7 +26,7 @@ BUILD_FORMAT = 2
 FULL_LIST_FILE = "kimchi_words.csv"
 FALLBACK_WARNING = (
     "the full frequency list (data/external/kimchi_words.csv) is missing: ranks come "
-    "from TOPIK and a small stopgap list and are unreliable beyond a few thousand words"
+    "from TOPIK alone and are unreliable beyond a few thousand words"
 )
 
 

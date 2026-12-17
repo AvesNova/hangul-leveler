@@ -20,9 +20,9 @@ uv run leveler --help
 
 ### Optional: the full frequency list
 
-Out of the box the lexicon is built from the small lists in `data/sources/`.
-A much better frequency source (a 100,000-word rank list) is kept outside this
-repository because it is not ours to redistribute. If you have access to the
+Out of the box the lexicon is built from the TOPIK list in `data/sources/`.
+A much better frequency source (a 100,000-word rank list) and the fallback glosses
+are kept outside this repository because they are not ours to redistribute. If you have access to the
 private data repository, check it out as `data/external/`:
 
 ```bash
@@ -44,7 +44,6 @@ The data directory defaults to `data/` in the checkout; set `LEVELER_DATA_DIR` t
 ```bash
 leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
-leveler lexicon kimchi-from-master       # regenerate data/sources/kimchi_from_master.csv
 leveler names FILE > FILE.names          # propose a names list; edit it by hand
 leveler score FILE --names FILE.names    # coverage, lookups (all, and first-time only), unknowns, validity
 leveler books import BOOK.epub           # convert an epub to books/<slug>/book.md (private repo)
@@ -175,7 +174,7 @@ word; each `block_end` line lists the cards not shown again, each with its reaso
 in blocks from the time a card was shown three times at most), its showings and failures in the
 block, and the same numbers.
 
-Every command except `lexicon kimchi-from-master` takes `--json`. `FILE` may be
+Every command takes `--json`. `FILE` may be
 `-` to read from stdin.
 
 ## How a text is scored
@@ -298,9 +297,10 @@ serves every command: `LearnerModel.word_recall(word)`.
   repository's README). It glosses about 85% of the items, at every rank (98% of the
   top 1,000, 79% of ranks 20k-30k). Words whose homographs are equally basic
   (연기 smoke / acting / delay) get no gloss unless `master_words.csv` says which one
-  is meant, because a learner who knows the other one would fail the check. Without
-  the checkout, the LLM-generated glosses in `master_words.csv` cover about 3,000
-  common words. Options in one check always come from the same source.
+  is meant, because a learner who knows the other one would fail the check. Where KRDict
+  has nothing, the LLM-generated glosses in `data/external/glosses/master_words.csv` cover
+  about 3,000 common words. Without the checkout there are no glosses. Options in one check
+  always come from the same source.
 
 ## Rewriting (v0, experimental)
 

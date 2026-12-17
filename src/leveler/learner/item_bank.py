@@ -15,7 +15,7 @@ A lexicon lemma becomes a test item if
     (깨끗) and noun + suffix forms (사람들, 교수님).
 The item's POS is the one Kiwi gives (most Kimchi words have none in the list).
 Its English gloss, for meaning checks, comes from `lexicon/glosses.py`: KRDict
-when the private data checkout has it, else master_words.csv.
+where it has the word, else master_words.csv (both in the private data checkout).
 
 Building runs Kiwi over ~30k words and takes about half a minute, so the
 bank is cached as JSON and rebuilt when the
@@ -52,9 +52,8 @@ _ALLOWED_TAGS = {"XPN", "NNG", "XR", "MAG", "MAJ", "VV", "VA", "XSV", "XSA"}
 LIST_FILES = (
     "external/kimchi_words.csv",
     "external/kimchi_community_words.csv",
-    "sources/kimchi_from_master.csv",
+    "external/glosses/master_words.csv",
     "sources/topik_words.csv",
-    "sources/master_words.csv",
 )
 
 

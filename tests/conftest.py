@@ -57,16 +57,15 @@ def analyser() -> Analyser:
 
 @pytest.fixture(scope="session")
 def lexicon_path(tmp_path_factory) -> Path:
-    """A lexicon built only from files committed to the repo, so tests do not
-    depend on whether the gitignored full Kimchi list is present."""
+    """A lexicon built only from files committed to the repo (TOPIK), so tests do not
+    depend on whether the private data checkout is present."""
     from leveler.cli import build_lexicon
 
     out = tmp_path_factory.mktemp("lex") / "lexicon.csv"
     build_lexicon(
         out,
-        overrides=[f"kimchi={ROOT / 'data/sources/kimchi_from_master.csv'}"],
-        priority="topik,kimchi",
-        only="topik,kimchi",
+        priority="topik",
+        only="topik",
     )
     return out
 
