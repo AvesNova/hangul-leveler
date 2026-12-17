@@ -164,9 +164,10 @@ main:has(.reader) {
 }
 .reader-menu::backdrop { background: #1118; }
 .reader-menu-heading, .reader-setting { display: flex; align-items: center; justify-content: space-between; }
-.reader-menu h1 { margin: 0; font-size: 1.25rem; }
 .reader-menu h2 { margin: 1.25rem 0 0.35rem; font-size: 0.82rem; color: var(--muted); }
-.reader-settings { display: grid; gap: 0.75rem; margin-top: 1rem; font-size: 0.85rem; }
+/* One shrinkable column: with the default auto column, the book select's full title width
+   pushed every row past the dialog. */
+.reader-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; margin-top: 1rem; font-size: 0.85rem; }
 .reader-setting { margin: 0; padding: 0; border: 0; }
 .reader-setting select { max-width: 76%; text-overflow: ellipsis; }
 .reader-setting legend { float: inline-start; padding: 0; }
@@ -186,7 +187,6 @@ main:has(.reader) {
   font-size: 0.9rem;
 }
 .reader-chapters button:hover, .reader-chapters button[aria-current] { background: var(--reader-mark); }
-.reader-home { display: inline-block; margin: 1rem 0 0; color: var(--accent); font-size: 0.82rem; }
 
 /* The comprehension quiz after a rewritten section, over the page. The whole step fits one
    screen without scrolling: progress and question on top, the options in the middle (the only

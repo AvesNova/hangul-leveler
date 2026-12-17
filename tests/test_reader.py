@@ -35,7 +35,11 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
         )
     )
     client = TestClient(app)
-    assert "unavailable" in client.get("/reader").text
+    page = client.get("/reader").text
+    assert "unavailable" in page
+    menu = page.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
+    assert '<a href="/" class="brand">hangul-leveler</a>' in menu
+    assert "App home" not in page
     chapter_url = f"/reader/books/{BOOK}/chapters/0"
     assert client.get(chapter_url).status_code == 404
     book = private / "books" / BOOK / "book.md"
