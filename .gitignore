@@ -15,6 +15,14 @@ __pycache__/
 dist/
 *.egg-info/
 
+# local learner-model outputs that once leaked into the history; never commit them
+pred_main.npz
+fit_main.out
+cache_main/
+# Kimchi-derived lists; they live only in the private data repo
+data/sources/master_words.csv
+data/sources/kimchi_from_master.csv
+
 # built from data/sources (+ data/external if present): `leveler lexicon build`
 data/lexicon.csv
 
