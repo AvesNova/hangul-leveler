@@ -23,7 +23,12 @@ don't just report results.
 - Small, readable modules over clever ones. Type hints on public functions.
 - Older code may not follow this yet; follow it in new code and when touching old code.
 - No backwards compatibility: replace and delete old code (no shims, deprecations or parallel
-  versions); reuse one implementation everywhere. Old data is converted once, not read forever.
+  versions); reuse one implementation everywhere. Once a choice is decided, delete the losing
+  option and its switch; a switch exists only while something is still being decided.
+- Old data is converted once, not read forever. All raw data is kept. To change a stored format:
+  the code change lands in this repository; in the private repository, one commit holds the
+  one-time conversion script with the data before and after (its message names this
+  repository's commit), and the next commit deletes the script and the old data.
 
 ## Tooling
 
@@ -33,8 +38,16 @@ don't just report results.
 - Tests use committed data only; they must pass without `data/external/`.
 - Branch names are short and say what the work is (`m2-learner-model`, `fix-quiz-viewport`),
   not generated names.
-- `main` is always clean, working and pushed. Work on a short-lived branch (WIP commits fine),
-  then land it on `main` as one squashed commit with a descriptive message; delete the branch.
+- `main` is always clean, working and pushed, and the app runs from it. Work on a short-lived
+  branch (WIP commits fine) and land it as soon as it works, so branches never drift far from
+  `main`. Linear history, no merge commits; delete the branch once landed.
+- Every commit on `main` passes the tests and does one thing: one thread of work, idea or
+  experiment, however many files it touches. Before landing, fold fix-ups (lint, typos, WIP
+  steps) into the commit they belong to and keep real steps separate; no fixed number of
+  commits per branch.
+- Commit messages describe the change, not how the branch was built (no lists of folded
+  commits): a subject of about 72 characters saying what the change does, then a body wrapped
+  near 100 columns when there is more to say.
 - Push every commit right away (the laptop is the only other copy).
 - No `Co-Authored-By` or other AI attribution trailers in commits or PR descriptions; the README
   states once that the project is built with AI assistance.
