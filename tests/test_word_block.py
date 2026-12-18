@@ -1974,7 +1974,7 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     def item_screens(page: str) -> str:
         html = client.get(page).text
         start = html.index('<div class="stage">')
-        end = html.index(">Back</button>", start) + len(">Back</button>")
+        end = html.index(">Next</button>", start) + len(">Next</button>")
         return html[start:end]
 
     quiz = item_screens("/quiz")
@@ -1984,7 +1984,9 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     # word block's in the reader's menu
     html = client.get("/quiz").text
     session = html.index('id="session"')
-    assert session < html.index('id="finish-early"') < html.index('<div class="stage">')
+    stage = html.index('<div class="stage">')
+    assert session < html.index('id="back"') < html.index('id="finish-early"') < stage
+    assert 'id="back"' not in quiz  # nothing under the answers comes and goes
     for page in ("/reader", "/dev/reader"):
         html = client.get(page).text
         menu = html.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
@@ -1992,7 +1994,12 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
         # the section quiz's way out is in the menu too, not beside its Next button
         assert '<button type="button" id="stop-quiz" class="choice study-now" hidden>' in menu
         assert 'id="quiz-later"' not in html
-    for element_id in ("word", "prompt", "meaning", "answer-row", "grade-row", "next", "back"):
+        # so is the way back to the last answer: shown by the menu while a block can use it
+        assert (
+            '<button type="button" id="change-last-answer" class="choice study-now" hidden>' in menu
+        )
+        assert 'id="back"' not in html
+    for element_id in ("word", "prompt", "meaning", "answer-row", "grade-row", "next"):
         assert f'id="{element_id}"' in quiz  # what static/quiz_screens.js drives
     # the word block's own elements are in the shared markup, hidden until a screen of a
     # word-block item shows them: no quiz item has a label or lists those screens

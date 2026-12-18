@@ -75,10 +75,10 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .pinned { position: sticky; bottom: 0; display: grid; gap: var(--gap);
   padding: 0.4rem 0 max(0.2rem, env(safe-area-inset-bottom)); background: var(--paper); }
 /* The way out of a quiz sits at the top right, never a slip of the thumb from an answer. */
-.leave { display: flex; justify-content: flex-end; margin-right: -0.5rem; }
+.leave { display: flex; justify-content: space-between; margin: 0 -0.5rem; }
+/* Back is there only after an answer, but its space always is, so nothing below it moves. */
+.leave .link[hidden] { display: inline-block; visibility: hidden; }
 .leave .link { min-height: 2.25rem; padding: 0 0.5rem; font-size: 0.85rem; }
-.links { display: flex; justify-content: space-between; align-items: center; }
-.links .link { min-height: 2.5rem; padding: 0.25rem 0.5rem; }
 .choice.selected { outline: 3px solid var(--ink); outline-offset: 2px; }
 .review-box { margin-top: 1rem; }
 .review { list-style: none; padding: 0; display: grid; gap: 0.5rem; }

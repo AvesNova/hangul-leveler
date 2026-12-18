@@ -28,6 +28,7 @@ let responses = null;
 let timeline = null; // when each screen of the item on show was shown and answered
 let screenIndex = 0;
 let unsent = null; // the finished item's answer, kept until the server has taken it
+let editing = false; // the previous item is being changed (the Back screen)
 let busy = false; // a request is under way: taps wait for it
 let corrections = []; // changes to the previous item that the server has not taken yet
 
@@ -134,6 +135,7 @@ function showItem() {
   timeline = new Timeline(startedAt);
   screenIndex = 0;
   unsent = null;
+  editing = false;
   clearItem(item);
   showStatus("");
   element("word-block-session").hidden = false;
@@ -144,7 +146,6 @@ function showItem() {
 function showScreen() {
   const screens = item.follow_up.screens;
   const screenName = screens[screenIndex];
-  element("back").hidden = !(screenIndex === 0 && previous);
   timeline.show(screenName);
   SCREENS[screenName](item, responses, advance, screenIndex === screens.length - 1);
 }
@@ -207,14 +208,21 @@ async function sendCorrections() {
   }
 }
 
-element("back").addEventListener("click", () => {
-  if (!open || busy || !previous) return;
-  element("back").hidden = true;
+// Whether the last answer can be changed now: on the first screen of an item with one before it.
+// The reader's menu shows its entry by this when it opens.
+export function canChangeLastAnswer() {
+  return open && !busy && !editing && screenIndex === 0 && Boolean(previous);
+}
+
+// Reopens the previous item to fix a misclick; the reader's menu offers it.
+export function changeLastAnswer() {
+  if (!canChangeLastAnswer()) return;
+  editing = true;
   showStatus("");
   // Continue: the server takes the changes first, since they can change what comes next.
   const leaveEdit = () => whileBusy(async () => { await sendCorrections(); showItem(); });
   editPrevious(previous.item, previous.responses, recordCorrection, leaveEdit);
-});
+}
 
 // ---- later: go on reading; the block ends and what is left stays due ------------------------
 

@@ -2,7 +2,7 @@ import { reloadIfOutOfDate } from "/static/app_version.js";
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { leaveSectionQuiz, openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
-import { leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
+import { canChangeLastAnswer, changeLastAnswer, leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 import { syncButton } from "/static/sync.js";
 
@@ -613,6 +613,7 @@ element("open-reader-menu").addEventListener("click", () => {
   element("study-now").hidden = blockOpen || sectionQuizOpen || !(data && library.books[data.book]?.word_blocks);
   element("stop-cards").hidden = !blockOpen;
   element("stop-quiz").hidden = !sectionQuizOpen;
+  element("change-last-answer").hidden = !canChangeLastAnswer();
   // Sync ends in a reload, which would drop an open quiz or block (as an app update never
   // reloads over them); with nothing open the reader comes back to this page.
   element("sync").hidden = blockOpen || sectionQuizOpen;
@@ -637,6 +638,11 @@ element("study-now").addEventListener("click", () => {
 syncButton(element("sync"), (text) => {
   menu.close();
   status.textContent = text;
+});
+// Back: the previous item opens again to fix a misclick, then the block goes on.
+element("change-last-answer").addEventListener("click", () => {
+  menu.close();
+  changeLastAnswer();
 });
 // Later: the block ends, what is left of it stays due, and reading goes on as after the block.
 // The reading clock stays stopped until the block has closed.

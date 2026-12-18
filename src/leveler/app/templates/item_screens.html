@@ -1,9 +1,9 @@
 {#- The screens of one vocabulary item: the label, the word, the prompt and the meaning, then
-    the answer row, the self-grade row and Next, and under them Back (change the previous
-    item). The vocabulary quiz page and the reader's word block both include this, and
-    static/quiz_screens.js drives it by these ids on either page.
-    The way out is not here, so that it is never a slip of the thumb from an answer: the quiz
-    page has Finish early at the top, the reader has it in its menu.
+    the answer row, the self-grade row and Next. The vocabulary quiz page and the reader's word
+    block both include this, and static/quiz_screens.js drives it by these ids on either page.
+    Nothing here appears or goes away under the answers, so they never move; and the ways out
+    and back are not here, so that none is a slip of the thumb from an answer: the quiz page has
+    Back and Finish early at the top, the reader has them in its menu.
     The label (what the item is for), Show answer and the recall row belong to the word
     block's items; no quiz item has a label or lists their screens, so they stay hidden on
     the quiz page. -#}
@@ -32,8 +32,5 @@
       {% endfor %}
     </div>
     <button type="button" id="next" class="choice primary" hidden>Next</button>
-  </div>
-  <div class="links">
-    <button type="button" id="back" class="link" hidden>Back</button>
   </div>
 </div>
