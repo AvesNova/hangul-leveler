@@ -69,7 +69,10 @@ def test_a_recall_answer_is_good_when_known_and_again_when_not():
     assert recall_grade("knew") == Grade.GOOD
     assert recall_grade("did_not_know") == Grade.AGAIN
     # the buttons, in the order they stand on the page
-    assert RECALL_ANSWER_LABELS == {"did_not_know": "Didn't know", "knew": "Knew it"}
+    assert list(RECALL_ANSWER_LABELS.items()) == [
+        ("knew", "Knew it"),
+        ("did_not_know", "Didn't know"),
+    ]
 
 
 def test_the_first_review_creates_the_state_and_later_ones_use_the_real_elapsed_time():

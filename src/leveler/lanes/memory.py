@@ -40,8 +40,9 @@ READING_GRADES = {NO_TAP: Grade.GOOD, CHECK: Grade.HARD, TAP: Grade.AGAIN}
 # The two answers of a card in recall format, given after the meaning was shown.
 RECALLED_DID_NOT_KNOW = "did_not_know"
 RECALLED_KNEW = "knew"
-# Each with the text of its button, in the order the buttons stand.
-RECALL_ANSWER_LABELS = {RECALLED_DID_NOT_KNOW: "Didn't know", RECALLED_KNEW: "Knew it"}
+# Each with the text of its button, in the order the buttons stand: the positive answer on the
+# left, as on every other screen (know / familiar / new, matched / missed).
+RECALL_ANSWER_LABELS = {RECALLED_KNEW: "Knew it", RECALLED_DID_NOT_KNOW: "Didn't know"}
 RECALL_ANSWERS = tuple(RECALL_ANSWER_LABELS)
 
 

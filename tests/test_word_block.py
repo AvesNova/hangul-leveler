@@ -1987,8 +1987,8 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
         (tag,) = re.findall(rf'<[^>]*id="{element_id}"[^>]*>', quiz)
         assert " hidden" in tag
     assert re.findall(r'data-recalled="(\w+)">([^<]+)<', quiz) == [
-        ("did_not_know", "Didn&#39;t know"),
         ("knew", "Knew it"),
+        ("did_not_know", "Didn&#39;t know"),
     ]
     assert ">Show answer<" in quiz
     screens = client.get("/static/quiz_screens.js").text
