@@ -154,8 +154,8 @@ class QuizService:
 
     def append_evidence(self, record: Record) -> None:
         """Append one record made outside a quiz session to the observation log: a vocabulary
-        answer of the word block (a word's first card or an extra item; never a card in
-        recall format, see `app/word_block.py`) or a correction of one."""
+        answer of the word block (the first showing of a word's card, or an extra item; see
+        `app/word_block.py`) or a correction of one."""
         with self._log_lock:
             append_records(self._settings.observations, [record])
 

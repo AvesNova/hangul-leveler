@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from leveler.app import charts
-from leveler.app.chart_theme import short_number
+from leveler.app.chart_theme import ANSWER_STYLES, SCALE_LABELS, answer_label, short_number
 from leveler.app.settings import AppSettings
 from leveler.learner.channel_predictions import self_grade_readings
 from leveler.learner.class_model import CLASS_NAMES
@@ -27,10 +27,7 @@ from leveler.learner.observations import (
     Observation,
     read_observations,
 )
-from leveler.learner.occasions import (
-    ANSWER_CLASSES,
-    NOT_A_WORD,
-)
+from leveler.learner.occasions import NOT_A_WORD
 from leveler.learner.quiz_design import RANK_BANDS, band_of
 
 CURVE_BINS = 40  # equal-width bins of ln rank
@@ -77,17 +74,25 @@ def compute_results(settings: AppSettings) -> Results:
     )
 
 
-def _real_word_answers(
-    observations: list[Observation], model: LearnerModel
-) -> list[tuple[str, int, str]]:
-    """(word, frequency rank, answer class) of each real word that has a rank, once per word:
-    its latest effective answer."""
-    latest: dict[str, tuple[str, int, str]] = {}
+@dataclass(frozen=True)
+class WordAnswer:
+    """A real word's latest effective answer, on the scale it was given on."""
+
+    word: str
+    frequency_rank: int
+    scale: str
+    answer: str
+
+
+def _real_word_answers(observations: list[Observation], model: LearnerModel) -> list[WordAnswer]:
+    """The latest effective answer of each real word that has a rank, once per word."""
+    latest: dict[str, WordAnswer] = {}
     for observation in observations:
         rank = model.source.frequency_rank(observation.word) if observation.is_real_word else None
         if rank is not None:
-            answer = observation.answer
-            latest[observation.word] = (observation.word, rank, answer)
+            latest[observation.word] = WordAnswer(
+                observation.word, rank, observation.answer_scale, observation.answer
+            )
     return list(latest.values())
 
 
@@ -110,18 +115,21 @@ def prior_curve_rows(model: LearnerModel, population: Population) -> list[dict]:
     return rows
 
 
-def answered_rows(real_answers: list[tuple[str, int, str]], model: LearnerModel) -> list[dict]:
-    """One dot per answered word at its theta, with a small seeded vertical jitter."""
+def answered_rows(real_answers: list[WordAnswer], model: LearnerModel) -> list[dict]:
+    """One dot per answered word at its theta, with a small seeded vertical jitter, labelled
+    with its latest answer on that answer's own scale."""
     generator = np.random.default_rng(0)
     rows = []
-    for word, rank, answer in real_answers:
+    for latest in real_answers:
+        word, rank = latest.word, latest.frequency_rank
         probability = model.word_recall(word)
         height = probability + float(generator.uniform(-JITTER, JITTER))
-        label = answer
+        label = answer_label(latest.scale, latest.answer)
         rows.append(
             {
                 "word": word,
                 "rank": rank,
+                "scale": SCALE_LABELS[latest.scale],
                 "answer": label,
                 "probability": round(probability, 3),
                 "height": round(min(1.0, max(0.0, height)), 3),
@@ -137,21 +145,27 @@ def band_label(band: int) -> str:
     return f"{short_number(low - 1) if low > 1 else 1}\u2013{short_number(high)}"
 
 
-def band_rows(real_answers: list[tuple[str, int, str]]) -> list[dict]:
-    counts = np.zeros((len(RANK_BANDS), len(ANSWER_CLASSES)), dtype=int)
-    for _, rank, answer in real_answers:
-        band = band_of(rank)
+def band_rows(real_answers: list[WordAnswer]) -> list[dict]:
+    """Per rank band, how many words have each answer as their latest: one count per answer
+    of each scale that has answers (an answer on three buttons is never counted with one on
+    four)."""
+    counts = {key: np.zeros(len(RANK_BANDS), dtype=int) for key in ANSWER_STYLES}
+    for latest in real_answers:
+        band = band_of(latest.frequency_rank)
         if band >= 0:
-            counts[band, ANSWER_CLASSES.index(answer)] += 1
+            counts[latest.scale, latest.answer][band] += 1
+    scales_present = {latest.scale for latest in real_answers}
     return [
         {
             "band": band_label(band),
-            "answer": answer,
+            "scale": SCALE_LABELS[scale],
+            "answer": answer_label(scale, answer),
             "answer_order": order,
-            "count": int(counts[band, order]),
+            "count": int(counts[scale, answer][band]),
         }
         for band in range(len(RANK_BANDS))
-        for order, answer in enumerate(ANSWER_CLASSES)
+        for order, (scale, answer) in enumerate(ANSWER_STYLES)
+        if scale in scales_present
     ]
 
 

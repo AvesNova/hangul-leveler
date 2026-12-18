@@ -50,7 +50,7 @@ class LaneSettings:
     desired_retention: float = 0.80  # the same in every lane
     pre_teach_probability: float = 0.5
     probe_delay_days: tuple[float, float] = (1.0, 7.0)  # drawn log-uniformly between these
-    probe_verified_share: float = 0.30  # probes that reveal the answer and ask right or wrong
+    extra_reveal_share: float = 0.30  # extra items that have a reveal (the meaning, second tap)
     # Other items that must be shown in a block between two showings of one word.
     items_between_showings: int = 2
     # A card due within this many seconds is waited for: due probes are shown as spacers.

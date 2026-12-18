@@ -261,7 +261,7 @@ def test_path_chances_sum_to_one_and_follow_the_settings():
 def test_screens_per_path():
     general = QUIZ_TYPES["general"]
     assert general.screens("none", True) == ("answer",)
-    assert general.screens("self_test", True) == ("answer", "reveal", "self_grade")
+    assert general.screens("self_test", True) == ("answer", "reveal")
     for path in ("none", "self_test"):  # a made-up word: no follow-up
         assert general.screens(path, False) == ("answer",)  # general: no card, next word
 
@@ -277,14 +277,14 @@ def test_a_quiz_type_is_changed_by_its_settings_alone():
     assert paths <= {"none", "self_test"} and "self_test" in paths
 
 
-def test_validation_reveals_and_grades_every_word():
+def test_validation_reveals_every_word():
     bank = make_bank()
     plan = plan_of("validation", bank, None, 1, 36)
     for item in plan.items:
         assert item.is_real_word
         assert item.follow_up.path == "self_test"
         assert item.follow_up.path_probability == 1
-        assert item.follow_up.screens == ("answer", "reveal", "self_grade")
+        assert item.follow_up.screens == ("answer", "reveal")
         assert item.follow_up.meaning
 
 
@@ -302,7 +302,7 @@ def test_general_items_record_path_probability_honestly():
             continue
         assert follow_up.path_probability == pytest.approx(mix[follow_up.path])
         if item.is_real_word and follow_up.path == "self_test":
-            assert follow_up.screens == ("answer", "reveal", "self_grade")
+            assert follow_up.screens == ("answer", "reveal")
             assert follow_up.meaning
     assert seen == {"none", "self_test"}
 
@@ -406,6 +406,8 @@ def test_the_general_draw_records_what_it_knew_about_the_word():
     recorded = {i.word: i.selection.parameters for i in plan.items if i.is_real_word}
     parameters = recorded[word]
     assert parameters["earlier_answer_count"] == 2 and parameters["last_answer"] == "familiar"
+    # "familiar" on three buttons and on four are different answers: the scale is recorded
+    assert parameters["last_answer_scale"] == "know_familiar_new"
     assert parameters["hours_since_last_answer"] == pytest.approx(5.0)
     assert parameters["meaning_shown_before"] is False
     assert parameters["uncertainty_share"] == 0.75 and parameters["made_up_share"] == 0.06
@@ -414,6 +416,7 @@ def test_the_general_draw_records_what_it_knew_about_the_word():
     assert 0 < parameters["recall"] < 1 and parameters["recall_sd"] > 0
     fresh = next(p for w, p in recorded.items() if w != word)
     assert fresh["earlier_answer_count"] == 0 and fresh["last_answer"] is None
+    assert fresh["last_answer_scale"] is None
     assert fresh["hours_since_last_answer"] is None
     assert "probability_known" not in parameters
 
@@ -445,12 +448,12 @@ def plan_and_answers(purpose="general", seed=5):
     answers = []
     for index, item in enumerate(plan.items):
         follow_up = item.follow_up
-        grade = None
-        answer = "know" if index % 3 else "new"
-        if "self_grade" in follow_up.screens:
-            grade = "unrecognized" if answer == "new" else ("miss", "match")[index % 2]
+        second_tap = None
+        answer = ("unknown", "familiar", "guess", "known")[index % 4]
+        if "reveal" in follow_up.screens:  # either second tap after any first tap
+            second_tap = ("unknown", "known")[(index // 4) % 2]
         times = timeline_for(item)
-        answers.append(PhoneAnswer(item.word, answer, 1500 + index, grade, times))
+        answers.append(PhoneAnswer(item.word, answer, 1500 + index, second_tap, times))
     return plan, answers
 
 
@@ -474,9 +477,10 @@ def test_session_round_trip_through_json_and_the_log(tmp_path, purpose):
         assert recorded.path_probability == planned.path_probability
         assert observation.is_real_word == item.is_real_word
         assert observation.base_word == item.base_word
+        assert observation.answer_scale == "unknown_familiar_guess_known"
         assert observation.answer == answer.answer
         assert recorded.self_grade == answer.self_grade
-        assert recorded.multiple_choice is None
+        assert recorded.multiple_choice is None and recorded.reveal_protocol is None
     assert {"none", "self_test"} <= paths if purpose == "general" else paths == {"self_test"}
     assert (
         record_answers(log, revived, answers, recorded_at=NOW) == 0
@@ -504,31 +508,34 @@ def test_a_made_up_word_keeps_its_drawn_path_but_has_no_follow_up_record():
 def test_answer_validation():
     plan, answers = plan_and_answers("general")
     with pytest.raises(ValueError, match="not in session"):
-        observations_from_answers(plan, [PhoneAnswer("nonsense", "know", 1)])
+        observations_from_answers(plan, [PhoneAnswer("nonsense", "known", 1)])
     with pytest.raises(ValueError, match="twice"):
         observations_from_answers(plan, [answers[0], answers[0]])
     with pytest.raises(ValueError, match="unknown answer"):
         observations_from_answers(plan, [PhoneAnswer(plan.items[0].word, "maybe", 1)])
+    with pytest.raises(ValueError, match="unknown answer 'know'"):  # a button of the old scale
+        observations_from_answers(plan, [PhoneAnswer(plan.items[0].word, "know", 1)])
 
     graded = next(
         a
         for a, i in zip(answers, plan.items, strict=True)
         if i.is_real_word and i.follow_up.path == "self_test"
     )
-    ungraded = PhoneAnswer(graded.word, "know", 1, None)
-    with pytest.raises(ValueError, match="self-grade"):
+    ungraded = PhoneAnswer(graded.word, "known", 1, None)
+    with pytest.raises(ValueError, match="second tap does not match the plan"):
         observations_from_answers(plan, [ungraded])
     ungradable = next(
         a
         for a, i in zip(answers, plan.items, strict=True)
         if i.is_real_word and i.follow_up.path == "none"
     )
-    extra = PhoneAnswer(ungradable.word, "know", 1, "match")
-    with pytest.raises(ValueError, match="self-grade"):
-        observations_from_answers(plan, [extra])  # no self-grade was planned
-    bad_grade = PhoneAnswer(graded.word, "know", 1, "recognized")
-    with pytest.raises(ValueError, match="was not offered"):
-        observations_from_answers(plan, [bad_grade])
+    extra = PhoneAnswer(ungradable.word, "known", 1, "known")
+    with pytest.raises(ValueError, match="second tap does not match the plan"):
+        observations_from_answers(plan, [extra])  # no reveal was planned
+    for not_a_second_tap in ("match", "guess"):  # a self-grade of the old scale, a first tap
+        bad_grade = PhoneAnswer(graded.word, "known", 1, not_a_second_tap)
+        with pytest.raises(ValueError, match="unknown second tap"):
+            observations_from_answers(plan, [bad_grade])
     assert len(observations_from_answers(plan, answers[:3], NOW)) == 3  # partial is fine
 
 

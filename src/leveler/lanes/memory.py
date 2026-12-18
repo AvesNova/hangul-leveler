@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from leveler.learner.observations import MATCH_GRADES
+from leveler.learner.observations import FOUR_BUTTON_ANSWERS, SECOND_TAPS
 from leveler.learner.reading_evidence import CHECK, NO_TAP, TAP
 from leveler.scheduling.fsrs7 import (
     STABILITY_MAX,
@@ -37,25 +37,17 @@ FUZZ_RANGES = ((2.5, 7.0, 0.15), (7.0, 20.0, 0.10), (20.0, float("inf"), 0.05))
 
 READING_GRADES = {NO_TAP: Grade.GOOD, CHECK: Grade.HARD, TAP: Grade.AGAIN}
 
-# The two answers of a card in recall format, given after the meaning was shown.
-RECALLED_DID_NOT_KNOW = "did_not_know"
-RECALLED_KNEW = "knew"
-# Each with the text of its button, in the order the buttons stand: the positive answer on the
-# left, as on every other screen (know / familiar / new, matched / missed).
-RECALL_ANSWER_LABELS = {RECALLED_KNEW: "Knew it", RECALLED_DID_NOT_KNOW: "Didn't know"}
-RECALL_ANSWERS = tuple(RECALL_ANSWER_LABELS)
 
-
-def card_grade(answer: str, self_grade: str) -> Grade:
-    """The scheduler grade of a card in first-meeting format: "know" then "match" (known, then
-    right) is Good; every other combination, familiar then recognized included, is Again.
-    Never Hard or Easy."""
-    return Grade.GOOD if answer == "know" and self_grade == MATCH_GRADES[1] else Grade.AGAIN
-
-
-def recall_grade(recalled: str) -> Grade:
-    """The scheduler grade of a card in recall format: "knew" is Good, "did_not_know" Again."""
-    return Grade.GOOD if recalled == RECALLED_KNEW else Grade.AGAIN
+def card_grade(first_tap: str, second_tap: str) -> Grade:
+    """The scheduler grade of a card from its two taps (the first of unknown / familiar / guess
+    / known, the second, after the meaning, of unknown / known): known then known is Good,
+    guess then known is Hard, everything else is Again. The second tap can lower the grade the
+    first tap claims and never raise it. Never Easy. Raises ValueError for any other tap."""
+    if first_tap not in FOUR_BUTTON_ANSWERS or second_tap not in SECOND_TAPS:
+        raise ValueError(f"not the taps of a card: {first_tap!r} then {second_tap!r}")
+    if second_tap != "known":
+        return Grade.AGAIN
+    return {"known": Grade.GOOD, "guess": Grade.HARD}.get(first_tap, Grade.AGAIN)
 
 
 def fuzz_delta(interval_days: float) -> float:

@@ -99,10 +99,10 @@ def answers_for(plan, count=None) -> list[dict]:
     answers = []
     for index, item in enumerate(plan["items"][:count]):
         follow_up = item["follow_up"]
-        answer = {"word": item["word"], "answer": "know" if index % 2 else "new",
+        answer = {"word": item["word"], "answer": "known" if index % 2 else "unknown",
                   "response_ms": 900 + index}  # fmt: skip
-        if "self_grade" in follow_up["screens"]:
-            answer["self_grade"] = "match" if answer["answer"] == "know" else "unrecognized"
+        if "reveal" in follow_up["screens"]:  # the second tap
+            answer["self_grade"] = "known" if answer["answer"] == "known" else "unknown"
         answer["screen_times"] = timeline_for(follow_up["screens"])
         answers.append(answer)
     return answers
@@ -113,11 +113,19 @@ def test_home_and_quiz_pages(client):
     assert 'href="/quiz"' in home and 'href="/quiz/validation"' in home
     page = client.get("/quiz").text
     assert 'data-purpose="general"' in page and "/static/quiz.js" in page
-    assert 'data-answer="new"' in page and ">Familiar<" in page
+    # screen 1: the four answers, left to right; screen 2: the two second taps, half and half
+    first_taps = ["unknown", "familiar", "guess", "known"]
+    assert [page.index(f'data-answer="{name}"') for name in first_taps] == sorted(
+        page.index(f'data-answer="{name}"') for name in first_taps
+    )
+    assert page.count("data-answer=") == 4 and page.count("data-second=") == 2
+    assert page.index('data-second="unknown"') < page.index('data-second="known"')
+    for label in ("Unknown", "Familiar", "Guess", "Known"):
+        assert f">{label}<" in page
+    for gone in ("data-grade", "data-recalled", "show-answer", ">Match<", ">Know<", ">New<"):
+        assert gone not in page
     assert [f'data-length="{n}"' in page for n in (20, 40, 80)] == [True] * 3
     assert 'id="length"' in page and ">Finish early<" in page and "Abandon" not in page
-    for label in ("Match", "Miss", "Recognized", "New"):
-        assert f">{label}<" in page
     assert 'data-purpose="validation"' in client.get("/quiz/validation").text
     for script in (
         "quiz.js",
@@ -189,7 +197,7 @@ def test_validation_plan_self_tests_all_items(client):
         follow_up = item["follow_up"]
         assert follow_up["path"] == "self_test"
         assert follow_up["path_probability"] == 1
-        assert follow_up["screens"] == ["answer", "reveal", "self_grade"]
+        assert follow_up["screens"] == ["answer", "reveal"]
 
 
 def test_unknown_purpose_is_rejected(client):
@@ -324,13 +332,15 @@ def test_invalid_answers_are_rejected_and_nothing_is_written(client, settings):
     url = f"/quiz/sessions/{plan['session_id']}/answers"
     word = next(i["word"] for i in plan["items"] if i["is_real_word"])
     assert (
-        client.post(url, json={"answers": [{"word": "nope", "answer": "know"}]}).status_code == 422
+        client.post(url, json={"answers": [{"word": "nope", "answer": "known"}]}).status_code == 422
     )
     assert (
         client.post(url, json={"answers": [{"word": word, "answer": "maybe"}]}).status_code == 422
     )
-    missing_grade = {"word": word, "answer": "know"}  # validation items all end in a self-grade
-    assert client.post(url, json={"answers": [missing_grade]}).status_code == 422
+    missing_second = {"word": word, "answer": "known"}  # validation items all have a reveal
+    assert client.post(url, json={"answers": [missing_second]}).status_code == 422
+    old_scale = {"word": word, "answer": "know", "self_grade": "match"}
+    assert client.post(url, json={"answers": [old_scale]}).status_code == 422
     assert client.post("/quiz/sessions/s20200101T000000-abcd/answers", json={"answers": []}
                        ).status_code == 404  # fmt: skip
     assert client.post("/quiz/sessions/..%2Fx/answers", json={"answers": []}).status_code == 404
@@ -349,12 +359,12 @@ def test_summary_layout_counts_and_collapsed_review_list(client):
     session_id = plan["session_id"]
     answers = []
     for item in plan["items"]:
-        answer = {"word": item["word"], "answer": "new"}
+        answer = {"word": item["word"], "answer": "unknown"}
         follow_up = item["follow_up"]
         if not item["is_real_word"]:
-            answer["answer"] = "know"  # fooled by made-up words
-        if "self_grade" in follow_up["screens"]:
-            answer["self_grade"] = "unrecognized"
+            answer["answer"] = "known"  # fooled by made-up words
+        if "reveal" in follow_up["screens"]:
+            answer["self_grade"] = "unknown"
         answer["screen_times"] = timeline_for(follow_up["screens"])
         answers.append(answer)
     client.post(f"/quiz/sessions/{session_id}/answers", json={"answers": answers})
@@ -366,7 +376,12 @@ def test_summary_layout_counts_and_collapsed_review_list(client):
     real = [i for i in plan["items"] if i["is_real_word"]]
     assert real[0]["word"] in summary and real[0]["follow_up"]["meaning"] in summary
     made_up = [i for i in plan["items"] if not i["is_real_word"]]
-    assert not made_up or "made-up word, answered know" in summary
+    assert not made_up or "made-up word, answered known" in summary
+    # the counts are the four answers of the session's scale, most knowledge first
+    labels = ["known", "guess", "familiar", "unknown"]
+    positions = [summary.index(f'<span class="label">{label}</span>') for label in labels]
+    assert positions == sorted(positions) and summary.count('class="label"') == 4
+    assert f'<span class="value">{len(real)}</span><span class="label">unknown</span>' in summary
     assert client.get("/quiz/sessions/s20200101T000000-abcd/summary").status_code == 404
 
 
@@ -396,9 +411,9 @@ def test_corrections_and_flags_are_written_and_read_back(client, settings):
     answers = answers_for(plan)
     first = plan["items"][0]
     graded = next(a for a in answers if "self_grade" in a)
-    corrected_grade = "miss" if graded["self_grade"] == "match" else "recognized"
+    corrected_grade = "unknown" if graded["self_grade"] == "known" else "known"
     changes = [
-        {"word": first["word"], "field": "answer", "old": answers[0]["answer"], "new": "familiar",
+        {"word": first["word"], "field": "answer", "old": answers[0]["answer"], "new": "guess",
          "number": 1, "time": LATER},
         {"word": graded["word"], "field": "self_grade", "old": graded["self_grade"],
          "new": corrected_grade, "number": 2, "time": LATER},
@@ -426,7 +441,7 @@ def test_corrections_and_flags_are_written_and_read_back(client, settings):
     assert post_records(client, plan, corrections=changes, flags=flags).json()["recorded"] == 0
     log = read_log(settings.observations)
     effective = {o.word: o for o in log.observations}
-    assert effective[first["word"]].answer == "familiar"
+    assert effective[first["word"]].answer == "guess"
     assert effective[graded["word"]].follow_up.self_grade == corrected_grade
     assert [(c.field, c.old, c.new) for c in log.corrections][0][0] == "answer"
     assert [f.note for f in log.flags] == [None, "odd"]
@@ -449,17 +464,24 @@ def test_a_flag_or_correction_without_its_answer_is_refused(client, settings):
     flag = {"word": word, "screen": "answer", "flagged": True, "note": None, "number": 1}
     assert post_records(client, plan, flags=[flag]).status_code == 422
     answers = answers_for(plan, 1)
-    bad_value = {"word": word, "field": "answer", "old": "know", "new": "maybe", "number": 2}
-    assert post_records(client, plan, answers=answers, corrections=[bad_value]).status_code == 422
+    for not_a_button in ("maybe", "know"):  # "know" is a button of the old scale
+        bad_value = {"word": word, "field": "answer", "old": "known", "new": not_a_button}
+        bad_value |= {"number": 2, "time": LATER}
+        refused = post_records(client, plan, answers=answers, corrections=[bad_value])
+        assert refused.status_code == 422
+    # the second tap takes its two buttons, whatever the first tap was
+    bad_second = {"word": word, "field": "self_grade", "old": "known", "new": "guess"}
+    refused = post_records(client, plan, corrections=[bad_second | {"number": 3, "time": LATER}])
+    assert refused.status_code == 422
     assert settings.observations.read_text() == before
 
 
 def test_the_summary_review_list_marks_flagged_words(client):
     plan = start(client, "validation", 6)
-    answers = [{**a, "answer": "know"} for a in answers_for(plan)]
+    answers = [{**a, "answer": "known"} for a in answers_for(plan)]
     for answer in answers:
         if "self_grade" in answer:
-            answer["self_grade"] = "match"
+            answer["self_grade"] = "known"
     flagged = plan["items"][1]["word"]
     flag = {
         "word": flagged,

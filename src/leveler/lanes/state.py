@@ -5,13 +5,23 @@ in UTC. `LaneState.apply` is the only way state changes, live and after a restar
 the state is always exactly what the log says: `LaneState.from_log(path)` rebuilds it.
 
 Lines are never rewritten. A change of mind about an answered item is an `answer_correction`
-line that carries the item's answers and, for a card, its grade and the word's memory as they
+line that carries the item's taps and, for a card, its grade and the word's memory as they
 are after the change. Lines are read in the current shape only: a log in an older shape is
 converted once. A line of a kind this module does not know is an error. Two kinds are
 records that change no state (`RECORD_ONLY_KINDS`): a section whose words were not assigned,
-and a request for the cards due now that had nothing to show. Fields that only older lines hold
-(a block's time budget, the caps on showings and extra items, "cap" reasons) are read by
-nothing.
+and a request for the cards due now that had nothing to show.
+
+Every line about an item (`item_shown`, the three answer kinds, `answer_correction`) names its
+`answer_scale`. An item of today is on the four buttons (`observations.FOUR_BUTTON_SCALE`):
+its `item_shown` says whether it has a reveal (`with_reveal`) and, for a card, whether the
+showing is also the word's probe (`probe`); its answer holds the first tap (`answer`) and,
+with a reveal, the second (`self_grade`), under the names the learner's observation log uses.
+A line on a retired scale (`RETIRED_ANSWER_SCALES`) is of an item in a format that is no
+longer shown. It keeps what was pressed then, under the keys of its time (`format`, `answer`,
+`self_grade`, `recalled`), and none of that is read or mapped onto the four buttons: the state
+takes from it only that the item was shown and finished, a card's grade and memory, and the
+screen times. Fields that only older lines hold besides (a word's `probe_verified`, a block's
+time budget, the caps on showings and extra items, "cap" reasons) are read by nothing.
 """
 
 from __future__ import annotations
@@ -22,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 
 from leveler.lanes.memory import CardMemory
+from leveler.learner.observations import FOUR_BUTTON_SCALE, THREE_BUTTON_SCALE
 from leveler.scheduling.fsrs7 import Grade
 
 KIND_ASSIGNMENT = "assignment"
@@ -44,18 +55,13 @@ RECORD_ONLY_KINDS = frozenset({KIND_ASSIGNMENT_SKIPPED, KIND_STUDY_NOW_NOTHING_D
 
 ITEM_CARD = "card"
 ITEM_PROBE = "probe"
-# A gap filler: a word that is not tracked, shown like a probe while a card waits and no probe
-# is due.
+# A gap filler: a word that is not tracked, shown while a card waits and no probe is due.
 ITEM_EXTRA = "extra"
 
-# How an item is put on screen, fixed when it is shown.
-# A card of a word that has no memory state yet: know / familiar / new, then the meaning and
-# a self-grade.
-FORMAT_FIRST_MEETING = "first_meeting"
-# Every later card of the word: the word, "Show answer", then the meaning and knew it or not.
-FORMAT_RECALL = "recall"
-# A probe or an extra item: know / familiar / new, and for some the meaning and a self-grade.
-FORMAT_QUICK_CHECK = "quick_check"
+# The scales of the items of formats that are no longer shown: know / familiar / new (a first
+# card, a probe, an extra item) and the two answers of a card in the old recall format.
+RECALL_SCALE = "knew_did_not_know"
+RETIRED_ANSWER_SCALES = (THREE_BUTTON_SCALE, RECALL_SCALE)
 
 # How a block was started, logged as `trigger` in its `block_start`: by the last page turn of a
 # section (the section's block), or by the reader from the menu in the middle of a section.
@@ -77,7 +83,6 @@ class TrackedWord:
     timing: str | None
     assigned_at: datetime
     probe_due: datetime
-    probe_verified: bool
     probe_done: bool = False
     memory: CardMemory | None = None  # None until the word's first card is answered
     seen_in_text: bool = False  # an out-of-text word that turned up in a read section
@@ -90,8 +95,8 @@ class ExtraItem:
     word: str
     part_of_speech: str | None
     gloss: str
-    verified: bool  # the meaning is shown and a self-grade asked, as for a verified probe
-    verified_probability: float  # the chance the draw of `verified` had of coming out so
+    # The chance the draw of whether it has a reveal had of coming out as it did.
+    with_reveal_probability: float
     pool_size: int  # the words it was drawn from, uniformly
 
 
@@ -104,14 +109,16 @@ class Showing:
     word: str
     item: str  # ITEM_CARD, ITEM_PROBE or ITEM_EXTRA
     shown_at: datetime
-    format: str  # FORMAT_FIRST_MEETING, FORMAT_RECALL or FORMAT_QUICK_CHECK
+    answer_scale: str  # FOUR_BUTTON_SCALE, or a retired scale (nothing below it is read then)
+    # Whether the item has a reveal: the meaning and a second tap. Decided before the answer.
+    with_reveal: bool = False
+    # A card shown while its word's probe was due: its answer is also the word's probe.
+    probe: bool = False
     done: bool = False
-    # After any corrections. Recall format: `recalled` (memory.RECALL_ANSWERS) and no other.
-    # The other formats: `answer` (know, familiar or new) and, when the meaning was shown,
-    # `self_grade`.
+    # The two taps after any corrections: the first of unknown / familiar / guess / known,
+    # the second (None without a reveal) of unknown / known.
     answer: str | None = None
     self_grade: str | None = None
-    recalled: str | None = None
     grade: Grade | None = None  # a finished card's scheduler grade, after any corrections
     # A finished card's answer event: the review's time, the memory before it and the fuzz
     # draw, from which a correction computes the review again.
@@ -188,12 +195,9 @@ class LaneState:
         self.block_of_section: dict[tuple[str, int], str] = {}
         self.showings: dict[str, Showing] = {}
         self.extra_items: dict[str, ExtraItem] = {}  # by the id of the showing
+        # The words that were extra items: never drawn again, never assigned to a lane.
+        self.extra_words: set[str] = set()
         self.reading_reviews: set[str] = set()  # ids of the reading reviews already logged
-
-    @property
-    def extra_words(self) -> set[str]:
-        """The words that were extra items: never drawn again, never assigned to a lane."""
-        return {extra.word for extra in self.extra_items.values()}
 
     @classmethod
     def from_log(cls, path: Path) -> LaneState:
@@ -227,7 +231,6 @@ class LaneState:
                 word["timing"],
                 datetime.fromisoformat(event["time"]),
                 datetime.fromisoformat(word["probe_due"]),
-                word["probe_verified"],
             )
 
     def _apply_block_start(self, event: dict) -> None:
@@ -256,52 +259,61 @@ class LaneState:
             event["word"],
             event["item"],
             datetime.fromisoformat(event["time"]),
-            event["format"],
+            answer_scale(event),
         )
         self.showings[showing.id] = showing
         self.blocks[showing.block].showings.append(showing)
+        if showing.item == ITEM_EXTRA:
+            self.extra_words.add(showing.word)
+        if showing.answer_scale != FOUR_BUTTON_SCALE:
+            return
+        showing.with_reveal, showing.probe = event["with_reveal"], event["probe"]
         if showing.item == ITEM_EXTRA:
             extra = event["extra"]
             self.extra_items[showing.id] = ExtraItem(
                 showing.word,
                 extra["part_of_speech"],
                 extra["gloss"],
-                extra["verified"],
-                extra["verified_probability"],
+                extra["with_reveal_probability"],
                 extra["pool_size"],
             )
 
-    def _apply_card_answer(self, event: dict) -> None:
+    def _finish(self, event: dict) -> Showing:
+        """The showing an answer line finishes, with its taps and screen times taken."""
         showing = self.showings[event["showing"]]
         showing.done = True
-        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
-        showing.recalled = event["recalled"]
+        showing.seconds_on_screen = seconds_on_screen(event)
+        self._take_taps(showing, event)
+        return showing
+
+    def _take_taps(self, showing: Showing, event: dict) -> None:
+        """The taps an answer or correction line holds, when it is on the four buttons."""
+        if answer_scale(event) == FOUR_BUTTON_SCALE:
+            showing.answer, showing.self_grade = event["answer"], event["self_grade"]
+
+    def _apply_card_answer(self, event: dict) -> None:
+        showing = self._finish(event)
         showing.grade = Grade[event["grade"]]
         showing.card_answer = event
-        showing.seconds_on_screen = seconds_on_screen(event)
-        self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
+        word = self.words[event["word"]]
+        word.memory = CardMemory.from_dict(event["memory_after"])
+        if showing.probe:
+            word.probe_done = True
 
     def _apply_probe_answer(self, event: dict) -> None:
-        showing = self.showings[event["showing"]]
-        showing.done = True
-        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
-        showing.seconds_on_screen = seconds_on_screen(event)
+        self._finish(event)
         self.words[event["word"]].probe_done = True
 
     def _apply_extra_answer(self, event: dict) -> None:
-        showing = self.showings[event["showing"]]
-        showing.done = True
-        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
-        showing.seconds_on_screen = seconds_on_screen(event)
+        showing = self._finish(event)
         showing.observation = event["observation"]
 
     def _apply_answer_correction(self, event: dict) -> None:
-        """A finished item's answers as corrected. A card also takes the grade and the memory
-        its review gives with the corrected answers; a probe changes nothing else."""
+        """A finished item's taps as corrected. A card also takes the grade and the memory
+        its review gives with the corrected taps; a probe changes nothing else."""
         showing = self.showings[event["showing"]]
         showing.corrections.add(event["correction"])
-        showing.answer, showing.self_grade = event["answer"], event["self_grade"]
-        showing.recalled = event["recalled"]
+        self._take_taps(showing, event)
         if event["item"] == ITEM_CARD:
             showing.grade = Grade[event["grade"]]
             self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
@@ -316,6 +328,16 @@ class LaneState:
 
     def _apply_out_of_text_word_seen(self, event: dict) -> None:
         self.words[event["word"]].seen_in_text = True
+
+
+def answer_scale(event: dict) -> str:
+    """The scale of a line about an item. Raises ValueError for one this module does not know."""
+    scale = event["answer_scale"]
+    if scale != FOUR_BUTTON_SCALE and scale not in RETIRED_ANSWER_SCALES:
+        raise ValueError(
+            f"word lanes log: unknown answer scale {scale!r} (line id {event.get('id')})"
+        )
+    return scale
 
 
 def seconds_on_screen(answer_event: dict) -> float:

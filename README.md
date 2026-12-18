@@ -92,28 +92,42 @@ the page asks for one item at a time and runs it with the vocabulary quiz's scre
 Everything is logged to `reader/word_lanes.jsonl` in the private repo, from which the server's
 state is rebuilt; a changed answer is a new `answer_correction` line, never an edit.
 
-An item comes in one of three formats, which look different on purpose; a line above the word
-says which:
+Every item, here and in the vocabulary quiz, is the same one or two screens:
 
-- **New word** (the first card of a tracked word, which has no memory state yet): the word
-  with Know / Familiar / New, then the meaning and a self-grade. Good only for Know and then a
-  match; anything else is Again.
-- **Card: try to recall it** (every later card of the word): the word and one button, "Show
-  answer"; then the meaning with "Didn't know" (Again) and "Knew it" (Good). One decision a
-  card, and the time to "Show answer" is logged as a screen of its own.
-- **Quick check: your first guess** (a probe of a tracked word, or an extra item): the word
-  with Know / Familiar / New, and for three in ten the meaning and a self-grade. It measures;
-  it asks for no effort.
+- **Screen 1:** the word and four buttons in one row: Unknown, Familiar, Guess, Known. The tap
+  is the first answer. An item without a reveal ends with it.
+- **Screen 2** (an item with a reveal): the meaning and two buttons, Unknown and Known, each
+  half the row, so that Unknown lies under Unknown and Familiar, and Known under Guess and
+  Known. The second tap is stored next to the first and never replaces it. Taps in the first
+  250 ms of the screen are ignored (`SECOND_TAP_GUARD_MS` in `static/quiz_screens.js`).
 
-The format is all the page is told about an item: never the lane, the timing arm, or whether a
-quick check is a probe or an extra item (the two are the same JSON). The log names the format
-in `item_shown` and `card_answer` (`format`: `first_meeting`, `recall`, `quick_check`; lines
-written before formats existed have none and were all in the first-meeting format), and a
-recall card's answer in `recalled` (`knew` or `did_not_know`; `answer` and `self_grade` are
-null). A first card and an extra item are written to the observation log as ordinary
-vocabulary-quiz answers. A recall card is not, for now: the learner model has no reading for
-"knew it after seeing the answer", and recording it as Know, Familiar or New would invent an
-answer that was never given. Its `card_answer` line holds what a later conversion needs.
+Whether an item has a reveal is decided by the server before the answer and logged
+(`with_reveal`). The page is told nothing else about an item: never the lane, the timing arm,
+or whether it is a card, a probe or an extra item.
+
+- **A card** (lanes A, B and C) always has a reveal, and every finished showing of it is an
+  FSRS review, the word's first showing included. The grade (`lanes/memory.py: card_grade`):
+  Known then Known is Good, Guess then Known is Hard, everything else is Again; the second
+  tap can lower the grade, never raise it.
+- **A probe item** (the yardstick probe of a word in lanes D and E, which have no cards) is
+  screen 1 only: logged, no review.
+- **An extra item** (below) has a reveal three times in ten (`extra_reveal_share`).
+
+Each tracked word is probed once, at the time drawn at its assignment. A word with cards has
+no probe item: when its probe falls due and its card has started, the probe makes the card
+showable now, whatever the schedule says (subject to spacing and the leech rule), and that
+showing, an ordinary graded review, is the probe (`probe: true` on its `item_shown` and
+`card_answer` lines). While the card has not started the probe waits, so a word's first
+showing is always its first review.
+
+The first showing of a word's card and every extra item are also written to the observation
+log as four-button vocabulary answers (sources `word-block/...` and `word-block-extra/...`).
+Later showings of a card and probe items are not: their lines in the word-lanes log hold them.
+
+Every `item_shown`, answer and `answer_correction` line names the scale its taps are on
+(`answer_scale`). Lines of the three retired formats keep what was pressed, under
+`know_familiar_new` or `knew_did_not_know`; the state reads from them only the grade, the
+memory, the times and which words were shown.
 
 A word block has no time limit (its time is measured and logged, nothing more). It ends when no
 card should be shown before the next reading, which each card's schedule decides
@@ -138,29 +152,29 @@ only place where the lane enters a decision.
 There is no cap on how often a card is shown in a block: the schedule alone decides. A card
 that keeps failing stays due and comes back; it leaves the block when it is passed and its next
 review falls after the reading. One thing delays it: a word comes back only after two other
-items were shown since its last showing, whatever the kinds of the items (a new card right
-after its own word's probe waits too). The one stop is the leech rule: a card failed (graded
+items were shown since its last showing, whatever the kinds of the items. The one stop is the leech rule: a card failed (graded
 Again, counted after any corrections) 8 times in one block (`leech_failures_per_block`; 8 is
 Anki's default leech threshold, which there counts lapses over a card's life) is set aside for
 the rest of that block. It is not shown again in it and calls no fillers; one
 `card_set_aside` line is logged; its memory and due time are untouched, so it is due in the
 next block, where the count starts afresh.
 
-A card is *showable* when spacing lets it through and it is a new card of the block, or due;
-it is *waiting* when it is a new card held back by spacing, or a card that is due now or
-within 60 seconds and not showable (spacing holds it back, or it is not due yet); a card set
-aside is neither. Every draw is random and seeded, so the log reproduces it. The next item:
+A card is *showable* when it is a new card of the block, or when it was answered before, is
+due or has its word's probe due, and spacing lets it through; it is *waiting* when it was
+answered before, is due now or within 60 seconds or has its word's probe due, and is not
+showable (spacing holds it back, or it is not due yet); a card set aside is neither. Every
+draw is random and seeded, so the log reproduces it. The next item:
 
 1. a showable card;
-2. else, if a card is waiting, a gap filler: a due probe ("spacer"), or when no probe is due an
-   extra item, as many as the wait takes;
+2. else, if a card is waiting, a gap filler: a due probe item ("spacer"), or when none is due
+   an extra item, as many as the wait takes;
 3. else a card that is better early and let through by spacing;
-4. else a due probe (every due probe is shown before a block ends);
+4. else a due probe item (every due probe item is shown before a block ends);
 5. else the block ends.
 
 An extra item is a word that is not tracked, drawn uniformly from the quiz-bank words that
-occur nowhere in the book and were never an extra item, and shown exactly like a probe (the
-word and the three answers; for three in ten also the meaning and the self-grade). Its answer
+occur nowhere in the book and were never an extra item, and shown like any item (for three in
+ten with the reveal). Its answer
 is ordinary vocabulary-quiz evidence (source `word-block-extra/...`), it touches no tracked
 word, and its word is never assigned to a lane later. A block shows as many as its waits
 take; only when no word can be drawn (the pool is empty, or there is no learner model to list

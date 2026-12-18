@@ -2,7 +2,8 @@
 
 The general quiz draws from all words and records, per draw, whether the word's meaning was ever
 shown, how often it was answered and when. The last answer is the effective one (corrections
-applied by the reader).
+applied by the reader), kept with the scale it was given on: "familiar" on three buttons and on
+four are different answers.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ class WordHistory:
 
     answer_count: int
     last_answer: str
+    last_answer_scale: str  # the scale `last_answer` is on (observations.ANSWERS_OF_SCALE)
     last_time: datetime
     meaning_shown: (
         bool  # any earlier answer showed the meaning (a self-test; old records: multiple choice)
@@ -41,13 +43,18 @@ def word_histories(observations: Iterable[Observation]) -> dict[str, WordHistory
         earlier = histories.get(observation.word)
         if earlier is None:
             histories[observation.word] = WordHistory(
-                1, observation.answer, time, meaning_was_shown(observation)
+                1,
+                observation.answer,
+                observation.answer_scale,
+                time,
+                meaning_was_shown(observation),
             )
             continue
         latest = time >= earlier.last_time  # ties: the later line in the log
         histories[observation.word] = WordHistory(
             earlier.answer_count + 1,
             observation.answer if latest else earlier.last_answer,
+            observation.answer_scale if latest else earlier.last_answer_scale,
             time if latest else earlier.last_time,
             earlier.meaning_shown or meaning_was_shown(observation),
         )

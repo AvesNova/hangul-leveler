@@ -11,7 +11,9 @@ import { confirmed, postJson, sleep, storage, submit } from "./quiz_queue.js";
 // The session in progress: {plan, index, previous: {index, responses} | null,
 // flags: {item index: {flagged, note}}, stars: {item index: true when starred}, counter: numbers the corrections and flags,
 // startedAt: local ISO time the session began}.
-const SESSION_KEY = "leveler.quiz.session.v2";
+// v3: the items of the four answers; a session kept under an older key has screens this page
+// no longer shows, and is left behind.
+const SESSION_KEY = "leveler.quiz.session.v3";
 const element = (id) => document.getElementById(id);
 const quiz = element("quiz");
 const purpose = quiz.dataset.purpose;
@@ -85,13 +87,11 @@ function showItem() {
 }
 
 function showScreen() {
-  const screens = item.follow_up.screens;
-  const isLast = screenIndex === screens.length - 1;
-  screenName = screens[screenIndex];
+  screenName = item.follow_up.screens[screenIndex];
   element("back").hidden = !(screenIndex === 0 && state.previous);
   renderMarks();
   timeline.show(screenName);
-  SCREENS[screenName](item, responses, advance, isLast, recordCorrection);
+  SCREENS[screenName](item, responses, advance);
 }
 
 function advance() {
@@ -116,7 +116,8 @@ function submitItem() {
   deferred = [];
 }
 
-// Ending early on a reveal or card: the item was answered, so it is recorded too.
+// Ending early on the made-up card: the item was answered, so it is recorded too. One left on
+// its reveal is not: its second tap was never given.
 function submitIfAnswered() {
   if (!item || submitted) return;
   const remaining = item.follow_up.screens.slice(screenIndex);

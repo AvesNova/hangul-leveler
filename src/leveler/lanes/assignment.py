@@ -15,8 +15,8 @@ order written here, so an assignment can be reproduced from its log line):
    counts allow.
 5. Out-of-text words: the out-of-text candidates in the same band, put in the buckets made by
    the in-text medians, drawn and dealt the same way.
-6. Per word, in dealt order (in-text first): the timing arm (lanes B and C), the probe delay
-   (log-uniform) and whether the probe is verified.
+6. Per word, in dealt order (in-text first): the timing arm (lanes B and C) and the probe
+   delay (log-uniform).
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ class Candidate:
     # the learner model's chance that the gloss is opened at a first meeting: 1 - P(no tap),
     # a lookup or a check
     tap_chance: float
-    gloss: str  # the meaning a card or verified probe reveals
+    gloss: str  # the meaning an item with a reveal shows
     plan_group: str | None = None  # "kept" or "introduced" by the section's vocabulary plan
 
 
@@ -82,7 +82,6 @@ class DrawnWord:
     timing: str | None  # lanes B and C only
     timing_probability: float | None  # of the arm drawn
     probe_delay_days: float
-    probe_verified: bool
 
     @property
     def selection_probability(self) -> float:
@@ -204,7 +203,6 @@ def draw_section(
                 else:
                     timing, timing_probability = TIMING_AFTER, 1 - settings.pre_teach_probability
             delay = math.exp(float(generator.uniform(math.log(low_days), math.log(high_days))))
-            verified = float(generator.random()) < settings.probe_verified_share
             words.append(
                 DrawnWord(
                     candidate,
@@ -217,7 +215,6 @@ def draw_section(
                     timing,
                     timing_probability,
                     delay,
-                    verified,
                 )
             )
     return SectionDraw(

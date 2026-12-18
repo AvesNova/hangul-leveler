@@ -3,10 +3,11 @@
 // The server decides every item, so there is no plan as in the vocabulary quiz: this script
 // asks for the item, walks its screens with the quiz's screen components (quiz_screens.js),
 // posts what the reader did with the screen timeline (quiz_timeline.js) and gets the next
-// item in the reply. An item's list of screens is its format (a first card, a card to recall,
-// a quick check) and its label says so on screen; the script knows nothing else about it.
-// Back shows the item answered before, as on the quiz page; a change made there is posted as
-// a correction. No model or scheduling logic lives here.
+// item in the reply. Every item is the same: the word with the four answers and, when its
+// list of screens has a reveal, the meaning with the two second taps; the script knows
+// nothing else about it. "Change the last answer" in the reader's menu shows the item
+// answered before, as Back does on the quiz page; a change made there is posted as a
+// correction. No model or scheduling logic lives here.
 "use strict";
 
 import { base } from "/static/reader_mode.js";
@@ -21,8 +22,8 @@ const NOT_SAVED = "Could not save. Tap again.";
 let open = false;
 let finished = null;
 let startedAt = ""; // local ISO time the block was opened on this page
-let item = null; // the item on show: {showing, word, label, follow_up: {screens, meaning}}
-// The item answered before it: {item, responses: {answer, self_grade, recalled}}.
+let item = null; // the item on show: {showing, word, follow_up: {screens, meaning}}
+// The item answered before it: {item, responses: {answer, self_grade}} (its two taps).
 let previous = null;
 let responses = null;
 let timeline = null; // when each screen of the item on show was shown and answered
@@ -144,10 +145,9 @@ function showItem() {
 }
 
 function showScreen() {
-  const screens = item.follow_up.screens;
-  const screenName = screens[screenIndex];
+  const screenName = item.follow_up.screens[screenIndex];
   timeline.show(screenName);
-  SCREENS[screenName](item, responses, advance, screenIndex === screens.length - 1);
+  SCREENS[screenName](item, responses, advance);
 }
 
 // A screen is done. After the last one the answer is sent; if sending fails the screen stays
@@ -159,12 +159,10 @@ function advance() {
     timeline.answer(CHOICE_OF[screens[screenIndex]](responses));
     screenIndex += 1;
     if (screenIndex < screens.length) return showScreen();
-    // A card in recall format has the recall answer alone; any other item has the first
-    // answer and, when its meaning was shown, the self-grade.
+    // The first tap and, when the item had a reveal, the second.
     unsent = {
-      showing: item.showing, answer: responses.answer ?? null,
-      self_grade: responses.self_grade ?? null, recalled: responses.recalled ?? null,
-      screen_times: timeline.toRecord(),
+      showing: item.showing, answer: responses.answer,
+      self_grade: responses.self_grade ?? null, screen_times: timeline.toRecord(),
     };
   }
   whileBusy(sendAnswer);

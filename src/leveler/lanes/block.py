@@ -27,9 +27,21 @@ The schedule alone decides how often a card is shown in a block: there is no cap
 showings. A card that keeps failing stays due and comes back, and it leaves the block when it
 is passed and its next review falls after the reading. One thing delays it: it is shown only
 after at least `items_between_showings` other items were shown in the block since the word's
-last showing (spacing). Spacing is by word, whatever the kind of item: a new card whose
-word's probe was just shown, and a probe whose word's card was just shown, are held back the
-same way, so a word never appears twice within `items_between_showings` other items.
+last showing (spacing), so a word never appears twice within that many other items.
+
+Every item is the app's one item (the word and four answers; with a reveal, the meaning and a
+second tap), and every finished showing of a card is a review in the scheduler, the word's
+first showing included.
+
+Probes. Each tracked word is probed once, when the time drawn at its assignment has come.
+  - A word without cards (lanes D and E) has a probe item of its own: the word and the four
+    answers, never a reveal, no review.
+  - A word with cards (lanes A, B and C) has none. When its probe is due and its card has
+    started, the probe makes the card showable now, whatever the schedule says ("probe"; a
+    card that is new or due anyway keeps that reason), subject to spacing and the leech rule
+    like any card. That showing is an ordinary graded review, and its answer is the word's
+    probe. While the card has not started the probe waits, so a word is never shown as a
+    probe first and as a new card after: its first showing is its first review.
 
 The one stop is the leech rule (the threshold is Anki's default for a leech, which counts
 lapses over a card's life; here it counts within one block): a card that was failed (graded
@@ -39,29 +51,28 @@ calls no fillers. Its memory and due time are untouched: it is due in the next b
 the count starts afresh.
 
 At a decision
-  - a card is showable when it is not held back by spacing and is a new card whose first
-    block this is or was (lane A and pre-taught words from the block in which they were
-    assigned, the others from the block after their section), or is due;
-  - a card is waiting when it is a new card held back by spacing, or it has a memory state,
-    is due now or within `seconds_worth_waiting`, and is not showable: spacing holds it back,
-    or it is not due yet;
+  - a card is showable when it is a new card whose first block this is or was (lane A and
+    pre-taught words from the block in which they were assigned, the others from the block
+    after their section), or it has a memory state, is due or has its word's probe due, and
+    is not held back by spacing;
+  - a card is waiting when it has a memory state, is due now or within
+    `seconds_worth_waiting` or has its word's probe due, and is not showable: spacing holds
+    it back, or it is not due yet;
   - a card set aside as a leech is neither;
-  - a probe is due when its time has come (each tracked word is probed once); one held back by
-    spacing waits like a card.
+  - a probe item (lanes D and E) is due when its time has come.
 
 The next item:
   1. one of the showable cards, uniformly;
   2. else, if a card is waiting, a gap filler (time passes and an other item is shown, so the
-     waiting card can come back in this block): one of the due probes, uniformly ("spacer");
-     if no probe is due, an extra item ("extra": a word that is not tracked, shown like a
-     probe; the service draws it), as many as the wait takes;
+     waiting card can come back in this block): one of the due probe items, uniformly
+     ("spacer"); if none is due, an extra item ("extra": a word that is not tracked; the
+     service draws it), as many as the wait takes;
   3. else one of the cards that are better early and not held back by spacing, uniformly;
-  4. else one of the due probes: every due probe is shown before a block ends;
+  4. else one of the due probe items: every due probe item is shown before a block ends;
   5. else the block ends. Only when no filler could be had (the service found no word for an
      extra item) is a waiting card left for after the reading ("spacing", or
      "no_spacer_before_due" for one that was not due yet).
-Every decision starts again at step 1. A card is never shown while the same word's probe is
-due (the probe must not see the answer first).
+Every decision starts again at step 1.
 """
 
 from __future__ import annotations
@@ -87,8 +98,9 @@ from leveler.scheduling.fsrs7 import retrievability
 SHOWN_NEW = "new"
 SHOWN_DUE = "due"
 SHOWN_BETTER_EARLY = "better_early"
+# A probe item; or a card that is neither new nor due, shown because its word's probe is due.
 SHOWN_PROBE = "probe"
-SHOWN_SPACER = "spacer"  # a due probe shown to fill the wait for a card
+SHOWN_SPACER = "spacer"  # a due probe item shown to fill the wait for a card
 SHOWN_EXTRA = "extra"  # an extra item shown to fill the wait for a card when no probe is due
 
 # Why a card is not shown (again) in the block.
@@ -118,11 +130,12 @@ class CardTiming:
 
 @dataclass(frozen=True)
 class BlockItem:
-    """An item a block knows of at a moment: a due probe, or a card. `standing` is "probe",
-    "new", or where the schedule leaves a card with a memory state. A card is `showable`
-    (step 1), `waiting` (it makes probes spacers) or `early` (step 3: better early and let
-    through by spacing); `left_because` is why it is not shown if the block ends now (None
-    for a card that is showable or early, which a block never ends on)."""
+    """An item a block knows of at a moment: a due probe item, or a card. `standing` is
+    "probe" (a probe item, or a card that only its word's due probe calls for), "new", or
+    where the schedule leaves a card with a memory state. A card is `showable` (step 1),
+    `waiting` (it calls gap fillers) or `early` (step 3: better early and let through by
+    spacing); `left_because` is why it is not shown if the block ends now (None for a card
+    that is showable or early, which a block never ends on)."""
 
     word: str
     item: str  # ITEM_CARD or ITEM_PROBE
@@ -132,6 +145,7 @@ class BlockItem:
     early: bool = False
     left_because: str | None = None
     timing: CardTiming | None = None  # of a card with a memory state
+    probe: bool = False  # a card whose word's probe is due: its showing is also the probe
 
 
 @dataclass(frozen=True)
@@ -210,60 +224,60 @@ def is_leech(word: str, block: Block, settings: LaneSettings) -> bool:
 def card_item(
     word: TrackedWord, block: Block, now: datetime, settings: LaneSettings
 ) -> BlockItem | None:
-    """The card of a word as the block sees it now; None when the word has no card, its probe
-    is due, or its first card has not started.
+    """The card of a word as the block sees it now; None when the word has no card or its
+    first card has not started (its probe, if due, waits with it).
 
     A card set aside as a leech is left for that, whatever its schedule says. Any other card
-    with a memory state that the schedule does not want before the reading (neither due, nor
-    better early, nor due within the waiting window) is left for the schedule's reason. One
-    that the schedule wants can be held back by spacing; "spacing" is so the reason of a card
-    just failed, whose recall is all but 1 at that moment (the comparison of now and the
-    return says nothing then)."""
-    if word.lane not in CARD_LANES or probe_waits(word, now):
+    with a memory state that neither the schedule nor a due probe wants before the reading
+    (not due, not better early, not due within the waiting window) is left for the
+    schedule's reason. One that is wanted can be held back by spacing; "spacing" is so the
+    reason of a card just failed, whose recall is all but 1 at that moment (the comparison of
+    now and the return says nothing then)."""
+    if word.lane not in CARD_LANES:
         return None
+    probe_due = probe_waits(word, now)
     if word.memory is None:
         if not new_card_has_started(word, block):
             return None
-        if spacing_holds_back(word.word, block, settings):  # its probe was just shown
-            return BlockItem(
-                word.word, ITEM_CARD, SHOWN_NEW, waiting=True, left_because=LEFT_SPACING
-            )
-        return BlockItem(word.word, ITEM_CARD, SHOWN_NEW, showable=True)
+        return BlockItem(word.word, ITEM_CARD, SHOWN_NEW, showable=True, probe=probe_due)
     timing = card_timing(
         word.memory, now, block.return_seconds(word.word), settings.desired_retention
     )
-    standing = timing.standing
-    is_due, better_early = standing == SHOWN_DUE, standing == SHOWN_BETTER_EARLY
+    is_due, better_early = timing.standing == SHOWN_DUE, timing.standing == SHOWN_BETTER_EARLY
+    standing = SHOWN_PROBE if probe_due and not is_due else timing.standing
+    wanted_now = is_due or probe_due
     due_soon = word.memory.due <= now + timedelta(seconds=settings.seconds_worth_waiting)
     spaced_out = spacing_holds_back(word.word, block, settings)
     showable = waiting = early = False
     if is_leech(word.word, block, settings):
         left_because = LEFT_LEECH
-    elif not (is_due or better_early or due_soon):
+    elif not (wanted_now or better_early or due_soon):
         left_because = standing
     elif spaced_out:
-        left_because, waiting = LEFT_SPACING, due_soon
-    elif is_due:
+        left_because, waiting = LEFT_SPACING, due_soon or probe_due
+    elif wanted_now:
         left_because, showable = None, True
     else:
         waiting, early = due_soon, better_early
         left_because = None if early else LEFT_NO_SPACER
-    return BlockItem(word.word, ITEM_CARD, standing, showable, waiting, early, left_because, timing)
+    return BlockItem(
+        word.word, ITEM_CARD, standing, showable, waiting, early, left_because, timing, probe_due
+    )
 
 
 def block_items(
     state: LaneState, block: Block, now: datetime, settings: LaneSettings
 ) -> list[BlockItem]:
-    """Every due probe and every card the block knows of, shown now or held back, in the
-    order words were tracked."""
+    """Every due probe item and every card the block knows of, shown now or held back, in
+    the order words were tracked."""
     items = []
     for word in state.words.values():
-        if probe_waits(word, now):
-            spaced_out = spacing_holds_back(word.word, block, settings)  # its card was just shown
-            items.append(BlockItem(word.word, ITEM_PROBE, SHOWN_PROBE, waiting=spaced_out))
-        card = card_item(word, block, now, settings)
-        if card is not None:
-            items.append(card)
+        if word.lane in CARD_LANES:
+            card = card_item(word, block, now, settings)
+            if card is not None:
+                items.append(card)
+        elif probe_waits(word, now):
+            items.append(BlockItem(word.word, ITEM_PROBE, SHOWN_PROBE))
     return items
 
 
@@ -282,14 +296,15 @@ def draw_next_item(
 ) -> Draw:
     """The next item of the block by the five steps of the module's rule, drawn with
     `block_generator`. `extra_item_can_be_drawn` is False when the service found no word for
-    an extra item: a waiting card then gets no filler unless a probe is due."""
+    an extra item: a waiting card then gets no filler unless a probe item is due."""
     items = block_items(state, block, now, settings)
-    probes = [item for item in items if item.item == ITEM_PROBE and not item.waiting]
+    probes = [item for item in items if item.item == ITEM_PROBE]
     showable = [item for item in items if item.showable]
     waiting = [item for item in items if item.waiting]
     early = [item for item in items if item.early]
     candidates = {
         "probes_due": len(probes),
+        "cards_with_probe_due": sum(item.probe for item in items),
         "showable": len(showable),
         "waiting": len(waiting),
         "better_early": len(early),
@@ -329,8 +344,7 @@ def cards_left(state: LaneState, block: Block, now: datetime, settings: LaneSett
     shown in the block, and every other card except those that are simply not due before the
     return. A card the block could still have shown (the reader left it) is listed with the
     reason it would have been shown for, and the card left on show unanswered as
-    "on_show_unanswered". A card behind its word's due probe is not listed: the probe is
-    counted in `left_over`."""
+    "on_show_unanswered"."""
     shown_in_block = {showing.word for showing in block.showings if showing.item == ITEM_CARD}
     pending = block.pending()
     left = []

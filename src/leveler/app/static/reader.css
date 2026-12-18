@@ -221,7 +221,7 @@ main:has(.reader) {
 /* The word block after the quiz, over the page. Its item screens are the vocabulary quiz's
    (templates/item_screens.html, styled in style.css); here they are only fitted to the panel
    so that a screen never scrolls: the word (and, once shown, its meaning) in the middle, the
-   buttons at the bottom within thumb reach. */
+   buttons at the bottom within thumb reach, in the same place on every screen and item. */
 .word-block { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden;
   padding: 0.6rem 0.9rem 0.5rem; background: var(--paper, #fff);
   display: flex; flex-direction: column; }

@@ -17,21 +17,20 @@ from leveler.learner.log_annotations import (
     LearnLaterRecord,
 )
 from leveler.learner.observations import (
+    FOUR_BUTTON_ANSWERS,
+    FOUR_BUTTON_SCALE,
     KIND_VOCABULARY_ANSWER,
-    SELF_GRADES,
-    THREE_BUTTON_ANSWERS,
-    THREE_BUTTON_SCALE,
+    SECOND_TAPS,
     FollowUp,
     Observation,
     Record,
     append_records,
     apply_correction,
     read_log,
-    self_grades_for,
 )
 from leveler.learner.quiz_plan import PlannedItem, SessionPlan
 from leveler.learner.quiz_session import QUIZ_SOURCE
-from leveler.learner.quiz_types import SCREEN_SELF_GRADE
+from leveler.learner.quiz_types import SCREEN_REVEAL
 from leveler.learner.screen_times import ScreenTimes
 
 
@@ -72,14 +71,15 @@ class PhoneLearnLater:
 
 @dataclass(frozen=True)
 class PhoneAnswer:
-    """What the phone sends for one word. The self-grade is required exactly when the
-    item's screens include it; the screen times always, and they list exactly the item's planned
-    screens."""
+    """What the phone sends for one word: the first tap (`answer`) and the second
+    (`self_grade`, under the name the log stores it by), which is required exactly when the
+    item's screens include the reveal; the screen times always, and they list exactly the item's
+    planned screens."""
 
     word: str
-    answer: str  # one of observations.THREE_BUTTON_ANSWERS
+    answer: str  # one of observations.FOUR_BUTTON_ANSWERS
     response_ms: int | None
-    self_grade: str | None = None
+    self_grade: str | None = None  # one of observations.SECOND_TAPS
     screen_times: ScreenTimes | None = None
 
     @classmethod
@@ -99,9 +99,8 @@ def observations_from_answers(
     """The log records for the phone's answers to a session.
 
     Raises ValueError for an answer to a word not in the plan, a second answer to a word, an
-    unknown answer button or self-grade, or a self-grade where none was planned (or none where one
-    was). Unanswered items
-    produce no record.
+    unknown first or second tap, or a second tap where no reveal was planned (or none where one
+    was). Unanswered items produce no record.
     """
     recorded_at = recorded_at or datetime.now(UTC)
     index_of = {item.word: index for index, item in enumerate(plan.items)}
@@ -113,7 +112,7 @@ def observations_from_answers(
         if answer.word in seen:
             raise ValueError(f"{answer.word!r} was answered twice")
         seen.add(answer.word)
-        if answer.answer not in THREE_BUTTON_ANSWERS:
+        if answer.answer not in FOUR_BUTTON_ANSWERS:
             raise ValueError(f"unknown answer {answer.answer!r}")
         index = index_of[answer.word]
         item = plan.items[index]
@@ -126,7 +125,7 @@ def observations_from_answers(
                 word=item.word,
                 part_of_speech=item.part_of_speech,
                 is_real_word=item.is_real_word,
-                answer_scale=THREE_BUTTON_SCALE,
+                answer_scale=FOUR_BUTTON_SCALE,
                 answer=answer.answer,
                 response_ms=answer.response_ms,
                 follow_up=_follow_up(item, answer),
@@ -141,15 +140,12 @@ def observations_from_answers(
 
 def _follow_up(item: PlannedItem, answer: PhoneAnswer) -> FollowUp:
     planned = item.follow_up
-    asks_grade = SCREEN_SELF_GRADE in planned.screens
-    if asks_grade != (answer.self_grade is not None):
-        raise ValueError(f"{item.word!r}: self-grade does not match the plan")
-    if asks_grade and answer.self_grade not in self_grades_for(answer.answer):
-        raise ValueError(
-            f"self-grade {answer.self_grade!r} was not offered after {answer.answer!r}"
-        )
-    protocol = "conditioned" if asks_grade else None
-    return FollowUp(planned.path, planned.path_probability, True, None, answer.self_grade, protocol)
+    has_reveal = SCREEN_REVEAL in planned.screens
+    if has_reveal != (answer.self_grade is not None):
+        raise ValueError(f"{item.word!r}: the second tap does not match the plan")
+    if has_reveal and answer.self_grade not in SECOND_TAPS:
+        raise ValueError(f"unknown second tap {answer.self_grade!r}")
+    return FollowUp(planned.path, planned.path_probability, True, None, answer.self_grade)
 
 
 def _screen_times(item: PlannedItem, answer: PhoneAnswer) -> ScreenTimes:
@@ -176,17 +172,17 @@ def corrections_from_phone(
     plan: SessionPlan, corrections: Sequence[PhoneCorrection]
 ) -> list[CorrectionRecord]:
     """The log records for the learner's corrections. Raises ValueError for a word not in the
-    plan, a field that cannot be corrected, a self-grade on an item that has none, or a value
-    that is not a button."""
+    plan, a field that cannot be corrected, a second tap on an item without a reveal, or a
+    value that is not a button."""
     records = []
     for correction in corrections:
         index, item = _item_of(plan, correction.word)
         if correction.field not in CORRECTABLE_FIELDS:
             raise ValueError(f"cannot correct field {correction.field!r}")
-        has_self_grade = SCREEN_SELF_GRADE in item.follow_up.screens
-        if correction.field == FIELD_SELF_GRADE and not has_self_grade:
-            raise ValueError(f"{item.word!r} has no self-grade to correct")
-        allowed = THREE_BUTTON_ANSWERS if correction.field == FIELD_ANSWER else SELF_GRADES
+        has_reveal = SCREEN_REVEAL in item.follow_up.screens
+        if correction.field == FIELD_SELF_GRADE and not has_reveal:
+            raise ValueError(f"{item.word!r} has no second tap to correct")
+        allowed = FOUR_BUTTON_ANSWERS if correction.field == FIELD_ANSWER else SECOND_TAPS
         if correction.old not in allowed or correction.new not in allowed:
             raise ValueError(f"unknown {correction.field} value in {correction!r}")
         target = _observation_id(plan, index)

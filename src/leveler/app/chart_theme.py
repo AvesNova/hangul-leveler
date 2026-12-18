@@ -8,7 +8,7 @@ are defined here. Legend position: `CHART_CONFIG["legend"]["orient"]`. Answer co
 
 from __future__ import annotations
 
-from leveler.learner.occasions import ANSWER_CLASSES
+from leveler.learner.observations import FOUR_BUTTON_SCALE, THREE_BUTTON_SCALE
 
 VEGA_LITE_SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json"
 
@@ -26,11 +26,15 @@ PALETTES = {
         "on-accent": "#ffffff",
         "muted": "#6b7780",
         "line": "#d9d6cf",
+        # The answers, from most to least claimed knowledge. Four buttons: known, guess,
+        # familiar, unknown. Three buttons (older answers): know, familiar, new.
         "know": "#2a9d8f",
+        "guess": "#8ab17d",
         "familiar": "#e9c46a",
         "new": "#e76f51",
         "made-up": "#7b6fa8",
-        "on-answer": "#ffffff",  # text on the know / new buttons
+        "on-answer": "#ffffff",  # text on the known / unknown buttons
+        "on-guess": "#1d2b36",
         "on-familiar": "#1d2b36",
     },
     "dark": {
@@ -42,10 +46,12 @@ PALETTES = {
         "muted": "#9aa5ad",
         "line": "#343d44",
         "know": "#2f9e90",
+        "guess": "#86ad79",
         "familiar": "#d9b24f",
         "new": "#d9604a",
         "made-up": "#9b8fd0",
         "on-answer": "#ffffff",
+        "on-guess": "#14181c",
         "on-familiar": "#14181c",
     },
 }
@@ -59,25 +65,51 @@ def colour(name: str) -> str:
 
 INK, ACCENT, MUTED, LINE = (colour(name) for name in ("ink", "accent", "muted", "line"))
 
-# The reveal shows the two responses for the question actually asked.
-SELF_GRADE_LABELS = {
-    "match": "Match",
-    "miss": "Miss",
-    "recognized": "Recognized",
-    "unrecognized": "New",
+# How a first tap is shown in a chart or a count, per scale: (scale, answer) -> the label
+# and the palette colour. An answer keeps the scale it was given on: the three-button answers
+# are labelled as what they were ("old: ...") and never counted with a four-button answer,
+# though the two scales share colours (a chart tells them apart by label, shape or bar).
+# The order is the one of legends and stacks: the four buttons from most to least claimed
+# knowledge, then the three.
+ANSWER_STYLES = {
+    (FOUR_BUTTON_SCALE, "known"): ("known", "know"),
+    (FOUR_BUTTON_SCALE, "guess"): ("guess", "guess"),
+    (FOUR_BUTTON_SCALE, "familiar"): ("familiar", "familiar"),
+    (FOUR_BUTTON_SCALE, "unknown"): ("unknown", "new"),
+    (THREE_BUTTON_SCALE, "know"): ("old: know", "know"),
+    (THREE_BUTTON_SCALE, "familiar"): ("old: familiar", "familiar"),
+    (THREE_BUTTON_SCALE, "new"): ("old: new", "new"),
 }
+ANSWER_LABELS = tuple(label for label, _ in ANSWER_STYLES.values())
+# How each scale is named beside the other.
+SCALE_LABELS = {FOUR_BUTTON_SCALE: "four buttons", THREE_BUTTON_SCALE: "three buttons (old)"}
 
 
-def answer_colour(answer: str) -> str:
-    return colour(answer)
+def answer_label(scale: str, answer: str) -> str:
+    """The label of a first tap on its scale, as charts and counts show it."""
+    return ANSWER_STYLES[scale, answer][0]
 
 
-ANSWER_COLOUR_SCALE = {
-    "domain": list(ANSWER_CLASSES),
-    "range": [answer_colour(a) for a in ANSWER_CLASSES],
-}
-# Encoding for a field holding answer names.
-ANSWER_COLOUR = {"field": "answer", "type": "nominal", "scale": ANSWER_COLOUR_SCALE}
+def answer_colour(name: str) -> str:
+    """The colour of a palette answer name ("know", "guess", "familiar" or "new")."""
+    return colour(name)
+
+
+def answer_colour_encoding(labels_present: set[str]) -> dict:
+    """The colour encoding of a field `answer` holding answer labels: the labels that occur,
+    in the fixed order, each in its colour (so a log of one scale shows only that scale)."""
+    styles = [style for style in ANSWER_STYLES.values() if style[0] in labels_present]
+    return {
+        "field": "answer",
+        "type": "nominal",
+        "scale": {
+            "domain": [label for label, _ in styles],
+            "range": [colour(name) for _, name in styles],
+        },
+        # Two columns: with the labels of both scales, more do not fit a phone's width.
+        "legend": {"columns": 2},
+    }
+
 
 CHART_CONFIG = {
     "font": FONT,

@@ -8,9 +8,11 @@
   <section id="start">
     <h1>{{ quiz_type.title }}</h1>
     <p class="note">How many words?</p>
-    <p class="note"><strong>Know</strong> if a likely meaning comes to mind,
-      <strong>Familiar</strong> for a weak guess or recognition of the word,
-      <strong>New</strong> otherwise.</p>
+    <p class="note"><strong>Known</strong> if you know what the word means,
+      <strong>Guess</strong> if a likely meaning comes to mind,
+      <strong>Familiar</strong> if you have seen the word but no meaning comes,
+      <strong>Unknown</strong> otherwise. Some words then show their meaning:
+      <strong>Known</strong> if it is what you had in mind, <strong>Unknown</strong> if not.</p>
     <div class="button-row" id="length-presets">
       {% for length in quiz_type.length_presets %}
       <button type="button" class="choice{{ ' primary' if length == quiz_type.default_length }}"

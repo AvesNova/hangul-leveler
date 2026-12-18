@@ -10,11 +10,21 @@ from fastapi.testclient import TestClient
 
 from leveler.app.backup import BackupError, backup_logs
 from leveler.app.backup_scheduler import BackgroundBackup
-from leveler.app.chart_theme import PALETTES, resolve_colours
+from leveler.app.chart_theme import ANSWER_LABELS, ANSWER_STYLES, PALETTES, resolve_colours
+from leveler.app.charts import CALIBRATION_COLOURS, band_counts_chart, calibration_chart
 from leveler.app.cli import tailscale_command
 from leveler.app.main import create_app
+from leveler.app.quiz_summary import SessionLog, summarise_session
+from leveler.app.results import WordAnswer, band_rows
 from leveler.app.settings import AppSettings
 from leveler.cli import build_parser
+from leveler.learner.observations import (
+    ANSWERS_OF_SCALE,
+    FOUR_BUTTON_SCALE,
+    THREE_BUTTON_SCALE,
+    FollowUp,
+    Observation,
+)
 
 
 @pytest.fixture(scope="module")
@@ -74,7 +84,11 @@ def test_chart_specifications(client):
     curve = prior["layer"][0]["data"]["values"]
     assert {"recall", "unknown", "learning", "known"} <= set(curve[0])
     answered = prior["datasets"]["answered"]
-    assert curve and answered and {row["answer"] for row in answered} <= {"know", "new"}
+    # the committed answers are on the old three buttons: shown as what they were
+    assert curve and answered and {row["answer"] for row in answered} <= {"old: know", "old: new"}
+    assert {row["scale"] for row in answered} == {"three buttons (old)"}
+    colours = prior["layer"][-2]["encoding"]["color"]["scale"]
+    assert set(colours["domain"]) == {row["answer"] for row in answered}
     assert len({row["word"] for row in answered}) == len(answered)  # one dot per word
     assert all(0 <= row["height"] <= 1 and row["details"] for row in answered)
     assert prior["config"]["legend"]["orient"] == "bottom" and prior["width"] == "container"
@@ -84,6 +98,101 @@ def test_chart_specifications(client):
     calibration = client.get("/results/charts/calibration.json").json()
     assert len(calibration["datasets"]["bands"]) in (10, 20)
     assert client.get("/results/charts/nothing.json").status_code == 404
+
+
+def test_answers_of_the_two_scales_are_never_counted_or_drawn_as_one():
+    assert {scale: {a for s, a in ANSWER_STYLES if s == scale} for scale in ANSWERS_OF_SCALE} == {
+        scale: set(answers) for scale, answers in ANSWERS_OF_SCALE.items()
+    }
+    assert len(set(ANSWER_LABELS)) == len(ANSWER_STYLES) == 7  # "familiar" is two answers
+    latest = [
+        WordAnswer("가", 120, THREE_BUTTON_SCALE, "familiar"),
+        WordAnswer("나", 150, FOUR_BUTTON_SCALE, "familiar"),
+        WordAnswer("다", 180, FOUR_BUTTON_SCALE, "guess"),
+        WordAnswer("라", 6000, THREE_BUTTON_SCALE, "know"),
+    ]
+    rows = band_rows(latest)
+    assert len(rows) == 5 * 7 and sum(row["count"] for row in rows) == 4
+    counted = {(row["scale"], row["answer"]): row["count"] for row in rows if row["count"]}
+    assert counted == {
+        ("three buttons (old)", "old: familiar"): 1,
+        ("four buttons", "familiar"): 1,
+        ("four buttons", "guess"): 1,
+        ("three buttons (old)", "old: know"): 1,
+    }
+    chart = band_counts_chart(rows)
+    assert chart["encoding"]["xOffset"]["sort"] == ["four buttons", "three buttons (old)"]
+    assert chart["encoding"]["color"]["scale"]["domain"] == list(ANSWER_LABELS)
+    # a log of one scale shows only that scale
+    only_new = band_rows(latest[1:3])
+    assert len(only_new) == 5 * 4 and {row["scale"] for row in only_new} == {"four buttons"}
+    assert band_counts_chart(only_new)["encoding"]["color"]["scale"]["domain"] == [
+        "known",
+        "guess",
+        "familiar",
+        "unknown",
+    ]
+    assert band_rows([]) == []
+    # every calibration reading has a colour of its own, and only those with rows are listed
+    readings = ['second tap "Known"', 'first tap "know"']
+    rows = [
+        {"reading": r, "predicted": 0.5, "observed": 0.5, "n": 3, "details": r} for r in readings
+    ]
+    scale = calibration_chart(rows)["layer"][1]["encoding"]["color"]["scale"]
+    assert scale["domain"] == readings and len(set(scale["range"])) == 2
+    assert len(set(CALIBRATION_COLOURS.values())) == len(CALIBRATION_COLOURS) == 5
+
+
+def session_of(scale: str, answers: list[tuple[str, str | None]]) -> SessionLog:
+    observations = []
+    for number, (answer, second) in enumerate(answers):
+        follow_up = FollowUp.none()
+        if second is not None:
+            protocol = "conditioned" if scale == THREE_BUTTON_SCALE else None
+            follow_up = FollowUp("self_test", 1.0, True, None, second, protocol)
+        observations.append(
+            Observation(
+                id=f"o{number}",
+                time="2026-12-18T09:00:00.000+00:00",
+                source="quiz/s1",
+                kind="vocabulary_answer",
+                word=f"단어{number}",
+                part_of_speech="NOUN",
+                is_real_word=True,
+                answer_scale=scale,
+                answer=answer,
+                response_ms=900,
+                purpose="general",
+                selection=None,
+                follow_up=follow_up,
+                screen_times=None,
+            )
+        )
+    return SessionLog(observations, frozenset(), frozenset())
+
+
+def test_a_session_is_summarised_on_the_scale_it_was_answered_on():
+    taps = [("known", "known"), ("known", "unknown"), ("guess", None), ("familiar", None)]
+    summary = summarise_session(session_of(FOUR_BUTTON_SCALE, taps + [("unknown", None)]), {})
+    assert summary.answer_counts == {"known": 2, "guess": 1, "familiar": 1, "unknown": 1}
+    # to look at again: unknown first, or unknown after the meaning
+    assert [(entry.word, entry.reason) for entry in summary.review] == [
+        ("단어1", "unknown after the meaning"),
+        ("단어4", "unknown"),
+    ]
+    old = [("know", "match"), ("know", "miss"), ("familiar", "unrecognized"), ("new", None)]
+    summary = summarise_session(session_of(THREE_BUTTON_SCALE, old), {})
+    assert summary.answer_counts == {"old: know": 2, "old: familiar": 1, "old: new": 1}
+    assert [entry.reason for entry in summary.review] == [
+        "meaning missed",
+        "meaning not recognized",
+        "new",
+    ]
+    assert summarise_session(SessionLog([], frozenset(), frozenset()), {}).answered == 0
+    mixed = session_of(FOUR_BUTTON_SCALE, taps).observations
+    mixed += session_of(THREE_BUTTON_SCALE, old).observations
+    with pytest.raises(ValueError, match="more than one scale"):
+        summarise_session(SessionLog(mixed, frozenset(), frozenset()), {})
 
 
 def test_chart_colours_follow_the_requested_scheme(client):

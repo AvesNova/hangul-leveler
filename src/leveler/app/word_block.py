@@ -6,35 +6,33 @@ is turned and its comprehension quiz is done, `start` feeds the readings logged 
 last block to the scheduler (lane C), assigns words for the sections that have none yet, and
 opens a block (which has no time limit: `leveler.lanes.block` ends it when no card should be
 shown before the next reading, and fills the wait for a card with extra items: words that
-are not tracked, shown like probes, whose answers are quiz evidence); `study_now` opens one
-the reader asked for from the menu in the middle of a section (the same rule and items; the
-next reading is the rest of the section, and the block at its end still comes); `answer`
-records what the reader did on an item and returns the next one; `correct` takes a change of
-mind about the item answered last. The page gets
-each item in the shape of a vocabulary quiz's plan item (the word and its list of screens)
-with a label, and runs it with the quiz's screen code. Every decision is made here and
-written to the append-only log `word_lanes.jsonl` next to the reading log.
+are not tracked, whose answers are quiz evidence); `study_now` opens one the reader asked for
+from the menu in the middle of a section (the same rule and items; the next reading is the
+rest of the section, and the block at its end still comes); `answer` records what the reader
+did on an item and returns the next one; `correct` takes a change of mind about the item
+answered last. The page gets each item in the shape of a vocabulary quiz's plan item (the
+word and its list of screens) and runs it with the quiz's screen code. Every decision is made
+here and written to the append-only log `word_lanes.jsonl` next to the reading log.
 
-An item has one of three formats, different on screen on purpose (`ITEM_SCREENS`, `LABELS`):
-  first meeting  a card of a word that has no memory state: know / familiar / new, then the
-                 meaning and a self-grade. Good only for know and then match.
-  recall         every later card of the word: the word and "Show answer", then the meaning
-                 and "Didn't know" / "Knew it", graded Again and Good. One decision, and the
-                 reader is asked to try to recall.
-  quick check    a probe or an extra item: know / familiar / new, and for some the meaning
-                 and a self-grade. A measurement: the first guess, no effort.
-The page learns the format of an item and nothing else: not the lane, not the timing arm,
-not the bucket, and not whether a quick check is a probe of a tracked word or an extra item.
+Every item is the app's one item, the same as on the vocabulary quiz page: the word with the
+four answers (unknown / familiar / guess / known), and, when the item has a reveal, the
+meaning with a second tap (unknown / known). Whether it has a reveal is fixed and logged
+when the item is shown, before any answer:
+  card         (lanes A, B and C) always. Every finished showing is a review in the
+               scheduler, the word's first showing included, graded by
+               `lanes.memory.card_grade`. A showing while the word's probe is due is also
+               its probe (`lanes.block`).
+  probe item   (lanes D and E) never: the first tap alone. It is logged and nothing else.
+  extra item   with the chance `LaneSettings.extra_reveal_share`.
+The page learns the word, the screens and the meaning of an item and nothing else: not its
+kind, the lane, the timing arm or the bucket.
 
-Learner evidence (the observation log the learner model is fitted on):
-  - a first-meeting card and an extra item are written as ordinary vocabulary-quiz answers;
-  - a probe is never written (it is the experiment's yardstick);
-  - a recall-format card is NOT written, for now. The learner model has no reading for
-    "knew it after seeing the answer", and writing such an answer as know, familiar or new
-    would invent a response the reader never gave. Its `card_answer` line in the lanes log
-    holds everything a later conversion needs (the word, the recall answer, the grade, the
-    screen times, the memory before and after), so the answers can be given to the model
-    once it has an answer type for them.
+Learner evidence (the observation log the learner model is fitted on), on the four buttons:
+  - the first showing of a word's card and every extra item are written as ordinary
+    vocabulary-quiz answers;
+  - a probe item is never written (it is the experiment's yardstick);
+  - a later showing of a card is not written: the word was taught in the block, often minutes
+    before, and the lanes log keeps the showing in full (`card_answer`).
 
 Clocks: cards and blocks use the server's clock; reading reviews use the times the phone
 logged for pages and taps. Both are written to the log.
@@ -69,15 +67,7 @@ from leveler.lanes.block import (
     left_over,
     timing_fields,
 )
-from leveler.lanes.memory import (
-    READING_GRADES,
-    RECALL_ANSWERS,
-    CardMemory,
-    card_grade,
-    fuzz_delta,
-    recall_grade,
-    review,
-)
+from leveler.lanes.memory import READING_GRADES, CardMemory, card_grade, fuzz_delta, review
 from leveler.lanes.reading_reviews import (
     ReadingReview,
     page_reading_reviews,
@@ -86,9 +76,6 @@ from leveler.lanes.reading_reviews import (
 )
 from leveler.lanes.settings import POOL_OUT_OF_TEXT, READING_REVIEW_LANE, LaneSettings
 from leveler.lanes.state import (
-    FORMAT_FIRST_MEETING,
-    FORMAT_QUICK_CHECK,
-    FORMAT_RECALL,
     ITEM_CARD,
     ITEM_EXTRA,
     TRIGGER_MENU,
@@ -98,33 +85,21 @@ from leveler.lanes.state import (
     LaneState,
     Showing,
 )
-from leveler.learner.log_annotations import (
-    CORRECTABLE_FIELDS,
-    FIELD_ANSWER,
-    FIELD_SELF_GRADE,
-    CorrectionRecord,
-)
+from leveler.learner.log_annotations import FIELD_ANSWER, FIELD_SELF_GRADE, CorrectionRecord
 from leveler.learner.observations import (
+    FOUR_BUTTON_ANSWERS,
+    FOUR_BUTTON_SCALE,
     KIND_VOCABULARY_ANSWER,
     PATH_SELF_TEST,
     PURPOSE_GENERAL,
-    THREE_BUTTON_ANSWERS,
-    THREE_BUTTON_SCALE,
+    SECOND_TAPS,
     FollowUp,
     Observation,
     Record,
     Selection,
-    self_grade_corrections,
-    self_grades_for,
 )
 from leveler.learner.quiz_session import QuizBank
-from leveler.learner.quiz_types import (
-    SCREEN_ANSWER,
-    SCREEN_RECALL_GRADE,
-    SCREEN_REVEAL,
-    SCREEN_SELF_GRADE,
-    SCREEN_SHOW_ANSWER,
-)
+from leveler.learner.quiz_types import SCREENS_WITH_REVEAL, SCREENS_WITHOUT_REVEAL
 from leveler.learner.reading_events import read_reading_events
 from leveler.learner.reading_evidence import PageView, page_views
 from leveler.learner.screen_times import ScreenTimes, check_local_time
@@ -136,24 +111,6 @@ OBSERVATION_SOURCE = "word-block"
 # The source and the selection design of an extra item's answer in the observation log.
 EXTRA_OBSERVATION_SOURCE = "word-block-extra"
 EXTRA_DESIGN = "word_block_extra_uniform"
-
-# An item's screens, by the names `static/quiz_screens.js` runs them under. First meeting and
-# quick check: the word alone with the three answers, then, when the meaning is shown, the
-# meaning and the two self-grades. Recall: the word alone with "Show answer", then the
-# meaning with the two recall answers.
-SCREENS_WITH_MEANING = (SCREEN_ANSWER, SCREEN_REVEAL, SCREEN_SELF_GRADE)
-SCREENS_WITHOUT_MEANING = (SCREEN_ANSWER,)
-SCREENS_RECALL = (SCREEN_SHOW_ANSWER, SCREEN_RECALL_GRADE)
-
-# The line the page shows above the word: what the item is for.
-LABELS = {
-    FORMAT_FIRST_MEETING: "New word",
-    FORMAT_RECALL: "Card: try to recall it",
-    FORMAT_QUICK_CHECK: "Quick check: your first guess",
-}
-
-# The recall answer as a field of a correction, beside the first answer and the self-grade.
-FIELD_RECALLED = "recalled"
 
 END_EMPTY = "nothing_left"
 # Nothing can be shown, and at least one card that could have been shown before the reading
@@ -169,41 +126,31 @@ class UnknownShowing(Exception):
 
 @dataclass(frozen=True)
 class ShownItem:
-    """An item as the page gets it: the opaque id of the showing, the label of its format,
-    and the word and follow-up of a quiz plan item."""
+    """An item as the page gets it: the opaque id of the showing, and the word and follow-up
+    of a quiz plan item."""
 
     showing: str
     word: str
-    label: str
     screens: tuple[str, ...]
-    meaning: str | None  # what the item shows as the answer; None when it shows none
+    meaning: str | None  # what the reveal shows; None for an item without one
 
     def to_dict(self) -> dict:
         follow_up = {"screens": list(self.screens), "meaning": self.meaning}
-        return {
-            "showing": self.showing,
-            "word": self.word,
-            "label": self.label,
-            "follow_up": follow_up,
-        }
+        return {"showing": self.showing, "word": self.word, "follow_up": follow_up}
 
 
 @dataclass(frozen=True)
 class AnsweredItem:
-    """The item answered just before the one on show, with its answers as they stand, for
-    the page's Back button."""
+    """The item answered just before the one on show, with its two taps as they stand
+    (`self_grade`: the second, None for an item without a reveal), for the page's "Change
+    the last answer"."""
 
     item: ShownItem
-    answer: str | None
+    answer: str
     self_grade: str | None
-    recalled: str | None
 
     def to_dict(self) -> dict:
-        responses = {
-            "answer": self.answer,
-            "self_grade": self.self_grade,
-            "recalled": self.recalled,
-        }
+        responses = {"answer": self.answer, "self_grade": self.self_grade}
         return {"item": self.item.to_dict(), "responses": responses}
 
 
@@ -238,9 +185,9 @@ class Correction:
 
 
 class WordBlocks:
-    """The word blocks of one reading log. `record_evidence` writes a card answer, or a
-    correction of one, into the learner's observation log (None: the dev view, whose answers
-    are no evidence)."""
+    """The word blocks of one reading log. `record_evidence` writes an answer that is learner
+    evidence, or a correction of one, into the learner's observation log (None: the dev view,
+    whose answers are no evidence)."""
 
     def __init__(
         self,
@@ -362,43 +309,36 @@ class WordBlocks:
             return self.next_step(block, now)
 
     def answer(
-        self,
-        showing_id: str,
-        answer: str | None,
-        self_grade: str | None,
-        times: ScreenTimes,
-        recalled: str | None = None,
+        self, showing_id: str, answer: str, self_grade: str | None, times: ScreenTimes
     ) -> Step:
         """What the reader did on the item on show, and when each screen was shown and
-        tapped. An item in recall format takes `recalled` ("knew" or "did_not_know") and
-        nothing else; any other takes the first answer (know, familiar or new) and, when the
-        meaning was shown, the self-grade. Returns the next item. An item is answered once: a
-        second answer to it (the reply to the first was lost on the way) changes nothing and
-        gets the same next item."""
+        tapped: the first tap (`answer`: unknown, familiar, guess or known) and, when the
+        item has a reveal, the second (`self_grade`: unknown or known). Returns the next
+        item. An item is answered once: a second answer to it (the reply to the first was
+        lost on the way) changes nothing and gets the same next item."""
         with self.lock:
             showing, block = self.showing(showing_id)
             now = self.now()
             if not showing.done and not block.ended:
-                given = Answers(answer, self_grade, recalled)
-                check_answer(self.shown_item(showing), given, times)
+                check_answer(self.shown_item(showing), answer, self_grade, times)
                 if showing.item == ITEM_CARD:
-                    self.finish_card(showing, block, given, times, now)
+                    self.finish_card(showing, block, answer, self_grade, times, now)
                 elif showing.item == ITEM_EXTRA:
                     self.finish_extra(showing, block, answer, self_grade, times, now)
                 else:
-                    self.finish_probe(showing, answer, self_grade, times, now)
+                    self.finish_probe(showing, answer, times, now)
             return self.current_step(block, now)
 
     def correct(
         self, showing_id: str, field: str, new: str, number: int, corrected_at: str
     ) -> None:
-        """The reader went back and changed one answer of a finished item to `new` (`field`:
-        the recall answer of an item in recall format; the first answer or the self-grade of
-        any other). `number` tells the corrections of one item apart, so one that is sent
-        again is taken once; `corrected_at` is the phone's local time. A card is graded again
-        and its review computed again (and it is set aside if that makes it a leech); a
-        probe's logged outcome changes and nothing else. Raises ValueError for a change that
-        cannot be made."""
+        """The reader went back and changed one tap of a finished item to `new` (`field`:
+        "answer" for the first tap, "self_grade" for the second). `number` tells the
+        corrections of one item apart, so one that is sent again is taken once;
+        `corrected_at` is the phone's local time. A card is graded again and its review
+        computed again (and it is set aside if that makes it a leech); a probe item's logged
+        answer changes and nothing else. Raises ValueError for a change that cannot be
+        made."""
         with self.lock:
             showing, block = self.showing(showing_id)
             correction = Correction(f"{showing.id}-correction-{number}", number, corrected_at)
@@ -406,24 +346,22 @@ class WordBlocks:
                 return
             if not showing.done:
                 raise ValueError("the item has not been answered yet")
+            if showing.answer_scale != FOUR_BUTTON_SCALE:
+                raise ValueError("an item in a format that is no longer shown cannot be changed")
             check_local_time(corrected_at)
-            if field not in correctable_fields(showing.format):
+            taps = {FIELD_ANSWER: showing.answer, FIELD_SELF_GRADE: showing.self_grade}
+            if field not in taps:
                 raise ValueError(f"cannot correct field {field!r}")
-            answers = {
-                FIELD_ANSWER: showing.answer,
-                FIELD_SELF_GRADE: showing.self_grade,
-                FIELD_RECALLED: showing.recalled,
-            }
-            old = answers[field]
-            if new not in offered_values(field, showing.answer, showing.self_grade):
+            old = taps[field]
+            if new not in offered_values(field, showing.with_reveal):
                 raise ValueError(f"{field} cannot be changed from {old!r} to {new!r}")
             if new == old:
                 return
-            answers[field] = new
+            taps[field] = new
             tracked = self.state.words.get(showing.word)  # None for an extra item
             review_fields = {}
             if showing.item == ITEM_CARD:
-                review_fields = self.review_again(showing, block, answers, field, old, correction)
+                review_fields = self.review_again(showing, block, taps, field, old, correction)
             elif showing.item == ITEM_EXTRA:
                 record = self.evidence_correction(
                     showing.observation,
@@ -449,10 +387,9 @@ class WordBlocks:
                 field=field,
                 old=old,
                 new=new,
-                format=showing.format,
-                answer=answers[FIELD_ANSWER],
-                self_grade=answers[FIELD_SELF_GRADE],
-                recalled=answers[FIELD_RECALLED],
+                answer_scale=FOUR_BUTTON_SCALE,
+                answer=taps[FIELD_ANSWER],
+                self_grade=taps[FIELD_SELF_GRADE],
                 **review_fields,
             )
             if showing.item == ITEM_CARD:
@@ -517,22 +454,17 @@ class WordBlocks:
         return showing, self.state.blocks[showing.block]
 
     def shown_item(self, showing: Showing) -> ShownItem:
-        """A showing as the page gets it, in the format it was shown in. A card shows its
-        meaning, and so does a probe or an extra item drawn to be verified; any other is the
-        word and the three answers alone."""
+        """A showing as the page gets it: the word, and the meaning when it has a reveal.
+        Raises ValueError for a showing of a format that is no longer shown."""
+        if showing.answer_scale != FOUR_BUTTON_SCALE:
+            raise ValueError("an item in a format that is no longer shown")
         if showing.item == ITEM_EXTRA:
-            extra = self.state.extra_items[showing.id]
-            word, gloss, shows_meaning = extra.word, extra.gloss, extra.verified
+            gloss = self.state.extra_items[showing.id].gloss
         else:
-            tracked = self.state.words[showing.word]
-            word, gloss = tracked.word, tracked.gloss
-            shows_meaning = showing.item == ITEM_CARD or tracked.probe_verified
-        if showing.format == FORMAT_RECALL:
-            screens = SCREENS_RECALL
-        else:
-            screens = SCREENS_WITH_MEANING if shows_meaning else SCREENS_WITHOUT_MEANING
-        meaning = gloss if shows_meaning else None
-        return ShownItem(showing.id, word, LABELS[showing.format], screens, meaning)
+            gloss = self.state.words[showing.word].gloss
+        if showing.with_reveal:
+            return ShownItem(showing.id, showing.word, SCREENS_WITH_REVEAL, gloss)
+        return ShownItem(showing.id, showing.word, SCREENS_WITHOUT_REVEAL, None)
 
     def step(self, block: Block, showing: Showing) -> Step:
         """The step that shows `showing`, with the item finished last before it in the block."""
@@ -540,9 +472,7 @@ class WordBlocks:
         previous = None
         if finished:
             last = finished[-1]
-            previous = AnsweredItem(
-                self.shown_item(last), last.answer, last.self_grade, last.recalled
-            )
+            previous = AnsweredItem(self.shown_item(last), last.answer, last.self_grade)
         return Step(self.shown_item(showing), previous)
 
     def current_step(self, block: Block, now: datetime) -> Step:
@@ -556,11 +486,13 @@ class WordBlocks:
     def next_step(self, block: Block, now: datetime) -> Step:
         """Draw and log the block's next item, or end the block when nothing can be shown."""
         draw = draw_next_item(self.state, block, now, self.settings)
-        extra = None
+        extra = extra_has_reveal = None
         if draw.reason == SHOWN_EXTRA:
-            extra = self.draw_extra_item(block)
-            if extra is None:  # no word to fill the wait with: the rule goes on without
+            drawn = self.draw_extra_item(block)
+            if drawn is None:  # no word to fill the wait with: the rule goes on without
                 draw = draw_next_item(self.state, block, now, self.settings, False)
+            else:
+                extra, extra_has_reveal = drawn
         if draw.reason is None:
             left = cards_left(self.state, block, now, self.settings)
             held_back = any(card["reason"] in LEFT_BY_DECISION for card in left)
@@ -568,10 +500,10 @@ class WordBlocks:
             return Step()
         item = draw.item
         tracked = self.state.words[item.word] if item else None
-        if item is None or item.item != ITEM_CARD:
-            item_format = FORMAT_QUICK_CHECK
-        else:  # a card is in recall format from the word's second card on
-            item_format = FORMAT_RECALL if tracked.memory else FORMAT_FIRST_MEETING
+        if item is None:
+            with_reveal = extra_has_reveal
+        else:  # a card always has a reveal, a probe item never
+            with_reveal = item.item == ITEM_CARD
         showing_id = uuid4().hex
         self.write(
             events.KIND_ITEM_SHOWN,
@@ -580,7 +512,9 @@ class WordBlocks:
             showing=showing_id,
             word=item.word if item else extra["word"],
             item=item.item if item else ITEM_EXTRA,
-            format=item_format,
+            answer_scale=FOUR_BUTTON_SCALE,
+            with_reveal=with_reveal,
+            probe=item.probe if item else False,
             lane=tracked.lane if tracked else None,
             number_in_block=len(block.showings) + 1,
             reason=draw.reason,
@@ -593,11 +527,12 @@ class WordBlocks:
         )
         return self.step(block, self.state.showings[showing_id])
 
-    def draw_extra_item(self, block: Block) -> dict | None:
-        """The `extra` field of the showing of a new extra item: a word drawn uniformly, with
-        the block's generator, from the out-of-text candidates that are not tracked and were
-        never an extra item, and whether its meaning is shown (as often as a probe's). None
-        when there is no such word (or no learner model to list the candidates with)."""
+    def draw_extra_item(self, block: Block) -> tuple[dict, bool] | None:
+        """The `extra` field of the showing of a new extra item, and whether the item has a
+        reveal: a word drawn uniformly, with the block's generator, from the out-of-text
+        candidates that are not tracked and were never an extra item; the reveal is drawn
+        with the chance `extra_reveal_share`. None when there is no such word (or no learner
+        model to list the candidates with)."""
         state = self.state
         path = self.reader.books()[block.book]
         pool = self.candidates.out_of_text(path, set(state.words) | state.extra_words)
@@ -605,10 +540,10 @@ class WordBlocks:
             return None
         generator = block_generator(block)
         index = int(generator.integers(len(pool)))
-        share = self.settings.probe_verified_share
-        verified = bool(generator.random() < share)
+        share = self.settings.extra_reveal_share
+        with_reveal = bool(generator.random() < share)
         chosen = pool[index]
-        return {
+        extra = {
             "word": chosen.word,
             "part_of_speech": chosen.part_of_speech,
             "gloss": chosen.gloss,
@@ -616,9 +551,9 @@ class WordBlocks:
             "pool_size": len(pool),
             "pool_index": index,
             "selection_probability": 1.0 / len(pool),
-            "verified": verified,
-            "verified_probability": share if verified else 1.0 - share,
+            "with_reveal_probability": share if with_reveal else 1.0 - share,
         }
+        return extra, with_reveal
 
     def end_block(self, block: Block, reason: str, now: datetime) -> None:
         self.write(
@@ -739,23 +674,24 @@ class WordBlocks:
         self,
         showing: Showing,
         block: Block,
-        given: Answers,
+        answer: str,
+        self_grade: str,
         times: ScreenTimes,
         now: datetime,
     ) -> None:
-        """Grade a card, update the word's memory with the real elapsed time and log it. A
-        card in first-meeting format is also written as ordinary vocabulary-quiz evidence;
-        one in recall format is not (the module docstring says why). A card failed for the
+        """Grade a card from its two taps, update the word's memory with the real elapsed
+        time and log it: a review, whether it is the word's first showing or a later one.
+        The first showing is also written as ordinary vocabulary-quiz evidence (the module
+        docstring says why a later one is not). A card failed for the
         `leech_failures_per_block`-th time in the block is set aside."""
         word = self.state.words[showing.word]
-        grade = given.grade(showing.format)
+        grade = card_grade(answer, self_grade)
         draw = self.fuzz_draw()
         memory, elapsed_days = review(
             word.memory, grade, now, self.settings.desired_retention, draw
         )
-        answer, self_grade = given.answer, given.self_grade
         observation = None
-        if self.record_evidence is not None and showing.format == FORMAT_FIRST_MEETING:
+        if self.record_evidence is not None and word.memory is None:
             observation = Observation(
                 id=f"{OBSERVATION_SOURCE}-{showing.id}",
                 time=now.isoformat(timespec="milliseconds"),
@@ -764,12 +700,12 @@ class WordBlocks:
                 word=word.word,
                 part_of_speech=word.part_of_speech,
                 is_real_word=True,
-                answer_scale=THREE_BUTTON_SCALE,
+                answer_scale=FOUR_BUTTON_SCALE,
                 answer=answer,
                 response_ms=times.screens[0].duration_ms,
                 purpose=PURPOSE_GENERAL,
                 selection=None,  # not a draw from the quiz pool; the lanes log has the draws
-                follow_up=FollowUp(PATH_SELF_TEST, 1.0, True, None, self_grade, "conditioned"),
+                follow_up=FollowUp(PATH_SELF_TEST, 1.0, True, None, self_grade),
                 screen_times=times,
             )
             self.record_evidence(observation)
@@ -780,11 +716,13 @@ class WordBlocks:
             showing=showing.id,
             word=word.word,
             lane=word.lane,
-            format=showing.format,
+            answer_scale=FOUR_BUTTON_SCALE,
             answer=answer,
             self_grade=self_grade,
-            recalled=given.recalled,
             grade=grade.name,
+            probe=showing.probe,
+            probe_due=word.probe_due.isoformat(),
+            assigned_at=word.assigned_at.isoformat(),
             **screen_time_fields(times),
             showing_in_block=len(block.finished_cards(word.word)) + 1,
             failures_in_block=block.card_failures(word.word) + (grade == Grade.AGAIN),
@@ -822,14 +760,10 @@ class WordBlocks:
         )
 
     def finish_probe(
-        self,
-        showing: Showing,
-        answer: str,
-        self_grade: str | None,
-        times: ScreenTimes,
-        now: datetime,
+        self, showing: Showing, answer: str, times: ScreenTimes, now: datetime
     ) -> None:
-        """Log a probe in full. It never reaches the scheduler or the learner's evidence."""
+        """Log a probe item in full. It never reaches the scheduler or the learner's
+        evidence."""
         word = self.state.words[showing.word]
         self.write(
             events.KIND_PROBE_ANSWER,
@@ -838,9 +772,9 @@ class WordBlocks:
             showing=showing.id,
             word=word.word,
             lane=word.lane,
+            answer_scale=FOUR_BUTTON_SCALE,
             answer=answer,
-            verified=word.probe_verified,
-            self_grade=self_grade,
+            self_grade=None,
             **screen_time_fields(times),
             probe_due=word.probe_due.isoformat(),
             assigned_at=word.assigned_at.isoformat(),
@@ -868,8 +802,8 @@ class WordBlocks:
             block=block.id,
             showing=showing.id,
             word=extra.word,
+            answer_scale=FOUR_BUTTON_SCALE,
             answer=answer,
-            verified=extra.verified,
             self_grade=self_grade,
             **screen_time_fields(times),
             observation=observation.id if observation else None,
@@ -906,33 +840,30 @@ class WordBlocks:
         self,
         showing: Showing,
         block: Block,
-        answers: dict[str, str | None],
+        taps: dict[str, str | None],
         field: str,
         old: str,
         correction: Correction,
     ) -> dict:
-        """The log fields of a corrected card: its grade from the corrected `answers`, and the
+        """The log fields of a corrected card: its grade from the corrected `taps`, and the
         word's memory as if that grade had been given at the card's own time (the same memory
         before, elapsed time, desired retention and fuzz draw as the review it replaces). The
-        change to a card that was written as evidence (first-meeting format) also goes to the
-        learner's observation log as a correction of that answer, the way the vocabulary quiz
-        records one. Raises ValueError when the word was reviewed again since: only a word's
-        latest review can be computed again."""
+        change to a card that was written as evidence (the word's first showing) also goes to
+        the learner's observation log as a correction of that answer, the way the vocabulary
+        quiz records one. Raises ValueError when the word was reviewed again since: only a
+        word's latest review can be computed again."""
         word = self.state.words[showing.word]
         card = showing.card_answer
         reviewed_at = datetime.fromisoformat(card["time"])
         if word.memory is None or word.memory.last_review != reviewed_at:
             raise ValueError("the word was reviewed again after this card")
         before = CardMemory.from_dict(card["memory_before"]) if card["memory_before"] else None
-        corrected = Answers(
-            answers[FIELD_ANSWER], answers[FIELD_SELF_GRADE], answers[FIELD_RECALLED]
-        )
-        grade = corrected.grade(showing.format)
+        grade = card_grade(taps[FIELD_ANSWER], taps[FIELD_SELF_GRADE])
         memory, elapsed_days = review(
             before, grade, reviewed_at, card["desired_retention"], card["fuzz_draw"]
         )
         record = self.evidence_correction(
-            card["observation"], OBSERVATION_SOURCE, block, correction, field, old, answers[field]
+            card["observation"], OBSERVATION_SOURCE, block, correction, field, old, taps[field]
         )
         return {
             "grade_before": showing.grade.name,
@@ -1111,12 +1042,12 @@ def extra_observation(
     now: datetime,
 ) -> Observation:
     """An extra item's answer as a vocabulary-quiz observation: the word was drawn uniformly
-    from `pool_size` words, and its meaning was shown with the probe's share."""
-    if extra.verified:
-        probability = extra.verified_probability
-        follow_up = FollowUp(PATH_SELF_TEST, probability, True, None, self_grade, "conditioned")
+    from `pool_size` words, and whether it has a reveal with the chance its showing logged."""
+    probability = extra.with_reveal_probability
+    if showing.with_reveal:
+        follow_up = FollowUp(PATH_SELF_TEST, probability, True, None, self_grade)
     else:
-        follow_up = FollowUp.none(extra.verified_probability)
+        follow_up = FollowUp.none(probability)
     return Observation(
         id=f"{EXTRA_OBSERVATION_SOURCE}-{showing.id}",
         time=now.isoformat(timespec="milliseconds"),
@@ -1125,7 +1056,7 @@ def extra_observation(
         word=extra.word,
         part_of_speech=extra.part_of_speech,
         is_real_word=True,
-        answer_scale=THREE_BUTTON_SCALE,
+        answer_scale=FOUR_BUTTON_SCALE,
         answer=answer,
         response_ms=times.screens[0].duration_ms,
         purpose=PURPOSE_GENERAL,
@@ -1135,63 +1066,28 @@ def extra_observation(
     )
 
 
-@dataclass(frozen=True)
-class Answers:
-    """What the reader answered on one item. Recall format: `recalled` alone. The other
-    formats: `answer` and, when the meaning was shown, `self_grade`."""
-
-    answer: str | None
-    self_grade: str | None
-    recalled: str | None
-
-    def grade(self, item_format: str) -> Grade:
-        """The scheduler grade of a card with these answers."""
-        if item_format == FORMAT_RECALL:
-            return recall_grade(self.recalled)
-        return card_grade(self.answer, self.self_grade)
-
-
-def check_answer(item: ShownItem, given: Answers, times: ScreenTimes) -> None:
-    """Raises ValueError unless the answers fit the item. Recall format: one of the two
-    recall answers, no first answer and no self-grade. The other formats: no recall answer, a
-    known first answer, and a self-grade exactly when the meaning was shown (one of the two
-    offered after that first answer). Always: screen times that list the item's screens."""
-    if SCREEN_RECALL_GRADE in item.screens:
-        if given.answer is not None or given.self_grade is not None:
-            raise ValueError("a card in recall format takes no first answer and no self-grade")
-        if given.recalled not in RECALL_ANSWERS:
-            raise ValueError(f"unknown recall answer {given.recalled!r}")
-    else:
-        if given.recalled is not None:
-            raise ValueError("the item asks for no recall answer")
-        if given.answer not in THREE_BUTTON_ANSWERS:
-            raise ValueError(f"unknown answer {given.answer!r}")
-        if SCREEN_SELF_GRADE not in item.screens:
-            if given.self_grade is not None:
-                raise ValueError("the item asks for no self-grade")
-        elif given.self_grade not in self_grades_for(given.answer):
-            raise ValueError(
-                f"self-grade {given.self_grade!r} was not offered after {given.answer!r}"
-            )
+def check_answer(item: ShownItem, answer: str, self_grade: str | None, times: ScreenTimes) -> None:
+    """Raises ValueError unless the taps fit the item: a first tap on the four buttons, a
+    second tap exactly when the item has a reveal, and screen times that list the item's
+    screens."""
+    if answer not in FOUR_BUTTON_ANSWERS:
+        raise ValueError(f"unknown answer {answer!r}")
+    if item.screens == SCREENS_WITH_REVEAL:
+        if self_grade not in SECOND_TAPS:
+            raise ValueError(f"unknown second tap {self_grade!r}")
+    elif self_grade is not None:
+        raise ValueError("the item has no reveal and takes no second tap")
     shown = tuple(screen.screen for screen in times.screens)
     if shown != item.screens:
         raise ValueError(f"screen times {shown} are not the item's screens")
 
 
-def correctable_fields(item_format: str) -> tuple[str, ...]:
-    """The answers of an item in this format that a correction can change."""
-    return (FIELD_RECALLED,) if item_format == FORMAT_RECALL else CORRECTABLE_FIELDS
-
-
-def offered_values(field: str, answer: str | None, self_grade: str | None) -> tuple[str, ...]:
-    """What a correction can change `field` of an item with these answers to: either recall
-    answer; any first answer; for a self-grade, what `observations.self_grade_corrections`
-    allows."""
-    if field == FIELD_RECALLED:
-        return RECALL_ANSWERS
+def offered_values(field: str, with_reveal: bool) -> tuple[str, ...]:
+    """What a correction can change `field` of an item to: any of the four answers for the
+    first tap; either second tap for an item with a reveal, nothing for one without."""
     if field == FIELD_ANSWER:
-        return THREE_BUTTON_ANSWERS
-    return self_grade_corrections(answer, self_grade)
+        return FOUR_BUTTON_ANSWERS
+    return SECOND_TAPS if with_reveal else ()
 
 
 def screen_time_fields(times: ScreenTimes) -> dict:
@@ -1253,7 +1149,6 @@ def assignment_fields(draw: SectionDraw, excluded: dict[str, int], now: datetime
                 "timing_probability": word.timing_probability,
                 "probe_delay_days": word.probe_delay_days,
                 "probe_due": (now + timedelta(days=word.probe_delay_days)).isoformat(),
-                "probe_verified": word.probe_verified,
             }
             for word in draw.words
         ],

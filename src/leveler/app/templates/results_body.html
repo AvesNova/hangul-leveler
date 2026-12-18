@@ -30,15 +30,18 @@
     <span style="color:var(--familiar)">learning</span> or
     <span style="color:var(--new)">unknown</span>. Dots: your answered words, each at its
     θ and coloured by your latest answer (a little vertical jitter separates overlapping
-    dots). Tap near a dot to see which word it is.</p>
+    dots); squares and "old:" are answers on the earlier three buttons (know / familiar /
+    new), kept as what they were. Tap near a dot to see which word it is.</p>
     <div class="chart" data-spec-url="/results/charts/recall.json"></div>
     <h2>Answers by rank band</h2>
+    <p class="note">Each word once, by its latest answer. Where a band has two bars, the left
+    one is the answers on four buttons and the right one those on the earlier three.</p>
     <div class="chart" data-spec-url="/results/charts/bands.json"></div>
     <h2>Calibration</h2>
-    <p class="note">Bands of equal numbers of answers: the share the model predicts you answer
-    "know" on the first tap, and "knew" on the self-grade, against the share you did. On the
-    dashed line is perfect. Out of fold: every answer is predicted by a model that never saw
-    its word.</p>
+    <p class="note">Bands of equal numbers of answers: the share the model predicts you tap
+    "known" first, and "known" after the meaning, against the share you did; the answers on
+    the earlier three buttons have readings of their own. On the dashed line is perfect. Out
+    of fold: every answer is predicted by a model that never saw its word.</p>
     <div class="chart" data-spec-url="/results/charts/calibration.json"></div>
   {% endif %}
 </div>

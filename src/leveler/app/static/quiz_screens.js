@@ -1,11 +1,17 @@
-// One component per screen type of an item (answer, reveal, self_grade, made_up, and the word
-// block's show_answer and recall_grade), plus the edit view of the previous item. Each shows
-// itself and calls `done()` when it is finished; none knows what comes next or anything about
-// the model: the server lists an item's screens in order.
+// One component per screen of an item (answer, reveal, made_up), plus the edit view of the
+// previous item. Each shows itself and calls `done()` when it is finished; none knows what
+// comes next or anything about the model: the server lists an item's screens in order.
+// Every item is the same on the quiz page and in the reader's word block: screen 1 is the
+// word with the four answers; screen 2, when the server gave the item a reveal, is the
+// meaning with the two second taps.
 "use strict";
 
 const element = (id) => document.getElementById(id);
-const ZONES = ["answer-row", "grade-row", "show-answer", "recall-row", "next"];
+const ZONES = ["answer-row", "second-row", "next"];
+// For this long after the meaning appears, taps on the second taps are ignored: they stand
+// where the first tap just landed, and a bounce of that tap must not answer the second
+// screen. Short enough that a deliberate second tap never meets it.
+export const SECOND_TAP_GUARD_MS = 250;
 
 // Shows only the given action zones (the buttons at the bottom).
 function showZones(...visible) {
@@ -16,25 +22,22 @@ function onTap(button, handler) {
   button.onclick = handler; // replaces the previous screen's handler
 }
 
-// What the learner has done so far on the current item, filled in by the screens.
+// What the learner has done so far on the current item, filled in by the screens: `answer`
+// is the first tap and `self_grade` the second, by the names the server takes them under.
 export function newResponses() {
   return { shownAt: performance.now() };
 }
 
-// `item.label`: the line above the word that says what the item is for (the word block's
-// items have one; a quiz item has none and the line stays hidden).
 export function clearItem(item) {
-  element("item-label").textContent = item.label ?? "";
-  element("item-label").hidden = !item.label;
   element("word").textContent = item.word;
   element("prompt").textContent = "";
   element("meaning").hidden = true;
   element("next").textContent = "Next";
-  element("next").disabled = false;
   for (const button of document.querySelectorAll(".selected")) button.classList.remove("selected");
   showZones();
 }
 
+// Screen 1: the word and the four answers. The tap is the first answer.
 function answer(item, responses, done) {
   showZones("answer-row");
   for (const button of element("answer-row").children) {
@@ -46,54 +49,23 @@ function answer(item, responses, done) {
   }
 }
 
-// Shows the meaning. When the item goes on (a self-grade follows), the meaning stays on screen
-// and the next screen takes over.
-function reveal(item, responses, done, isLast) {
-  if (item.follow_up.meaning) showMeaning(item);
-  showZones(...(isLast ? ["next"] : []));
-  if (isLast) onTap(element("next"), done);
-  else done();
-}
-
-function gradeButtons(isMatchQuestion) {
-  const offered = isMatchQuestion ? ["match", "miss"] : ["recognized", "unrecognized"];
-  const buttons = [...element("grade-row").children];
-  for (const button of buttons) button.hidden = !offered.includes(button.dataset.grade);
-  return buttons.filter((button) => !button.hidden);
-}
-
-const selfGradeQuestion = (isMatchQuestion) => (isMatchQuestion
-  ? "Did the meaning you had in mind match?"
-  : "Did you recognize this meaning?");
-
-function selfGrade(item, responses, done) {
-  const isMatchQuestion = responses.answer === "know";
-  element("prompt").textContent = selfGradeQuestion(isMatchQuestion);
-  showZones("grade-row");
-  for (const button of gradeButtons(isMatchQuestion)) {
-    onTap(button, () => { responses.self_grade = button.dataset.grade; done(); });
+// Screen 2: the meaning and the two second taps, in the place of the four answers.
+function reveal(item, responses, done) {
+  showMeaning(item);
+  showZones("second-row");
+  const revealedAt = performance.now();
+  for (const button of element("second-row").children) {
+    onTap(button, () => {
+      if (performance.now() - revealedAt < SECOND_TAP_GUARD_MS) return;
+      responses.self_grade = button.dataset.second;
+      done();
+    });
   }
 }
 
 function showMeaning(item) {
   element("meaning").textContent = item.follow_up.meaning;
   element("meaning").hidden = false;
-}
-
-// A card in recall format, first screen: the word alone. The reader tries to recall the
-// meaning and asks for the answer; nothing is decided here.
-function showAnswer(item, responses, done) {
-  showZones("show-answer");
-  onTap(element("show-answer"), done);
-}
-
-// A card in recall format, second screen: the meaning, and whether the reader knew it.
-function recallGrade(item, responses, done) {
-  showMeaning(item);
-  showZones("recall-row");
-  for (const button of element("recall-row").children) {
-    onTap(button, () => { responses.recalled = button.dataset.recalled; done(); });
-  }
 }
 
 function madeUp(item, responses, done) {
@@ -104,62 +76,43 @@ function madeUp(item, responses, done) {
   onTap(element("next"), done);
 }
 
-// The previous item again, to fix a misclick. `changed(field, old, new)` is called
-// for each change; `done` leaves the view. A first answer changed to or from Know changes
-// which question the meaning is graded by (a misclicked New on a word that was known must be
-// able to become Know and Yes), so the self-grade is then asked again before going on.
-// A card in recall format shows its meaning and the two recall answers, nothing else.
+// The previous item again, to fix a misclick: both of its taps can be changed, each to any
+// of its buttons (the second only if the item had a reveal). `changed(field, old, new)` is
+// called for each change; `done` leaves the view.
 export function editPrevious(item, responses, changed, done) {
   clearItem(item);
-  const { screens, meaning } = item.follow_up;
-  const hasGrade = screens.includes("self_grade");
-  const isRecall = screens.includes("recall_grade");
-  if (meaning) showMeaning(item);
-  const choose = (field, value) => {
-    if (value !== responses[field]) changed(field, responses[field], value);
-    responses[field] = value;
-    show();
-  };
-  const select = (buttons, field, attribute) => {
-    for (const button of buttons) {
+  const hasReveal = item.follow_up.screens.includes("reveal");
+  if (hasReveal) showMeaning(item);
+  const select = (row, field, attribute) => {
+    for (const button of element(row).children) {
       const value = button.dataset[attribute];
       button.classList.toggle("selected", value === responses[field]);
-      button.onclick = () => choose(field, value);
+      onTap(button, () => {
+        if (value !== responses[field]) changed(field, responses[field], value);
+        responses[field] = value;
+        show();
+      });
     }
   };
   const show = () => {
-    if (isRecall) select(element("recall-row").children, "recalled", "recalled");
-    else select(element("answer-row").children, "answer", "answer");
-    let prompt = "Change an answer?";
-    let graded = true;
-    if (hasGrade) {
-      const isMatchQuestion = responses.answer === "know";
-      const offered = gradeButtons(isMatchQuestion);
-      select(offered, "self_grade", "grade");
-      graded = offered.some((button) => button.dataset.grade === responses.self_grade);
-      if (!graded) prompt = selfGradeQuestion(isMatchQuestion);
-    }
-    element("prompt").textContent = prompt;
-    element("next").disabled = !graded;
+    select("answer-row", "answer", "answer");
+    if (hasReveal) select("second-row", "self_grade", "second");
   };
   show();
-  showZones(isRecall ? "recall-row" : "answer-row", ...(hasGrade ? ["grade-row"] : []), "next");
+  element("prompt").textContent = hasReveal
+    ? "Change a tap? Top: your first answer. Bottom: after the meaning."
+    : "Change your answer?";
+  showZones("answer-row", ...(hasReveal ? ["second-row"] : []), "next");
   element("next").textContent = "Continue";
   onTap(element("next"), done);
 }
 
-export const SCREENS = {
-  answer, reveal, self_grade: selfGrade, made_up: madeUp,
-  show_answer: showAnswer, recall_grade: recallGrade,
-};
+export const SCREENS = { answer, reveal, made_up: madeUp };
 // What was pressed on each screen, for the item's timeline (null: the screen asks nothing).
 export const CHOICE_OF = {
   answer: (responses) => responses.answer,
-  reveal: () => null,
-  self_grade: (responses) => responses.self_grade,
+  reveal: (responses) => responses.self_grade,
   made_up: () => null,
-  show_answer: () => null,
-  recall_grade: (responses) => responses.recalled,
 };
 // Screens that ask the learner something: the answer is sent once the last of them is done.
-export const INPUT_SCREENS = ["answer", "self_grade"];
+export const INPUT_SCREENS = ["answer", "reveal"];

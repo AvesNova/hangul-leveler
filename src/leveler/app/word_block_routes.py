@@ -4,10 +4,10 @@ The server decides every item (`app/word_block.py`), so there is no plan to send
 the vocabulary quiz does: the page asks for the block's item, runs its screens with the
 quiz's screen code, posts what the reader did in one request and gets the next item. Every
 reply is one step: `{"done", "item", "previous"}`, where an item is `{"showing", "word",
-"label", "follow_up": {"screens", "meaning"}}` (a quiz plan item's shape, with the opaque id
-of what is on show and the line that says what the item is for) and `previous` is the item
-answered before it with its answers, for Back. The reader's menu opens a block of what is
-due now ("study-now"); a done first step there means nothing is due.
+"follow_up": {"screens", "meaning"}}` (a quiz plan item's shape, with the opaque id of what
+is on show) and `previous` is the item answered before it with its two taps, for "Change
+the last answer". The reader's menu opens a block of what is due now ("study-now"); a done
+first step there means nothing is due.
 """
 
 from __future__ import annotations
@@ -26,19 +26,19 @@ router = APIRouter(prefix="/reader")
 
 
 class AnswerBody(BaseModel):
-    """What the reader did on one item. A card in recall format: `recalled` alone. Any other
-    item: `answer`, and the self-grade only when the meaning was shown."""
+    """What the reader did on one item: the first tap (`answer`) and, when the item has a
+    reveal, the second (`self_grade`)."""
 
     showing: str
-    answer: str | None = None
+    answer: str
     self_grade: str | None = None
-    recalled: str | None = None
     screen_times: ScreenTimesBody
 
 
 class CorrectionBody(BaseModel):
-    """One answer of the item answered last, changed. `number` tells the corrections of an
-    item apart (a resent one is taken once); `time` is the phone's local time of the change."""
+    """One tap of the item answered last, changed (`field`: "answer" or "self_grade").
+    `number` tells the corrections of an item apart (a resent one is taken once); `time` is
+    the phone's local time of the change."""
 
     showing: str
     field: str
@@ -90,9 +90,7 @@ def answer_item(request: Request, body: AnswerBody):
     answer again is harmless: it is recorded once and gets the same reply."""
     try:
         times = ScreenTimes.from_dict(body.screen_times.model_dump())
-        step = word_blocks_of(request).answer(
-            body.showing, body.answer, body.self_grade, times, body.recalled
-        )
+        step = word_blocks_of(request).answer(body.showing, body.answer, body.self_grade, times)
     except UnknownShowing as error:
         raise HTTPException(status_code=404, detail="Nothing is on show") from error
     except ValueError as error:
@@ -102,7 +100,7 @@ def answer_item(request: Request, body: AnswerBody):
 
 @router.post("/word-block/correction")
 def correct_item(request: Request, body: CorrectionBody):
-    """Record a change to an answer of the item answered last (the page's Back button).
+    """Record a change to a tap of the item answered last ("Change the last answer").
     Sending the same correction again is harmless."""
     try:
         word_blocks_of(request).correct(body.showing, body.field, body.new, body.number, body.time)

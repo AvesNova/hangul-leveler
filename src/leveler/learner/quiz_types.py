@@ -4,9 +4,12 @@ A quiz type is plain data. To change what a quiz does (say, let the general quiz
 self-test instead of no follow-up) edit its entry in `QUIZ_TYPES`; the session builder,
 the observation records and the phone's screens all follow from it.
 
-Follow-up paths (what comes after the know / familiar / new answer):
+Every item is the one pattern of the app: the word with the four answers (unknown / familiar /
+guess / known), and for some items the meaning with a second tap (unknown / known).
+
+Follow-up paths (what comes after the first tap):
   none             nothing more
-  self_test        see the meaning, then rate how well you knew it
+  self_test        the reveal: see the meaning and tap unknown or known
 A path is drawn per word before the answer, with a probability that may depend on the model's
 theta of the word; the recorded probability is that of the path taken (SPEC §4).
 """
@@ -31,14 +34,12 @@ from leveler.learner.quiz_design import (
 from leveler.learner.validation_draw import FocusBand
 
 # Screens a phone shows for one word, in order (one component each).
-SCREEN_ANSWER = "answer"
-SCREEN_REVEAL = "reveal"
-SCREEN_SELF_GRADE = "self_grade"
+SCREEN_ANSWER = "answer"  # the word and the four answers: the first tap
+SCREEN_REVEAL = "reveal"  # the meaning and unknown / known: the second tap
 SCREEN_MADE_UP = "made_up"
-# The reader's word block only (a card in recall format): the word with "Show answer", then
-# the meaning with "Didn't know" / "Knew it".
-SCREEN_SHOW_ANSWER = "show_answer"
-SCREEN_RECALL_GRADE = "recall_grade"
+# The screens of an item, by whether it has a reveal. The reader's word block shows the same.
+SCREENS_WITH_REVEAL = (SCREEN_ANSWER, SCREEN_REVEAL)
+SCREENS_WITHOUT_REVEAL = (SCREEN_ANSWER,)
 
 
 @dataclass(frozen=True)
@@ -105,9 +106,7 @@ class QuizType:
         """The screens shown for a word that drew `path`."""
         if not is_real_word:
             return (SCREEN_ANSWER, SCREEN_MADE_UP) if self.show_made_up_card else (SCREEN_ANSWER,)
-        if path == PATH_SELF_TEST:
-            return (SCREEN_ANSWER, SCREEN_REVEAL, SCREEN_SELF_GRADE)
-        return (SCREEN_ANSWER,)
+        return SCREENS_WITH_REVEAL if path == PATH_SELF_TEST else SCREENS_WITHOUT_REVEAL
 
 
 QUIZ_TYPES = {

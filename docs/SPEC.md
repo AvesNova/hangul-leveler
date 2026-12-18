@@ -168,7 +168,8 @@ reader; a separate `books/` package is part of the target structure.
 - **General-draw selections.** A real word drawn by the general quiz has `selection.design`
   `uncertainty_sd_with_floor` and parameters `recall` (its θ; older lines call it
   `probability_known`), `recall_sd`, `meaning_shown_before`, `earlier_answer_count`,
-  `hours_since_last_answer` (null if never answered), `last_answer` (null if never answered),
+  `hours_since_last_answer` (null if never answered), `last_answer` and `last_answer_scale`
+  (the buttons it was given on; both null if never answered),
   `uncertainty_share` (0.75), `floor_design` and `floor` (its parameters), `made_up_share` and
   `remaining_pool`. Its `probability` is `(1 − made_up_share) ·` the word's weight in the draw
   over the words not yet drawn in that session (§4). Lines written by the earlier mixture and
@@ -312,16 +313,19 @@ later models can learn timing and forgetting.
 
 ### Quiz design
 
-- **First screen** shows the word alone with **Know · Familiar · New**. Know means a specific
-  meaning comes to mind and the learner thinks it is more likely correct than wrong. Familiar
-  means the form rings a bell, the meaning is vague, or the guess is weaker. New means no
-  useful familiarity or guess. Button text is provisional. The learner need not estimate a
-  numerical probability on each item.
-- **Self-test** asks **Match · Miss** after Know, about the meaning formed
-  before the reveal. After Familiar or New, ask **Recognized · New** about recognizing that
-  meaning after seeing it. A newly obvious compound suggests a possible teaching cue. Use
-  Recognized for a meaning that was already familiar. Match and Recognized are distinct
-  observations. Keep the initial tap and the reveal outcome together and version the new format.
+- **First screen** shows the word alone with four buttons in one row: **Unknown · Familiar ·
+  Guess · Known**. Known means a specific meaning comes to mind and the learner would stake
+  an answer on it. Guess means a specific meaning comes to mind without that confidence.
+  Familiar means the form rings a bell and no meaning worth checking comes. Unknown means no
+  useful familiarity. The learner need not estimate a numerical probability on each item.
+- **Second screen** (an item with a reveal) shows the meaning with **Unknown · Known**, half
+  the row each, in the place of the first row, so that tapping twice in place confirms the
+  first tap's side. The second tap is stored next to the first, never instead of it. Taps in
+  the first 250 ms after the reveal are ignored. Nothing else moves between the two screens.
+  Whether an item has a reveal is decided before the answer and logged.
+- **The three buttons used before** (Know · Familiar · New, then Match · Miss after Know or
+  Recognized · New after the others) are no longer asked. Their answers stay in the log as
+  what they were, on their own scale, and are never counted or drawn as four-button answers.
 - **Historical answers** were converted using the effective first answer. The mapping is
   `kk → k1`, `kr/kd → k0`, `rk/rr → r1`, `rd → r0`, `dk/dr → d1`, and `dd → d0`,
   where `k/r/d` index the old button positions. The log records the resulting outcomes as
@@ -395,20 +399,18 @@ later models can learn timing and forgetting.
   proportional to these weights; every setting is recorded in `selection.parameters`. On the real
   glossed pool, the expected words per 50 in bands 1–1k / 1k–5k / 5k–20k / 20k–50k / 50k–100k
   are about 7.6 / 16.6 / 14.5 / 5.9 / 5.4.
-- **Screens and paths** (one component each): `answer` (Know / Familiar / New),
-  `reveal` (the meaning), `self_grade` (Match / Miss or Recognized / New), `made_up`.
+- **Screens and paths** (one component each): `answer` (the four buttons), `reveal` (the
+  meaning and the second tap), `made_up`.
   none: answer.
-  self-test: answer, reveal, self-grade. A made-up word: the answer, then the made-up card if the
+  self-test: answer, reveal. A made-up word: the answer, then the made-up card if the
   type shows it (validation), on any path.
 - **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item
-  for fixing a misclick: its first answer and, if it had one, its self-grade can be changed (each
+  for fixing a misclick: its first tap can be changed to any of the four and, if it had a
+  reveal, its second tap to either of the two (each
   change is a `correction` line, sent after the original answer even from the unsent queue); a
   One level back. The flag button (validation)
   sits on every screen of an item and toggles a `flag` line, with an optional one-line note; the
   end-of-session review list marks flagged words. Flags and corrections never block the flow.
-- **A reveal response keeps its question** when the first answer is corrected later. The back
-  screen only permits corrections within that question. Match confirms the meaning the learner
-  had in mind. Recognized records familiarity after seeing the meaning.
 - **Quiz item format:** bare word by default; a KRDict phrase example only for homographs.
   The path is decided before the answer, whatever is answered (so no answer costs more effort),
   and saved with the answer.

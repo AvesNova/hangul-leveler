@@ -217,6 +217,7 @@ def _drawn_parameters(
             if history is None
             else history.hours_since_last_answer(now),
             "last_answer": None if history is None else history.last_answer,
+            "last_answer_scale": None if history is None else history.last_answer_scale,
             "uncertainty_share": setting.uncertainty_share,
             "floor_design": design.SMOOTH_DESIGN,
             "floor": setting.rank_target.parameters(),

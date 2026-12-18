@@ -41,8 +41,6 @@ THREE_BUTTONS, FOUR_BUTTONS = range(len(ANSWER_SCALES))
 # Three buttons: first taps ordered from least to most claimed knowledge.
 FIRST_TAPS = ("new", "familiar", "know")
 NEW_TAP, FAMILIAR_TAP, KNOW_TAP = range(3)
-# The same three answers from most to least claimed knowledge, for charts and summaries.
-ANSWER_CLASSES = FIRST_TAPS[::-1]
 # Each pair is a different reveal question, negative outcome then positive.
 MISS_GRADE, MATCH_GRADE, UNRECOGNIZED_GRADE, RECOGNIZED_GRADE = range(len(SELF_GRADES))
 # Four buttons: first taps in the same order (unknown, familiar, guess, known), and the second
