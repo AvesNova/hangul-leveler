@@ -639,6 +639,44 @@ def test_validation_mixes_balanced_reading_probes_with_the_broad_draw():
         assert params["focus_bands"] == [[b.lowest, b.highest, b.share] for b in FOCUS_BANDS]
 
 
+@pytest.mark.parametrize("purpose", ["general", "validation"])
+def test_a_word_kept_out_is_in_no_pool(purpose):
+    from leveler.learner.reading_evidence import ReadingEvidence
+
+    items = make_items()
+    bank = QuizBank(items, [])
+    glossed = [item.word for item in items if item.gloss]
+    kept_out = frozenset(glossed[:10])
+    older = NOW - timedelta(days=8)
+    # a word read before would be a reading probe of the validation draw, were it let in
+    reading = [ReadingEvidence(glossed[0], "book", 0, older, older, "tap")]
+    pool = [i.word for i in items if i.word not in kept_out and (purpose == "general" or i.gloss)]
+    plan = build_session(
+        QUIZ_TYPES[purpose],
+        bank,
+        [],
+        make_model(items) if QUIZ_TYPES[purpose].needs_model else None,
+        np.random.default_rng(4),
+        length=len(pool),
+        now=NOW,
+        reading=reading,
+        kept_out=kept_out,
+    )
+    assert sorted(item.word for item in plan.items) == sorted(pool)
+    with pytest.raises(ValueError, match="too few"):
+        build_session(
+            QUIZ_TYPES[purpose],
+            bank,
+            [],
+            make_model(items) if QUIZ_TYPES[purpose].needs_model else None,
+            np.random.default_rng(4),
+            length=len(pool) + 1,
+            now=NOW,
+            reading=reading,
+            kept_out=kept_out,
+        )
+
+
 def test_validation_focus_band_is_oversampled_and_recorded():
     bank = make_bank()
     plan = build_session(

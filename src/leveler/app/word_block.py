@@ -220,6 +220,12 @@ class WordBlocks:
                 self.loaded = LaneState.from_log(self.log)
             return self.loaded
 
+    def tracked_words(self) -> frozenset[str]:
+        """The words assigned to a lane. They are shown in word blocks only: no quiz draws
+        them."""
+        with self.lock:
+            return frozenset(self.state.words)
+
     def write(self, kind: str, time: datetime, **fields) -> dict:
         """Append one event to the log and take it into the state."""
         event = {"id": uuid4().hex, "kind": kind, "time": time.isoformat(), **fields}

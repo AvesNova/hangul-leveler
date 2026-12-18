@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -67,13 +67,22 @@ class QuizService:
     `load_bank` runs once. `warm_up` loads the bank and prepares a plan for every quiz type in
     the background; `prepare` refreshes plans that the log has made stale (call it when a
     session ends). `start` uses a fresh prepared plan if there is one, else builds one now.
+    `tracked_words` are the words the reader's word lanes track, which no quiz draws; a plan
+    prepared before `word_lanes_log` last changed is stale like one from an older answer log.
     """
 
     def __init__(
-        self, settings: AppSettings, load_bank: Callable[[], QuizBank], reader: Reader
+        self,
+        settings: AppSettings,
+        load_bank: Callable[[], QuizBank],
+        reader: Reader,
+        word_lanes_log: Path,
+        tracked_words: Callable[[], Collection[str]],
     ) -> None:
         self._settings = settings
         self._reader = reader
+        self._word_lanes_log = word_lanes_log
+        self._tracked_words = tracked_words
         self._load_bank = load_bank
         self._bank: QuizBank | None = None
         self._bank_lock = threading.Lock()
@@ -177,6 +186,7 @@ class QuizService:
             for path in (
                 settings.observations,
                 self._reader.reading_log.path,
+                self._word_lanes_log,
                 settings.lexicon,
                 settings.facts,
             )
@@ -214,7 +224,15 @@ class QuizService:
         )
         now = datetime.now(UTC)
         return build_session(
-            quiz_type, self.bank, history, model, np.random.default_rng(), length, now, reading
+            quiz_type,
+            self.bank,
+            history,
+            model,
+            np.random.default_rng(),
+            length,
+            now,
+            reading,
+            self._tracked_words(),
         )
 
     def _plan_path(self, session_id: str) -> Path:

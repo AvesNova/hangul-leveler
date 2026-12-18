@@ -86,7 +86,11 @@ def create_app(
         settings.backup_interval_seconds,
     )
     app.state.quiz = QuizService(
-        settings, load_quiz_bank or default_bank_loader(settings), app.state.reader
+        settings,
+        load_quiz_bank or default_bank_loader(settings),
+        app.state.reader,
+        app.state.reader.reading_log.path.parent / WORD_BLOCK_LOG,
+        lambda: app.state.word_blocks.tracked_words(),
     )
     reader, quiz = app.state.reader, app.state.quiz
     # The five-lane experiment's word blocks. Card answers of real reading are quiz evidence;

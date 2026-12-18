@@ -8,7 +8,7 @@ model-side logic lives in these modules, not in the app.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,12 +62,15 @@ def build_session(
     length: int | None = None,
     now: datetime | None = None,
     reading: Sequence[ReadingEvidence] = (),
+    kept_out: Collection[str] = frozenset(),
 ) -> SessionPlan:
     """Plan a session of `length` items (default: the type's usual size).
 
     `history` is the whole observation log (any purpose): its words leave the pool of a type
     whose draw does not include answered words, and the general draw uses each word's history.
     `model` is needed when the type's draw or follow-up chances depend on theta.
+    `kept_out` are words that are in no quiz type's pool (the words the word lanes track: a
+    quiz showing of one would be an exposure that its lane and its schedule know nothing of).
 
     Each slot is, in turn: a made-up word with probability `made_up_share`, else a real word drawn
     without replacement from the pool. Every recorded selection probability multiplies the chance
@@ -80,12 +83,13 @@ def build_session(
     histories = word_histories(history)
     answered = {o.word for o in history}
     draw_setting = quiz_type.draw
+    bank_items = [item for item in quiz_bank.items if item.word not in kept_out]
     validation = None
     if draw_setting.reading_probes:
         probes = validation_draw.probe_candidates(reading, history, now)
         items = [
             item
-            for item in quiz_bank.items
+            for item in bank_items
             if item.gloss and (item.word not in answered or item.word in probes)
         ]
         validation = validation_draw.ValidationDraw(
@@ -99,7 +103,7 @@ def build_session(
     else:
         items = [
             item
-            for item in quiz_bank.items
+            for item in bank_items
             if draw_setting.pool_includes_answered or item.word not in answered
         ]
     made_up = [m for m in quiz_bank.made_up if m["word"] not in answered]

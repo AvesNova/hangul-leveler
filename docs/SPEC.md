@@ -364,7 +364,9 @@ later models can learn timing and forgetting.
   (`offers_learn_later`: both), whether answered words stay in the pool (`pool_includes_answered`: general), and the length presets (20 / 40 / 80, or any number;
   Start with no number typed uses the default, 40). Changing a quiz (the general quiz asking the self-test more often) is a change to its entry there. The session builder draws each word (its
   selection probability is recorded), then its follow-up path (the path probability is recorded)
-  and lists the item's screens in order; the phone only walks them.
+  and lists the item's screens in order; the phone only walks them. A word that the reader's
+  word lanes track is in no quiz's pool: a quiz showing of it would be an exposure that its
+  lane and its schedule know nothing of.
 
   | Type | Draw | Follow-up |
   |---|---|---|
