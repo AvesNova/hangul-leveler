@@ -218,7 +218,8 @@ element("back").addEventListener("click", () => {
 
 // ---- later: go on reading; the block ends and what is left stays due ------------------------
 
-element("word-block-later").addEventListener("click", () => {
+// Leaves the block for the reading; the reader's menu offers it while a block is open.
+export function leaveWordBlock() {
   if (!open || !item) return;
   whileBusy(async () => {
     // An answer that had not gone out yet is sent first. Whatever the server refuses for
@@ -229,4 +230,4 @@ element("word-block-later").addEventListener("click", () => {
     await post("later", { showing: item.showing }).catch(unlessRefused);
     close();
   });
-});
+}

@@ -1,11 +1,12 @@
 {#- The screens of one vocabulary item: the label, the word, the prompt and the meaning, then
     the answer row, the self-grade row and Next, and under them Back (change the previous
-    item) beside the link that leaves. The vocabulary quiz page and the reader's word block
-    both include this, and static/quiz_screens.js drives it by these ids on either page.
+    item). The vocabulary quiz page and the reader's word block both include this, and
+    static/quiz_screens.js drives it by these ids on either page.
+    The way out is not here, so that it is never a slip of the thumb from an answer: the quiz
+    page has Finish early at the top, the reader has it in its menu.
     The label (what the item is for), Show answer and the recall row belong to the word
     block's items; no quiz item has a label or lists their screens, so they stay hidden on
-    the quiz page.
-    `leave_id`, `leave_label`: the id and the text of the link that leaves. -#}
+    the quiz page. -#}
 <div class="stage">
   <p id="item-label" class="item-label" hidden></p>
   <div id="word" class="word" lang="ko"></div>
@@ -34,6 +35,5 @@
   </div>
   <div class="links">
     <button type="button" id="back" class="link" hidden>Back</button>
-    <button type="button" id="{{ leave_id }}" class="link">{{ leave_label }}</button>
   </div>
 </div>

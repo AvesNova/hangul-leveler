@@ -1971,14 +1971,24 @@ def test_the_page_posts_a_correction_of_the_item_answered_last(blocks, app):
 def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     client = TestClient(app)
 
-    def item_screens(page: str, leave: str) -> str:
+    def item_screens(page: str) -> str:
         html = client.get(page).text
-        start, end = html.index('<div class="stage">'), html.index(leave)
+        start = html.index('<div class="stage">')
+        end = html.index(">Back</button>", start) + len(">Back</button>")
         return html[start:end]
 
-    quiz = item_screens("/quiz", 'id="finish-early"')
-    assert quiz == item_screens("/reader", 'id="word-block-later"')
-    assert quiz == item_screens("/dev/reader", 'id="word-block-later"')
+    quiz = item_screens("/quiz")
+    assert quiz == item_screens("/reader")
+    assert quiz == item_screens("/dev/reader")
+    # the way out is never next to the answers: the quiz's is at the top of the session, the
+    # word block's in the reader's menu
+    html = client.get("/quiz").text
+    session = html.index('id="session"')
+    assert session < html.index('id="finish-early"') < html.index('<div class="stage">')
+    for page in ("/reader", "/dev/reader"):
+        html = client.get(page).text
+        menu = html.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
+        assert '<button type="button" id="stop-cards" class="choice study-now" hidden>' in menu
     for element_id in ("word", "prompt", "meaning", "answer-row", "grade-row", "next", "back"):
         assert f'id="{element_id}"' in quiz  # what static/quiz_screens.js drives
     # the word block's own elements are in the shared markup, hidden until a screen of a

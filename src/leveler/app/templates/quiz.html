@@ -27,6 +27,8 @@
   </section>
 
   <section id="session" class="session" hidden>
+    {#- At the top, far from the answer buttons at the bottom. -#}
+    <div class="leave"><button type="button" id="finish-early" class="link">Finish early</button></div>
     <div class="progress"><span id="position"></span><span class="bar"><span id="bar"></span></span>
       <span class="marks">
         <button type="button" id="learn-later" class="mark star" aria-pressed="false" hidden
@@ -36,9 +38,7 @@
       </span></div>
     <input id="flag-note" class="flag-note" type="text" maxlength="200" enterkeyhint="done"
       placeholder="Note (optional)" hidden>
-    {% with leave_id="finish-early", leave_label="Finish early" %}
     {% include "item_screens.html" %}
-    {% endwith %}
   </section>
 
   <section id="finish" hidden>

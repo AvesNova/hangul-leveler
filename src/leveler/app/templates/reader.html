@@ -58,9 +58,7 @@
     <section id="word-block" class="word-block" aria-label="Words" hidden>
       <p id="word-block-status" class="word-block-status" role="status"></p>
       <div id="word-block-session" class="session" hidden>
-        {% with leave_id="word-block-later", leave_label="Later" %}
         {% include "item_screens.html" %}
-        {% endwith %}
       </div>
     </section>
   </div>
@@ -71,6 +69,7 @@
       <form method="dialog"><button type="submit" aria-label="Close menu">×</button></form>
     </div>
     <button type="button" id="study-now" class="choice study-now" hidden>Study due cards</button>
+    <button type="button" id="stop-cards" class="choice study-now" hidden>Stop cards, back to reading</button>
     <div class="reader-settings">
       <div class="reader-setting">
         <label for="reader-book">Book</label>

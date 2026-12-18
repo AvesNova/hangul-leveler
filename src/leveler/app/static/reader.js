@@ -2,7 +2,7 @@ import { reloadIfOutOfDate } from "/static/app_version.js";
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
-import { openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
+import { leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 
 const element = (id) => document.getElementById(id);
@@ -605,8 +605,11 @@ element("check-lookup").addEventListener("click", () => {
 element("close-gloss").addEventListener("click", () => closeGloss(true));
 element("open-reader-menu").addEventListener("click", () => {
   closeGloss();
-  // The word cards are the experiment's, which runs in rewritten books only.
-  element("study-now").hidden = !(data && library.books[data.book]?.word_blocks);
+  // The word cards are the experiment's, which runs in rewritten books only. While a block is
+  // over the page, the menu offers the way back to reading in place of more cards.
+  const blockOpen = wordBlockOpen();
+  element("study-now").hidden = blockOpen || !(data && library.books[data.book]?.word_blocks);
+  element("stop-cards").hidden = !blockOpen;
   menu.showModal();
   syncReadingClock();
 });
@@ -623,6 +626,12 @@ element("study-now").addEventListener("click", () => {
   };
   void studyNow(data, page.start, finished, queueSent());
   syncReadingClock(); // the block is open from here (the menu's close event comes later)
+});
+// Later: the block ends, what is left of it stays due, and reading goes on as after the block.
+// The reading clock stays stopped until the block has closed.
+element("stop-cards").addEventListener("click", () => {
+  menu.close();
+  leaveWordBlock();
 });
 menu.addEventListener("click", (event) => {
   const button = event.target.closest("[data-chapter]");
