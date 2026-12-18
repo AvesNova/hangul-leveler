@@ -36,12 +36,9 @@ from leveler.lanes.settings import IN_TEXT_LANES, OUT_OF_TEXT_LANES, LaneSetting
 from leveler.lanes.state import (
     FORMAT_FIRST_MEETING,
     FORMAT_QUICK_CHECK,
-    FORMAT_RECALL,
     ITEM_CARD,
     ITEM_PROBE,
     LaneState,
-    expected_return_of,
-    format_of,
 )
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import page_views
@@ -372,6 +369,7 @@ def state_with(words: list[dict], chapter: int = 1) -> LaneState:
             "expected_return_seconds": 1800.0,
             "seed": "99",
             "trigger": "section_end",
+            "reading_review_returns": [],
         }
     )
     return state
@@ -389,15 +387,16 @@ def showable(state: LaneState, at: datetime) -> list[tuple[str, str, str]]:
 def show(state: LaneState, word: str, item: str = ITEM_CARD) -> str:
     """Log a showing of `word` in the block "b1"; returns the showing's id."""
     showing = f"s{len(state.showings) + 1}"
+    item_format = FORMAT_FIRST_MEETING if item == ITEM_CARD else FORMAT_QUICK_CHECK
     shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": item}
-    state.apply({**shown, "showing": showing, "word": word})
+    state.apply({**shown, "showing": showing, "word": word, "format": item_format})
     return showing
 
 
 def answer_card(state: LaneState, word: str, grade: Grade, seconds: float) -> None:
     """Show the card of `word` in the block "b1" and answer it `seconds` after the start."""
     answered = {"kind": "card_answer", "block": "b1", "showing": show(state, word), "word": word}
-    answered |= {"answer": "know", "self_grade": "match", "screens": []}
+    answered |= {"answer": "know", "self_grade": "match", "recalled": None, "screens": []}
     state.apply(answered | card_review(grade, state.words[word].memory, seconds))
 
 
@@ -600,6 +599,7 @@ def show_extra(state: LaneState, number: int) -> None:
     extra = {"part_of_speech": "NOUN", "gloss": "meaning", "verified": False}
     extra |= {"verified_probability": 0.7, "pool_size": 50}
     line = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": "extra"}
+    line |= {"format": FORMAT_QUICK_CHECK}
     state.apply(line | {"showing": f"x{number}", "word": f"extra{number}", "extra": extra})
 
 
@@ -723,7 +723,7 @@ def test_no_cap_a_failed_card_stays_in_the_block_until_the_eighth_failure_sets_i
     # count starts afresh, and the card is due and shown
     start = {"kind": "block_start", "time": now.isoformat(), "block": "b2", "book": "story"}
     start |= {"chapter": 1, "seed": "5", "expected_return_seconds": 1800.0}
-    state.apply(start | {"trigger": "section_end"})
+    state.apply(start | {"trigger": "section_end", "reading_review_returns": []})
     following = state.blocks["b2"]
     assert state.words["a"].memory == failed and following.card_failures("a") == 0
     card = card_item(state.words["a"], following, now, SETTINGS)
@@ -749,6 +749,7 @@ def test_the_leech_count_is_of_failures_after_corrections_and_good_answers_do_no
     corrected, _ = review(CardMemory.from_dict(before), Grade.GOOD, at, 0.80, 0.5)
     correction = {"kind": "answer_correction", "block": "b1", "showing": last.id, "word": "a"}
     correction |= {"item": ITEM_CARD, "correction": "c1", "answer": "know", "self_grade": "match"}
+    correction |= {"recalled": None}
     state.apply(correction | {"grade": "GOOD", "memory_after": corrected.to_dict()})
     assert block.card_failures("a") == 7
     passed = card_item(state.words["a"], block, now, SETTINGS)
@@ -759,15 +760,11 @@ def test_the_leech_count_is_of_failures_after_corrections_and_good_answers_do_no
     assert block.set_aside == {"a"} and block.card_failures("a") == 7
 
 
-def test_a_showing_has_the_format_its_line_names_and_an_old_line_the_format_of_its_time():
-    shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1"}
-    assert format_of(shown | {"item": "card"}) == FORMAT_FIRST_MEETING  # before formats
-    assert format_of(shown | {"item": "probe"}) == FORMAT_QUICK_CHECK
-    assert format_of(shown | {"item": "extra"}) == FORMAT_QUICK_CHECK
-    assert format_of(shown | {"item": "card", "format": "recall"}) == FORMAT_RECALL
+def test_a_showing_has_the_format_its_line_names_and_a_recall_answer_can_be_corrected():
+    shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": "card"}
     state = state_with([tracked("a", "A")])
-    state.apply(shown | {"showing": "s1", "word": "a", "item": "card"})
-    state.apply(shown | {"showing": "s2", "word": "a", "item": "card", "format": "recall"})
+    state.apply(shown | {"showing": "s1", "word": "a", "format": "first_meeting"})
+    state.apply(shown | {"showing": "s2", "word": "a", "format": "recall"})
     assert state.showings["s1"].format == "first_meeting"
     assert state.showings["s2"].format == "recall"
     # a recall answer and its correction, as the log holds them
@@ -796,7 +793,8 @@ def test_lines_from_the_time_of_the_cap_replay_and_their_settings_are_read_by_no
     state.apply(assignment | {"words": [tracked("a", "A")], "settings": old_settings})
     start = {"kind": "block_start", "time": START.isoformat(), "block": "b1", "book": "story"}
     start |= {"chapter": 0, "seed": "99", "expected_return_seconds": 1800.0}
-    state.apply(start | {"trigger": "section_end", "settings": old_settings})
+    start |= {"trigger": "section_end", "reading_review_returns": []}
+    state.apply(start | {"settings": old_settings})
     for seconds in (0.0, 40.0, 80.0):
         answer_card(state, "a", Grade.AGAIN, seconds)
     block = state.blocks["b1"]
@@ -809,22 +807,6 @@ def test_lines_from_the_time_of_the_cap_replay_and_their_settings_are_read_by_no
     # under the rule of today the same card would be waited for: only spacing holds it back
     card = card_item(state.words["a"], block, now, SETTINGS)
     assert (card.waiting, card.left_because) == (True, "spacing")
-
-
-def test_a_block_start_from_the_time_budget_gives_the_expected_return_from_its_reading_time():
-    old = {"kind": "block_start", "time": START.isoformat(), "block": "old", "book": "story"}
-    old |= {"chapter": 3, "seed": "5", "budget_seconds": 96.0, "budget_from": "page_times"}
-    old |= {"trigger": "section_end"}
-    old |= {"settings": {"block_share_of_reading_time": 0.2, "fallback_block_seconds": 300.0}}
-    assert expected_return_of(old | {"reading_seconds": 480.0}) == 480.0
-    assert expected_return_of(old | {"reading_seconds": 0.0}) == 1800.0  # no page time logged
-    assert expected_return_of(old | {"expected_return_seconds": 700.0}) == 700.0
-    state = LaneState()
-    state.apply(old | {"reading_seconds": 480.0})
-    assert state.blocks["old"].expected_return_seconds == 480.0 and not state.blocks["old"].ended
-    ended = {"kind": "block_end", "time": START.isoformat(), "block": "old"}
-    state.apply(ended | {"reason": "time_budget_spent", "cut_short_by_budget": True})
-    assert state.blocks["old"].ended
 
 
 # ---- the state folded from the log -------------------------------------------------------
@@ -850,12 +832,14 @@ def test_a_log_in_the_old_shape_replays_and_an_item_with_only_a_first_answer_is_
     written between an item's showing and its answer line."""
     state = state_with([tracked("a", "A"), tracked("b", "A")])
     shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": ITEM_CARD}
+    shown |= {"format": FORMAT_FIRST_MEETING}
     tap = {"shown_at": "2026-12-17T18:00:00.000+09:00", "duration_ms": 900}
     first = {"kind": "first_answer", "time": START.isoformat(), "block": "b1", "tap": tap}
     state.apply({**shown, "showing": "s1", "word": "a"})
     state.apply({**first, "showing": "s1", "word": "a", "answer": "know"})
     answered = {"kind": "card_answer", "block": "b1", "showing": "s1", "word": "a", "screens": []}
-    answered |= {"answer": "know", "self_grade": "match"} | card_review(Grade.GOOD)
+    answered |= {"answer": "know", "self_grade": "match", "recalled": None}
+    answered |= card_review(Grade.GOOD)
     state.apply(answered)
     state.apply({**shown, "showing": "s2", "word": "b"})
     state.apply({**first, "showing": "s2", "word": "b", "answer": "new"})
@@ -871,9 +855,12 @@ def test_a_log_in_the_old_shape_replays_and_an_item_with_only_a_first_answer_is_
 def test_a_correction_line_replaces_the_answers_the_grade_and_the_memory_of_a_card():
     state = state_with([tracked("a", "A"), tracked("e", "E", probe_days=0.0)])
     shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1"}
-    state.apply({**shown, "showing": "s1", "word": "a", "item": ITEM_CARD})
+    state.apply(
+        {**shown, "showing": "s1", "word": "a", "item": ITEM_CARD, "format": "first_meeting"}
+    )
     answered = {"kind": "card_answer", "block": "b1", "showing": "s1", "word": "a", "screens": []}
-    state.apply(answered | {"answer": "know", "self_grade": "match"} | card_review(Grade.GOOD))
+    answered |= {"answer": "know", "self_grade": "match", "recalled": None}
+    state.apply(answered | card_review(Grade.GOOD))
     good = state.words["a"].memory
     block = state.blocks["b1"]
     later = START + timedelta(seconds=30)
@@ -883,6 +870,7 @@ def test_a_correction_line_replaces_the_answers_the_grade_and_the_memory_of_a_ca
     correction = {"kind": "answer_correction", "block": "b1", "showing": "s1", "word": "a"}
     correction |= {"item": ITEM_CARD, "correction": "s1-correction-1", "field": "self_grade"}
     correction |= {"old": "match", "new": "miss", "answer": "know", "self_grade": "miss"}
+    correction |= {"recalled": None}
     state.apply(correction | corrected | {"time": (START + timedelta(seconds=20)).isoformat()})
     showing = state.showings["s1"]
     assert (showing.answer, showing.self_grade, showing.grade) == ("know", "miss", Grade.AGAIN)
@@ -894,11 +882,14 @@ def test_a_correction_line_replaces_the_answers_the_grade_and_the_memory_of_a_ca
     assert card_item(state.words["a"], block, later, SETTINGS).standing == "better_early"
 
     # a probe's correction changes its logged answers and nothing else
-    state.apply({**shown, "showing": "s2", "word": "e", "item": ITEM_PROBE})
+    state.apply(
+        {**shown, "showing": "s2", "word": "e", "item": ITEM_PROBE, "format": "quick_check"}
+    )
     probe = {"kind": "probe_answer", "showing": "s2", "word": "e", "screens": []}
     state.apply(probe | {"answer": "new", "self_grade": None})
     correction = {"kind": "answer_correction", "showing": "s2", "word": "e", "item": ITEM_PROBE}
     correction |= {"correction": "s2-correction-1", "answer": "know", "self_grade": None}
+    correction |= {"recalled": None}
     state.apply(correction)
     probed = state.showings["s2"]
     assert (probed.answer, probed.self_grade, probed.grade) == ("know", None, None)

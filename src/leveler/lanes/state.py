@@ -6,15 +6,11 @@ the state is always exactly what the log says: `LaneState.from_log(path)` rebuil
 
 Lines are never rewritten. A change of mind about an answered item is an `answer_correction`
 line that carries the item's answers and, for a card, its grade and the word's memory as they
-are after the change. Logs written before an item's answer and self-grade arrived in one
-request also hold `first_answer` lines: they are skipped like any unknown kind, so an item
-that had only its first answer is still unanswered and is asked again whole. Blocks started
-while a block had a time budget have no `expected_return_seconds` in their `block_start`:
-`expected_return_of` takes it from the reading time they logged. Their budget fields, and
-the budget settings of that time, are read by nothing; nor are the settings of the time a
-block had a cap on showings and on extra items, or the "cap" reasons its end logged. Items
-shown before cards had formats have no `format` in their `item_shown`: `format_of` reads a
-card of that time as first-meeting format, which they all were.
+are after the change. Lines are read in the current shape only: a log in an older shape is
+converted once. Kinds that change no state are skipped: `first_answer` lines, kept from the
+time an item's answer and self-grade came in two requests (an item that had only its first
+answer is unanswered and is asked again whole). Fields that only older lines hold (a block's
+time budget, the caps on showings and extra items, "cap" reasons) are read by nothing.
 """
 
 from __future__ import annotations
@@ -25,7 +21,6 @@ from datetime import datetime
 from pathlib import Path
 
 from leveler.lanes.memory import CardMemory
-from leveler.lanes.settings import FALLBACK_EXPECTED_RETURN_SECONDS
 from leveler.scheduling.fsrs7 import Grade
 
 KIND_ASSIGNMENT = "assignment"
@@ -202,8 +197,7 @@ class LaneState:
         return state
 
     def apply(self, event: dict) -> None:
-        """Take one log event into the state. Unknown kinds are ignored, so a newer log can
-        still be read."""
+        """Take one log event into the state; a kind that changes no state is skipped."""
         handler = getattr(self, f"_apply_{event['kind']}", None)
         if handler is not None:
             handler(event)
@@ -231,11 +225,11 @@ class LaneState:
             event["book"],
             event["chapter"],
             datetime.fromisoformat(event["time"]),
-            expected_return_of(event),
+            event["expected_return_seconds"],
             int(event["seed"]),
             event["trigger"],
         )
-        for entry in event.get("reading_review_returns", ()):
+        for entry in event["reading_review_returns"]:
             block.reading_review_returns[entry["word"]] = entry["seconds"]
         self.blocks[block.id] = block
         if block.trigger == TRIGGER_SECTION_END:
@@ -251,7 +245,7 @@ class LaneState:
             event["word"],
             event["item"],
             datetime.fromisoformat(event["time"]),
-            format_of(event),
+            event["format"],
         )
         self.showings[showing.id] = showing
         self.blocks[showing.block].showings.append(showing)
@@ -270,7 +264,7 @@ class LaneState:
         showing = self.showings[event["showing"]]
         showing.done = True
         showing.answer, showing.self_grade = event["answer"], event["self_grade"]
-        showing.recalled = event.get("recalled")
+        showing.recalled = event["recalled"]
         showing.grade = Grade[event["grade"]]
         showing.card_answer = event
         showing.seconds_on_screen = seconds_on_screen(event)
@@ -296,7 +290,7 @@ class LaneState:
         showing = self.showings[event["showing"]]
         showing.corrections.add(event["correction"])
         showing.answer, showing.self_grade = event["answer"], event["self_grade"]
-        showing.recalled = event.get("recalled")
+        showing.recalled = event["recalled"]
         if event["item"] == ITEM_CARD:
             showing.grade = Grade[event["grade"]]
             self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
@@ -311,25 +305,6 @@ class LaneState:
 
     def _apply_out_of_text_word_seen(self, event: dict) -> None:
         self.words[event["word"]].seen_in_text = True
-
-
-def expected_return_of(block_start: dict) -> float:
-    """A block's expected seconds until the next block, as its start logged them. A block
-    started under the time budget logged none: it takes the reading time of the section just
-    read, or the fallback when no page time was logged."""
-    logged = block_start.get("expected_return_seconds")
-    if logged is not None:
-        return logged
-    return block_start.get("reading_seconds") or FALLBACK_EXPECTED_RETURN_SECONDS
-
-
-def format_of(item_shown: dict) -> str:
-    """The format of a showing, as its `item_shown` line logged it. Lines written before
-    cards had formats name none: every card was then shown in first-meeting format."""
-    logged = item_shown.get("format")
-    if logged is not None:
-        return logged
-    return FORMAT_FIRST_MEETING if item_shown["item"] == ITEM_CARD else FORMAT_QUICK_CHECK
 
 
 def seconds_on_screen(answer_event: dict) -> float:
