@@ -7,11 +7,11 @@ the state is always exactly what the log says: `LaneState.from_log(path)` rebuil
 Lines are never rewritten. A change of mind about an answered item is an `answer_correction`
 line that carries the item's answers and, for a card, its grade and the word's memory as they
 are after the change. Lines are read in the current shape only: a log in an older shape is
-converted once. Kinds that change no state are skipped: `first_answer` lines, kept from the
-time an item's answer and self-grade came in two requests (an item that had only its first
-answer is unanswered and is asked again whole), and the records of a block that was asked for
-and had nothing to show. Fields that only older lines hold (a block's time budget, the caps
-on showings and extra items, "cap" reasons) are read by nothing.
+converted once. A line of a kind this module does not know is an error. Two kinds are
+records that change no state (`RECORD_ONLY_KINDS`): a section whose words were not assigned,
+and a request for the cards due now that had nothing to show. Fields that only older lines hold
+(a block's time budget, the caps on showings and extra items, "cap" reasons) are read by
+nothing.
 """
 
 from __future__ import annotations
@@ -39,6 +39,8 @@ KIND_BLOCK_END = "block_end"
 # The reader asked for the cards due now (from the menu) and there was nothing to show: a
 # record, no block.
 KIND_STUDY_NOW_NOTHING_DUE = "study_now_nothing_due"
+# Kinds written as a record only: they change no state.
+RECORD_ONLY_KINDS = frozenset({KIND_ASSIGNMENT_SKIPPED, KIND_STUDY_NOW_NOTHING_DUE})
 
 ITEM_CARD = "card"
 ITEM_PROBE = "probe"
@@ -201,10 +203,15 @@ class LaneState:
         return state
 
     def apply(self, event: dict) -> None:
-        """Take one log event into the state; a kind that changes no state is skipped."""
-        handler = getattr(self, f"_apply_{event['kind']}", None)
-        if handler is not None:
-            handler(event)
+        """Take one log event into the state. A kind that is neither handled nor a record-only
+        kind raises: the log is never read past a line this code does not understand."""
+        kind = event["kind"]
+        if kind in RECORD_ONLY_KINDS:
+            return
+        handler = getattr(self, f"_apply_{kind}", None)
+        if handler is None:
+            raise ValueError(f"word lanes log: unknown kind {kind!r} (line id {event.get('id')})")
+        handler(event)
 
     def _apply_assignment(self, event: dict) -> None:
         self.assigned_sections.add((event["book"], event["chapter"]))

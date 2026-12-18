@@ -38,6 +38,7 @@ from leveler.lanes.state import (
     FORMAT_QUICK_CHECK,
     ITEM_CARD,
     ITEM_PROBE,
+    RECORD_ONLY_KINDS,
     LaneState,
 )
 from leveler.learner.reading_events import ReadingEvent
@@ -827,29 +828,14 @@ def card_review(grade: Grade, memory_before=None, seconds: float = 10.0) -> dict
     }
 
 
-def test_a_log_in_the_old_shape_replays_and_an_item_with_only_a_first_answer_is_still_on_show():
-    """Before the answer and the self-grade came in one request, a `first_answer` line was
-    written between an item's showing and its answer line."""
-    state = state_with([tracked("a", "A"), tracked("b", "A")])
-    shown = {"kind": "item_shown", "time": START.isoformat(), "block": "b1", "item": ITEM_CARD}
-    shown |= {"format": FORMAT_FIRST_MEETING}
-    tap = {"shown_at": "2026-12-17T18:00:00.000+09:00", "duration_ms": 900}
-    first = {"kind": "first_answer", "time": START.isoformat(), "block": "b1", "tap": tap}
-    state.apply({**shown, "showing": "s1", "word": "a"})
-    state.apply({**first, "showing": "s1", "word": "a", "answer": "know"})
-    answered = {"kind": "card_answer", "block": "b1", "showing": "s1", "word": "a", "screens": []}
-    answered |= {"answer": "know", "self_grade": "match", "recalled": None}
-    answered |= card_review(Grade.GOOD)
-    state.apply(answered)
-    state.apply({**shown, "showing": "s2", "word": "b"})
-    state.apply({**first, "showing": "s2", "word": "b", "answer": "new"})
-    block = state.blocks["b1"]
-    done, pending = block.showings
-    assert done.done and (done.answer, done.self_grade, done.grade) == ("know", "match", Grade.GOOD)
-    assert done.card_answer == answered
-    assert block.pending() is pending and pending.answer is None and not pending.done
-    assert state.words["a"].memory.last_review == START + timedelta(seconds=10)
-    assert state.words["b"].memory is None
+def test_a_line_of_an_unknown_kind_is_an_error_and_record_only_kinds_change_nothing():
+    state = state_with([tracked("a", "A")])
+    before = (dict(state.blocks), dict(state.showings), set(state.assigned_sections))
+    for kind in sorted(RECORD_ONLY_KINDS):
+        state.apply({"id": kind, "kind": kind, "time": START.isoformat()})
+    assert (dict(state.blocks), dict(state.showings), set(state.assigned_sections)) == before
+    with pytest.raises(ValueError, match="unknown kind 'first_answer'"):
+        state.apply({"id": "x", "kind": "first_answer", "time": START.isoformat()})
 
 
 def test_a_correction_line_replaces_the_answers_the_grade_and_the_memory_of_a_card():

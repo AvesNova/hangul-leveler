@@ -1691,54 +1691,6 @@ def test_a_corrected_probe_changes_its_logged_outcome_and_nothing_else(blocks, a
     assert comparable(LaneState.from_log(blocks.log)) == comparable(state)
 
 
-def test_a_log_in_the_old_shape_is_read_and_its_block_goes_on(blocks, app):
-    """The log as the two-request flow wrote it: a `first_answer` line before each answer
-    line and for the item on show, and no `session_started_at`."""
-    step = blocks.start(BOOK, 0)
-    answered_at = blocks.now()
-    pending = give(blocks, step, *GOOD)
-    tap = {"shown_at": SHOWN_AT, "answered_at": ANSWERED_AT, "duration_ms": 1500}
-
-    def first_answer(showing: str, word: str, answer: str) -> dict:
-        event = {"id": uuid4().hex, "kind": "first_answer", "time": START.isoformat()}
-        event |= {"block": "any", "showing": showing, "word": word, "answer": answer}
-        return event | {"tap": tap | {"time_zone": "Asia/Seoul"}}
-
-    old_lines = []
-    for event in read_events(blocks.log):
-        if event["kind"] == "card_answer":
-            del event["session_started_at"]
-            old_lines.append(first_answer(event["showing"], event["word"], event["answer"]))
-        old_lines.append(event)
-    old_lines.append(first_answer(pending.item.showing, pending.item.word, "new"))
-    last_kinds = [event["kind"] for event in old_lines[-5:]]
-    assert last_kinds == ["item_shown", "first_answer", "card_answer", "item_shown", "first_answer"]
-    blocks.log.write_text(
-        "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in old_lines),
-        encoding="utf-8",
-    )
-
-    record = app.state.quiz.append_evidence
-    restarted = WordBlocks(app.state.reader, blocks.reading_log, lambda: QuizBank([], []), record)
-    restarted.candidates, restarted.now = blocks.candidates, blocks.now
-    restarted.fuzz_draw = blocks.fuzz_draw
-    again = restarted.start(BOOK, 0)
-    # the item that had only its first answer is on show, to be asked again whole
-    assert again == pending and again.item.screens == WITH_MEANING
-    assert (again.previous.item, again.previous.answer) == (step.item, "know")
-    assert again.previous.self_grade == "match"
-    # the card answered in the old flow can be corrected
-    restarted.correct(step.item.showing, "self_grade", "miss", 1, CORRECTED_AT)
-    expected, _ = review(None, Grade.AGAIN, answered_at, 0.80, 0.5)
-    assert restarted.state.words[step.item.word].memory == expected
-    shown = run_block(restarted, again, lambda word: GOOD, seconds_per_item=2.0)
-    assert shown[0] == pending.item.word and step.item.word in shown  # the failed card is back
-    assert restarted.start(BOOK, 0).done
-    kinds = Counter(event["kind"] for event in read_events(blocks.log))
-    assert kinds["first_answer"] == 2 and kinds["card_answer"] == len(shown) + 1
-    assert comparable(LaneState.from_log(blocks.log)) == comparable(restarted.state)
-
-
 # ---- what the page is sent ---------------------------------------------------------------
 
 MARKERS = re.compile(
