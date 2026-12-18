@@ -9,8 +9,9 @@ line that carries the item's answers and, for a card, its grade and the word's m
 are after the change. Lines are read in the current shape only: a log in an older shape is
 converted once. Kinds that change no state are skipped: `first_answer` lines, kept from the
 time an item's answer and self-grade came in two requests (an item that had only its first
-answer is unanswered and is asked again whole). Fields that only older lines hold (a block's
-time budget, the caps on showings and extra items, "cap" reasons) are read by nothing.
+answer is unanswered and is asked again whole), and the records of a block that was asked for
+and had nothing to show. Fields that only older lines hold (a block's time budget, the caps
+on showings and extra items, "cap" reasons) are read by nothing.
 """
 
 from __future__ import annotations
@@ -35,6 +36,9 @@ KIND_READING_REVIEW = "reading_review"
 KIND_OUT_OF_TEXT_WORD_SEEN = "out_of_text_word_seen"
 KIND_CARD_SET_ASIDE = "card_set_aside"
 KIND_BLOCK_END = "block_end"
+# The reader asked for the cards due now (from the menu) and there was nothing to show: a
+# record, no block.
+KIND_STUDY_NOW_NOTHING_DUE = "study_now_nothing_due"
 
 ITEM_CARD = "card"
 ITEM_PROBE = "probe"

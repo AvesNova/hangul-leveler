@@ -326,9 +326,9 @@ class WordBlocks:
         of section `chapter` that begins at eojeol `position`: what is due now, by the same
         rule as a block at a section's end, with the rest of the section as the reading until
         the next block. It is not the section's block (the one at its end still comes), and it
-        assigns no words (assignment goes with the end of a section). A done step, with no
-        block written, when it would show nothing. Raises ValueError for a position outside
-        the section."""
+        assigns no words (assignment goes with the end of a section). A done step when it
+        would show nothing: no block is written then, only a `study_now_nothing_due` record.
+        Raises ValueError for a position outside the section."""
         path = self.experiment_book(book, chapter)
         if path is None:
             return Step()
@@ -349,6 +349,13 @@ class WordBlocks:
             )
             trial.reading_review_returns = {entry["word"]: entry["seconds"] for entry in returns}
             if draw_next_item(self.state, trial, now, self.settings).reason is None:
+                self.write(
+                    events.KIND_STUDY_NOW_NOTHING_DUE,
+                    now,
+                    book=book,
+                    chapter=chapter,
+                    position_eojeol=position,
+                )
                 return Step()
             block = self.open_block(book, chapter, TRIGGER_MENU, now, expected, returns)
             return self.next_step(block, now)

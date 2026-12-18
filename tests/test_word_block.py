@@ -996,10 +996,17 @@ def test_a_block_from_the_menu_shows_the_items_a_block_at_a_section_end_would(bl
 
 def test_a_block_from_the_menu_is_written_only_when_something_is_due(blocks):
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
-    lines = len(read_events(blocks.log))
-    assert blocks.study_now(BOOK, 1, 0).done  # every card was just answered; no probe is due
-    assert len(read_events(blocks.log)) == lines
-    assert blocks.study_now("story", 0, 0).done  # a book that is not a retelling
+    lines = read_events(blocks.log)
+    blocks.now.tick(seconds=5)
+    assert blocks.study_now(BOOK, 1, 2).done  # every card was just answered; no probe is due
+    # no block: one line that records the request
+    (record,) = read_events(blocks.log)[len(lines) :]
+    assert record["kind"] == "study_now_nothing_due" and record["time"] == blocks.now().isoformat()
+    assert (record["book"], record["chapter"], record["position_eojeol"]) == (BOOK, 1, 2)
+    assert len(blocks.state.blocks) == 1
+    assert comparable(LaneState.from_log(blocks.log)) == comparable(blocks.state)
+    assert blocks.study_now("story", 0, 0).done  # a book that is not a retelling: no record
+    assert len(read_events(blocks.log)) == len(lines) + 1
     with pytest.raises(ValueError):
         blocks.study_now(BOOK, 1, 6)  # the section has six eojeol
     assert not blocks.start(BOOK, 1).done
@@ -1048,7 +1055,7 @@ def test_the_menu_route_opens_a_block_of_the_dev_view_and_says_when_nothing_is_d
     )
     url = f"/dev/reader/books/{BOOK}/chapters/1/word-block/study-now"
     assert client.post(url, json={"position": 0}).json()["done"] is True  # no word tracked yet
-    assert not dev.log.exists()
+    assert [event["kind"] for event in read_events(dev.log)] == ["study_now_nothing_due"]
     first = client.get(f"/dev/reader/books/{BOOK}/chapters/0/word-block").json()
     client.post("/dev/reader/word-block/later", json={"showing": first["item"]["showing"]})
     # the cards the reader left with Later
