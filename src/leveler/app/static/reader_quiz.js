@@ -11,9 +11,15 @@ const element = (id) => document.getElementById(id);
 const LETTERS = "ABCDE";
 
 let open = false;
+let leave = null; // closes the open quiz as Later did: the reading goes on, the rest stays unasked
 
 export function quizOpen() {
   return open;
+}
+
+// Leaves the open quiz for the reading; the reader's menu offers it while a quiz is open.
+export function leaveSectionQuiz() {
+  if (open) leave();
 }
 
 export function pendingQuestions(quiz) {
@@ -202,7 +208,7 @@ export function openQuiz(content, finished) {
     scrollOptionsToTop();
   };
 
-  element("quiz-later").onclick = close;
+  leave = close;
   if (quiz.rated) ask();
   else askHowItWas();
 }

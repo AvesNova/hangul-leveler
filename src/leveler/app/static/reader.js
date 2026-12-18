@@ -1,7 +1,7 @@
 import { reloadIfOutOfDate } from "/static/app_version.js";
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
-import { openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
+import { leaveSectionQuiz, openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
 import { leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 import { syncButton } from "/static/sync.js";
@@ -609,11 +609,13 @@ element("open-reader-menu").addEventListener("click", () => {
   // The word cards are the experiment's, which runs in rewritten books only. While a block is
   // over the page, the menu offers the way back to reading in place of more cards.
   const blockOpen = wordBlockOpen();
-  element("study-now").hidden = blockOpen || !(data && library.books[data.book]?.word_blocks);
+  const sectionQuizOpen = quizOpen();
+  element("study-now").hidden = blockOpen || sectionQuizOpen || !(data && library.books[data.book]?.word_blocks);
   element("stop-cards").hidden = !blockOpen;
+  element("stop-quiz").hidden = !sectionQuizOpen;
   // Sync ends in a reload, which would drop an open quiz or block (as an app update never
   // reloads over them); with nothing open the reader comes back to this page.
-  element("sync").hidden = blockOpen || quizOpen();
+  element("sync").hidden = blockOpen || sectionQuizOpen;
   menu.showModal();
   syncReadingClock();
 });
@@ -641,6 +643,11 @@ syncButton(element("sync"), (text) => {
 element("stop-cards").addEventListener("click", () => {
   menu.close();
   leaveWordBlock();
+});
+// Later, in the quiz: the reading goes on and the questions not yet answered stay unasked.
+element("stop-quiz").addEventListener("click", () => {
+  menu.close();
+  leaveSectionQuiz();
 });
 menu.addEventListener("click", (event) => {
   const button = event.target.closest("[data-chapter]");

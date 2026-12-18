@@ -1989,6 +1989,9 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
         html = client.get(page).text
         menu = html.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
         assert '<button type="button" id="stop-cards" class="choice study-now" hidden>' in menu
+        # the section quiz's way out is in the menu too, not beside its Next button
+        assert '<button type="button" id="stop-quiz" class="choice study-now" hidden>' in menu
+        assert 'id="quiz-later"' not in html
     for element_id in ("word", "prompt", "meaning", "answer-row", "grade-row", "next", "back"):
         assert f'id="{element_id}"' in quiz  # what static/quiz_screens.js drives
     # the word block's own elements are in the shared markup, hidden until a screen of a
