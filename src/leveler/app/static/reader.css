@@ -164,6 +164,7 @@ main:has(.reader) {
 }
 .reader-menu::backdrop { background: #1118; }
 .reader-menu-heading, .reader-setting { display: flex; align-items: center; justify-content: space-between; }
+.reader-menu-actions { display: flex; gap: 0.25rem; }
 .reader-menu h2 { margin: 1.25rem 0 0.35rem; font-size: 0.82rem; color: var(--muted); }
 .study-now { width: 100%; margin-top: 1rem; }
 /* One shrinkable column: with the default auto column, the book select's full title width

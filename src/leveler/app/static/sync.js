@@ -1,6 +1,6 @@
-// The home page's Sync button: send everything still waiting in this browser (reading events of
-// both reader views, quiz answers), then reload the page: a page names its scripts by the app's
-// version, so the reload brings the newest ones.
+// Sync, on the home page and in the reader's menu: send everything still waiting in this browser
+// (reading events of both reader views, quiz answers), then reload the page: a page names its
+// scripts by the app's version, so the reload brings the newest ones.
 "use strict";
 
 import { flush } from "/static/quiz_queue.js";
@@ -29,23 +29,24 @@ async function sendReading() {
   return { sent, left };
 }
 
-const button = document.getElementById("sync");
-const status = document.getElementById("sync-status");
-button?.addEventListener("click", async () => {
-  button.disabled = true;
-  status.textContent = "Sending…";
-  try {
-    const reading = await sendReading();
-    const quizDone = await flush();
-    if (reading.left || !quizDone) {
-      status.textContent = `Sent ${reading.sent} reading events; some data is still waiting (no connection?).`;
+// Makes `button` sync when tapped; `showStatus(text)` shows how it is going.
+export function syncButton(button, showStatus) {
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    showStatus("Sending…");
+    try {
+      const reading = await sendReading();
+      const quizDone = await flush();
+      if (reading.left || !quizDone) {
+        showStatus(`Sent ${reading.sent} reading events; some data is still waiting (no connection?).`);
+        button.disabled = false;
+        return;
+      }
+      showStatus(`Sent ${reading.sent} reading events. Updating the app…`);
+      location.reload();
+    } catch {
+      showStatus("Could not reach the server; nothing was lost. Try again.");
       button.disabled = false;
-      return;
     }
-    status.textContent = `Sent ${reading.sent} reading events. Updating the app…`;
-    location.reload();
-  } catch {
-    status.textContent = "Could not reach the server; nothing was lost. Try again.";
-    button.disabled = false;
-  }
-});
+  });
+}

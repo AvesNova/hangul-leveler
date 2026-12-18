@@ -46,6 +46,16 @@ def test_home_links_to_results_and_quiz(client):
     assert 'href="/results"' in page and 'href="/quiz"' in page
 
 
+def test_home_and_the_reader_menu_share_one_sync_button(client):
+    home = client.get("/").text
+    assert 'id="sync"' in home and "syncButton(" in home
+    for path in ("/reader", "/dev/reader"):
+        menu = client.get(path).text.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
+        assert 'id="sync" aria-label="Sync"' in menu
+    assert "export function syncButton(" in client.get("/static/sync.js").text
+    assert 'syncButton(element("sync")' in client.get("/static/reader.js").text
+
+
 def test_vendored_scripts_are_served_locally(client):
     for name in ("htmx.min.js", "vega.min.js", "vega-lite.min.js", "vega-embed.min.js"):
         assert client.get(f"/static/{name}").status_code == 200

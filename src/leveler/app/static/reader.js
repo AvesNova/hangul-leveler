@@ -4,6 +4,7 @@ import { base, stateKey } from "/static/reader_mode.js";
 import { openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
 import { leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
+import { syncButton } from "/static/sync.js";
 
 const element = (id) => document.getElementById(id);
 const library = JSON.parse(element("reader-data").textContent);
@@ -610,6 +611,9 @@ element("open-reader-menu").addEventListener("click", () => {
   const blockOpen = wordBlockOpen();
   element("study-now").hidden = blockOpen || !(data && library.books[data.book]?.word_blocks);
   element("stop-cards").hidden = !blockOpen;
+  // Sync ends in a reload, which would drop an open quiz or block (as an app update never
+  // reloads over them); with nothing open the reader comes back to this page.
+  element("sync").hidden = blockOpen || quizOpen();
   menu.showModal();
   syncReadingClock();
 });
@@ -626,6 +630,11 @@ element("study-now").addEventListener("click", () => {
   };
   void studyNow(data, page.start, finished, queueSent());
   syncReadingClock(); // the block is open from here (the menu's close event comes later)
+});
+// The status line shows how the sync is going; the menu closes so that it can be seen.
+syncButton(element("sync"), (text) => {
+  menu.close();
+  status.textContent = text;
 });
 // Later: the block ends, what is left of it stays due, and reading goes on as after the block.
 // The reading clock stays stopped until the block has closed.
