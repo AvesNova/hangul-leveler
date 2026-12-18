@@ -170,8 +170,8 @@ def section_reading_seconds(
     views: Sequence[PageView], book: str, chapter: int, longest_page_seconds: float
 ) -> float:
     """The measured reading time of a section: the time from shown to turned of each of its
-    pages' first completed views (the phone's monotonic clock), a page counting at most
-    `longest_page_seconds`."""
+    pages' first completed views (on the page's reading clock, which stops while the menu or
+    a word block is over the page), a page counting at most `longest_page_seconds`."""
     total = 0.0
     for view in views:
         shown = view.shown

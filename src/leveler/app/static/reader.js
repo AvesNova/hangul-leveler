@@ -70,12 +70,30 @@ async function sendQueued() {
   }
 }
 
+// The reading clock that page times are logged in (`elapsed_ms`): the phone's monotonic clock,
+// stopped while the menu, the comprehension quiz or a word block is over the page, so that the
+// time from a page's "shown" to its "advance" is reading time only.
+let pausedMs = 0; // the clock's stopped time so far in this visit
+let pausedSince = null; // when the clock stopped, while it is stopped
+const readingClock = () => (pausedSince ?? performance.now()) - pausedMs;
+
+// Stops or restarts the reading clock to match what is over the page now. Called whenever the
+// menu, the quiz or a word block opens or closes.
+function syncReadingClock() {
+  const covered = menu.open || quizOpen() || wordBlockOpen();
+  if (covered && pausedSince === null) pausedSince = performance.now();
+  if (!covered && pausedSince !== null) {
+    pausedMs += performance.now() - pausedSince;
+    pausedSince = null;
+  }
+}
+
 function record(kind, fields = {}) {
   const page = pages[current];
   if (!page) return;
   queue.push({
     id: crypto.randomUUID(), visit, book: data.book, chapter: data.chapter, version: data.version,
-    time: new Date().toISOString(), elapsed_ms: performance.now(),
+    time: new Date().toISOString(), elapsed_ms: readingClock(),
     kind, page_view: pageView, start: page.start, end: page.end, ...fields,
   });
   save(queueKey, queue);
@@ -414,15 +432,22 @@ function turn(direction) {
       keepNextReady(); // again while the quiz is answered: the newest copy of what comes next
       const section = data;
       // The block waits for the page times just logged: its length follows them.
-      const wordBlock = () => void openWordBlock(section, go, queueSent());
+      const wordBlock = () => {
+        void openWordBlock(section, () => { syncReadingClock(); go(); }, queueSent());
+        syncReadingClock();
+      };
       // An out-of-date page reloads here, before the quiz and the block, which need the
       // server's newest scripts; the reader comes back to this page and turns it again.
       // (The events still to send are kept in this browser, so a reload loses none.)
       endingSection = true;
       void reloadIfOutOfDate().then(() => {
         endingSection = false;
-        if (quizPending(section.quiz)) openQuiz(section, wordBlock);
-        else wordBlock();
+        if (quizPending(section.quiz)) {
+          openQuiz(section, wordBlock);
+          syncReadingClock();
+        } else {
+          wordBlock();
+        }
       });
     } else {
       go();
@@ -583,14 +608,21 @@ element("open-reader-menu").addEventListener("click", () => {
   // The word cards are the experiment's, which runs in rewritten books only.
   element("study-now").hidden = !(data && library.books[data.book]?.word_blocks);
   menu.showModal();
+  syncReadingClock();
 });
+menu.addEventListener("close", syncReadingClock);
 // The cards due now, in the middle of reading: the same word block as after a section, over
 // this page; the reader comes back to it.
 element("study-now").addEventListener("click", () => {
   menu.close();
   const page = pages[current];
   if (!page || loading || endingSection || quizOpen() || wordBlockOpen()) return;
-  void studyNow(data, page.start, (message) => { if (message) flashStatus(message); }, queueSent());
+  const finished = (message) => {
+    syncReadingClock();
+    if (message) flashStatus(message);
+  };
+  void studyNow(data, page.start, finished, queueSent());
+  syncReadingClock(); // the block is open from here (the menu's close event comes later)
 });
 menu.addEventListener("click", (event) => {
   const button = event.target.closest("[data-chapter]");

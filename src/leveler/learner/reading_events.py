@@ -28,6 +28,9 @@ class ReadingEvent(BaseModel):
     chapter: int = Field(ge=0)
     version: str = Field(pattern=r"^[0-9a-f]{16}$")
     time: AwareDatetime
+    # The page's reading clock (`static/reader.js`): the phone's monotonic clock, stopped while
+    # the menu, the comprehension quiz or a word block is over the page. Only differences
+    # within one visit mean anything. Lines logged before 2026-12-18 ran it without stops.
     elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
     # undo: the tap was a misclick (counts as no tap); check: the reader tapped, saw the gloss
     # and marked it "just checking" (not totally sure: between a lookup and no tap).

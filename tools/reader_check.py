@@ -2,8 +2,9 @@
 
 Drives the dev view (/dev/reader), so nothing reaches the reading log: opens a chapter, taps a
 grammar point, taps elsewhere with the bubble open, marks the point "just checking", undoes it,
-and switches fonts. Prints each check and saves a screenshot per step. Screenshots show book
-text: keep them out of the repository (the default folder is outside it).
+switches fonts, and checks on the next page that time with the menu open is not logged as
+reading time. Prints each check and saves a screenshot per step. Screenshots show book text:
+keep them out of the repository (the default folder is outside it).
 
     uv run --with playwright python tools/reader_check.py BOOK CHAPTER [--out DIR] [--url URL]
 
@@ -69,6 +70,13 @@ def main() -> None:
             localStorage.setItem("dev:reader:{args.book}:resume", "{args.chapter}");"""
         )
         page = context.new_page()
+        posted: list[dict] = []  # the reading events the page sends
+
+        def take_events(request) -> None:
+            if request.method == "POST" and request.url.endswith("/dev/reader/events"):
+                posted.extend(json.loads(request.post_data)["events"])
+
+        page.on("request", take_events)
         page.goto(f"{args.url}/dev/reader")
         page.wait_for_selector(".reading-word")
         page.evaluate("document.fonts.ready")
@@ -168,6 +176,26 @@ def main() -> None:
         )
         check("the Korean web fonts loaded", all(loaded))
         check("the three font settings differ", len(set(families.values())) == 3)
+
+        # On the next page, about two seconds of reading around three seconds with the menu
+        # open, then a turn.
+        page.keyboard.press("ArrowRight")
+        page.wait_for_timeout(1000)
+        page.tap("#open-reader-menu")
+        page.wait_for_timeout(3000)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(1000)
+        page.keyboard.press("ArrowRight")
+        page.wait_for_timeout(1500)
+        advance = next(event for event in reversed(posted) if event["kind"] == "advance")
+        shown = next(
+            event
+            for event in posted
+            if event["kind"] == "shown" and event["page_view"] == advance["page_view"]
+        )
+        seconds = (advance["elapsed_ms"] - shown["elapsed_ms"]) / 1000
+        print(f"     page time logged: {seconds:.2f} s")
+        check("time with the menu open is not reading time", 1.5 < seconds < 3.5)
         browser.close()
     print(f"{failures} failed" if failures else "all checks passed")
     raise SystemExit(1 if failures else 0)
