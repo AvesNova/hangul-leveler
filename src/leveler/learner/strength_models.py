@@ -15,7 +15,12 @@ of every other parameter: a N(0, 1 / REGULARIZATION) prior.
 
 The reading group's three intercept slots hold the thresholds: the no-tap slot is -c_high, the
 check slot a raw width r with c_high - c_low = log(1 + exp(r)) > 0, the tap slot is unused (0).
-The quiz groups are free categorical (softmax) readouts.
+The quiz groups are free categorical (softmax) readouts. Quiz answers given on three buttons
+and on four (observations.py) are separate groups on the one strength scale: nothing ties a
+category of one scale to a category of the other, and a scale with no answers yet keeps its
+parameters at the ridge prior's zero and moves nothing else. Recall (`predict`'s quiz channel,
+`quiz_readout`) is the three-button readout, Know then Match: the answers that pin it down are
+on that scale.
 
 This is the static (constant-learner) model: every reading outcome is one draw of the same
 readout. What repeats ahead of a forecast's present do is the repeat curve (repeat_curve.py),
@@ -34,7 +39,14 @@ from scipy.special import expit, logsumexp
 
 from leveler.learner.class_model import Readout
 from leveler.learner.comparison_models import GROUP_SLICES, REGULARIZATION
-from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS, READING_GROUP
+from leveler.learner.event_replay import (
+    EMISSION_INDEX,
+    EMISSIONS,
+    FOUR_BUTTON_FIRST_GROUP,
+    GROUPS,
+    READING_GROUP,
+    second_tap_group,
+)
 from leveler.learner.ordered_readout import (
     NO_TAP_INDEX,
     ordered_log_probabilities,
@@ -44,6 +56,10 @@ from leveler.learner.repeat_curve import ReadingTerms, RepeatCurve, outcome_prob
 
 # Each conditional group has a reference slope of zero. For the first response, the
 # low-strength options may decrease and Know may increase, allowing Familiar a middle peak.
+# The four-button groups follow the same pattern: Familiar is the first tap's reference,
+# Unknown may only fall with strength, Guess and Known only rise; the second tap's Known may
+# only rise after a first tap that claimed a meaning (Guess, Known) and is free after one that
+# did not (as Recognized is).
 SLOPE_BOUNDS = {
     (READING_GROUP, "no_tap"): (0, None),
     ("first", "know"): (0, None),
@@ -51,6 +67,13 @@ SLOPE_BOUNDS = {
     ("after_know", "match"): (0, None),
     ("after_familiar", "recognized"): (None, None),
     ("after_new", "recognized"): (None, None),
+    (FOUR_BUTTON_FIRST_GROUP, "unknown"): (None, 0),
+    (FOUR_BUTTON_FIRST_GROUP, "guess"): (0, None),
+    (FOUR_BUTTON_FIRST_GROUP, "known"): (0, None),
+    (second_tap_group("unknown"), "known"): (None, None),
+    (second_tap_group("familiar"), "known"): (None, None),
+    (second_tap_group("guess"), "known"): (0, None),
+    (second_tap_group("known"), "known"): (0, None),
 }
 SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
 EMISSION_CHANNEL = np.array([int(group != READING_GROUP) for group, _ in EMISSIONS])
@@ -127,7 +150,18 @@ class StrengthModel:
         intercept_end = mean_columns + len(EMISSIONS)
         slope_end = intercept_end + len(SLOPE_INDEX)
         offset_end = slope_end + books
-        initial_slopes = [(-0.5 if bound == (None, 0) else 0.5) for bound in SLOPE_BOUNDS.values()]
+        # A slope starts half a unit into the side its bound allows. A group with no evidence
+        # has no likelihood term, only the ridge penalty: it starts at that penalty's optimum,
+        # 0, stays there, and so leaves the search over every other parameter as it was.
+        answered = counts.sum(axis=(0, 1)) > 0
+        initial_slopes = [
+            0.0
+            if not any(answered[EMISSION_INDEX[group, value]] for value in GROUPS[group])
+            else -0.5
+            if bound == (None, 0)
+            else 0.5
+            for (group, _), bound in SLOPE_BOUNDS.items()
+        ]
         if initial is None or initial.shape != (offset_end,) or coupled:
             initial = np.r_[
                 np.zeros(intercept_end),

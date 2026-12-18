@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from leveler.learner.log_annotations import FIELD_ANSWER, KIND_CORRECTION
-from leveler.learner.observations import ANSWERS, KIND_VOCABULARY_ANSWER
+from leveler.learner.observations import KIND_VOCABULARY_ANSWER, THREE_BUTTON_ANSWERS
 from leveler.learner.quiz_types import SCREEN_ANSWER
 
 NEW_NAME_OF = {"know": "know", "unsure": "familiar", "dont_know": "new", "looks_made_up": "new"}
@@ -41,7 +41,7 @@ def _renamed(value, where: str):
         return None
     if value in NEW_NAME_OF:
         return NEW_NAME_OF[value]
-    if value in ANSWERS:
+    if value in THREE_BUTTON_ANSWERS:
         return value
     raise ConversionError(f"{where}: unknown answer {value!r}")
 

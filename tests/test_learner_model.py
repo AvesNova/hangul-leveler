@@ -29,6 +29,7 @@ def make_observation(identifier="a-1", **changes) -> Observation:
         "word": "단어",
         "part_of_speech": "NOUN",
         "is_real_word": True,
+        "answer_scale": "know_familiar_new",
         "answer": "know",
         "response_ms": 1200,
         "purpose": "general",
@@ -59,7 +60,33 @@ def test_round_trip(tmp_path):
     assert read_observations(path) == [first, second]
 
 
-@pytest.mark.parametrize("key", ["purpose", "selection", "follow_up", "screen_times"])
+def four_button(identifier="b-1", answer="guess", **changes) -> Observation:
+    scale = "unknown_familiar_guess_known"
+    return make_observation(identifier, answer_scale=scale, answer=answer, **changes)
+
+
+def test_four_button_answers_round_trip_with_and_without_a_second_tap(tmp_path):
+    path = tmp_path / "observations.jsonl"
+    first_tap_only = four_button(follow_up=FollowUp.none(0.6))
+    both_taps = four_button("b-2", follow_up=FollowUp("self_test", 0.4, True, None, "unknown"))
+    made_up = four_button("b-3", answer="unknown", is_real_word=False)
+    old = make_observation()
+    append_records(path, [first_tap_only, both_taps, made_up, old])
+    assert read_observations(path) == [first_tap_only, both_taps, made_up, old]
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [line["answer_scale"] for line in lines] == [
+        "unknown_familiar_guess_known",
+        "unknown_familiar_guess_known",
+        "unknown_familiar_guess_known",
+        "know_familiar_new",
+    ]
+    # both taps are stored as pressed: the second tap never replaces the first
+    assert (lines[1]["answer"], lines[1]["follow_up"]["self_grade"]) == ("guess", "unknown")
+
+
+@pytest.mark.parametrize(
+    "key", ["answer_scale", "purpose", "selection", "follow_up", "screen_times"]
+)
 def test_old_line_without_a_required_key_is_refused(tmp_path, key):
     data = make_observation().to_dict()
     del data[key]
@@ -80,6 +107,10 @@ def test_duplicate_id_refused(tmp_path):
     "changes",
     [
         {"answer": "maybe"},
+        {"answer": "guess"},  # a four-button answer on the three-button scale
+        {"answer_scale": "unknown_familiar_guess_known"},  # "know" is not one of four buttons
+        {"answer_scale": "known_unknown"},
+        {"follow_up": FollowUp("self_test", 0.5, True, None, "known")},  # a second tap
         {"kind": "tap"},
         {"time": "2026-01-02T03:04:05"},
     ],
@@ -87,6 +118,19 @@ def test_duplicate_id_refused(tmp_path):
 def test_invalid_observation(changes):
     with pytest.raises(ValueError):
         make_observation(**changes)
+
+
+@pytest.mark.parametrize(
+    "follow_up",
+    [
+        FollowUp("self_test", 0.5, True, None, "match"),  # a three-button reveal answer
+        FollowUp("self_test", 0.5, True, None, "known", "conditioned"),
+        FollowUp("multiple_choice", 0.5, True, CHECK, None),
+    ],
+)
+def test_a_four_button_answer_takes_only_its_own_second_tap(follow_up):
+    with pytest.raises(ValueError):
+        four_button(follow_up=follow_up)
 
 
 @pytest.mark.parametrize(

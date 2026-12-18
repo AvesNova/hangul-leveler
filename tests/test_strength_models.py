@@ -6,7 +6,15 @@ import pytest
 from scipy.optimize import approx_fprime
 
 from leveler.learner import strength_models
-from leveler.learner.event_replay import EMISSION_INDEX, EMISSIONS, READING_GROUP
+from leveler.learner.event_replay import (
+    EMISSION_INDEX,
+    EMISSIONS,
+    FOUR_BUTTON_FIRST_GROUP,
+    GROUPS,
+    READING_GROUP,
+    second_tap_group,
+)
+from leveler.learner.observations import FOUR_BUTTON_ANSWERS, SECOND_TAPS, THREE_BUTTON_ANSWERS
 from leveler.learner.ordered_readout import READING_OUTCOMES, ordered_probabilities
 from leveler.learner.strength_models import StrengthModel
 
@@ -121,3 +129,84 @@ def test_a_check_is_evidence_between_a_tap_and_no_tap():
     assert tap[0] > check[0] > no_tap[0]  # P(tap) next time
     means = (model.reading_terms(word, seen).posterior * model.nodes).sum(axis=1)
     assert means[0] < means[1] < means[2]  # the posterior mean of the strength itself
+
+
+FOUR_BUTTON_GROUPS = (FOUR_BUTTON_FIRST_GROUP, *map(second_tap_group, FOUR_BUTTON_ANSWERS))
+FOUR_BUTTON_EMISSIONS = [
+    EMISSION_INDEX[group, value] for group in FOUR_BUTTON_GROUPS for value in GROUPS[group]
+]
+
+
+def softmax_draw(generator, logits) -> int:
+    probabilities = np.exp(logits - np.max(logits))
+    return int(generator.choice(len(logits), p=probabilities / probabilities.sum()))
+
+
+def both_scales_evidence(words: int = 1200, seed: int = 0):
+    """Words with a planted strength (the feature plus unit noise). Every word has reading
+    outcomes; half the words one answer on three buttons, the other half one on four with a
+    second tap: each a softmax readout of the strength."""
+    generator = np.random.default_rng(seed)
+    lexical, counts = evidence(seed, words)
+    counts[:, 0] = 0
+    strength = lexical[:, 1] + generator.normal(size=words)
+    for word, s in enumerate(strength):
+        if word % 2:
+            tap = THREE_BUTTON_ANSWERS[softmax_draw(generator, np.array([1.5 * s, 0.0, -1.5 * s]))]
+            counts[word, 0, EMISSION_INDEX["first", tap]] += 1
+            if tap == "know":
+                match = generator.random() < 1 / (1 + np.exp(-(1.5 * s + 1)))
+                counts[word, 0, EMISSION_INDEX["after_know", ("miss", "match")[int(match)]]] += 1
+        else:
+            logits = np.array([-1.5 * s, 0.0, 0.5 * s, 1.5 * s - 0.5])
+            tap = FOUR_BUTTON_ANSWERS[softmax_draw(generator, logits)]
+            counts[word, 0, EMISSION_INDEX[FOUR_BUTTON_FIRST_GROUP, tap]] += 1
+            known = generator.random() < 1 / (1 + np.exp(-1.5 * s))
+            counts[word, 0, EMISSION_INDEX[second_tap_group(tap), SECOND_TAPS[int(known)]]] += 1
+    return lexical, counts
+
+
+def test_without_four_button_answers_their_parameters_stay_at_zero():
+    """A scale nobody has answered on has no likelihood term: its intercepts and slopes start at
+    the ridge penalty's optimum, zero, and stay there, and its groups read out as uniform."""
+    lexical, counts = evidence(words=200)
+    counts[:, :, FOUR_BUTTON_EMISSIONS] = 0
+    model = StrengthModel.fit(lexical, counts, points=9)
+    assert (model.intercepts[FOUR_BUTTON_EMISSIONS] == 0).all()
+    assert (model.slopes[FOUR_BUTTON_EMISSIONS] == 0).all()
+    assert abs(model.slopes[EMISSION_INDEX[READING_GROUP, "no_tap"]]) > 0.1  # the rest is fitted
+
+
+def test_four_button_answers_are_read_on_the_shared_strength():
+    """Four-button taps get their own slopes, and a word answered only on four buttons moves
+    the recall readout, which stays the three-button one (Know then Match)."""
+    lexical, counts = both_scales_evidence()
+    model = StrengthModel.fit(lexical, counts, points=9)
+    first = {
+        tap: model.slopes[EMISSION_INDEX[FOUR_BUTTON_FIRST_GROUP, tap]]
+        for tap in FOUR_BUTTON_ANSWERS
+    }
+    assert first["unknown"] < -0.3 and first["familiar"] == 0 and first["known"] > 0.3
+    assert first["guess"] >= 0
+    assert model.slopes[EMISSION_INDEX[second_tap_group("known"), "known"]] > 0.3
+
+    def seen(*emissions):
+        """The evidence of one word answered once: these emissions and nothing else."""
+        word = np.zeros((1, counts.shape[1], len(EMISSIONS)))
+        for emission in emissions:
+            word[0, 0, EMISSION_INDEX[emission]] = 1
+        return word
+
+    def recall(*emissions):
+        return float(model.quiz_readout(lexical[:1], seen(*emissions)).recall[0])
+
+    def no_tap(*emissions):
+        return float(
+            model.predict(lexical[:1], seen(*emissions), np.zeros(1, int), np.ones(1, int))[0]
+        )
+
+    pressed_known = (FOUR_BUTTON_FIRST_GROUP, "known")
+    assert recall((FOUR_BUTTON_FIRST_GROUP, "unknown")) < recall() < recall(pressed_known)
+    assert recall(pressed_known) < recall(pressed_known, ("second_after_known", "known"))
+    assert recall(pressed_known, ("second_after_known", "unknown")) < recall(pressed_known)
+    assert no_tap((FOUR_BUTTON_FIRST_GROUP, "unknown")) < no_tap() < no_tap(pressed_known)

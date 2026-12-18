@@ -5,10 +5,21 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from leveler.learner.model_checks import TransitionTable, calibrate, wilson_interval
+from leveler.learner.model_checks import (
+    TransitionTable,
+    calibrate,
+    three_button_later_rows,
+    wilson_interval,
+)
+from leveler.learner.observations import FOUR_BUTTON_SCALE
 from leveler.learner.occasions import (
+    FOUR_BUTTONS,
+    KNOWN_TAP,
     MATCH_GRADE,
     NO_GRADE,
+    SECOND_TAP_KNOWN,
+    SECOND_TAP_UNKNOWN,
+    THREE_BUTTONS,
     build_occasion_data,
     fittable_observations,
 )
@@ -32,6 +43,63 @@ def test_one_occasion_per_answer_line_with_its_readings():
     assert list(data.word_index) == [0, 0, 1, -1, -1]
     assert list(data.first_tap) == [1, 2, 0, 0, 2]  # the new answer is first tap 0
     assert list(data.self_grade) == [NO_GRADE, MATCH_GRADE, NO_GRADE, NO_GRADE, NO_GRADE]
+
+
+def four(index, word, tap, real=True, second_tap=None):
+    return observation(index, word, tap, real, grade=second_tap, scale=FOUR_BUTTON_SCALE)
+
+
+def mixed_data():
+    observations = [
+        four(0, "w0", "guess"),
+        four(1, "w0", "known", second_tap="unknown"),
+        observation(2, "w1", "familiar", True),
+        four(3, "w1", "familiar", second_tap="known"),
+        four(4, "fake0", "unknown", real=False),
+        observation(5, "w2", "new", True),
+        observation(6, "w2", "know", True, grade="match"),
+        four(7, "w3", "unknown"),
+        observation(8, "w3", "familiar", True),
+    ]
+    return build_occasion_data(observations, make_source(4))
+
+
+def test_an_occasion_keeps_its_scale_and_its_taps_are_indices_on_that_scale():
+    data = mixed_data()
+    three, four_buttons = THREE_BUTTONS, FOUR_BUTTONS
+    assert list(data.scale) == [
+        four_buttons, four_buttons, three, four_buttons, four_buttons, three, three,
+        four_buttons, three,
+    ]  # fmt: skip
+    assert list(data.four_button) == [s == four_buttons for s in data.scale]
+    assert (data.three_button == ~data.four_button).all()
+    # unknown / familiar / guess / known are 0..3; new / familiar / know are 0..2
+    assert list(data.first_tap) == [2, KNOWN_TAP, 1, 1, 0, 0, 2, 0, 1]
+    assert list(data.self_grade) == [
+        NO_GRADE, SECOND_TAP_UNKNOWN, NO_GRADE, SECOND_TAP_KNOWN, NO_GRADE, NO_GRADE,
+        MATCH_GRADE, NO_GRADE, NO_GRADE,
+    ]  # fmt: skip
+    part = data.take_rows(np.array([1, 2]))
+    assert list(part.scale) == [four_buttons, three] and list(part.first_tap) == [KNOWN_TAP, 1]
+    sample = data.resample_words(np.random.default_rng(0))
+    assert len(sample.scale) == sample.occasion_count
+
+
+def test_a_four_button_second_tap_is_a_reveal_and_ends_what_the_fit_keeps():
+    observations = [
+        four(0, "w0", "guess"),
+        four(1, "w0", "known", second_tap="known"),  # the first reveal: kept whole
+        four(2, "w0", "known"),  # after the reveal: excluded
+        observation(3, "w0", "know", True),  # and on either scale
+    ]
+    kept, excluded = fittable_observations(observations)
+    assert [o.id for o in kept] == ["o0", "o1"] and excluded == 2
+
+
+def test_the_transition_table_takes_pairs_answered_on_three_buttons_both_times():
+    data = mixed_data()
+    # w2 was answered twice on three buttons; w0 twice on four, w1 and w3 once on each
+    assert list(three_button_later_rows(data)) == [6]
 
 
 def test_units_keep_a_real_word_together_and_split_made_up_words():

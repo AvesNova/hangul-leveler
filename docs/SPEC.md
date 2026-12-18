@@ -119,6 +119,15 @@ reader; a separate `books/` package is part of the target structure.
   repo, one event per line: the data is a log by nature, each session adds a few readable lines,
   backups are small pushes, and at one learner's scale it loads in milliseconds. Derived values
   (frequency rank, θ) are computed, not stored.
+- **The answer scale.** Every vocabulary answer carries a required `answer_scale`, the buttons
+  its taps were given on, written right before `answer`: `know_familiar_new` (three buttons:
+  `answer` is `know` / `familiar` / `new`, then a reveal question that depends on it) or
+  `unknown_familiar_guess_known` (four buttons: `answer` is `unknown` / `familiar` / `guess` /
+  `known`; where the meaning was then shown, a second tap `unknown` / `known` is stored in
+  `follow_up.self_grade` with path `self_test`, next to the first tap, never replacing it).
+  Both taps are stored as pressed. No category of one scale is mapped to a category of the
+  other, and the scale is never inferred from `source`: a model reads the two as separate
+  readouts of the same word (§ learner model).
 - **The follow-up record.** Every vocabulary answer carries a required `follow_up`:
   `{path, path_probability, decided_before_answer, multiple_choice, self_grade, reveal_protocol}`. `path` is
   `none` or `self_test`, drawn before the answer, and `path_probability` is the
@@ -126,9 +135,10 @@ reader; a separate `books/` package is part of the target structure.
   unknown). Early logs also hold a `multiple_choice` path and record,
   `{version, options, correct_option, chosen, correct}`: multiple choice is no longer asked, no
   model uses it, and the log reader keeps parsing those old records (the field is null in new
-  ones). `self_grade` is `match` / `miss`, `recognized` / `unrecognized`, or null. The outcome names
-  encode which question was asked. `reveal_protocol` distinguishes `conditioned` from
-  `recoded` outcomes. A made-up word keeps the path it drew but has
+  ones). On three buttons `self_grade` is `match` / `miss`, `recognized` / `unrecognized`, or null:
+  the outcome names encode which question was asked, and `reveal_protocol` distinguishes
+  `conditioned` from `recoded` outcomes. On four buttons it is the second tap, `unknown` /
+  `known`, or null, and there is no `reveal_protocol`. A made-up word keeps the path it drew but has
   no self-grade (the validation quiz shows it a "made-up word" card;
   the general quiz just moves on).
 - **The screen timeline.** Every answer carries a required `screen_times`:
@@ -189,7 +199,13 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
 - **Every user action is evidence.** Each class has a distribution for the first tap
   (Know / Familiar / New), separate binary distributions for Match and Recognized,
   The first tap determines the
-  reveal question. Old self-grades that followed a multiple choice (no longer asked) remain in
+  reveal question. Answers given on four buttons have distributions of their own in each
+  class: one for the first tap (Unknown / Familiar / Guess / Known) and one binary
+  distribution for the second tap (Unknown / Known) after each first tap, with pseudo-counts
+  in the same style. The two scales share only the word's class; θ stays P(Know, then Match),
+  the three-button readout, whichever buttons a word was answered on. The continuous strength
+  model does the same with emission groups (`first_of_four`, `second_after_<first tap>`) next
+  to the three-button ones on the one strength scale. Old self-grades that followed a multiple choice (no longer asked) remain in
   the log but are not fitted, as the options had aided them. Made-up words are in class
   unknown by construction, which anchors what guessing looks like. All free probabilities are
   fitted by EM with weak pseudo-counts that fix the ordering of the classes.
@@ -202,7 +218,7 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
   out of the fit, the checks and the bootstrap, but stay untouched in the log: they are the
   corpus for the future time model. The rule goes away with it (knowledge tracing on the three
   classes with an FSRS-style forgetting curve). `OccasionData.excluded_count` and the check
-  report say how many answers it leaves out. `MODEL_VERSION` 6.
+  report say how many answers it leaves out. `MODEL_VERSION` 8.
 - **Fitted on all (usable) vocabulary answers,** general and validation alike: which word a quiz asked
   depended only on its features and on the model, not on the outcome, so the selection can be
   ignored in the likelihood, and most self-grades come from the validation quiz. Validation

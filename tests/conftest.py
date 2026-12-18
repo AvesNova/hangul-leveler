@@ -106,6 +106,7 @@ def learner_args(lexicon, tmp_path_factory) -> list[str]:
             word=word,
             part_of_speech=None,
             is_real_word=real,
+            answer_scale="know_familiar_new",
             answer=answer,
             response_ms=None,
             purpose="general",

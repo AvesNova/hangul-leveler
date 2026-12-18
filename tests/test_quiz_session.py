@@ -564,6 +564,7 @@ def synthetic_observation(identifier, **changes) -> Observation:
         "word": "w" + identifier,
         "part_of_speech": None,
         "is_real_word": True,
+        "answer_scale": "know_familiar_new",
         "answer": "know",
         "response_ms": 1000,
         "purpose": "general",

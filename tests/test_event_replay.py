@@ -17,8 +17,10 @@ from leveler.learner.event_replay import (
     word_emission_counts,
 )
 from leveler.learner.features import WordFeatureSource
+from leveler.learner.observations import FOUR_BUTTON_SCALE
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
+from occasion_simulation import observation
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
@@ -182,3 +184,39 @@ def test_a_check_is_its_own_reading_outcome_between_tap_and_no_tap():
         1,
     ]
     assert counts.sum() == 3  # the gloss exposure is not an emission
+
+
+def test_a_four_button_answer_is_evidence_in_its_own_groups_and_no_recall_target():
+    """Both taps are counted as pressed, in groups no three-button answer counts in; the
+    second tap's group is the one of the first tap it followed. The yes/no recall target stays
+    the three-button one, so a four-button answer has none."""
+    quizzes = [
+        observation(0, "가", "guess", True, scale=FOUR_BUTTON_SCALE),
+        observation(1, "가", "guess", True, grade="unknown", scale=FOUR_BUTTON_SCALE),
+        observation(2, "가", "known", True, grade="known", scale=FOUR_BUTTON_SCALE),
+        observation(3, "가", "familiar", True, grade="recognized"),
+        observation(4, "가짜", "known", False, scale=FOUR_BUTTON_SCALE),  # made up: no occasion
+    ]
+    events = occasions([], quizzes)
+    assert [event.emissions for event in events] == [
+        (("first_of_four", "guess"),),
+        (("first_of_four", "guess"), ("second_after_guess", "unknown"), ("exposure", "reveal")),
+        (("first_of_four", "known"), ("second_after_known", "known"), ("exposure", "reveal")),
+        (("first", "familiar"), ("after_familiar", "recognized"), ("exposure", "reveal")),
+    ]
+    assert [event.result for event in events] == [None, None, None, False]
+    counts = word_emission_counts(events)["가"][0]
+    assert counts[EMISSION_INDEX["first_of_four", "guess"]] == 2
+    assert counts[EMISSION_INDEX["second_after_guess", "unknown"]] == 1
+    assert counts[EMISSION_INDEX["second_after_known", "known"]] == 1
+    assert counts[EMISSION_INDEX["first", "familiar"]] == 1
+    assert counts[EMISSION_INDEX["first", "know"]] == 0  # "known" is not "know"
+    assert counts.sum() == 7
+    four_button_groups = {group for group, _ in EMISSIONS if "four" in group or "second" in group}
+    assert four_button_groups == {
+        "first_of_four",
+        "second_after_unknown",
+        "second_after_familiar",
+        "second_after_guess",
+        "second_after_known",
+    }

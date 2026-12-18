@@ -28,6 +28,7 @@ def make_observation(identifier="a-1", **changes) -> Observation:
         "word": "w" + identifier,
         "part_of_speech": None,
         "is_real_word": True,
+        "answer_scale": "know_familiar_new",
         "answer": "new",
         "response_ms": 1000,
         "purpose": "general",
@@ -97,6 +98,46 @@ def test_corrections_change_the_effective_answer_and_self_grade(log):
     assert first.answer == "know" and first.follow_up.self_grade == "recognized"
     assert second.answer == "new" and second.follow_up.self_grade == "unrecognized"
     assert "new" in log.read_text().splitlines()[0]  # the original tap is still in the file
+
+
+def four_button(identifier, answer, second_tap) -> Observation:
+    return make_observation(
+        identifier,
+        answer_scale="unknown_familiar_guess_known",
+        answer=answer,
+        follow_up=FollowUp("self_test", 0.5, True, None, second_tap),
+    )
+
+
+def test_corrections_of_a_four_button_answer_stay_on_its_own_buttons(tmp_path):
+    path = tmp_path / "observations.jsonl"
+    append_records(path, [four_button("b-1", "guess", "known")])
+    append_records(
+        path,
+        [
+            correction("c-1", "b-1", "answer", "guess", "familiar"),
+            correction("c-2", "b-1", "self_grade", "known", "unknown"),
+        ],
+    )
+    (effective,) = read_observations(path)
+    assert (effective.answer, effective.follow_up.self_grade) == ("familiar", "unknown")
+    original = read_log(path, apply_corrections=False).observations[0]
+    assert (original.answer, original.follow_up.self_grade) == ("guess", "known")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        correction("c-1", "b-1", "answer", "guess", "know"),  # a three-button answer
+        correction("c-1", "b-1", "self_grade", "known", "miss"),  # a three-button reveal answer
+        correction("c-1", "a-1", "answer", "new", "guess"),  # a four-button answer
+        correction("c-1", "a-1", "self_grade", "unrecognized", "known"),  # a second tap
+    ],
+)
+def test_a_correction_to_the_other_scale_makes_the_log_unreadable(log, bad):
+    append_records(log, [four_button("b-1", "guess", "known"), bad])
+    with pytest.raises(ValueError):
+        read_log(log)
 
 
 def test_the_fit_sees_the_corrected_answer_and_never_the_flags_or_stars(log, tmp_path, lexicon):

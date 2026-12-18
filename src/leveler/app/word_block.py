@@ -105,10 +105,11 @@ from leveler.learner.log_annotations import (
     CorrectionRecord,
 )
 from leveler.learner.observations import (
-    ANSWERS,
     KIND_VOCABULARY_ANSWER,
     PATH_SELF_TEST,
     PURPOSE_GENERAL,
+    THREE_BUTTON_ANSWERS,
+    THREE_BUTTON_SCALE,
     FollowUp,
     Observation,
     Record,
@@ -763,6 +764,7 @@ class WordBlocks:
                 word=word.word,
                 part_of_speech=word.part_of_speech,
                 is_real_word=True,
+                answer_scale=THREE_BUTTON_SCALE,
                 answer=answer,
                 response_ms=times.screens[0].duration_ms,
                 purpose=PURPOSE_GENERAL,
@@ -1123,6 +1125,7 @@ def extra_observation(
         word=extra.word,
         part_of_speech=extra.part_of_speech,
         is_real_word=True,
+        answer_scale=THREE_BUTTON_SCALE,
         answer=answer,
         response_ms=times.screens[0].duration_ms,
         purpose=PURPOSE_GENERAL,
@@ -1161,7 +1164,7 @@ def check_answer(item: ShownItem, given: Answers, times: ScreenTimes) -> None:
     else:
         if given.recalled is not None:
             raise ValueError("the item asks for no recall answer")
-        if given.answer not in ANSWERS:
+        if given.answer not in THREE_BUTTON_ANSWERS:
             raise ValueError(f"unknown answer {given.answer!r}")
         if SCREEN_SELF_GRADE not in item.screens:
             if given.self_grade is not None:
@@ -1187,7 +1190,7 @@ def offered_values(field: str, answer: str | None, self_grade: str | None) -> tu
     if field == FIELD_RECALLED:
         return RECALL_ANSWERS
     if field == FIELD_ANSWER:
-        return ANSWERS
+        return THREE_BUTTON_ANSWERS
     return self_grade_corrections(answer, self_grade)
 
 

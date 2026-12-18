@@ -49,7 +49,8 @@ from leveler.text.scorer import scored_lemmas, unit_reading_probability
 # Part of every cached fit's key: bump it when the fitting code or the meaning of a fitted
 # parameter changes, so older cached fits are refitted, never read as current ones.
 # 6: the reading outcome is three-way and ordered (a check is no longer read as a no-tap).
-MODEL_VERSION = 6
+# 7: four-button quiz answers have emission groups of their own.
+MODEL_VERSION = 7
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 

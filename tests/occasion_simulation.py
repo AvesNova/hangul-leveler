@@ -2,10 +2,15 @@
 
 import numpy as np
 
-from leveler.learner.class_model import ClassFit
+from leveler.learner.class_model import ClassFit, prior_answer_probabilities
 from leveler.learner.features import ContinuousScaler, FeatureEncoder, WordFeatureSource
 from leveler.learner.model import LearnerModel
-from leveler.learner.observations import FollowUp, MultipleChoice, Observation
+from leveler.learner.observations import (
+    THREE_BUTTON_SCALE,
+    FollowUp,
+    MultipleChoice,
+    Observation,
+)
 from leveler.learner.occasions import build_occasion_data
 from leveler.text.lexicon.table import Entry, Lexicon
 
@@ -28,8 +33,11 @@ def make_source(size: int) -> WordFeatureSource:
     return WordFeatureSource(Lexicon(entries), facts)
 
 
-def observation(index: int, word: str, tap: str, real: bool, grade=None, check=None):
-    """`check`: an old multiple-choice record, for tests of reading old logs."""
+def observation(
+    index: int, word: str, tap: str, real: bool, grade=None, check=None, scale=THREE_BUTTON_SCALE
+):
+    """`check`: an old multiple-choice record, for tests of reading old logs. `scale`: the
+    buttons `tap` and `grade` were given on."""
     path = "self_test" if grade else "multiple_choice" if check else "none"
     return Observation(
         id=f"o{index}",
@@ -39,6 +47,7 @@ def observation(index: int, word: str, tap: str, real: bool, grade=None, check=N
         word=word,
         part_of_speech=None,
         is_real_word=real,
+        answer_scale=scale,
         answer=tap,
         response_ms=None,
         purpose="general",
@@ -79,6 +88,8 @@ def parametric_model(source, intercept: float, slope: float) -> LearnerModel:
         grade_given_class=np.array(
             [[1.0, 0.0, 1.0, 0.0], [1.0, 0.0, 0.5, 0.5], [0.0, 1.0, 0.0, 1.0]]
         ),
+        four_button_tap_given_class=prior_answer_probabilities().four_button_tap,
+        second_tap_given_class=prior_answer_probabilities().second_tap,
         posterior_by_lemma={},
         log_likelihood=float("nan"),
         iterations=0,

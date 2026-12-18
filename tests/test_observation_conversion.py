@@ -61,7 +61,7 @@ def test_conversion_refuses_to_overwrite_its_source_and_unknown_answers(tmp_path
 def test_a_converted_log_is_read_and_an_old_one_is_not(tmp_path):
     answer = Observation(
         "a-1", "2026-01-01T00:00:00+00:00", "test", "vocabulary_answer", "단어", None, True,
-        "familiar", 1000, "general", None, FollowUp.none(), None,
+        "know_familiar_new", "familiar", 1000, "general", None, FollowUp.none(), None,
     )  # fmt: skip
     old_line = {**answer.to_dict(), "answer": "unsure"}
     old, converted = tmp_path / "old.jsonl", tmp_path / "new.jsonl"

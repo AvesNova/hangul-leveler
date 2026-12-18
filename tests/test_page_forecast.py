@@ -104,6 +104,7 @@ def quiz(word: str, answer: str, at: datetime) -> Observation:
         word=word,
         part_of_speech=None,
         is_real_word=True,
+        answer_scale="know_familiar_new",
         answer=answer,
         response_ms=None,
         purpose="general",

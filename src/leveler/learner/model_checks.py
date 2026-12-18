@@ -7,6 +7,10 @@
    answers (those before the meaning was shown, see occasions.fittable_observations) from the
    word's first answer; compared with what was tapped as a transition table.
 3. Calibration: the out-of-fold predictions of the held-out words against what happened.
+
+Every answer is scored on the scale it was given on (three buttons or four, observations.py),
+so each scale has its own channels. The transition table of check 2 is of three-button answers
+only: a pair of answers on different scales has no cell in it.
 """
 
 from __future__ import annotations
@@ -27,7 +31,9 @@ from leveler.learner.class_model import fit_class_model
 from leveler.learner.occasions import (
     FIRST_TAPS,
     KNOW_TAP,
+    KNOWN_TAP,
     MATCH_GRADE,
+    NO_GRADE,
     NOT_A_WORD,
     RECOGNIZED_GRADE,
     OccasionData,
@@ -39,6 +45,9 @@ BASE_CHANNELS = (
     "first tap (real words)",
     "match",
     "recognition",
+    "four-button first tap (all)",
+    "four-button first tap (real words)",
+    "second tap",
 )
 CHANNELS = BASE_CHANNELS + tuple(f"{c}, validation answers" for c in BASE_CHANNELS)
 BIN_EDGES = (0.0, 0.1, 0.3, 0.7, 0.9, 1.0)
@@ -67,13 +76,21 @@ def channel_means(
     and over its validation answers."""
     tap = first_tap_log_likelihood(predicted, test)
     grade = self_grade_log_likelihood(predicted, test)
+    three, four, real = test.three_button, test.four_button, test.word_index != NOT_A_WORD
     columns = {
-        "first tap (all)": tap,
-        "first tap (real words)": np.where(test.word_index != NOT_A_WORD, tap, np.nan),
-        "match": np.where(np.isin(test.self_grade, (MATCH_GRADE - 1, MATCH_GRADE)), grade, np.nan),
-        "recognition": np.where(
-            np.isin(test.self_grade, (RECOGNIZED_GRADE - 1, RECOGNIZED_GRADE)), grade, np.nan
+        "first tap (all)": np.where(three, tap, np.nan),
+        "first tap (real words)": np.where(three & real, tap, np.nan),
+        "match": np.where(
+            three & np.isin(test.self_grade, (MATCH_GRADE - 1, MATCH_GRADE)), grade, np.nan
         ),
+        "recognition": np.where(
+            three & np.isin(test.self_grade, (RECOGNIZED_GRADE - 1, RECOGNIZED_GRADE)),
+            grade,
+            np.nan,
+        ),
+        "four-button first tap (all)": np.where(four, tap, np.nan),
+        "four-button first tap (real words)": np.where(four & real, tap, np.nan),
+        "second tap": np.where(four & (test.self_grade != NO_GRADE), grade, np.nan),
     }
     result = {}
     for name, values in columns.items():
@@ -114,11 +131,15 @@ def held_out_predictions(
         {c: np.array([r[0][c][1] for r in results]) for c in CHANNELS},
     )
     count = data.occasion_count
-    first_tap, grade = np.zeros((count, 3)), np.zeros((count, 4))
+    out_of_fold = ChannelProbabilities(
+        np.zeros((count, 3)), np.zeros((count, 4)), np.zeros((count, 4)), np.zeros((count, 2))
+    )
     for (_, test_rows), (_, predicted) in zip(rows, results, strict=True):
-        first_tap[test_rows] = predicted.first_tap
-        grade[test_rows] = predicted.self_grade
-    return scores, ChannelProbabilities(first_tap, grade)
+        out_of_fold.first_tap[test_rows] = predicted.first_tap
+        out_of_fold.self_grade[test_rows] = predicted.self_grade
+        out_of_fold.four_button_tap[test_rows] = predicted.four_button_tap
+        out_of_fold.second_tap[test_rows] = predicted.second_tap
+    return scores, out_of_fold
 
 
 @dataclass(frozen=True)
@@ -145,10 +166,24 @@ def first_answer_taps(data: OccasionData, later_rows: np.ndarray) -> np.ndarray:
     return np.array([first_tap_of_word[data.word_index[row]] for row in later_rows], dtype=int)
 
 
+def three_button_later_rows(data: OccasionData) -> np.ndarray:
+    """The later answers of real words that were given on three buttons and whose word's first
+    answer was too: the pairs the transition table has cells for."""
+    first_rows = np.flatnonzero(~data.is_later_answer & data.three_button)
+    words_first_on_three = data.word_index[first_rows]
+    return np.flatnonzero(
+        data.is_later_answer
+        & data.three_button
+        & (data.word_index != NOT_A_WORD)
+        & np.isin(data.word_index, words_first_on_three)
+    )
+
+
 def later_answer_transitions(data: OccasionData, strength: float) -> TransitionTable:
     """Fit on first answers only; predict each later answer's first tap (posterior predictive
-    given the word's first answer) and tabulate it against that first answer."""
-    later_rows = np.flatnonzero(data.is_later_answer & (data.word_index != NOT_A_WORD))
+    given the word's first answer) and tabulate it against that first answer. Three-button
+    pairs only (see `three_button_later_rows`)."""
+    later_rows = three_button_later_rows(data)
     fit = fit_class_model(data.first_answers_only(), strength)
     predicted = fit.predict_occasions(data.take_rows(later_rows), use_posterior=True).first_tap
     earlier = first_answer_taps(data, later_rows)
@@ -216,14 +251,33 @@ def calibrate(
 def channel_calibrations(
     predicted: ChannelProbabilities, data: OccasionData, subset: np.ndarray
 ) -> dict[str, Calibration]:
-    """Calibration of the reveal questions and first tap "know"."""
+    """Calibration of the questions after the reveal and of the strongest first tap, per scale
+    (three buttons: "know"; four buttons: "known")."""
     real = (data.word_index != NOT_A_WORD) & subset
     return {
         **{
             name: calibrate(*reading)
             for name, reading in self_grade_readings(predicted, data, real).items()
         },
-        'first tap "know"': calibrate(
-            predicted.first_tap[real, KNOW_TAP], data.first_tap[real] == KNOW_TAP
+        **{
+            name: calibrate(*reading)
+            for name, reading in top_tap_readings(predicted, data, real).items()
+        },
+    }
+
+
+def top_tap_readings(
+    predicted: ChannelProbabilities, data: OccasionData, subset: np.ndarray
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Predicted and observed share of the strongest first tap on the selected rows, per scale."""
+    three, four = subset & data.three_button, subset & data.four_button
+    return {
+        'first tap "know"': (
+            predicted.first_tap[three, KNOW_TAP],
+            data.first_tap[three] == KNOW_TAP,
+        ),
+        'four-button first tap "known"': (
+            predicted.four_button_tap[four, KNOWN_TAP],
+            data.first_tap[four] == KNOWN_TAP,
         ),
     }

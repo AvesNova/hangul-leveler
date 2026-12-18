@@ -28,7 +28,12 @@ from leveler.learner.model_checks import (
     later_answer_transitions,
 )
 from leveler.learner.observations import Observation
-from leveler.learner.occasions import FIRST_TAPS, OccasionData
+from leveler.learner.occasions import (
+    FIRST_TAPS,
+    FOUR_BUTTON_TAPS,
+    SECOND_TAP_KNOWN,
+    OccasionData,
+)
 
 DISPLAY_ORDER = (2, 1, 0)  # know, familiar, new
 
@@ -172,7 +177,8 @@ def _calibration_section(r: CheckResults) -> list[str]:
     ]
     for subset, channels in r.calibrations.items():
         for name, calibration in channels.items():
-            lines += [f"**{name}, {subset}**\n", *_calibration_table(calibration)]
+            if any(b.count for b in calibration.bins):  # a scale with no answers has no table
+                lines += [f"**{name}, {subset}**\n", *_calibration_table(calibration)]
     return lines
 
 
@@ -182,11 +188,25 @@ def _parameter_section(fit: ClassFit) -> list[str]:
         [name] + [f"{v:.3f}" for v in (*fit.tap_given_class[k], *fit.grade_given_class[k])]
         for k, name in enumerate(CLASS_NAMES)
     ]
+    four_button_header = ["class", *FOUR_BUTTON_TAPS] + [
+        f"known after {first_tap}" for first_tap in FOUR_BUTTON_TAPS
+    ]
+    four_button_rows = [
+        [name]
+        + [f"{v:.3f}" for v in fit.four_button_tap_given_class[k]]
+        + [f"{v:.3f}" for v in fit.second_tap_given_class[k, :, SECOND_TAP_KNOWN]]
+        for k, name in enumerate(CLASS_NAMES)
+    ]
     return [
         "## 4. Fitted parameters\n",
         f"- class thresholds c_1, c_2: {fit.thresholds[0]:.2f}, {fit.thresholds[1]:.2f}",
         f"- converged: {fit.converged} in {fit.iterations} EM iterations, "
         f"log-likelihood {fit.log_likelihood:.1f}",
         "",
+        "Three buttons: the first tap, then each reveal question.\n",
         *table(header, rows),
+        "",
+        "Four buttons: the first tap, then the chance of a second tap Known after each first "
+        "tap (the pseudo-counts alone where no such answer was given).\n",
+        *table(four_button_header, four_button_rows),
     ]

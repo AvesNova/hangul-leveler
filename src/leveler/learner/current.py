@@ -27,7 +27,9 @@ from leveler.learner.strength_selection import DEFAULT_STRENGTHS
 from leveler.paths import DATA_DIR
 from leveler.text.lexicon.table import Lexicon
 
-MODEL_VERSION = 7  # bump when the fitting code, its inputs or its defaults change
+# Bump when the fitting code, its inputs or its defaults change.
+# 8: answers carry their scale; four-button answers have their own class-conditional readouts.
+MODEL_VERSION = 8
 _FIT_LOCK = threading.Lock()  # the app asks from several threads; fit and cache once
 DEFAULT_CACHE_DIR = DATA_DIR / "user" / "cache"
 DEFAULT_FACTS = DATA_DIR / "external" / "glosses" / "krdict_lemma_facts.json"

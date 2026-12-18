@@ -17,9 +17,10 @@ from leveler.learner.log_annotations import (
     LearnLaterRecord,
 )
 from leveler.learner.observations import (
-    ANSWERS,
     KIND_VOCABULARY_ANSWER,
     SELF_GRADES,
+    THREE_BUTTON_ANSWERS,
+    THREE_BUTTON_SCALE,
     FollowUp,
     Observation,
     Record,
@@ -76,7 +77,7 @@ class PhoneAnswer:
     screens."""
 
     word: str
-    answer: str  # one of observations.ANSWERS
+    answer: str  # one of observations.THREE_BUTTON_ANSWERS
     response_ms: int | None
     self_grade: str | None = None
     screen_times: ScreenTimes | None = None
@@ -112,7 +113,7 @@ def observations_from_answers(
         if answer.word in seen:
             raise ValueError(f"{answer.word!r} was answered twice")
         seen.add(answer.word)
-        if answer.answer not in ANSWERS:
+        if answer.answer not in THREE_BUTTON_ANSWERS:
             raise ValueError(f"unknown answer {answer.answer!r}")
         index = index_of[answer.word]
         item = plan.items[index]
@@ -125,6 +126,7 @@ def observations_from_answers(
                 word=item.word,
                 part_of_speech=item.part_of_speech,
                 is_real_word=item.is_real_word,
+                answer_scale=THREE_BUTTON_SCALE,
                 answer=answer.answer,
                 response_ms=answer.response_ms,
                 follow_up=_follow_up(item, answer),
@@ -184,7 +186,7 @@ def corrections_from_phone(
         has_self_grade = SCREEN_SELF_GRADE in item.follow_up.screens
         if correction.field == FIELD_SELF_GRADE and not has_self_grade:
             raise ValueError(f"{item.word!r} has no self-grade to correct")
-        allowed = ANSWERS if correction.field == FIELD_ANSWER else SELF_GRADES
+        allowed = THREE_BUTTON_ANSWERS if correction.field == FIELD_ANSWER else SELF_GRADES
         if correction.old not in allowed or correction.new not in allowed:
             raise ValueError(f"unknown {correction.field} value in {correction!r}")
         target = _observation_id(plan, index)

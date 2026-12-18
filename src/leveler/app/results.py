@@ -20,7 +20,7 @@ from leveler.learner.model import (
     level_size,
     top_population,
 )
-from leveler.learner.model_checks import held_out_predictions
+from leveler.learner.model_checks import held_out_predictions, top_tap_readings
 from leveler.learner.observations import (
     PURPOSE_GENERAL,
     PURPOSE_VALIDATION,
@@ -29,7 +29,6 @@ from leveler.learner.observations import (
 )
 from leveler.learner.occasions import (
     ANSWER_CLASSES,
-    KNOW_TAP,
     NOT_A_WORD,
 )
 from leveler.learner.quiz_design import RANK_BANDS, band_of
@@ -166,10 +165,7 @@ def calibration_rows(model: LearnerModel) -> list[dict]:
     _, predicted = held_out_predictions(data, strength=model.fit.strength)
     real = data.word_index != NOT_A_WORD
     readings = {
-        'first tap "know"': (
-            predicted.first_tap[real, KNOW_TAP],
-            data.first_tap[real] == KNOW_TAP,
-        ),
+        **top_tap_readings(predicted, data, real),
         **self_grade_readings(predicted, data, real),
     }
     rows = []

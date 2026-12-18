@@ -38,8 +38,23 @@ PURPOSE_GENERAL = "general"
 PURPOSE_VALIDATION = "validation"
 PURPOSES = (PURPOSE_GENERAL, PURPOSE_VALIDATION)
 
-# What was actually pressed; the buttons are never merged in the data.
-ANSWERS = ("know", "familiar", "new")
+# What was actually pressed; the buttons are never merged in the data. The first tap was given on
+# one of two scales, and every answer line says which (`answer_scale`):
+#   three buttons   know / familiar / new, then (on the self-test path) a reveal question that
+#                   depends on the first tap: match or miss after know, recognized or
+#                   unrecognized after familiar or new;
+#   four buttons    unknown / familiar / guess / known, then (on the self-test path) the meaning
+#                   and a second tap: unknown or known.
+# No category of one scale is assumed to equal a category of the other ("familiar" had "know" as
+# its neighbour on three buttons and "guess" on four), so a model reads them as separate readouts.
+THREE_BUTTON_SCALE = "know_familiar_new"
+FOUR_BUTTON_SCALE = "unknown_familiar_guess_known"
+THREE_BUTTON_ANSWERS = ("know", "familiar", "new")
+FOUR_BUTTON_ANSWERS = ("unknown", "familiar", "guess", "known")
+ANSWERS_OF_SCALE = {
+    THREE_BUTTON_SCALE: THREE_BUTTON_ANSWERS,
+    FOUR_BUTTON_SCALE: FOUR_BUTTON_ANSWERS,
+}
 
 PATH_NONE = "none"
 # Old records only: early quizzes asked a multiple-choice question after the first answer. Nothing
@@ -48,24 +63,28 @@ PATH_MULTIPLE_CHOICE = "multiple_choice"
 PATH_SELF_TEST = "self_test"
 PATHS = (PATH_NONE, PATH_MULTIPLE_CHOICE, PATH_SELF_TEST)
 
-# The reveal question depends on the initial tap. Store the actual question and answer
-# together so a later first-tap correction cannot reinterpret a recognition as recall.
+# Three buttons: the reveal question depends on the initial tap. Store the actual question and
+# answer together so a later first-tap correction cannot reinterpret a recognition as recall.
 MATCH_GRADES = ("miss", "match")
 RECOGNITION_GRADES = ("unrecognized", "recognized")
 SELF_GRADES = MATCH_GRADES + RECOGNITION_GRADES
 REVEAL_PROTOCOLS = ("conditioned", "recoded")
+# Four buttons: the second tap, given after the meaning was shown. It is stored next to the
+# first tap (as `follow_up.self_grade`) and never replaces it.
+SECOND_TAPS = ("unknown", "known")
+SELF_GRADES_OF_SCALE = {THREE_BUTTON_SCALE: SELF_GRADES, FOUR_BUTTON_SCALE: SECOND_TAPS}
 
 
 def self_grades_for(answer: str) -> tuple[str, str]:
-    """The two buttons offered after this first answer."""
+    """Three buttons: the two buttons offered after this first answer."""
     return MATCH_GRADES if answer == "know" else RECOGNITION_GRADES
 
 
 def self_grade_corrections(answer: str, self_grade: str | None) -> tuple[str, ...]:
-    """What a correction may change a self-grade to (nothing where none was given): the two
-    buttons of the question that goes with the first answer as it now stands, so a misclicked
-    first answer can be put right together with its self-grade, and the two of the question
-    that was asked."""
+    """Three buttons: what a correction may change a self-grade to (nothing where none was
+    given): the two buttons of the question that goes with the first answer as it now stands,
+    so a misclicked first answer can be put right together with its self-grade, and the two of
+    the question that was asked."""
     if self_grade is None:
         return ()
     asked = MATCH_GRADES if self_grade in MATCH_GRADES else RECOGNITION_GRADES
@@ -111,8 +130,12 @@ class FollowUp:
     path_probability      chance of the path actually taken (None: unknown, old data)
     decided_before_answer True if the path was drawn before the first answer (None: unknown)
     multiple_choice       old records only: the multiple-choice question and the pick
-    self_grade            which reveal question and response were recorded, if asked
-    reveal_protocol       conditioned question or recoded historical measurement
+    self_grade            what was pressed after the meaning was shown, if anything was asked:
+                          on three buttons the reveal question's response (SELF_GRADES), on four
+                          buttons the second tap (SECOND_TAPS); the observation checks it against
+                          its scale
+    reveal_protocol       three buttons only: conditioned question or recoded historical
+                          measurement
     """
 
     path: str
@@ -130,7 +153,7 @@ class FollowUp:
         if self.multiple_choice is not None and self.path != PATH_MULTIPLE_CHOICE:
             raise ValueError("a multiple choice was recorded on another path")
         if self.self_grade is not None:
-            if self.self_grade not in SELF_GRADES:
+            if self.self_grade not in SELF_GRADES + SECOND_TAPS:
                 raise ValueError(f"unknown self-grade {self.self_grade!r}")
             if self.path == PATH_NONE:
                 raise ValueError("a self-grade was recorded on the path without follow-up")
@@ -196,8 +219,12 @@ class Observation:
     is_real_word               False for made-up words, which are "not known" by construction
     base_word                  for a made-up word, the real word it was derived from
     context                    {"phrase": ..., "span": [start, end]} when shown inside a phrase
-    answer                     one of ANSWERS; as pressed in the file, after any corrections when
-                               read with `read_log` / `read_observations`
+    answer_scale               THREE_BUTTON_SCALE or FOUR_BUTTON_SCALE: the buttons the first tap
+                               was given on; it decides what `answer` and the follow-up's
+                               self-grade may be
+    answer                     one of the scale's answers (ANSWERS_OF_SCALE); as pressed in the
+                               file, after any corrections when read with `read_log` /
+                               `read_observations`
     response_ms                time from showing the item to the answer
     follow_up                  what was asked after the first answer (see FollowUp)
     screen_times               when each screen was shown and answered (screen_times.py); None
@@ -215,6 +242,7 @@ class Observation:
     word: str
     part_of_speech: str | None
     is_real_word: bool
+    answer_scale: str
     answer: str
     response_ms: int | None
     purpose: str
@@ -231,10 +259,21 @@ class Observation:
             raise ValueError(f"time {self.time!r} has no UTC offset")
         if self.kind not in KINDS:
             raise ValueError(f"unknown kind {self.kind!r}")
-        if self.answer not in ANSWERS:
-            raise ValueError(f"unknown answer {self.answer!r}")
+        if self.answer_scale not in ANSWERS_OF_SCALE:
+            raise ValueError(f"unknown answer scale {self.answer_scale!r}")
+        if self.answer not in ANSWERS_OF_SCALE[self.answer_scale]:
+            raise ValueError(f"unknown answer {self.answer!r} on scale {self.answer_scale!r}")
         if self.purpose not in PURPOSES:
             raise ValueError(f"unknown purpose {self.purpose!r}")
+        follow_up = self.follow_up
+        if follow_up.self_grade not in (None, *SELF_GRADES_OF_SCALE[self.answer_scale]):
+            raise ValueError(
+                f"self-grade {follow_up.self_grade!r} is not on scale {self.answer_scale!r}"
+            )
+        if self.answer_scale == FOUR_BUTTON_SCALE and (
+            follow_up.multiple_choice is not None or follow_up.reveal_protocol is not None
+        ):
+            raise ValueError("a four-button answer has no multiple choice or reveal protocol")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -242,7 +281,7 @@ class Observation:
     @classmethod
     def from_dict(cls, data: dict) -> Observation:
         data = dict(data)
-        for key in ("purpose", "selection", "follow_up", "screen_times"):
+        for key in ("answer_scale", "purpose", "selection", "follow_up", "screen_times"):
             if key not in data:
                 raise ValueError(f"missing required key {key!r}")
         data["follow_up"] = FollowUp.from_dict(data["follow_up"])
@@ -380,7 +419,7 @@ def _target(observations: dict[str, Observation], target: str, record_id: str, p
 def apply_correction(observation: Observation, correction: CorrectionRecord) -> Observation:
     """Return the effective observation after validating the corrected field."""
     if correction.field == FIELD_ANSWER:
-        if correction.new not in ANSWERS:
+        if correction.new not in ANSWERS_OF_SCALE[observation.answer_scale]:
             raise ValueError(f"{correction.id!r}: unknown answer {correction.new!r}")
         return replace(observation, answer=correction.new)
     if correction.field == OLD_FIELD_MULTIPLE_CHOICE:  # old records only
@@ -395,10 +434,12 @@ def apply_correction(observation: Observation, correction: CorrectionRecord) -> 
         )
     if observation.follow_up.self_grade is None:
         raise ValueError(f"{correction.id!r}: the observation has no self-grade to correct")
-    if correction.new not in SELF_GRADES:
+    if correction.new not in SELF_GRADES_OF_SCALE[observation.answer_scale]:
         raise ValueError(f"{correction.id!r}: unknown self-grade {correction.new!r}")
-    if correction.new not in self_grade_corrections(
-        observation.answer, observation.follow_up.self_grade
+    if (
+        observation.answer_scale == THREE_BUTTON_SCALE
+        and correction.new
+        not in self_grade_corrections(observation.answer, observation.follow_up.self_grade)
     ):
         raise ValueError(f"{correction.id!r}: not a self-grade of the answer's reveal question")
     follow_up = replace(observation.follow_up, self_grade=correction.new)

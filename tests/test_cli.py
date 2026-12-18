@@ -175,7 +175,7 @@ def test_learner_model_is_cached_and_refitted_when_the_log_changes(
     assert again.word_recall("먹다") == first.word_recall("먹다")
     extra = Observation(
         "extra", "2026-01-02T00:00:00+00:00", "synthetic", "vocabulary_answer",
-        "밥", None, True, "know", None, "general", None, FollowUp.none(), None,
+        "밥", None, True, "know_familiar_new", "know", None, "general", None, FollowUp.none(), None,
     )  # fmt: skip
     append_records(log, [extra])
     current_model(lexicon, log, facts, cache)

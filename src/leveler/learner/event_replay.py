@@ -10,9 +10,12 @@ from datetime import datetime
 import numpy as np
 
 from leveler.learner.observations import (
-    ANSWERS,
+    FOUR_BUTTON_ANSWERS,
+    FOUR_BUTTON_SCALE,
     MATCH_GRADES,
     PURPOSE_VALIDATION,
+    SECOND_TAPS,
+    THREE_BUTTON_ANSWERS,
     Observation,
     meaning_was_shown,
     quiz_window,
@@ -26,8 +29,13 @@ READING = "reading"
 QUIZ = "quiz"
 CHANNELS = (READING, QUIZ)
 HISTORY_MODES = {"joint": CHANNELS, "reading-only": (READING,), "quiz-only": (QUIZ,)}
-# Each group is one categorical emission. The after_* groups are the reveal question asked after
-# that first answer: match or miss after know, recognized or not after familiar or new.
+# Each group is one categorical emission. A quiz answer was given on three buttons or on four
+# (observations.py), and each scale has its own groups: no category of one is tied to a category
+# of the other, they only share the word's strength.
+# Three buttons: "first" is the first tap, and the after_* groups are the reveal question asked
+# after that first answer: match or miss after know, recognized or not after familiar or new.
+# Four buttons: "first_of_four" is the first tap, and second_after_* the second tap (unknown or
+# known, given once the meaning was shown) after that first tap.
 # A reading outcome is one draw of the word's static (constant-learner) readout: every outcome
 # before a forecast's present is evidence about the word, wherever in a book it appeared. What
 # the repeats between the present and an occurrence do to its outcome is the repeat curve
@@ -36,12 +44,22 @@ HISTORY_MODES = {"joint": CHANNELS, "reading-only": (READING,), "quiz-only": (QU
 # then marked "just checking": not totally sure), no tap. The strength model reads them on one
 # scale with two thresholds (learner/strength_models.py).
 READING_GROUP = "reading"
+FOUR_BUTTON_FIRST_GROUP = "first_of_four"
+
+
+def second_tap_group(first_tap: str) -> str:
+    """The group of the four-button second tap given after `first_tap`."""
+    return f"second_after_{first_tap}"
+
+
 GROUPS = {
     READING_GROUP: READING_OUTCOMES,
-    "first": ANSWERS,
+    "first": THREE_BUTTON_ANSWERS,
     "after_know": ("miss", "match"),
     "after_familiar": ("unrecognized", "recognized"),
     "after_new": ("unrecognized", "recognized"),
+    FOUR_BUTTON_FIRST_GROUP: FOUR_BUTTON_ANSWERS,
+    **{second_tap_group(first_tap): SECOND_TAPS for first_tap in FOUR_BUTTON_ANSWERS},
 }
 EMISSIONS = tuple((group, value) for group, values in GROUPS.items() for value in values)
 EMISSION_INDEX = {key: index for index, key in enumerate(EMISSIONS)}
@@ -55,6 +73,11 @@ QUIZ_FEATURES = tuple((QUIZ, group, value) for group, value in EMISSIONS if grou
 
 @dataclass(frozen=True)
 class Occasion:
+    """One dated piece of evidence about a word. `result` is the yes/no target a forecast of the
+    occasion is scored on, None for evidence that has none: for a quiz answer it is recall on
+    the three-button scale (Know then Match), the one recall readout every model predicts, so a
+    four-button answer is evidence only."""
+
     word: str
     channel: str
     at: datetime
@@ -75,21 +98,32 @@ class ReplayRow:
     delay: str
 
 
-def _quiz_occasion(observation: Observation) -> Occasion:
-    screens = observation.screen_times.screens if observation.screen_times else ()
-    at, available_at = quiz_window(observation)
+def _answer_emissions(observation: Observation) -> tuple[list[tuple[str, str]], bool | None]:
+    """The emissions of a quiz answer's taps on its own scale, and its recall result."""
     grade = observation.follow_up.self_grade
     answer = observation.answer
+    if observation.answer_scale == FOUR_BUTTON_SCALE:
+        emissions = [(FOUR_BUTTON_FIRST_GROUP, answer)]
+        if grade is not None:
+            emissions.append((second_tap_group(answer), grade))
+        return emissions, None
     emissions = [("first", answer)]
     if grade in MATCH_GRADES and answer == "know":
         emissions.append(("after_know", grade))
     elif grade in GROUPS["after_familiar"] and answer in {"familiar", "new"}:
         emissions.append((f"after_{answer}", grade))
+    result = grade == "match" if grade in MATCH_GRADES else None
+    return emissions, result if answer == "know" else False
+
+
+def _quiz_occasion(observation: Observation) -> Occasion:
+    screens = observation.screen_times.screens if observation.screen_times else ()
+    at, available_at = quiz_window(observation)
+    emissions, result = _answer_emissions(observation)
     if any(screen.screen == SCREEN_REVEAL for screen in screens) or (
         not screens and meaning_was_shown(observation)
     ):
         emissions.append(("exposure", "reveal"))
-    result = grade == "match" if grade in MATCH_GRADES else None
     validation_branch = None
     if observation.purpose == PURPOSE_VALIDATION and observation.selection is not None:
         validation_branch = observation.selection.parameters.get("branch")
@@ -98,7 +132,7 @@ def _quiz_occasion(observation: Observation) -> Occasion:
         QUIZ,
         at,
         available_at,
-        result if answer == "know" else False,
+        result,
         tuple(emissions),
         validation_branch=validation_branch,
     )
