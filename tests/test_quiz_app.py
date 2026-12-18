@@ -262,7 +262,7 @@ def test_a_plan_prepared_before_the_word_lanes_log_changed_is_stale(preparing_cl
 
 def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client, settings):
     client = preparing_client
-    book = settings.private_repo / "books" / settings.validation_book / "book.md"
+    book = settings.private_repo / "books" / "a-book" / "book.md"
     book.parent.mkdir(parents=True)
     book.write_text("# First story\n\nTest page.", encoding="utf-8")
     batch = []
@@ -271,7 +271,7 @@ def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client,
     page = {
         "visit": str(uuid4()),
         "page_view": str(uuid4()),
-        "book": settings.validation_book,
+        "book": "a-book",
         "chapter": 0,
         "version": "a" * 16,
         "start": 0,
@@ -305,7 +305,7 @@ def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client,
     assert targeted
     for item in targeted:
         parameters = item["selection"]["parameters"]
-        assert parameters["reading_book"] == settings.validation_book
+        assert parameters["reading_book"] == "a-book"
         assert parameters["reading_outcome"] == "no_tap"
         assert item["word"] in words
     response = client.post(

@@ -128,8 +128,9 @@ QUIZ_TYPES = {
         draw=Draw(
             SMOOTH_DESIGN,
             reading_probes=True,
-            # Few answers so far beyond rank 10k; raised for now while the tail is measured.
-            focus_bands=(FocusBand(10_000, 30_000, 0.30), FocusBand(30_001, 100_000, 0.20)),
+            # The ranks where this learner's answers are most mixed, while the four buttons
+            # have few answers: their middle answers are the rarest and are given there most.
+            focus_bands=(FocusBand(500, 1_999, 0.15), FocusBand(2_000, 4_999, 0.10)),
         ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
         made_up_share=0.0,

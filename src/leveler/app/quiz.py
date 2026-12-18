@@ -217,11 +217,8 @@ class QuizService:
             raise QuizUnavailable(
                 "need at least one completed reading or real-word quiz observation"
             )
-        reading = (
-            self._reader.measurements(self._settings.validation_book)
-            if quiz_type.draw.reading_probes
-            else ()
-        )
+        # Reading probes are words read in any book.
+        reading = self._reader.measurements() if quiz_type.draw.reading_probes else ()
         now = datetime.now(UTC)
         return build_session(
             quiz_type,

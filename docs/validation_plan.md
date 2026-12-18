@@ -1,21 +1,23 @@
 # Reading-to-quiz validation
 
-The developer validation quiz self-tests every card and records the reveal grade. While eligible
-reading probes remain, each draw is a three-way mixture. First, a fixed focus share (50%, raised for
-now) goes to rank bands where the model needs information: 30% to ranks 10,000 to 30,000 and
-20% to ranks 30,001 to 100,000 (the far tail, where the curve is extrapolated): words uniform
-within each band, from the same unanswered, glossed pool. The remaining 50% is split as before,
-75% targeted and 25% broad (about 37% reading, 13% broad overall).
-The targeted branch
-balances populated groups defined by tapped versus untapped and delay under a day, one to seven
-days, or seven days and longer. The broad branch samples unanswered words with the smooth rank
-target. A component with no available word hands its share to the others. Focus bands are the
-`focus_bands` of the validation quiz type; the shares apply per slot. The log records the branch (`reading`, `focus` or `broad`), the effective `reading_share`,
-`focus_share` and `broad_share`, each component's probability for the item, the `focus_bands`, the
-item's per-slot selection probability (the exact mixture sum, for reweighting), and any eligible
-reading outcome and its time. A word is eligible for a targeted probe after a completed page and
-until a later quiz presents it. All cards need a bank gloss. The app currently targets
-`the-hand-in-the-darkness`. Pre-reading probes belong to a separate collection.
+The developer validation quiz shows every item with its reveal and records both taps. While
+eligible reading probes remain, each draw is a three-way mixture. First, a fixed focus share (25%)
+goes to the rank bands where this learner's answers are most mixed: 15% to ranks 500 to 1,999 and
+10% to ranks 2,000 to 4,999. These are set for the first answers on the four buttons, whose middle
+answers (familiar, guess) are the rarest and are given most there. Words are uniform within each
+band, from the unanswered, glossed pool. The remaining 75% is split 75% targeted and 25% broad
+(about 56% reading, 19% broad overall).
+The targeted branch balances populated groups defined by the reading outcome (no tap, check, tap)
+and delay under a day, one to seven days, or seven days and longer, over the words read in any
+book. The broad branch samples unanswered words with the smooth rank target. A component with no
+available word hands its share to the others. Focus bands are the `focus_bands` of the validation
+quiz type; the shares apply per slot. The log records the branch (`reading`, `focus` or `broad`),
+the effective `reading_share`, `focus_share` and `broad_share`, each component's probability for
+the item, the `focus_bands`, the item's per-slot selection probability (the exact mixture sum, for
+reweighting), and any eligible reading outcome with its book and time. A word is eligible for a
+targeted probe after a completed page and until a later quiz presents it. All cards need a bank
+gloss. A word the reader's word lanes track is in no branch. Pre-reading probes belong to a
+separate collection.
 
 Run the first spatial comparison without an explicit temporal term using a cutoff chosen before
 inspecting the test outcomes:
