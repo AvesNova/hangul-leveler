@@ -95,7 +95,7 @@ phone / laptop browser  ──►  web app (online in V0)
 ```
 src/leveler/
   text/        analyser (Kiwi → lexical units), names list, lexicon (frequency sources),
-               coverage scorer and validity checks, grammar pattern matcher
+               coverage scorer and validity checks
   learner/     learner model (features, three-class fit, predictions), quiz item selection,
                evidence from taps and quizzes
   books/       intake (EPUB/Markdown → chapters → beats), names-list proposal, fit report
@@ -829,7 +829,7 @@ uv run pytest -q
 ```
 
 What exists and where:
-- This repo: text analysis, lexicon, hardened coverage scorer and grammar matcher (`text/`); the
+- This repo: text analysis, lexicon and hardened coverage scorer (`text/`); the
   learner model, made-up words and item bank (`learner/`; `leveler learner check`); a word-swap rewrite pipeline v0 (`rewrite/`; providers, run logs and chunking reusable).
 - `data/external/` (private): frequency lists, KRDict exports (`glosses/`), the observation log
   (`learner/observations.jsonl`), reading events (`reader/events.jsonl`), books (`books/`), experiments and analysis

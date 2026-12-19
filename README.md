@@ -359,36 +359,6 @@ leveler rewrite report data/user/runs/*                          # compare runs 
   tokens, latency), `chunks.jsonl` (the chosen attempt per chunk) and `output.txt`.
   Pass `--run-dir DIR` to resume a run: finished chunks are skipped.
 
-## Grammar patterns (v0)
-
-The scorer treats all grammar as known. `leveler grammar` reports which grammar
-points a text uses and roughly how advanced they are. It does not change scores.
-
-```bash
-leveler grammar FILE                     # inventory: count, level, first example of each pattern
-leveler grammar FILE --level 4           # only patterns of level 4 and above
-leveler grammar explain "눈물이 쏟아질 수밖에 없었다."   # matches of each sentence, with spans
-leveler grammar coverage                 # Kimchi grammar items with / without a pattern
-```
-
-- **Patterns** are data: `src/leveler/text/grammar/patterns.toml`. Each has a display
-  form, an English gloss, a level 1-6 and one or more morpheme sequences such as
-  `ㄹ|을/ETM 수/NNB 밖에/J 없/V`. The file header and `text/grammar/patterns.py`
-  describe the format. The levels are the pattern author's estimate of the TOPIK
-  level at which a pattern is taught, not an official list.
-- **Matching** (`text/grammar/matcher.py`) runs on Kiwi's morphemes, sentence by
-  sentence. Where patterns overlap, the one covering more morphemes wins, so
-  -(으)ㄹ 수밖에 없다 is not also reported as -(으)ㄹ 수 없다 or 밖에. Particles and
-  endings are reported on their own where no longer pattern claimed them.
-- **Examples are tests**: every pattern lists sentences that must match (`yes`)
-  and look-alikes that must not (`no`); `tests/test_grammar.py` runs them all.
-- **Kimchi ranks** are shown when the private list `data/external/kimchi_grammar.csv`
-  is present, together with a links file (`Pattern|Item`) at
-  `data/external/kimchi_grammar_links.csv` or `data/user/grammar/kimchi_links.csv`.
-  Neither is committed here.
-- From code: `leveler.text.grammar.find_patterns(morphs)` returns the matches for a
-  list of analyser morphemes.
-
 ## Changing a stored format
 
 The private repository holds `FORMAT_VERSION` (one integer), and `DATA_FORMAT_VERSION` in

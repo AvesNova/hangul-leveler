@@ -320,10 +320,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_rewrite_parser(sub)
 
-    from leveler.text.grammar.cli import add_parser as add_grammar_parser
-
-    add_grammar_parser(sub)
-
     from leveler.learner.cli import add_parser as add_learner_parser
 
     add_learner_parser(sub)
