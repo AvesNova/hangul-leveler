@@ -220,7 +220,6 @@ def reading_occasions(texts: dict[str, list[BookOccurrence]]) -> list[Occasion]:
                     occurrence.available_at,
                     occurrence.outcome == NO_TAP,
                     ((READING_GROUP, occurrence.outcome),),
-                    f"{book}/{occurrence.section}",
                     book=book,
                     repeat_count=count,
                 )
