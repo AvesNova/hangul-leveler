@@ -306,19 +306,30 @@ sentence can use a term both ways (바다는 바다를 좋아한다: the girl, t
 with the terms listed by the end of the section's source chapter. Its model is a setting, the
 `ambiguity` role (`RoleSettings` in `rewrite/roles.py`, changed with `--role ambiguity.SETTING=
 VALUE` like the rewrite loop's roles): by default the Anthropic API, `claude-haiku-5-5`,
-thinking at low effort, 16,000 output tokens, cost from the Anthropic price table. The same
+thinking at high effort, 16,000 output tokens, cost from the Anthropic price table. The same
 schema goes to any provider (`output_config.format` on Anthropic, `response_format` on
 OpenRouter and other OpenAI-compatible servers), so
 `--role ambiguity.provider=openrouter --role ambiguity.model=MODEL` switches endpoint without
 code changes; OpenRouter then routes to any precision (the fp8 routing of the glossary command
 is not a role setting). Every record of the rewritten book's `glossary/ambiguity.jsonl` carries
-the role settings used. Measured on 2026-12-19 on the 278 flagged items of the 17 published
-rewrite sections: this default agreed with the DeepSeek model at low reasoning (the setting of
-section 5, `--role ambiguity.provider=openrouter`) on 246 (93% of the name-or-word items, 74%
-of the verb pairs), and one unblinded judge found DeepSeek right in 25 of the 32 disagreements
-and the default in 1; at low effort the default thought on 3 of 46 calls. The default is the
-Anthropic endpoint by the owner's choice of endpoint, not by accuracy; stronger settings are
-being measured.
+the role settings used.
+
+The default's effort is measured (2026-12-19, the 278 flagged items of the 17 published rewrite
+sections in 46 batches; errors judged by one reader on the items where any setting differed,
+shown shuffled without the models' names; an error every setting shares is invisible):
+
+| Setting | Calls that thought | Agrees with DeepSeek low | Judged errors | Cost per section |
+|---|---|---|---|---|
+| DeepSeek, reasoning low (section 5's setting, `--role ambiguity.provider=openrouter`) | 46 | – | 1 | $0.0010 |
+| Haiku 5.5, thinking, low | 3 | 246 | 25 | $0.0005 |
+| Haiku 5.5, thinking, medium | 42 | 274 | 3 | $0.0009 |
+| **Haiku 5.5, thinking, high (the default)** | 46 | 277 | 0 | $0.0011 |
+| Haiku 5.5, no thinking, answers spelt out | 0 | 242 | 23 | $0.0007 |
+| Sonnet 5.5, thinking, low | 0 | 277 | 0 | $0.0113 |
+
+Thinking is adaptive (the model decides whether to think), and the errors follow the calls that
+did not think, so a run should watch the share of calls with reasoning tokens. 0 errors against
+1 in 278 does not separate the default from DeepSeek.
 
 **Words pass after it.** The words pass builds its reader lines from the terms plus the
 ambiguity decisions, so it sees the corrected lemmas. Run each step's ambiguity pass before its

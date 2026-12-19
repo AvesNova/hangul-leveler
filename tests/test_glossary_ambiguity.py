@@ -594,7 +594,7 @@ def test_the_rewrite_pass_sends_effort_thinking_and_schema_and_costs_an_anthropi
     )
     outcome = run_rewrite_ambiguity_pass(request, base, provider, progress=lambda m: None)
     assert provider.params == [
-        {"max_tokens": 16_000, "effort": "low", "thinking": True, "schema": AMBIGUITY_SCHEMA}
+        {"max_tokens": 16_000, "effort": "high", "thinking": True, "schema": AMBIGUITY_SCHEMA}
     ]
     expected = (1000 * 0.10 + 500 * 0.50 + 200 * 0.01) / 1e6  # Haiku 5.5 prices, per million
     assert outcome.spent == pytest.approx(expected)
@@ -602,7 +602,7 @@ def test_the_rewrite_pass_sends_effort_thinking_and_schema_and_costs_an_anthropi
     assert record["settings"] == {
         "provider": "anthropic",
         "model": "claude-haiku-5-5",
-        "effort": "low",
+        "effort": "high",
         "thinking": True,
         "max_tokens": 16_000,
     }
@@ -672,13 +672,17 @@ def test_cli_rewrite_ambiguity_role_options_change_the_endpoint(
         )
 
 
-def test_the_roles_settings_build_the_provider_and_one_schema_serves_both(monkeypatch):
+def test_the_default_role_settings_build_the_anthropic_provider(monkeypatch):
+    pytest.importorskip("anthropic")  # an optional extra (`uv sync --extra anthropic`)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
     anthropic_provider = provider_for(AMBIGUITY_DEFAULT)
     assert isinstance(anthropic_provider, AnthropicProvider)
     assert anthropic_provider.model == "claude-haiku-5-5"
+
+
+def test_openrouter_role_settings_send_the_same_schema_and_effort():
     other = provider_for(replace(AMBIGUITY_DEFAULT, provider="openrouter", model="vendor/m"))
     assert isinstance(other, OpenAICompatibleProvider) and other.name == "openrouter"
     body = other.request_body("system", [], **call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA))
     assert body["response_format"]["json_schema"]["schema"] == AMBIGUITY_SCHEMA
-    assert body["reasoning"] == {"effort": "low"} and body["max_tokens"] == 16_000
+    assert body["reasoning"] == {"effort": "high"} and body["max_tokens"] == 16_000

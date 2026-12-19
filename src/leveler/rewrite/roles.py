@@ -52,9 +52,10 @@ DEFAULT_ROLES = {
 
 # The ambiguity pass (`books/glossary/rewrite_ambiguity.py`) asks a short structured question per
 # flagged word. It is kept out of DEFAULT_ROLES because a run's config.json stores every role of
-# the loop, and a new entry would make every earlier run refuse to continue. This default is
-# less accurate than the DeepSeek setting the pass was designed with (docs/glossary.md 3.3).
-AMBIGUITY_DEFAULT = RoleSettings(effort="low", thinking=True, max_tokens=16_000)
+# the loop, and a new entry would make every earlier run refuse to continue. High effort is
+# measured: at low effort this model rarely thinks and errs on about 9 flagged items in 100
+# (docs/glossary.md 3.3).
+AMBIGUITY_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
 
 
 def roles_with(

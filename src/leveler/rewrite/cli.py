@@ -466,7 +466,7 @@ def _next(args: argparse.Namespace) -> None:
 
 def _ambiguity(args: argparse.Namespace) -> None:
     """The ambiguity pass over a rewritten book's sections (`rewrite_ambiguity.py`). Its model
-    is the `ambiguity` role (default: Haiku 5.5, thinking, low effort); `--role` changes it."""
+    is the `ambiguity` role (default: Haiku 5.5, thinking, high effort); `--role` changes it."""
     from leveler.app.reader import revision
     from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_SCHEMA
     from leveler.books.glossary.rewrite_ambiguity import (
@@ -664,7 +664,7 @@ def add_parser(sub) -> None:
         default=[],
         metavar="ambiguity.SETTING=VALUE",
         help="Change the pass's model settings (provider, model, effort, thinking, max_tokens); "
-        "default: anthropic claude-haiku-5-5, thinking, low effort, 16000 tokens, e.g. "
+        "default: anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens, e.g. "
         "--role ambiguity.provider=openrouter --role ambiguity.model=MODEL",
     )
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
