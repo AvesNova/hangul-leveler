@@ -75,7 +75,6 @@ class Occasion:
     available_at: datetime
     result: bool | None
     emissions: tuple[tuple[str, str], ...]
-    passage: str | None = None
     book: str | None = None  # the book of a reading occasion
     # a reading outcome's repeat count k (repeat_curve.repeat_counts): uses of the lemma within
     # one section's length of text before the occurrence
@@ -125,7 +124,6 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
                 # the yes/no target of a reading occasion: read without opening the gloss
                 None if is_gloss else item.outcome == "no_tap",
                 (("exposure", "gloss"),) if is_gloss else ((READING_GROUP, item.outcome),),
-                f"{item.book}/{item.chapter}",
                 book=item.book,
             )
         )

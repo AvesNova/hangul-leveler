@@ -227,7 +227,6 @@ def reading_occasions(texts: dict[str, list[BookOccurrence]]) -> list[Occasion]:
                             evidence_outcome(occurrence.outcome, occurrence.outcome_at),
                         ),
                     ),
-                    f"{book}/{occurrence.section}",
                     book=book,
                     repeat_count=count,
                 )

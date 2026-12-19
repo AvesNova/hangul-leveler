@@ -113,3 +113,32 @@ def test_a_grammar_point_of_several_units_is_one_entry_for_all_its_grammar_units
     assert [grammar["0:10"][key] for key in shared] == [grammar["0:11"][key] for key in shared]
     assert grammar["0:11"]["group"] == ["0:8", "0:10", "0:11"]
     assert grammar["0:2"]["group"] == ["0:2"] and grammar["0:2"]["form"] == "이/가"
+
+
+def test_the_commands_with_one_role_take_its_settings_like_the_loop():
+    """`--role ROLE.SETTING=VALUE` on meanings, breaks and quiz-filter: the provider and model of
+    every model call are settings, and a setting of a role the command does not have is refused."""
+    import pytest
+
+    from leveler.cli import build_parser
+    from leveler.rewrite.breaks import DEFAULT_SEGMENTER, SEGMENTER
+    from leveler.rewrite.cli import _role_overrides
+    from leveler.rewrite.roles import roles_with
+
+    parser = build_parser()
+    endpoint = ["--role", "{0}.provider=openrouter", "--role", "{0}.model=some/model"]
+    commands = {
+        GLOSSER: ["meanings", "book", "--chapter", "0", "--kind", "words"],
+        SEGMENTER: ["breaks", "book"],
+        "quiz_filter": ["quiz-filter", "run"],
+    }
+    defaults = {GLOSSER: {GLOSSER: DEFAULT_GLOSSER}, SEGMENTER: {SEGMENTER: DEFAULT_SEGMENTER}}
+    for role, command in commands.items():
+        role_arguments = [argument.format(role) for argument in endpoint]
+        args = parser.parse_args(["rewrite", *command, "--max-cost", "1", *role_arguments])
+        roles = roles_with(
+            _role_overrides(args.role), *([defaults[role]] if role in defaults else [])
+        )
+        assert (roles[role].provider, roles[role].model) == ("openrouter", "some/model")
+    with pytest.raises(SystemExit, match="unknown role"):
+        roles_with(_role_overrides(["rewriter.model=m"]), {GLOSSER: DEFAULT_GLOSSER})
