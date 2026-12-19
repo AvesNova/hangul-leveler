@@ -4,6 +4,7 @@ reach the words pass's reader lines, the report and the CLI. Invented Korean tex
 
 import json
 import re
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -47,7 +48,13 @@ from leveler.books.glossary.store import RunStore, glossary_dir, set_active
 from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
 from leveler.books.glossary.words_run import WordsRequest, run_words_pass
 from leveler.cli import main
-from leveler.rewrite.providers import Completion, FakeProvider
+from leveler.rewrite.providers import (
+    AnthropicProvider,
+    Completion,
+    FakeProvider,
+    OpenAICompatibleProvider,
+)
+from leveler.rewrite.roles import AMBIGUITY_DEFAULT, call_params, provider_for
 from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
@@ -569,3 +576,109 @@ def test_the_rewrite_ambiguity_pass_asks_each_section_once_and_the_reader_applie
     set_active(runs, other.run_id)
     assert own_ambiguity_records(rewritten) == []
     assert ("하늘", "proper") in shown_sky(base, load_rewrite_glossary(rewritten), 2)
+
+
+def test_the_rewrite_pass_sends_effort_thinking_and_schema_and_costs_an_anthropic_reply(
+    rewritten, base
+):
+    reply = json.dumps({"answers": [answer("I1", "B")]})
+    usage = {"input_tokens": 1000, "output_tokens": 500, "cache_read_input_tokens": 200}
+    provider = FakeProvider(
+        script=[Completion(reply, "claude-haiku-5-5", "end_turn", usage)], model="claude-haiku-5-5"
+    )
+    request = RewriteAmbiguityRequest(
+        rewritten,
+        AMBIGUITY_DEFAULT.model,
+        asdict(AMBIGUITY_DEFAULT),
+        params=call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA),
+    )
+    outcome = run_rewrite_ambiguity_pass(request, base, provider, progress=lambda m: None)
+    assert provider.params == [
+        {"max_tokens": 16_000, "effort": "low", "thinking": True, "schema": AMBIGUITY_SCHEMA}
+    ]
+    expected = (1000 * 0.10 + 500 * 0.50 + 200 * 0.01) / 1e6  # Haiku 5.5 prices, per million
+    assert outcome.spent == pytest.approx(expected)
+    (record,) = own_ambiguity_records(rewritten)
+    assert record["settings"] == {
+        "provider": "anthropic",
+        "model": "claude-haiku-5-5",
+        "effort": "low",
+        "thinking": True,
+        "max_tokens": 16_000,
+    }
+    (attempt,) = record["attempts"]
+    assert attempt["cost_usd"] == pytest.approx(expected)
+    assert attempt["finish_reason"] == "end_turn" and attempt["provider"] is None
+
+
+def run_rewrite_ambiguity_cli(rewritten, lexicon_path, tmp_path, monkeypatch, *role_options):
+    """`leveler rewrite ambiguity` on the rewritten book with a fake in place of every
+    provider; returns the providers' settings it was asked to build and the fake."""
+    from leveler.data_format import DATA_FORMAT_VERSION
+    from leveler.rewrite import roles
+
+    (tmp_path / "FORMAT_VERSION").write_text(f"{DATA_FORMAT_VERSION}\n", encoding="utf-8")
+    fake = FakeProvider(script=[json.dumps({"answers": [answer("I1", "B")]})])
+    asked = []
+
+    def provider(settings):
+        asked.append(settings)
+        return fake
+
+    monkeypatch.setattr(roles, "provider_for", provider)
+    main(
+        ["rewrite", "ambiguity", "story-rewrite", "--max-cost", "0.1", "--chapter", "1",
+         "--private-repo", str(tmp_path), "--lexicon", str(lexicon_path),
+         "--observations", str(tmp_path / "observations.jsonl"),
+         "--facts", str(tmp_path / "facts.json"), "--cache-dir", str(tmp_path / "cache"),
+         *role_options]
+    )  # fmt: skip
+    return asked, fake
+
+
+def test_cli_rewrite_ambiguity_defaults_to_haiku_with_the_schema(
+    rewritten, lexicon_path, tmp_path, monkeypatch, capsys
+):
+    asked, fake = run_rewrite_ambiguity_cli(rewritten, lexicon_path, tmp_path, monkeypatch)
+    assert asked == [AMBIGUITY_DEFAULT]
+    assert (AMBIGUITY_DEFAULT.provider, AMBIGUITY_DEFAULT.model) == (
+        "anthropic",
+        "claude-haiku-5-5",
+    )
+    assert fake.params == [call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA)]
+    assert "1 batches recorded, 0 failed" in capsys.readouterr().out
+    (record,) = own_ambiguity_records(rewritten)
+    assert record["settings"] == asdict(AMBIGUITY_DEFAULT)
+
+
+def test_cli_rewrite_ambiguity_role_options_change_the_endpoint(
+    rewritten, lexicon_path, tmp_path, monkeypatch
+):
+    asked, _ = run_rewrite_ambiguity_cli(
+        rewritten, lexicon_path, tmp_path, monkeypatch,
+        "--role", "ambiguity.provider=openrouter", "--role", "ambiguity.model=vendor/some-model",
+        "--role", "ambiguity.effort=medium",
+    )  # fmt: skip
+    (settings,) = asked
+    assert (settings.provider, settings.model, settings.effort) == (
+        "openrouter", "vendor/some-model", "medium",
+    )  # fmt: skip
+    assert settings.thinking and settings.max_tokens == 16_000
+    (record,) = own_ambiguity_records(rewritten)
+    assert record["settings"] == asdict(settings)
+    with pytest.raises(SystemExit, match="unknown role"):
+        run_rewrite_ambiguity_cli(
+            rewritten, lexicon_path, tmp_path, monkeypatch, "--role", "rewriter.model=x"
+        )
+
+
+def test_the_roles_settings_build_the_provider_and_one_schema_serves_both(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    anthropic_provider = provider_for(AMBIGUITY_DEFAULT)
+    assert isinstance(anthropic_provider, AnthropicProvider)
+    assert anthropic_provider.model == "claude-haiku-5-5"
+    other = provider_for(replace(AMBIGUITY_DEFAULT, provider="openrouter", model="vendor/m"))
+    assert isinstance(other, OpenAICompatibleProvider) and other.name == "openrouter"
+    body = other.request_body("system", [], **call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA))
+    assert body["response_format"]["json_schema"]["schema"] == AMBIGUITY_SCHEMA
+    assert body["reasoning"] == {"effort": "low"} and body["max_tokens"] == 16_000

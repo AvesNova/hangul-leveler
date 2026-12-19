@@ -98,9 +98,11 @@ def run_batch(
     prices: Prices,
     sleep: Callable[[float], None],
     is_word: Callable[[str], bool],
+    params: dict | None = None,
 ) -> dict:
     """The record of one batch: its attempts and, when one succeeded, what was accepted and
-    dropped. Raises CostCeilingReached before the first call when the ceiling could be passed."""
+    dropped. `params` are the per-call settings of the provider. Raises CostCeilingReached before
+    the first call when the ceiling could be passed."""
     budget.check()
     user = user_message(batch.items)
     attempts: list[dict] = []
@@ -114,6 +116,7 @@ def run_batch(
             prices,
             sleep,
             parse_ambiguity_reply,
+            params,
         )
         attempts.append(attempt)
         if attempt["status"] == "ok":

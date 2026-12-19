@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -465,48 +465,39 @@ def _next(args: argparse.Namespace) -> None:
 
 
 def _ambiguity(args: argparse.Namespace) -> None:
-    """The ambiguity pass over a rewritten book's sections (`rewrite_ambiguity.py`), with the
-    source run's model at the ambiguity pass's measured settings unless --model is given."""
+    """The ambiguity pass over a rewritten book's sections (`rewrite_ambiguity.py`). Its model
+    is the `ambiguity` role (default: Haiku 5.5, thinking, low effort); `--role` changes it."""
     from leveler.app.reader import revision
-    from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_RESPONSE_FORMAT
-    from leveler.books.glossary.cli import AMBIGUITY_MAX_OUTPUT_TOKENS, DEFAULT_QUANTIZATIONS
+    from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_SCHEMA
     from leveler.books.glossary.rewrite_ambiguity import (
         RewriteAmbiguityRequest,
         run_rewrite_ambiguity_pass,
     )
     from leveler.books.glossary.rewrite_view import source_run_id
-    from leveler.books.glossary.store import RunStore, glossary_dir
     from leveler.books.rewritten import REWRITE_FILE, rewrite_source
 
     from .library import Library
-    from .providers import make_provider
+    from .roles import AMBIGUITY, AMBIGUITY_DEFAULT, call_params, provider_for, roles_with
 
     library = Library(library_settings(args))
     path = library.book_path(args.book)
     source, run_id = rewrite_source(path), source_run_id(path)
     if source is None or run_id is None:
         raise SystemExit(f"{args.book} is not a rewritten book whose source has a glossary run")
-    model = args.model or RunStore(glossary_dir(source) / run_id).run()["model"]
-    settings = {
-        "provider": "openrouter",
-        "reasoning_effort": "low",
-        "max_output_tokens": AMBIGUITY_MAX_OUTPUT_TOKENS,
-        "quantizations": DEFAULT_QUANTIZATIONS,
-    }
-    provider = make_provider(
-        "openrouter",
-        model,
-        max_tokens=AMBIGUITY_MAX_OUTPUT_TOKENS,
-        effort="low",
-        response_format=AMBIGUITY_RESPONSE_FORMAT,
-        quantizations=DEFAULT_QUANTIZATIONS,
-    )
+    roles = roles_with(_role_overrides(args.role), {AMBIGUITY: AMBIGUITY_DEFAULT})
+    settings = roles[AMBIGUITY]
+    provider = provider_for(settings)
     sections = None
     if args.chapter:
         published = json.loads((path.parent / REWRITE_FILE).read_text(encoding="utf-8"))
         sections = frozenset(published["sections"][index]["id"] for index in args.chapter)
     request = RewriteAmbiguityRequest(
-        path, model, settings, max_cost=args.max_cost, sections=sections
+        path,
+        settings.model,
+        asdict(settings),
+        params=call_params(settings, AMBIGUITY_SCHEMA),
+        max_cost=args.max_cost,
+        sections=sections,
     )
     resolver = library.reader.resolver(revision(library.settings.lexicon))
     outcome = run_rewrite_ambiguity_pass(request, resolver, provider)
@@ -667,7 +658,15 @@ def add_parser(sub) -> None:
     )
     p.add_argument("book", help="A rewritten book's slug (<source>-rewrite)")
     p.add_argument("--chapter", type=int, action="append", help="Only this chapter (repeatable)")
-    p.add_argument("--model", help="Default: the model of the source book's glossary run")
+    p.add_argument(
+        "--role",
+        action="append",
+        default=[],
+        metavar="ambiguity.SETTING=VALUE",
+        help="Change the pass's model settings (provider, model, effort, thinking, max_tokens); "
+        "default: anthropic claude-haiku-5-5, thinking, low effort, 16000 tokens, e.g. "
+        "--role ambiguity.provider=openrouter --role ambiguity.model=MODEL",
+    )
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
     model_arguments(p)

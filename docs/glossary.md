@@ -301,6 +301,25 @@ decisions apply first. A homograph decision names its written word, like a word 
 (re-resolved without the term as a name); `use: term` and an unanswered flag stay names. So a
 sentence can use a term both ways (바다는 바다를 좋아한다: the girl, then the sea).
 
+**On a rewritten book.** `leveler rewrite ambiguity BOOK [--chapter N] --max-cost D` (and so
+`rewrite next`) asks the same questions of each published section (`rewrite_ambiguity.py`),
+with the terms listed by the end of the section's source chapter. Its model is a setting, the
+`ambiguity` role (`RoleSettings` in `rewrite/roles.py`, changed with `--role ambiguity.SETTING=
+VALUE` like the rewrite loop's roles): by default the Anthropic API, `claude-haiku-5-5`,
+thinking at low effort, 16,000 output tokens, cost from the Anthropic price table. The same
+schema goes to any provider (`output_config.format` on Anthropic, `response_format` on
+OpenRouter and other OpenAI-compatible servers), so
+`--role ambiguity.provider=openrouter --role ambiguity.model=MODEL` switches endpoint without
+code changes; OpenRouter then routes to any precision (the fp8 routing of the glossary command
+is not a role setting). Every record of the rewritten book's `glossary/ambiguity.jsonl` carries
+the role settings used. Measured on 2026-12-19 on the 278 flagged items of the 17 published
+rewrite sections: this default agreed with the DeepSeek model at low reasoning (the setting of
+section 5, `--role ambiguity.provider=openrouter`) on 246 (93% of the name-or-word items, 74%
+of the verb pairs), and one unblinded judge found DeepSeek right in 25 of the 32 disagreements
+and the default in 1; at low effort the default thought on 3 of 46 calls. The default is the
+Anthropic endpoint by the owner's choice of endpoint, not by accuracy; stronger settings are
+being measured.
+
 **Words pass after it.** The words pass builds its reader lines from the terms plus the
 ambiguity decisions, so it sees the corrected lemmas. Run each step's ambiguity pass before its
 words pass (production runs both a few chapters ahead of the reader): new ambiguity answers for

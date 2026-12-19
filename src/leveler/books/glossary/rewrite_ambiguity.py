@@ -42,6 +42,7 @@ class RewriteAmbiguityRequest:
     book_path: Path  # the rewritten book's book.md
     model: str
     settings: dict = field(default_factory=dict)  # stored with every record
+    params: dict = field(default_factory=dict)  # per-call settings of the provider
     concurrency: int = DEFAULT_CONCURRENCY
     prices: Prices = field(default_factory=Prices)
     max_cost: float | None = None
@@ -98,7 +99,14 @@ def run_rewrite_ambiguity_pass(
     with ThreadPoolExecutor(max_workers=max(request.concurrency, 1)) as pool:
         futures = {
             pool.submit(
-                run_batch, batch, provider, budget, request.prices, sleep, base.lexicon.is_word
+                run_batch,
+                batch,
+                provider,
+                budget,
+                request.prices,
+                sleep,
+                base.lexicon.is_word,
+                request.params,
             ): section_id
             for section_id, batch in batches
         }

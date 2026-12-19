@@ -25,6 +25,7 @@ QUIZ_WRITER = "quiz_writer"
 QUIZ_FILTER = "quiz_filter"
 CHECKER = "checker"
 ANSWERER = "answerer"
+AMBIGUITY = "ambiguity"  # the rewrite's ambiguity pass; not a role of the loop (see below)
 
 
 @dataclass(frozen=True)
@@ -49,14 +50,42 @@ DEFAULT_ROLES = {
 }
 
 
-def roles_with(overrides: dict[str, dict]) -> dict[str, RoleSettings]:
+# The ambiguity pass (`books/glossary/rewrite_ambiguity.py`) asks a short structured question per
+# flagged word. It is kept out of DEFAULT_ROLES because a run's config.json stores every role of
+# the loop, and a new entry would make every earlier run refuse to continue. This default is
+# less accurate than the DeepSeek setting the pass was designed with (docs/glossary.md 3.3).
+AMBIGUITY_DEFAULT = RoleSettings(effort="low", thinking=True, max_tokens=16_000)
+
+
+def roles_with(
+    overrides: dict[str, dict], defaults: dict[str, RoleSettings] = DEFAULT_ROLES
+) -> dict[str, RoleSettings]:
     """The default roles with some settings replaced, e.g. {"rewriter": {"model": ...}}."""
-    roles = dict(DEFAULT_ROLES)
+    roles = dict(defaults)
     for role, changes in overrides.items():
         if role not in roles:
             raise SystemExit(f"unknown role {role!r}; roles: {', '.join(roles)}")
         roles[role] = replace(roles[role], **changes)
     return roles
+
+
+def provider_for(settings: RoleSettings) -> Provider:
+    """The provider a role's settings name (`providers.make_provider`)."""
+    return make_provider(settings.provider, settings.model, max_tokens=settings.max_tokens)
+
+
+def call_params(settings: RoleSettings, schema: dict | None = None) -> dict:
+    """The per-call parameters of a role's settings, as every provider takes them: output
+    limit, effort, thinking and the JSON schema of the reply (each provider turns the one schema
+    into its own request form)."""
+    params: dict = {"max_tokens": settings.max_tokens}
+    if settings.effort:
+        params["effort"] = settings.effort
+    if settings.thinking:
+        params["thinking"] = True
+    if schema is not None:
+        params["schema"] = schema
+    return params
 
 
 class ReplyCutOff(RuntimeError):
@@ -76,9 +105,7 @@ class Calls:
         self.roles = roles
         self.directory = directory
         self.budget = budget
-        self.provider_factory = provider_factory or (
-            lambda s: make_provider(s.provider, s.model, max_tokens=s.max_tokens)
-        )
+        self.provider_factory = provider_factory or provider_for
         self.providers: dict[str, Provider] = {}
 
     def _provider(self, role: str) -> Provider:
@@ -106,15 +133,9 @@ class Calls:
         """One call, logged. `system_cache_ttl` "1h" keeps the cached system prompt an hour, for
         a role whose calls are more than five minutes apart (one call per section)."""
         settings = self.roles[role]
-        params: dict = {"max_tokens": settings.max_tokens}
+        params = call_params(settings, schema)
         if system_cache_ttl:
             params["system_cache_ttl"] = system_cache_ttl
-        if settings.effort:
-            params["effort"] = settings.effort
-        if settings.thinking:
-            params["thinking"] = True
-        if schema is not None:
-            params["schema"] = schema
         self.budget.check()
         started = datetime.now(UTC)
         result = call_with_retries(self._provider(role), system, messages, params)

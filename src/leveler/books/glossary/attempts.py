@@ -17,7 +17,7 @@ from leveler.books.glossary.calls import (
     call_with_retries,
 )
 from leveler.books.glossary.store import now
-from leveler.rewrite.providers import Completion, Provider
+from leveler.rewrite.providers import Completion, Provider, cost_usd
 
 
 def attempt_record(
@@ -35,6 +35,8 @@ def attempt_record(
     usage = completion.usage
     input_tokens, output_tokens = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
     billed = usage.get("cost_usd")
+    # the provider's billed cost, else the Anthropic price table, else the pass's own prices
+    computed = cost_usd(completion.model, usage)
     return {
         **record,
         "reply": completion.text,
@@ -48,7 +50,7 @@ def attempt_record(
         "cached_input_tokens": usage.get("cached_input_tokens", 0),
         "output_tokens": output_tokens,
         "reasoning_tokens": usage.get("reasoning_tokens", 0),
-        "cost_usd": billed if billed is not None else prices.cost(input_tokens, output_tokens),
+        "cost_usd": computed if computed is not None else prices.cost(input_tokens, output_tokens),
         "cost_source": "billed" if billed is not None else "price table",
     }
 
@@ -62,12 +64,16 @@ def ask(
     prices: Prices,
     sleep: Callable[[float], None],
     parse: Callable[[str], Any],
+    params: dict | None = None,
 ) -> dict:
     """One attempt: call the model and `parse` its reply (raising ValueError when it is not the
-    answer). The record's `status` is ok (with the parsed answer under `parsed`), error, cut_off
+    answer). `params` are the per-call settings the provider takes (effort, thinking, schema,
+    max_tokens). The record's `status` is ok (with the parsed answer under `parsed`), error, cut_off
     or parse_error. A request the API refuses is raised."""
     try:
-        result = call_with_retries(provider, system, [{"role": "user", "content": user}], {}, sleep)
+        result = call_with_retries(
+            provider, system, [{"role": "user", "content": user}], params or {}, sleep
+        )
     except CallFailed as failure:
         if not failure.retryable:
             raise
