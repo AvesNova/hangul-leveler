@@ -18,7 +18,7 @@ from leveler.learner.observations import (
     meaning_was_shown,
     quiz_window,
 )
-from leveler.learner.ordered_readout import READING_OUTCOMES
+from leveler.learner.ordered_readout import OBSERVED_READING_OUTCOMES, READING_OUTCOMES
 from leveler.learner.quiz_types import SCREEN_REVEAL
 from leveler.learner.reading_evidence import ReadingEvidence
 from leveler.learner.repeat_curve import REPEAT_COUNT_CAP
@@ -163,8 +163,8 @@ def word_reading_counts(
 ) -> dict[str, np.ndarray]:
     """Each word's reading outcomes as (slots, REPEAT_COUNT_CAP + 1, outcomes) counts: slot b the
     outcomes in books[b - 1] (slot 0 with no books), at the outcome's repeat count k (counts
-    above the cap at the cap), outcomes in `READING_OUTCOMES` order. Only reading outcomes are
-    counted; one without a repeat count is an error."""
+    above the cap at the cap), outcomes in `OBSERVED_READING_OUTCOMES` order. Only reading
+    outcomes are counted; one without a repeat count is an error."""
     slots = {book: number for number, book in enumerate(books, start=1)}
     counts: dict[str, np.ndarray] = {}
     for event in events:
@@ -173,12 +173,13 @@ def word_reading_counts(
         if event.repeat_count is None:
             raise ValueError(f"reading outcome of {event.word!r} has no repeat count")
         word = counts.setdefault(
-            event.word, np.zeros((len(books) + 1, REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)))
+            event.word,
+            np.zeros((len(books) + 1, REPEAT_COUNT_CAP + 1, len(OBSERVED_READING_OUTCOMES))),
         )
         slot = slots.get(event.book, 0) if event.book is not None else 0
         for group, outcome in event.emissions:
             if group == READING_GROUP:
                 word[slot, min(event.repeat_count, REPEAT_COUNT_CAP)] += np.equal(
-                    READING_OUTCOMES, outcome
+                    OBSERVED_READING_OUTCOMES, outcome
                 )
     return counts

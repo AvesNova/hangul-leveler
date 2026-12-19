@@ -13,8 +13,10 @@ from leveler.learner.page_forecast import forecast_pages
 from leveler.learner.page_forecast_report import format_page_report
 from leveler.learner.reading_events import BOOK, ReadingEvent
 from leveler.learner.reading_evidence import (
+    CHECKS_UNRECORDED,
     ResolvedSpan,
     align_occurrences,
+    evidence_outcome,
     page_views,
     reading_evidence,
     unit_outcomes,
@@ -244,3 +246,13 @@ def test_a_word_looked_up_only_as_part_of_a_grammar_point_is_no_evidence():
     events[1] = ReadingEvent(**{**tap.model_dump(), "construction": ["0:0", "0:2"]})
     evidence = reading_evidence(events, word_per_token_resolver)
     assert [(item.word, item.outcome) for item in evidence] == [("병", "tap")]
+
+
+def test_a_tap_made_while_checks_could_not_be_recorded_is_an_opening_of_unknown_kind():
+    start, end = CHECKS_UNRECORDED
+    assert evidence_outcome("tap", start - timedelta(seconds=1)) == "tap"
+    assert evidence_outcome("tap", start) == "opened"
+    assert evidence_outcome("tap", end - timedelta(seconds=1)) == "opened"
+    assert evidence_outcome("tap", end) == "tap"
+    assert evidence_outcome("check", start) == "check"
+    assert evidence_outcome("no_tap", start) == "no_tap"

@@ -12,7 +12,7 @@ import logging
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from itertools import groupby
 from typing import NamedTuple
 
@@ -99,6 +99,16 @@ TAP = "tap"
 CHECK = "check"  # tapped, then marked "just checking": not totally sure, between tap and no tap
 NO_TAP = "no_tap"
 GLOSSED = "glossed"  # shown with an inline English gloss: no evidence, whatever the reader did
+# A tap made while the reader had no "just checking" button: the gloss was opened, but whether
+# as a lookup or a check is unknown. Only evidence carries it; forecasts stay tap, check, no tap.
+OPENED = "opened"
+# When the reader could not record a check: from the commit that made lookup marks binary
+# (beb514f, which dropped the earlier ratings) to the day the "just checking" button was added
+# (0a528f0). Times are compared as instants, so the time zone here only names the day.
+CHECKS_UNRECORDED = (
+    datetime(2026, 12, 4, 21, 24, 44, tzinfo=timezone(timedelta(hours=9))),
+    datetime(2026, 12, 10, tzinfo=timezone(timedelta(hours=9))),
+)
 MARK_KINDS = frozenset({"tap", "undo", "check"})
 
 
@@ -136,6 +146,13 @@ class PageView:
         if mark.attachment_tap:
             return None
         return TAP if mark.kind == "tap" else CHECK
+
+
+def evidence_outcome(outcome: str, at: datetime) -> str:
+    """The outcome as evidence: a tap made while checks could not be recorded
+    (`CHECKS_UNRECORDED`, `at` the tap's time) is an opening of unknown kind."""
+    start, end = CHECKS_UNRECORDED
+    return OPENED if outcome == TAP and start <= at < end else outcome
 
 
 class UnitOutcome(NamedTuple):

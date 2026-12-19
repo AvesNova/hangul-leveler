@@ -53,9 +53,9 @@ from leveler.learner.event_replay import (
 )
 from leveler.learner.ordered_readout import (
     NO_TAP_INDEX,
-    READING_OUTCOMES,
-    ordered_log_probabilities,
-    ordered_logit_gradients,
+    OBSERVED_READING_OUTCOMES,
+    observed_log_probabilities,
+    observed_logit_gradients,
 )
 from leveler.learner.repeat_curve import (
     REGULARIZATION,
@@ -106,7 +106,7 @@ class Evidence:
     """The evidence of some words. `quiz` is (words, emissions): quiz answer counts, nothing in
     the reading group's columns. `reading` is (words, slots, REPEAT_COUNT_CAP + 1, outcomes):
     reading outcomes by book slot (0: no book) and repeat count k, outcomes in
-    `READING_OUTCOMES` order."""
+    `OBSERVED_READING_OUTCOMES` order (the last an opening of unknown kind)."""
 
     quiz: np.ndarray
     reading: np.ndarray
@@ -117,7 +117,7 @@ class Evidence:
             raise ValueError(f"quiz counts need {len(EMISSIONS)} emissions, got {emissions}")
         if self.reading.ndim != 4 or self.reading.shape[0] != words:
             raise ValueError("reading counts must be (words, slots, repeat counts, outcomes)")
-        if self.reading.shape[2:] != (REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)):
+        if self.reading.shape[2:] != (REPEAT_COUNT_CAP + 1, len(OBSERVED_READING_OUTCOMES)):
             raise ValueError(f"reading counts have the wrong last axes: {self.reading.shape}")
         if self.quiz[:, READING_SLICE].any():
             raise ValueError("reading outcomes belong in the reading counts, not the quiz counts")
@@ -135,8 +135,10 @@ class Evidence:
         slot 0, and every reading outcome read as a first meeting (k = 0)."""
         quiz = counts[:, 0].copy()
         quiz[:, READING_SLICE] = 0
-        reading = np.zeros((len(counts), counts.shape[1], REPEAT_COUNT_CAP + 1, 3))
-        reading[:, :, 0] = counts[:, :, READING_SLICE]
+        reading = np.zeros(
+            (len(counts), counts.shape[1], REPEAT_COUNT_CAP + 1, len(OBSERVED_READING_OUTCOMES))
+        )
+        reading[:, :, 0, : len(READING_SLICE)] = counts[:, :, READING_SLICE]
         return cls(quiz, reading)
 
 
@@ -283,7 +285,7 @@ class StrengthModel:
             quiz_gradient *= posterior[:, :, None]
 
             # reading: d log-likelihood / d no-tap logit and / d check width of each cell
-            by_logit, by_width = ordered_logit_gradients(readout.no_tap_logits, model.check_width)
+            by_logit, by_width = observed_logit_gradients(readout.no_tap_logits, model.check_width)
             cell_posterior = posterior[cells.word]
             logit_gradient = cell_posterior * (cells.counts[:, None, :] * by_logit).sum(axis=-1)
             width_gradient = cell_posterior * (cells.counts[:, None, :] * by_width).sum(axis=-1)
@@ -380,7 +382,7 @@ class StrengthModel:
         readout: _CellReadout,
     ) -> np.ndarray:
         """(words, nodes): log prior weight plus the log-likelihood of each word's evidence."""
-        reading = ordered_log_probabilities(readout.no_tap_logits, self.check_width)
+        reading = observed_log_probabilities(readout.no_tap_logits, self.check_width)
         cell_scores = (cells.counts[:, None, :] * reading).sum(axis=-1)
         return (
             self.log_weights

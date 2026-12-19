@@ -199,3 +199,19 @@ not know time; the reader's text in the replay is the pages read (a chapter as l
 furthest page group read in it), so text skipped is not counted; repeats of one word in one
 book are independent given its strength (no within-book learning or forgetting beyond what k
 carries).
+
+## 10. Openings of unknown kind (2026-12-19)
+
+The reader could not always record a check. From the commit that made lookup marks binary
+(beb514f, 2026-12-04) to the day the "just checking" button was added (0a528f0, 2026-12-10), every
+opened gloss was stored as a tap, whether it was a lookup or a check. Read as taps, those
+openings teach the model that checks are rarer than they are. Such a tap now enters the
+likelihood as an opening of unknown kind (`reading_evidence.evidence_outcome`,
+`CHECKS_UNRECORDED`):
+
+    P(opened, kind unknown | s, b, k) = P(tap) + P(check) = 1 - P(no tap) = sigmoid(-v)
+
+It says as much as a tap about whether the gloss was opened, and nothing about the gap between
+the two thresholds. Forecasts stay three-way; the stored log is unchanged (the window is applied
+to each tap's time when the evidence is built). Assumption that could be wrong: the window's
+edges are the commits' dates, not the times the running reader changed.

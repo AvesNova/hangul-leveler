@@ -47,6 +47,7 @@ from leveler.learner.reading_evidence import (
     PageResolver,
     ResolvedSpan,
     align_occurrences,
+    evidence_outcome,
     outcomes_available_at,
     page_views,
     unit_outcomes,
@@ -204,7 +205,8 @@ def pairs_ahead(text: Sequence[BookOccurrence], present: Present) -> list[int]:
 
 def reading_occasions(texts: dict[str, list[BookOccurrence]]) -> list[Occasion]:
     """Every reading outcome of the books' texts as evidence at its repeat count (`window_counts`);
-    an occurrence shown with an inline gloss is no evidence."""
+    an occurrence shown with an inline gloss is no evidence, and a tap made while checks could
+    not be recorded is an opening of unknown kind (`evidence_outcome`)."""
     found = []
     for book, text in texts.items():
         for occurrence, count in zip(text, window_counts(text), strict=True):
@@ -217,7 +219,12 @@ def reading_occasions(texts: dict[str, list[BookOccurrence]]) -> list[Occasion]:
                     occurrence.outcome_at,
                     occurrence.available_at,
                     occurrence.outcome == NO_TAP,
-                    ((READING_GROUP, occurrence.outcome),),
+                    (
+                        (
+                            READING_GROUP,
+                            evidence_outcome(occurrence.outcome, occurrence.outcome_at),
+                        ),
+                    ),
                     f"{book}/{occurrence.section}",
                     book=book,
                     repeat_count=count,

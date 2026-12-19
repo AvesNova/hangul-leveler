@@ -11,7 +11,8 @@ scale (strength, book offset and repeat shift) and thresholds c_low < c_high:
 (a cumulative-logit, or proportional-odds, readout: both thresholds see the same eta). The
 functions here take the no-tap logit v = eta - c_high and the check width w = c_high - c_low
 > 0, so the logit of "not looked up" (check or no tap) is v + w. The gloss is opened on a tap
-or a check: P(gloss opened) = 1 - P(no tap).
+or a check: P(gloss opened) = 1 - P(no tap). That is also the likelihood of an opening whose
+kind was not recorded (`OPENED`, reading_evidence.py), the fourth observed outcome.
 """
 
 from __future__ import annotations
@@ -19,10 +20,12 @@ from __future__ import annotations
 import numpy as np
 from scipy.special import expit
 
-from leveler.learner.reading_evidence import CHECK, NO_TAP, TAP
+from leveler.learner.reading_evidence import CHECK, NO_TAP, OPENED, TAP
 
 READING_OUTCOMES = (TAP, CHECK, NO_TAP)  # ordered, weakest knowledge first
 TAP_INDEX, CHECK_INDEX, NO_TAP_INDEX = range(3)
+# what a reading occurrence can show: the three outcomes, or an opening of unknown kind
+OBSERVED_READING_OUTCOMES = (*READING_OUTCOMES, OPENED)
 
 
 def ordered_log_probabilities(no_tap_logit: np.ndarray, check_width: np.ndarray) -> np.ndarray:
@@ -60,3 +63,25 @@ def ordered_logit_gradients(
         axis=-1,
     )
     return by_logit, by_width
+
+
+def observed_log_probabilities(no_tap_logit: np.ndarray, check_width: np.ndarray) -> np.ndarray:
+    """log P of each outcome in `OBSERVED_READING_OUTCOMES` order on a new last axis: the
+    three outcomes, then an opening of unknown kind, log P(tap or check) = log sigmoid(-v)."""
+    log_opened = -np.logaddexp(0.0, np.broadcast_arrays(no_tap_logit, check_width)[0])
+    return np.concatenate(
+        (ordered_log_probabilities(no_tap_logit, check_width), log_opened[..., None]), axis=-1
+    )
+
+
+def observed_logit_gradients(
+    no_tap_logit: np.ndarray, check_width: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """`ordered_logit_gradients` with an opening of unknown kind last: d log sigmoid(-v) / d v =
+    -sigmoid(v), and it does not depend on the check width."""
+    by_logit, by_width = ordered_logit_gradients(no_tap_logit, check_width)
+    no_tap = expit(np.broadcast_arrays(no_tap_logit, check_width)[0])
+    return (
+        np.concatenate((by_logit, -no_tap[..., None]), axis=-1),
+        np.concatenate((by_width, np.zeros_like(no_tap)[..., None]), axis=-1),
+    )

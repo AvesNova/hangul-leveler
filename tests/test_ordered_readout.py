@@ -9,6 +9,8 @@ from leveler.learner.ordered_readout import (
     NO_TAP_INDEX,
     READING_OUTCOMES,
     TAP_INDEX,
+    observed_log_probabilities,
+    observed_logit_gradients,
     ordered_log_probabilities,
     ordered_logit_gradients,
     ordered_probabilities,
@@ -63,3 +65,15 @@ def test_the_gradients_match_finite_differences(outcome):
     )
     assert by_logit[0, outcome] == pytest.approx(numeric[0], abs=1e-5)
     assert by_width[0, outcome] == pytest.approx(numeric[1], abs=1e-5)
+
+
+def test_an_opening_of_unknown_kind_is_a_tap_or_a_check():
+    logits = np.linspace(-30, 30, 61)
+    observed = np.exp(observed_log_probabilities(logits, 0.8))
+    np.testing.assert_allclose(observed[:, 3], observed[:, TAP_INDEX] + observed[:, CHECK_INDEX])
+    by_logit, by_width = observed_logit_gradients(np.array([0.3]), np.array([0.8]))
+    numeric = approx_fprime(
+        np.array([0.3, 0.8]), lambda x: observed_log_probabilities(x[:1], x[1:])[0, 3], 1e-7
+    )
+    assert by_logit[0, 3] == pytest.approx(numeric[0], abs=1e-5)
+    assert by_width[0, 3] == pytest.approx(numeric[1], abs=1e-5)

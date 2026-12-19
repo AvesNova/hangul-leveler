@@ -16,6 +16,7 @@ from leveler.learner.event_replay import (
 )
 from leveler.learner.observations import FOUR_BUTTON_ANSWERS, SECOND_TAPS, THREE_BUTTON_ANSWERS
 from leveler.learner.ordered_readout import (
+    OBSERVED_READING_OUTCOMES,
     READING_OUTCOMES,
     ordered_log_probabilities,
     ordered_probabilities,
@@ -24,6 +25,7 @@ from leveler.learner.repeat_curve import REPEAT_COUNT_CAP, RepeatCurve
 from leveler.learner.strength_models import Evidence, StrengthModel
 
 THRESHOLDS = (-0.5, 0.7)  # planted c_low, c_high on the reading scale
+OBSERVED = len(OBSERVED_READING_OUTCOMES)  # tap, check, no tap, opened (kind unknown)
 as_first_meetings = Evidence.first_meetings  # counts without text order: every outcome at k = 0
 
 
@@ -57,7 +59,7 @@ def repeat_evidence(words: int = 600, seed: int = 0, curve: RepeatCurve = PLANTE
     generator = np.random.default_rng(seed)
     lexical = np.column_stack((np.ones(words), generator.normal(size=words)))
     strength = lexical[:, 1] + generator.normal(size=words)
-    reading = np.zeros((words, 2, REPEAT_COUNT_CAP + 1, 3))
+    reading = np.zeros((words, 2, REPEAT_COUNT_CAP + 1, OBSERVED))
     for word in range(words):
         for repeat in range(1 + generator.poisson(3)):
             log_repeats = np.log1p(repeat)
@@ -89,7 +91,10 @@ def test_objective_gradient_matches_finite_differences(monkeypatch, with_repeats
         _, counts = evidence(words=40)
         quiz = counts[:, 0].copy()
         quiz[:, [EMISSION_INDEX[READING_GROUP, outcome] for outcome in READING_OUTCOMES]] = 0
-        both = Evidence(quiz, both.reading)
+        reading = both.reading.copy()
+        reading[::2, ..., 3] = reading[::2, ..., :2].sum(axis=-1)  # openings of unknown kind
+        reading[::2, ..., :2] = 0
+        both = Evidence(quiz, reading)
     else:
         lexical, counts = evidence()
         both = as_first_meetings(counts)
@@ -271,7 +276,9 @@ def test_at_a_first_meeting_the_reading_readout_is_the_static_one():
     assert model.repeat_curve != RepeatCurve()
     flat = StrengthModel(**{**model.__dict__, "repeat_curve": RepeatCurve()})
     word = lexical[:5]
-    unseen = Evidence(np.zeros((5, len(EMISSIONS))), np.zeros((5, 2, REPEAT_COUNT_CAP + 1, 3)))
+    unseen = Evidence(
+        np.zeros((5, len(EMISSIONS))), np.zeros((5, 2, REPEAT_COUNT_CAP + 1, OBSERVED))
+    )
     slot = np.ones(5, int)
     np.testing.assert_allclose(
         model.reading_outcomes(word, unseen, slot), flat.reading_outcomes(word, unseen, slot)
@@ -308,9 +315,70 @@ def test_untapped_repeats_say_less_than_untapped_first_meetings():
     lexical, evidence_with_repeats = repeat_evidence(words=600, seed=2)
     model = StrengthModel.fit(lexical, evidence_with_repeats, points=9)
     word = np.tile(lexical[:1], (3, 1))
-    reading = np.zeros((3, 2, REPEAT_COUNT_CAP + 1, 3))
+    reading = np.zeros((3, 2, REPEAT_COUNT_CAP + 1, OBSERVED))
     reading[1, 1, 0, 2] = 10  # ten no-taps as first meetings
     reading[2, 1, 1:11, 2] = 1  # ten no-taps at k = 1, ..., 10
     seen = Evidence(np.zeros((3, len(EMISSIONS))), reading)
     means = (model.reading_terms(word, seen).posterior * model.nodes).sum(axis=1)
     assert means[0] < means[2] < means[1]
+
+
+def check_reader_evidence(words: int, seed: int, unknown_kind_as_taps: bool):
+    """A reader met each word a few times (first meetings, one book), outcomes drawn from the
+    ordered readout with `THRESHOLDS`. For a random half of the words the openings (taps and
+    checks) were stored without their kind: as openings of unknown kind, or, when
+    `unknown_kind_as_taps`, as taps (the old storage)."""
+    generator = np.random.default_rng(seed)
+    lexical = np.column_stack((np.ones(words), generator.normal(size=words)))
+    strength = lexical[:, 1] + generator.normal(size=words)
+    probabilities = ordered_probabilities(strength - THRESHOLDS[1], THRESHOLDS[1] - THRESHOLDS[0])
+    reading = np.zeros((words, 2, REPEAT_COUNT_CAP + 1, OBSERVED))
+    for word in range(words):
+        reading[word, 1, 0, :3] = generator.multinomial(
+            1 + generator.poisson(3), probabilities[word]
+        )
+    unrecorded = generator.random(words) < 0.5
+    openings = reading[unrecorded, 1, 0, :2].sum(axis=-1)
+    reading[unrecorded, 1, 0, :2] = 0
+    reading[unrecorded, 1, 0, 0 if unknown_kind_as_taps else 3] = openings
+    return lexical, Evidence(np.zeros((words, len(EMISSIONS))), reading)
+
+
+def test_an_unknown_kind_opening_is_a_tap_or_a_check():
+    """Its likelihood is P(tap) + P(check) = 1 - P(no tap) at the same scale and width."""
+    model = StrengthModel.fit(
+        *check_reader_evidence(words=200, seed=1, unknown_kind_as_taps=False), points=9
+    )
+    lexical = np.array([[1.0, 0.3]])
+    reading = np.zeros((1, 2, REPEAT_COUNT_CAP + 1, OBSERVED))
+    likelihoods = []
+    for outcome in range(OBSERVED):
+        reading[:] = 0
+        reading[0, 1, 2, outcome] = 1  # one outcome at k = 2 in book 1
+        strengths = model._strengths(lexical)
+        cells = strength_models._ReadingCells.of(reading)
+        scores = model._log_scores(
+            np.zeros((1, len(EMISSIONS))),
+            model._quiz_log_emissions(strengths),
+            cells,
+            model._cell_readout(strengths, cells),
+        )
+        likelihoods.append(np.exp(scores - model.log_weights)[0])
+    tap, check, no_tap, opened = likelihoods
+    np.testing.assert_allclose(opened, tap + check, rtol=1e-10)
+    np.testing.assert_allclose(opened, 1 - no_tap, rtol=1e-10)
+
+
+def test_openings_of_unknown_kind_keep_the_check_rate_that_taps_would_bias_down():
+    """A reader checks at a planted rate, and half the words' openings were stored without their
+    kind. Read as openings of unknown kind, the fit recovers the planted check width; read as
+    taps (as the old storage did), it finds checks rarer than they were."""
+    planted_width = THRESHOLDS[1] - THRESHOLDS[0]
+    as_unknown = StrengthModel.fit(
+        *check_reader_evidence(words=1500, seed=5, unknown_kind_as_taps=False), points=9
+    )
+    as_taps = StrengthModel.fit(
+        *check_reader_evidence(words=1500, seed=5, unknown_kind_as_taps=True), points=9
+    )
+    assert as_unknown.check_width == pytest.approx(planted_width, abs=0.15)
+    assert as_taps.check_width < planted_width - 0.3

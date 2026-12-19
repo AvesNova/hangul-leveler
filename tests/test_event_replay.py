@@ -147,11 +147,13 @@ def test_reading_outcomes_are_counted_per_book_slot_and_repeat_count():
         read("old", "tap", 0),
         read("old", "no_tap", 2),
         read("new", "check", REPEAT_COUNT_CAP + 5),  # above the cap: read as the cap
+        read("new", "opened", 1),  # an opening of unknown kind
     ]
     counts = word_reading_counts(events, ("old", "new"))["가"]
-    assert counts.shape == (3, REPEAT_COUNT_CAP + 1, 3)
-    assert counts.sum() == 3  # the quiz answer is not a reading outcome
+    assert counts.shape == (3, REPEAT_COUNT_CAP + 1, 4)
+    assert counts.sum() == 4  # the quiz answer is not a reading outcome
     assert counts[1, 0, 0] == counts[1, 2, 2] == counts[2, REPEAT_COUNT_CAP, 1] == 1
+    assert counts[2, 1, 3] == 1
     with pytest.raises(ValueError, match="no repeat count"):
         word_reading_counts([read("old", "tap", None)], ("old",))
 

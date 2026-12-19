@@ -37,7 +37,7 @@ from leveler.learner.event_replay import (
 )
 from leveler.learner.features import LexicalDesign, WordFeatures, WordFeatureSource
 from leveler.learner.observations import read_observations
-from leveler.learner.ordered_readout import NO_TAP_INDEX, READING_OUTCOMES, TAP_INDEX
+from leveler.learner.ordered_readout import NO_TAP_INDEX, OBSERVED_READING_OUTCOMES, TAP_INDEX
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import PageResolver
 from leveler.learner.repeat_curve import REPEAT_COUNT_CAP, PlacedUnit, repeat_counts
@@ -50,7 +50,8 @@ from leveler.text.scorer import scored_lemmas, unit_reading_probability
 # 6: the reading outcome is three-way and ordered (a check is no longer read as a no-tap).
 # 7: four-button quiz answers have emission groups of their own.
 # 8: every reading outcome enters at its own repeat count; shift and decay are fitted with it.
-MODEL_VERSION = 8
+# 9: a tap made while checks could not be recorded is an opening of unknown kind.
+MODEL_VERSION = 9
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 
@@ -271,7 +272,7 @@ def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
     if not words:
         raise NoObservations("need at least one completed reading or real-word quiz observation")
     no_quiz = np.zeros((1, len(EMISSIONS)))
-    no_reading = np.zeros((len(books) + 1, REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)))
+    no_reading = np.zeros((len(books) + 1, REPEAT_COUNT_CAP + 1, len(OBSERVED_READING_OUTCOMES)))
     evidence = Evidence(
         np.array([quiz.get(word, no_quiz)[0] for word in words]),
         np.array([reading.get(word, no_reading) for word in words]),
