@@ -74,7 +74,6 @@ class Occasion:
     available_at: datetime
     result: bool | None
     emissions: tuple[tuple[str, str], ...]
-    passage: str | None = None
     book: str | None = None  # the book of a reading occasion
 
 
@@ -121,7 +120,6 @@ def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]
                 # the yes/no target of a reading occasion: read without opening the gloss
                 None if is_gloss else item.outcome == "no_tap",
                 (("exposure", "gloss"),) if is_gloss else ((READING_GROUP, item.outcome),),
-                f"{item.book}/{item.chapter}",
                 book=item.book,
             )
         )
