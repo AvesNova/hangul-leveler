@@ -28,7 +28,9 @@ don't just report results.
 - Old data is converted once, not read forever. All raw data is kept. To change a stored format:
   the code change lands in this repository; in the private repository, one commit holds the
   one-time conversion script with the data before and after (its message names this
-  repository's commit), and the next commit deletes the script and the old data.
+  repository's commit), and the next commit deletes the script and the old data. The conversion
+  commit also raises the private `FORMAT_VERSION` to the code's `DATA_FORMAT_VERSION` and is
+  tagged `format-vN` (README, "Changing a stored format").
 
 ## Tooling
 
