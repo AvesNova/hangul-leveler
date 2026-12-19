@@ -81,20 +81,21 @@ def _breaks(args: argparse.Namespace) -> None:
 
     from .breaks import DEFAULT_SEGMENTER, SEGMENTER, has_ratings, rate_breaks, save_ratings
     from .library import Library
-    from .roles import Calls
+    from .roles import Calls, roles_with
 
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     directory = path.parent / "breaks"
     directory.mkdir(parents=True, exist_ok=True)
-    calls = Calls({SEGMENTER: DEFAULT_SEGMENTER}, directory, SpendCeiling(args.max_cost))
+    roles = roles_with(_role_overrides(args.role), {SEGMENTER: DEFAULT_SEGMENTER})
+    calls = Calls(roles, directory, SpendCeiling(args.max_cost))
     for index in chosen:
         title, paragraphs = chapters[index].title, chapters[index].paragraphs
         if has_ratings(path.parent, index, paragraphs) and not args.again:
             print(f"[{index}] {title}: already rated")
             continue
         ratings = rate_breaks(calls, paragraphs, f"{args.book}/{index}/breaks")
-        saved = save_ratings(path.parent, index, paragraphs, DEFAULT_SEGMENTER.model, ratings)
+        saved = save_ratings(path.parent, index, paragraphs, roles[SEGMENTER].model, ratings)
         counts = [sum(r["strength"] == s for r in ratings.values()) for s in range(4)]
         print(
             f"[{index}] {title}: {len(ratings)} of {len(paragraphs) - 1} breaks rated, "
@@ -501,7 +502,7 @@ def _quiz_filter(args: argparse.Namespace) -> None:
         raise SystemExit(f"{args.run_dir} has no finished sections")
     out = args.run_dir / "quiz-filter-recheck"
     out.mkdir(exist_ok=True)
-    calls = Calls(roles_with({}), out, SpendCeiling(args.max_cost))
+    calls = Calls(roles_with(_role_overrides(args.role)), out, SpendCeiling(args.max_cost))
     for record in records.values():
         if args.section and record["id"] not in args.section:
             continue
@@ -525,8 +526,6 @@ def _quiz_filter(args: argparse.Namespace) -> None:
 
 
 def _meanings(args: argparse.Namespace) -> None:
-    from dataclasses import replace
-
     from leveler.books.glossary.calls import Budget as SpendCeiling
 
     from .library import Library
@@ -539,16 +538,16 @@ def _meanings(args: argparse.Namespace) -> None:
         write_grammar,
         write_meanings,
     )
-    from .roles import Calls
+    from .roles import Calls, roles_with
 
     library = Library(library_settings(args))
     path = library.book_path(args.book)
     chapter = library.reader.rendered_chapter(args.book, args.chapter)
     if chapter is None:
         raise SystemExit(f"{args.book} has no chapter {args.chapter}")
-    settings = replace(DEFAULT_GLOSSER, model=args.model or DEFAULT_GLOSSER.model)
+    roles = roles_with(_role_overrides(args.role), {GLOSSER: DEFAULT_GLOSSER})
     out = args.out or path.parent / "meanings"
-    calls = Calls({GLOSSER: settings}, out / "calls", SpendCeiling(args.max_cost))
+    calls = Calls(roles, out / "calls", SpendCeiling(args.max_cost))
     (out / "calls").mkdir(parents=True, exist_ok=True)
     writers = {WORDS: write_meanings, GRAMMAR: write_grammar}
     for kind in args.kind:
@@ -558,7 +557,9 @@ def _meanings(args: argparse.Namespace) -> None:
             chapter["units"],
             f"{args.book}/{args.chapter}/{kind}",
         )
-        saved = save_meanings(out, args.chapter, kind, chapter["version"], settings.model, meanings)
+        saved = save_meanings(
+            out, args.chapter, kind, chapter["version"], roles[GLOSSER].model, meanings
+        )
         print(f"{kind}: {len(meanings)} meanings -> {saved}")
     print(f"spent ${calls.budget.spent:.3f}")
 
@@ -580,10 +581,23 @@ def add_parser(sub) -> None:
         model_arguments(p)
         p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
 
+    def role_argument(p: argparse.ArgumentParser, role: str, default: str) -> None:
+        """The model settings of a command with one role, changed one setting at a time."""
+        p.add_argument(
+            "--role",
+            action="append",
+            default=[],
+            metavar=f"{role}.SETTING=VALUE",
+            help="Change the model settings (provider, model, effort, thinking, max_tokens); "
+            f"default: {default}, e.g. "
+            f"--role {role}.provider=openrouter --role {role}.model=MODEL",
+        )
+
     p = rewrite_sub.add_parser(
         "breaks", help="Rate every paragraph break as a stopping point (model calls)"
     )
     book_arguments(p)
+    role_argument(p, "segmenter", "anthropic claude-sonnet-5-5, 32000 tokens")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--again", action="store_true", help="Rate chapters already rated again")
     p.set_defaults(handler=_breaks)
@@ -620,7 +634,7 @@ def add_parser(sub) -> None:
     p.add_argument(
         "--kind", choices=("words", "grammar"), action="append", required=True, help="Repeatable"
     )
-    p.add_argument("--model", help="The glosser's model (default: Haiku)")
+    role_argument(p, "glosser", "anthropic claude-haiku-5-5, 32000 tokens")
     p.add_argument("--out", type=Path, help="Directory for the meanings (default: the book's)")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
@@ -635,15 +649,7 @@ def add_parser(sub) -> None:
     )
     p.add_argument("book", help="A rewritten book's slug (<source>-rewrite)")
     p.add_argument("--chapter", type=int, action="append", help="Only this chapter (repeatable)")
-    p.add_argument(
-        "--role",
-        action="append",
-        default=[],
-        metavar="ambiguity.SETTING=VALUE",
-        help="Change the pass's model settings (provider, model, effort, thinking, max_tokens); "
-        "default: anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens, e.g. "
-        "--role ambiguity.provider=openrouter --role ambiguity.model=MODEL",
-    )
+    role_argument(p, "ambiguity", "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
     model_arguments(p)
@@ -657,6 +663,7 @@ def add_parser(sub) -> None:
     )
     p.add_argument("run_dir", type=Path, help="A run directory with sections.jsonl")
     p.add_argument("--section", action="append", help="Only this section id (repeatable)")
+    role_argument(p, "quiz_filter", "anthropic claude-haiku-5-5, 16000 tokens")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.set_defaults(handler=_quiz_filter)
 

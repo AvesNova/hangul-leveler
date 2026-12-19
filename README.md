@@ -343,12 +343,12 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
 
 - **Cost:** `sections`, `plan` and `pairs` make no model calls. Every other subcommand does and
   requires `--max-cost`, a ceiling in US dollars (`run` and `next` stop before exceeding it).
-- **Models:** each step of the loop is a role: `rewriter`, `editor`, `fact_writer`, `quiz_writer`,
-  `quiz_filter`, `checker`, `answerer`; `ambiguity` has its own. The defaults are in
-  `src/leveler/rewrite/roles.py`. Change one setting of a role with
+- **Models:** every model call belongs to a role. The loop's roles are `rewriter`, `editor`,
+  `fact_writer`, `quiz_writer`, `quiz_filter`, `checker` and `answerer` (defaults in
+  `src/leveler/rewrite/roles.py`); `breaks` has the role `segmenter`, `meanings` has `glosser`
+  and `ambiguity` has `ambiguity`. Change one setting of a role with
   `--role ROLE.SETTING=VALUE`, where the setting is `provider`, `model`, `effort`, `thinking` or
   `max_tokens`, e.g. `--role rewriter.provider=openrouter --role rewriter.model=MODEL`.
-  `meanings` takes `--model` instead.
 - **Providers** (`src/leveler/rewrite/providers.py`): `anthropic` needs `uv sync --extra anthropic`
   and `ANTHROPIC_API_KEY`; `openrouter` needs `OPENROUTER_API_KEY`; `openai-compatible` talks to a
   `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional
