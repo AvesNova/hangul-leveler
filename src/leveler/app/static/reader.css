@@ -1,8 +1,6 @@
 body:has(.reader) {
-  /* The small viewport height (svh), which is never taller than what is visible. dvh, and the
-     min-height in dvh that every page gets from style.css, are for a while after the installed
-     app opens the page as tall as the screen under Android's button bar: measured on the
-     owner's phone, dvh 800.7px against 744.5px visible (svh was 744.5px throughout). */
+  /* Exactly the small viewport height (svh, see the top of style.css), never taller: the
+     reader's page does not scroll. */
   height: 100vh;
   height: 100svh;
   min-height: 0;

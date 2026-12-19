@@ -2,10 +2,13 @@
    dark; nothing here names a colour. */
 :root { --gap: 0.6rem; --radius: 0.6rem; --tap: 3rem; }
 * { box-sizing: border-box; }
-/* The page is exactly one viewport tall (dvh follows the phone's collapsing toolbar; vh is the
-   fallback) and grows only when its content is taller. */
+/* The page is as tall as the small viewport (svh; vh is the fallback) and grows only when its
+   content is taller, so what sits at its bottom (the quiz's answer buttons) is on screen
+   without scrolling. svh is never taller than what is visible. dvh is, for a while after the
+   installed app opens a page: as tall as the screen under Android's button bar (measured on
+   the owner's phone: dvh 800.7px against 744.5px visible, svh 744.5px throughout). */
 body { margin: 0; font: 18px/1.5 var(--font); color: var(--ink); background: var(--paper);
-  min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+  min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; }
 header { padding: 0 1rem; border-bottom: 1px solid var(--line); height: 3rem; flex: none;
   display: flex; align-items: center; }
 .brand { color: var(--accent); font-weight: 700; text-decoration: none; }
@@ -73,7 +76,7 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .star.on { color: var(--familiar); }
 .flag-note { width: 100%; min-height: 2.25rem; padding: 0 0.6rem; font: inherit; font-size: 0.9rem;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
-.stage { flex: 1; padding-top: clamp(0.5rem, 4dvh, 3rem); text-align: center; }
+.stage { flex: 1; padding-top: clamp(0.5rem, 4svh, 3rem); text-align: center; }
 .word { font-size: clamp(2.2rem, 13vw, 3.4rem); line-height: 1.25; word-break: keep-all; }
 .prompt { margin: 0.25rem 0 0.5rem; min-height: 1.5rem; color: var(--muted); }
 .revealed { margin: 0.25rem 0 0.5rem; font-size: 1.3rem; font-weight: 600; }
