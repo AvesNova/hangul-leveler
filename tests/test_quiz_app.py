@@ -189,16 +189,19 @@ def test_session_length_out_of_range_is_rejected(client, length):
     assert client.post("/quiz/sessions", json=body).status_code == 422
 
 
-def test_validation_plan_self_tests_all_items(client):
+def test_validation_plan_self_tests_all_real_items(client):
     plan = start(client, "validation", 30)
     assert plan["purpose"] == "validation"
     assert len(plan["items"]) == 30
     for item in plan["items"]:
-        assert item["is_real_word"]
         follow_up = item["follow_up"]
+        if not item["is_real_word"]:
+            assert follow_up["screens"] == ["answer"]
+            continue
         assert follow_up["path"] == "self_test"
         assert follow_up["path_probability"] == 1
         assert follow_up["screens"] == ["answer", "reveal"]
+        assert follow_up["meaning"]
 
 
 def test_unknown_purpose_is_rejected(client):
@@ -301,7 +304,7 @@ def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client,
     assert client.post("/reader/events", json={"events": batch}).status_code == 200
     plan = start(client, "validation", 25)
     targeted = [
-        item for item in plan["items"] if item["selection"]["parameters"]["branch"] == "reading"
+        item for item in plan["items"] if item["selection"]["parameters"].get("branch") == "reading"
     ]
     assert targeted
     for item in targeted:
@@ -314,7 +317,7 @@ def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client,
     )
     assert response.status_code == 200
     logged = read_observations(settings.observations)[-len(plan["items"]) :]
-    assert any(answer.selection.parameters["branch"] == "reading" for answer in logged)
+    assert any(answer.selection.parameters.get("branch") == "reading" for answer in logged)
 
 
 @pytest.mark.parametrize("purpose", ["general", "validation"])
@@ -505,7 +508,7 @@ def test_the_summary_review_list_marks_flagged_words(client):
     for answer in answers:
         if "self_grade" in answer:
             answer["self_grade"] = "known"
-    flagged = plan["items"][1]["word"]
+    flagged = next(item["word"] for item in plan["items"] if item["is_real_word"])
     flag = {
         "word": flagged,
         "screen": "reveal",

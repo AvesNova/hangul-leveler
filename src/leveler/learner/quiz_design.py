@@ -15,7 +15,8 @@ Designs
             a bump centred on the mid-frequency words, divided by how crowded the pool is there,
             so the draw follows the target however many words each rank range holds.
   made_up   a made-up word, uniform over the made-up words not yet used.
-The pool is set by the quiz type: all bank words (general), or those never answered (validation).
+The pool is set by the quiz type: all bank words (general); the validation quiz mixes this
+smooth draw over never-answered words with other components (validation_draw.py).
 """
 
 from __future__ import annotations

@@ -31,7 +31,7 @@ from leveler.learner.quiz_design import (
     UNCERTAINTY_FLOOR_DESIGN,
     SmoothRankTarget,
 )
-from leveler.learner.validation_draw import FocusBand
+from leveler.learner.validation_draw import FocusBand, MixtureShares
 
 # Screens a phone shows for one word, in order (one component each).
 SCREEN_ANSWER = "answer"  # the word and the four answers: the first tap
@@ -50,8 +50,7 @@ class Draw:
     rank_target: SmoothRankTarget = SMOOTH_TARGET  # the smooth design's target; the floor's
     uncertainty_share: float = 0.0  # uncertainty design only: share following the sd of theta
     pool_includes_answered: bool = False  # words answered before stay in the pool
-    reading_probes: bool = False  # the validation mixture (validation_draw.py)
-    focus_bands: tuple[FocusBand, ...] = ()  # validation only: rank bands drawn with extra weight
+    mixture: MixtureShares | None = None  # the validation mixture's shares (validation_draw.py)
 
 
 @dataclass(frozen=True)
@@ -127,13 +126,17 @@ QUIZ_TYPES = {
         title="Validation quiz",
         draw=Draw(
             SMOOTH_DESIGN,
-            reading_probes=True,
-            # The ranks where this learner's answers are most mixed, while the four buttons
-            # have few answers: their middle answers are the rarest and are given there most.
-            focus_bands=(FocusBand(500, 1_999, 0.15), FocusBand(2_000, 4_999, 0.10)),
+            # Set while the four buttons have few answers (docs/validation_plan.md): about a
+            # third each to words answered on the old buttons, words read, and fresh words.
+            # The focus bands are the ranks where this learner's answers are most mixed: the
+            # middle answers (familiar, guess) are the rarest and are given there most.
+            mixture=MixtureShares(
+                retest=0.30,
+                reading=0.30,
+                focus_bands=(FocusBand(500, 1_999, 0.12), FocusBand(2_000, 4_999, 0.08)),
+            ),
         ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
-        made_up_share=0.0,
         offers_flag=True,
         offers_learn_later=True,
     ),

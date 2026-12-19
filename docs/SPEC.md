@@ -139,8 +139,8 @@ reader; a separate `books/` package is part of the target structure.
   the outcome names encode which question was asked, and `reveal_protocol` distinguishes
   `conditioned` from `recoded` outcomes. On four buttons it is the second tap, `unknown` /
   `known`, or null, and there is no `reveal_protocol`. A made-up word keeps the path it drew but has
-  no self-grade (the validation quiz shows it a "made-up word" card;
-  the general quiz just moves on).
+  no self-grade (the quiz just moves on; no quiz type shows the "made-up word" card at
+  present).
 - **The screen timeline.** Every answer carries a required `screen_times`:
   `{session_started_at, time_zone, screens: [{screen, shown_at, answered_at, duration_ms,
   choice}]}`, one entry per screen shown (including the reveal and the made-up card), in order.
@@ -165,11 +165,14 @@ reader; a separate `books/` package is part of the target structure.
   to learn later (`wanted` false: star taken off); the latest line of a target decides, and like
   flags it never enters a fit. Ids are unique across all kinds, and a flag, learn-later or
   correction line must point at an observation in the log.
-- **General-draw selections.** A real word drawn by the general quiz has `selection.design`
+- **Selections.** Every real word's `selection.parameters` say what the log held about it at
+  the draw: `meaning_shown_before`, `earlier_answer_count`, `hours_since_last_answer` (null if
+  never answered), `last_answer` and `last_answer_scale` (the buttons it was given on; both
+  null if never answered). A word drawn by the validation quiz has `selection.design`
+  `validation_four_part_mixture` and the parameters listed in `docs/validation_plan.md`. A
+  word drawn by the general quiz has `selection.design`
   `uncertainty_sd_with_floor` and parameters `recall` (its θ; older lines call it
-  `probability_known`), `recall_sd`, `meaning_shown_before`, `earlier_answer_count`,
-  `hours_since_last_answer` (null if never answered), `last_answer` and `last_answer_scale`
-  (the buttons it was given on; both null if never answered),
+  `probability_known`), `recall_sd`,
   `uncertainty_share` (0.75), `floor_design` and `floor` (its parameters), `made_up_share` and
   `remaining_pool`. Its `probability` is `(1 − made_up_share) ·` the word's weight in the draw
   over the words not yet drawn in that session (§4). Lines written by the earlier mixture and
@@ -359,7 +362,7 @@ later models can learn timing and forgetting.
 - **Quiz types are settings** (`learner/quiz_types.py`, one `QuizType` per purpose): how words
   are drawn (a design from `quiz_design.py` with parameters), the follow-up paths with their
   probabilities (which may depend on the word's θ), whether a made-up word gets
-  the "made-up word" card (`show_made_up_card`: validation only), whether the flag button is
+  the "made-up word" card (`show_made_up_card`: neither at present), whether the flag button is
   offered (`offers_flag`: validation only), whether the learn-later star is offered
   (`offers_learn_later`: both), whether answered words stay in the pool (`pool_includes_answered`: general), and the length presets (20 / 40 / 80, or any number;
   Start with no number typed uses the default, 40). Changing a quiz (the general quiz asking the self-test more often) is a change to its entry there. The session builder draws each word (its
@@ -371,7 +374,7 @@ later models can learn timing and forgetting.
   | Type | Draw | Follow-up |
   |---|---|---|
   | general | all bank words: 75% by uncertainty (sd of θ), 25% flat floor over the band coordinate (below) | self-test 0.50, none 0.50 (fixed) |
-  | validation | smooth target over log rank (below) over words that have a gloss | self-test 1.0 |
+  | validation | words that have a gloss, by a four-part mixture (`docs/validation_plan.md`): retests of words answered on the old three buttons, words read, focus rank bands and the smooth target over log rank (below) | self-test 1.0 |
 
   Multiple choice was asked in early quizzes and is no longer asked or used.
 
@@ -405,7 +408,7 @@ later models can learn timing and forgetting.
   meaning and the second tap), `made_up`.
   none: answer.
   self-test: answer, reveal. A made-up word: the answer, then the made-up card if the
-  type shows it (validation), on any path.
+  type shows it, on any path.
 - **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item
   for fixing a misclick: its first tap can be changed to any of the four and, if it had a
   reveal, its second tap to either of the two (each

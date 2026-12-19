@@ -67,7 +67,8 @@ def build_session(
     """Plan a session of `length` items (default: the type's usual size).
 
     `history` is the whole observation log (any purpose): its words leave the pool of a type
-    whose draw does not include answered words, and the general draw uses each word's history.
+    whose draw does not include answered words (the validation mixture brings back those of its
+    retest and reading components), and every real word's selection records its history.
     `model` is needed when the type's draw or follow-up chances depend on theta.
     `kept_out` are words that are in no quiz type's pool (the words the word lanes track: a
     quiz showing of one would be an exposure that its lane and its schedule know nothing of).
@@ -85,20 +86,23 @@ def build_session(
     draw_setting = quiz_type.draw
     bank_items = [item for item in quiz_bank.items if item.word not in kept_out]
     validation = None
-    if draw_setting.reading_probes:
+    if draw_setting.mixture is not None:
         probes = validation_draw.probe_candidates(reading, history, now)
+        retests = validation_draw.retest_candidates(histories)
         items = [
             item
             for item in bank_items
-            if item.gloss and (item.word not in answered or item.word in probes)
+            if item.gloss
+            and (item.word not in answered or item.word in probes or item.word in retests)
         ]
         validation = validation_draw.ValidationDraw(
             [item.word for item in items],
             np.array([item.word not in answered for item in items], dtype=bool),
-            probes,
-            now,
             np.array([item.rank for item in items]),
-            draw_setting.focus_bands,
+            probes,
+            retests,
+            now,
+            draw_setting.mixture,
         )
     else:
         items = [
@@ -149,9 +153,7 @@ def build_session(
         if isinstance(model, StrengthLearner):
             parameters["prediction_model"] = "shared_continuous_strength"
         selection = Selection(
-            validation_draw.DESIGN
-            if validation and (extra_parameters["reading_share"] or extra_parameters["focus_share"])
-            else draw_setting.design,
+            validation_draw.DESIGN if validation else draw_setting.design,
             parameters | extra_parameters | {"made_up_share": made_up_share},
             (1 - made_up_share) * weight,
         )
@@ -207,21 +209,22 @@ def _drawn_parameters(
     recall: float | None,
     recall_sd: float | None,
 ) -> dict:
-    """The settings of a real word's draw, recorded in its selection. The uncertainty design adds
-    what the draw knew about the word: its theta and sd, and its earlier answers."""
+    """The settings of a real word's draw, recorded in its selection, with what the log said of
+    the word's earlier answers. The uncertainty design adds the word's theta and sd."""
     setting = quiz_type.draw
-    parameters: dict = {}
+    parameters: dict = {
+        "meaning_shown_before": history is not None and history.meaning_shown,
+        "earlier_answer_count": 0 if history is None else history.answer_count,
+        "hours_since_last_answer": None
+        if history is None
+        else history.hours_since_last_answer(now),
+        "last_answer": None if history is None else history.last_answer,
+        "last_answer_scale": None if history is None else history.last_answer_scale,
+    }
     if setting.design == design.UNCERTAINTY_FLOOR_DESIGN:
         parameters |= {
             "recall": recall,
             "recall_sd": recall_sd,
-            "meaning_shown_before": history is not None and history.meaning_shown,
-            "earlier_answer_count": 0 if history is None else history.answer_count,
-            "hours_since_last_answer": None
-            if history is None
-            else history.hours_since_last_answer(now),
-            "last_answer": None if history is None else history.last_answer,
-            "last_answer_scale": None if history is None else history.last_answer_scale,
             "uncertainty_share": setting.uncertainty_share,
             "floor_design": design.SMOOTH_DESIGN,
             "floor": setting.rank_target.parameters(),

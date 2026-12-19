@@ -15,6 +15,7 @@ from leveler.learner.current import NoObservations, cache_key, current_model
 from leveler.learner.features import NO_ENTRY, WordFeatures
 from leveler.learner.item_bank import Item
 from leveler.learner.observations import (
+    FOUR_BUTTON_SCALE,
     PURPOSE_VALIDATION,
     FollowUp,
     Observation,
@@ -33,7 +34,8 @@ from occasion_simulation import parametric_model
 
 BAND_RANKS = (500, 3000, 12000, 35000, 80000)
 BAND_SIZES = (6, 8, 10, 12, 14)
-FOCUS_BANDS = QUIZ_TYPES["validation"].draw.focus_bands
+MIXTURE = QUIZ_TYPES["validation"].draw.mixture
+FOCUS_BANDS = MIXTURE.focus_bands
 
 
 def in_band(band, rank) -> bool:
@@ -197,6 +199,11 @@ def history_of(words, **changes):
     return [synthetic_observation(f"h{n}", word=w, **changes) for n, w in enumerate(words)]
 
 
+def on_four_buttons(words):
+    """One answer per word on the four buttons: such a word is not retested (validation)."""
+    return history_of(words, answer_scale=FOUR_BUTTON_SCALE, answer="known")
+
+
 def plan_of(purpose, bank, model, seed, length, answered=(), history=None):
     history = history_of(answered) if history is None else history
     return build_session(
@@ -238,11 +245,12 @@ def test_recorded_probabilities_match_empirical_frequencies(purpose):
         weights = design.smooth_rank_weights(np.array([i.rank for i in pool]))
         members = [np.array([in_band(band, i.rank) for i in pool]) for band in FOCUS_BANDS]
         populated = [(band, m) for band, m in zip(FOCUS_BANDS, members, strict=True) if m.any()]
-        focus_share = sum(band.share for band, _ in populated)
+        # nothing answered or read: the focus bands and the broad draw share the slots
+        total = sum(band.share for band, _ in populated) + MIXTURE.broad
         for index, (item, weight) in enumerate(zip(pool, weights, strict=True)):
-            expected = (1 - focus_share) * weight / weights.sum()
+            expected = MIXTURE.broad * weight / weights.sum()
             expected += sum(band.share / m.sum() * m[index] for band, m in populated)
-            assert probability[item.word] == pytest.approx((1 - share) * expected)
+            assert probability[item.word] == pytest.approx((1 - share) * expected / total)
 
 
 def test_path_chances_sum_to_one_and_follow_the_settings():
@@ -277,11 +285,13 @@ def test_a_quiz_type_is_changed_by_its_settings_alone():
     assert paths <= {"none", "self_test"} and "self_test" in paths
 
 
-def test_validation_reveals_every_word():
+def test_validation_reveals_every_real_word():
     bank = make_bank()
     plan = plan_of("validation", bank, None, 1, 36)
     for item in plan.items:
-        assert item.is_real_word
+        if not item.is_real_word:
+            assert item.follow_up.screens == ("answer",)
+            continue
         assert item.follow_up.path == "self_test"
         assert item.follow_up.path_probability == 1
         assert item.follow_up.screens == ("answer", "reveal")
@@ -324,11 +334,11 @@ def test_a_prefix_of_a_plan_is_a_plan():
     assert shorter.session_id == plan.session_id and shorter.items == plan.items[:12]
 
 
-def test_broad_validation_draw_excludes_previously_answered_words():
+def test_validation_never_asks_a_word_answered_on_the_four_buttons_again():
     bank = make_bank()
     model = make_model(bank.items)
     answered = {i.word for i in bank.items[:-10]} | {m["word"] for m in bank.made_up[:5]}
-    plan = plan_of("validation", bank, model, 4, 6, answered)
+    plan = plan_of("validation", bank, model, 4, 6, history=on_four_buttons(answered))
     assert not {i.word for i in plan.items} & answered
     general = plan_of("general", bank, model, 4, 45, answered)
     assert {i.word for i in general.items if i.is_real_word} & answered
@@ -343,7 +353,7 @@ def test_a_session_has_no_duplicate_words_and_a_small_pool_is_an_error():
         plan_of("general", bank, model, 0, 80)
     answered = [i.word for i in bank.items[:-1]]
     with pytest.raises(ValueError, match="too few"):
-        plan_of("validation", bank, model, 0, 40, answered)
+        plan_of("validation", bank, model, 0, 40, history=on_four_buttons(answered))
 
 
 def expected_probabilities(plan, bank, model):
@@ -596,11 +606,11 @@ def test_every_answer_enters_the_fit_and_its_cache_key(tmp_path, lexicon):
         current_model(lexicon, log, facts, tmp_path / "cache")
 
 
-def test_validation_mixes_balanced_reading_probes_with_the_broad_draw():
+def test_validation_mixes_retests_reading_probes_focus_bands_and_the_broad_draw():
     from leveler.learner.reading_evidence import ReadingEvidence
 
     bank = make_bank()
-    words = [item.word for item in bank.items if item.gloss][:3]
+    words = [item.word for item in bank.items if item.gloss][:8]
     recent = NOW - timedelta(hours=5)
     older = NOW - timedelta(days=8)
     reading = [
@@ -608,35 +618,83 @@ def test_validation_mixes_balanced_reading_probes_with_the_broad_draw():
         ReadingEvidence(words[1], "book", 1, older, older, "no_tap"),
         ReadingEvidence(words[2], "book", 2, older, older, "tap"),
     ]
-    history = history_of([words[0]], time=(NOW - timedelta(days=1)).isoformat())
-    history += [replace(history[0], id="subsequent-quiz", word=words[2], time=recent.isoformat())]
+    long_ago = (NOW - timedelta(days=20)).isoformat()
+    # words[2] was quizzed after it was read (no probe); on the four buttons, so no retest either
+    history = on_four_buttons([words[2]])
+    history = [replace(history[0], id="subsequent-quiz", time=recent.isoformat())]
+    # three-button answers: words[0] before it was read (probe and retest), the others never read
+    history += history_of([words[0], words[3], words[4]], time=long_ago)
+    history += history_of([words[5]], time=long_ago, answer="new", id="old-new")
+    shown = FollowUp("self_test", 1.0, True, None, "match")
+    history += history_of([words[6]], time=long_ago, follow_up=shown, id="old-shown")
     plan = build_session(
         QUIZ_TYPES["validation"],
-        bank,
+        QuizBank(bank.items, []),
         history,
         None,
         np.random.default_rng(12),
-        length=25,
+        length=30,
         now=NOW,
         reading=reading,
     )
     by_word = {item.word: item for item in plan.items}
     assert words[2] not in by_word
-    assert "broad" in {item.selection.parameters["branch"] for item in plan.items}
-    assert by_word[words[0]].selection.parameters["branch"] == "reading"
+    branch = {word: item.selection.parameters["branch"] for word, item in by_word.items()}
+    assert set(branch.values()) == {"retest", "reading", "focus", "broad"}
+    assert branch[words[0]] in {"retest", "reading"}
+    never_answered = by_word[words[1]].selection.parameters  # read, so also a reading probe
+    assert never_answered["reading_probability"] > 0 == never_answered["retest_probability"]
+    assert {branch[word] for word in words[3:7]} == {"retest"}
     assert by_word[words[1]].selection.parameters["reading_outcome"] == "no_tap"
     assert by_word[words[1]].selection.parameters["delay_band"] == "seven_days_or_more"
+    recorded = by_word[words[6]].selection.parameters
+    assert recorded["last_answer"] == "know" and recorded["meaning_shown_before"]
+    assert recorded["last_answer_scale"] == "know_familiar_new"
+    assert recorded["earlier_answer_count"] == 1
+    assert recorded["hours_since_last_answer"] == pytest.approx(20 * 24)
+    first = plan.items[0].selection.parameters
+    assert first["retest_strata"] == 3  # know unshown, new unshown, know shown
+    assert first["reading_strata"] == 2  # tap under a day, no tap after seven days
+    assert (first["retest_share"], first["reading_share"]) == (MIXTURE.retest, MIXTURE.reading)
+    assert first["broad_share"] == pytest.approx(MIXTURE.broad)
+    names = ("retest", "reading", "focus", "broad")
     for item in plan.items:
         params = item.selection.parameters
-        share = params["reading_share"]
-        expected = (
-            share * params["reading_probability"]
-            + params["focus_share"] * params["focus_probability"]
-            + params["broad_share"] * params["broad_probability"]
-        )
+        expected = sum(params[f"{name}_share"] * params[f"{name}_probability"] for name in names)
         assert item.selection.probability == pytest.approx(expected)
-        assert share + params["focus_share"] + params["broad_share"] == pytest.approx(1.0)
+        assert sum(params[f"{name}_share"] for name in names) == pytest.approx(1.0)
         assert params["focus_bands"] == [[b.lowest, b.highest, b.share] for b in FOCUS_BANDS]
+        assert item.selection.design == validation_draw.DESIGN
+    # the first retest slot: three strata equally likely, uniform within each
+    first_retest = next(i for i in plan.items if i.selection.parameters["branch"] == "retest")
+    in_stratum = 3 if first_retest.word in {words[0], words[3], words[4]} else 1
+    assert first_retest.selection.parameters["retest_probability"] == pytest.approx(
+        1 / (3 * in_stratum)
+    )
+
+
+def test_a_validation_component_without_words_hands_its_share_to_the_others():
+    bank = QuizBank(make_items(), [])
+    history = history_of([item.word for item in bank.items if item.gloss][:2])
+    plan = build_session(
+        QUIZ_TYPES["validation"], bank, history, None, np.random.default_rng(3), length=12, now=NOW
+    )
+    for item in plan.items:  # nothing was read: the others keep their proportions
+        params = item.selection.parameters
+        assert params["reading_share"] == 0.0
+        assert params["broad_share"] > MIXTURE.broad
+        if params["retest_strata"]:
+            assert params["retest_share"] / params["broad_share"] == pytest.approx(
+                MIXTURE.retest / MIXTURE.broad
+            )
+        else:
+            assert params["retest_share"] == 0.0
+    assert {item.selection.parameters["retest_strata"] for item in plan.items} == {0, 1}
+
+
+def test_mixture_shares_must_leave_the_broad_draw_a_share():
+    with pytest.raises(ValueError, match="exceed 1"):
+        validation_draw.MixtureShares(0.5, 0.4, (validation_draw.FocusBand(1, 10, 0.2),))
 
 
 @pytest.mark.parametrize("purpose", ["general", "validation"])
@@ -683,13 +741,18 @@ def test_validation_focus_band_is_oversampled_and_recorded():
         QUIZ_TYPES["validation"], bank, [], None, np.random.default_rng(5), length=20, now=NOW
     )
     rank = {item.word: item.rank for item in bank.items}
-    focus = [i for i in plan.items if i.selection.parameters["branch"] == "focus"]
+    real = [i for i in plan.items if i.is_real_word]
+    focus = [i for i in real if i.selection.parameters["branch"] == "focus"]
     assert focus and all(any(in_band(b, rank[i.word]) for b in FOCUS_BANDS) for i in focus)
     populated = [b for b in FOCUS_BANDS if any(in_band(b, i.rank) for i in bank.items if i.gloss)]
-    for item in plan.items:
+    focus_share = sum(b.share for b in populated)
+    for item in real:
         parameters = item.selection.parameters
-        assert parameters["focus_share"] == pytest.approx(sum(b.share for b in populated))
-        assert parameters["reading_share"] == 0.0
+        # nothing answered or read: the focus bands and the broad draw share the slots
+        assert parameters["focus_share"] == pytest.approx(
+            focus_share / (focus_share + MIXTURE.broad)
+        )
+        assert parameters["reading_share"] == parameters["retest_share"] == 0.0
         assert item.selection.design == validation_draw.DESIGN
         assert parameters["focus_probability"] > 0 or not any(
             in_band(b, rank[item.word]) for b in FOCUS_BANDS
