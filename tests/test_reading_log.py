@@ -14,6 +14,7 @@ from leveler.learner.reading_events import ReadingEvent, read_reading_events
 from leveler.learner.reading_evidence import ResolvedSpan, align_occurrences, reading_evidence
 from leveler.learner.reading_pages import page_snapshot
 from leveler.learner.rolling_origin import book_texts, pairs_ahead, presents, window_counts
+from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 
@@ -176,7 +177,7 @@ def make_reader(
     text="# 장\n\n나는 학교에 갔다. 친구를 만났다.\n\n집에 있었다.",
     data_dir=None,
 ):
-    private = tmp_path / "private"
+    private = current_format_repo(tmp_path / "private")
     settings = AppSettings(
         lexicon=lexicon_path,
         private_repo=private,

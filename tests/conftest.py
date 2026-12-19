@@ -140,8 +140,9 @@ def joint_learner_args(learner_args, tmp_path_factory) -> list[str]:
 
     from leveler.learner.observations import FollowUp, append_records, read_observations
     from leveler.learner.reading_events import ReadingEvent
+    from private_repo import current_format_repo
 
-    private = tmp_path_factory.mktemp("joint")
+    private = current_format_repo(tmp_path_factory.mktemp("joint"))
     log = private / "learner" / "observations.jsonl"
     observations = read_observations(Path(learner_args[1]))
     words = [row for row in observations if row.is_real_word]

@@ -10,6 +10,7 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 from leveler import __version__
+from leveler.data_format import check_data_format_or_exit
 from leveler.paths import DATA_DIR, file_signature
 from leveler.text import report
 from leveler.text.scorer import score
@@ -337,8 +338,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def private_repo_of(args: argparse.Namespace) -> Path | None:
+    """The private repository a command reads or writes: the one named by `--private-repo`, else
+    the one holding the quiz log (`<repo>/learner/observations.jsonl`); None if it names neither."""
+    private_repo = getattr(args, "private_repo", None)
+    observations = getattr(args, "observations", None)
+    if private_repo is None and observations is not None and observations.parent.name == "learner":
+        private_repo = observations.parent.parent
+    return private_repo
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
+    private_repo = private_repo_of(args)
+    if private_repo is not None:
+        check_data_format_or_exit(private_repo)
     args.handler(args)
 
 

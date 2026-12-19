@@ -25,6 +25,7 @@ from leveler.learner.observations import (
     FollowUp,
     Observation,
 )
+from private_repo import current_format_repo
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +36,7 @@ def settings(lexicon_path, learner_args, tmp_path_factory) -> AppSettings:
         observations=Path(observations),
         facts=Path(facts),
         cache_dir=Path(cache_dir),
-        private_repo=tmp_path_factory.mktemp("no_repo"),
+        private_repo=current_format_repo(tmp_path_factory.mktemp("no_repo")),
         bootstrap_repetitions=3,
         backup_on_shutdown=False,
         prepare_plans_on_startup=False,
@@ -251,7 +252,7 @@ def private_repo(tmp_path):
     remote, repo = tmp_path / "remote.git", tmp_path / "private"
     subprocess.run(["git", "init", "--bare", "-b", "main", str(remote)], check=True,
                    capture_output=True)  # fmt: skip
-    repo.mkdir()
+    current_format_repo(repo)
     git(repo, "init", "-b", "main")
     git(repo, "config", "user.name", "test")
     git(repo, "config", "user.email", "test@example.com")
@@ -319,7 +320,7 @@ def test_backup_endpoint_and_shutdown_hook(settings, private_repo):
     tracked = subprocess.check_output(
         ["git", "-C", str(remote), "ls-tree", "-r", "--name-only", "main"], text=True
     ).splitlines()
-    assert tracked == ["learner/observations.jsonl", "reader/events.jsonl"]
+    assert tracked == ["FORMAT_VERSION", "learner/observations.jsonl", "reader/events.jsonl"]
     pushed = subprocess.check_output(
         ["git", "-C", str(remote), "show", "main:reader/events.jsonl"], text=True
     )

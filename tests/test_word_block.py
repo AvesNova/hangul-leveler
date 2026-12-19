@@ -32,6 +32,7 @@ from leveler.learner.reading_events import ReadingEvent, read_reading_events
 from leveler.learner.screen_times import ScreenTime, ScreenTimes
 from leveler.rewrite.run import write_book
 from leveler.scheduling.fsrs7 import STABILITY_MAX, Grade
+from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
 
 START = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
@@ -117,7 +118,7 @@ def rewritten_book(private: Path, sections: int = 3) -> None:
 
 @pytest.fixture
 def app(tmp_path, lexicon_path):
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     settings = AppSettings(
         lexicon=lexicon_path,
         private_repo=private,
@@ -2146,7 +2147,7 @@ def test_intervals_in_the_app_are_the_models_own(blocks):
 def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     tmp_path, lexicon_path, lexicon, learner_args
 ):
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     observations = tmp_path / "observations.jsonl"
     shutil.copy(learner_args[1], observations)
     settings = AppSettings(

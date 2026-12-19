@@ -14,6 +14,7 @@ from leveler.app.main import create_app
 from leveler.app.reader import BOOK, FROM_DISK
 from leveler.app.settings import AppSettings
 from leveler.books.rewritten import REWRITE_FILE
+from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
 
 
@@ -24,7 +25,7 @@ def listed_in_reading_view(book):
 
 
 def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     app = create_app(
         AppSettings(
             lexicon=lexicon_path,
@@ -189,7 +190,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
 
     settings = AppSettings(
         lexicon=lexicon_path,
-        private_repo=tmp_path / "private",
+        private_repo=current_format_repo(tmp_path / "private"),
         observations=tmp_path / "no-quizzes.jsonl",
         facts=tmp_path / "no-facts.json",
         cache_dir=tmp_path / "cache",
@@ -250,7 +251,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
 
 
 def test_reader_removes_markup_and_does_not_score_headings_or_contents(tmp_path, lexicon_path):
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     app = create_app(
         AppSettings(
             lexicon=lexicon_path,
@@ -282,7 +283,7 @@ def test_reader_removes_markup_and_does_not_score_headings_or_contents(tmp_path,
 def test_decomposed_hangul_and_zero_width_text_keeps_spans_and_layout_in_agreement(
     tmp_path, lexicon_path
 ):
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     app = create_app(
         AppSettings(
             lexicon=lexicon_path,
@@ -310,7 +311,7 @@ def test_decomposed_hangul_and_zero_width_text_keeps_spans_and_layout_in_agreeme
 def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     from leveler.rewrite.run import write_book
 
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     client = TestClient(
         create_app(
             AppSettings(
@@ -391,7 +392,7 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
 
 
 def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path):
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     app = create_app(
         AppSettings(
             lexicon=lexicon_path,
@@ -454,7 +455,7 @@ def test_a_page_built_in_the_background_during_a_request_is_served_from_memory(
     """The request looks for the page, finds none, and the background build finishes before it
     looks on disk: it serves the page just built, not the copy of it read back from the file
     (which would count as built by an unknown model and be built a second time)."""
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     settings = AppSettings(
         lexicon=lexicon_path,
         private_repo=private,

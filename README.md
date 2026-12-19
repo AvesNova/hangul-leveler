@@ -389,6 +389,20 @@ leveler grammar coverage                 # Kimchi grammar items with / without a
 - From code: `leveler.text.grammar.find_patterns(morphs)` returns the matches for a
   list of analyser morphemes.
 
+## Changing a stored format
+
+The private repository holds `FORMAT_VERSION` (one integer), and `DATA_FORMAT_VERSION` in
+`src/leveler/data_format.py` is the version this code expects. The server and every command that
+reads or writes the private data refuse to run when the two differ.
+
+To change a stored format:
+
+1. Here, one commit changes the code and raises `DATA_FORMAT_VERSION` by one, to N.
+2. In the private repository, one commit holds the one-time conversion script with the data before
+   and after, raises `FORMAT_VERSION` to N, and names the commit above in its message. Tag it
+   `format-vN`.
+3. The next commit there deletes the script and the old data.
+
 ## Development
 
 ```bash

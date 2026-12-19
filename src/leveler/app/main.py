@@ -30,6 +30,7 @@ from leveler.app.word_block import LOG_FILE as WORD_BLOCK_LOG
 from leveler.app.word_block import WordBlocks
 from leveler.app.word_block_routes import router as word_block_router
 from leveler.app.write_ahead import WriteAhead
+from leveler.data_format import check_data_format
 from leveler.learner.quiz_session import QuizBank
 
 PACKAGE_DIR = Path(__file__).parent
@@ -50,7 +51,9 @@ def create_app(
 ) -> FastAPI:
     """The app. Results, the quiz bank and the next quiz plans are prepared in the background
     from startup (`load_quiz_bank` replaces the default bank loader, for tests); reading and quiz
-    logs are backed up in the background too."""
+    logs are backed up in the background too. Raises `DataFormatMismatch` before reading any data
+    unless the private repository is in the format this code expects."""
+    check_data_format(settings.private_repo)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

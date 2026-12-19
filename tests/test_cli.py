@@ -10,6 +10,7 @@ from conftest import DATA
 from leveler.cli import main
 from leveler.text.lexicon.roundtrip import classify
 from leveler.text.lexicon.sources import Record
+from private_repo import current_format_repo
 
 SAMPLE = str(DATA / "sample_passage.txt")
 NAMES = str(DATA / "sample_passage.names")
@@ -102,7 +103,9 @@ def test_a_lexicon_is_parsed_once_per_revision_of_its_file_and_again_when_it_cha
     topik.write_text("Index|순위|단어|품사|풀이|등급\n1|2|하다01|동||A\n", encoding="utf-8")
     path = tmp_path / "table.csv"
     build_lexicon(path, overrides=[f"topik={topik}"], priority="topik", only="topik")
-    settings = AppSettings(lexicon=path, data_dir=tmp_path, private_repo=tmp_path / "private")
+    settings = AppSettings(
+        lexicon=path, data_dir=tmp_path, private_repo=current_format_repo(tmp_path / "private")
+    )
     readers = [Reader(settings), Reader(settings)]
     first = load_lexicon(path, tmp_path)
     assert load_lexicon(path, tmp_path) is first and len(first) == 1

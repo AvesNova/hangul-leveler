@@ -16,6 +16,7 @@ from leveler.learner.item_bank import Item
 from leveler.learner.observations import meaning_was_shown, read_log, read_observations
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.quiz_types import QUIZ_TYPES
+from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
 
 
@@ -57,7 +58,7 @@ def settings(lexicon_path, learner_args, tmp_path, shared_cache) -> AppSettings:
         observations=log,
         facts=Path(learner_args[3]),
         cache_dir=shared_cache,
-        private_repo=tmp_path / "no_repo",
+        private_repo=current_format_repo(tmp_path / "no_repo"),
         bootstrap_repetitions=3,
         backup_on_shutdown=False,
         prepare_plans_on_startup=False,

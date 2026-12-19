@@ -17,8 +17,11 @@ def _books_dir(args: argparse.Namespace) -> Path:
     if args.books_dir is not None:
         return args.books_dir
     from leveler.app.settings import AppSettings
+    from leveler.data_format import check_data_format_or_exit
 
-    return AppSettings().private_repo / "books"
+    private_repo = AppSettings().private_repo
+    check_data_format_or_exit(private_repo)
+    return private_repo / "books"
 
 
 def _slug(args: argparse.Namespace, books_dir: Path) -> str:

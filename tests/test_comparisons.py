@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
 from leveler.rewrite.pairs import add_pairs, paragraph_pairs
+from private_repo import current_format_repo
 
 LONG = "아주 긴 문단 " * 6
 
@@ -28,7 +29,7 @@ def test_pairs_need_two_different_long_versions_of_one_paragraph(tmp_path):
 
 
 def test_page_hides_labels_and_logs_what_was_chosen(tmp_path, lexicon_path):
-    private = tmp_path / "external"
+    private = current_format_repo(tmp_path / "external")
     pairs = paragraph_pairs(
         _records(LONG + "가"), _records(LONG + "나"), ("method-one", "method-two")
     )

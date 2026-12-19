@@ -16,6 +16,7 @@ from leveler.learner.current_strength import StrengthLearner
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.repeat_curve import REPEAT_WINDOW_EOJEOL
 from leveler.rewrite.library import Library
+from private_repo import current_format_repo
 
 
 class MadeUpLearner:
@@ -40,7 +41,7 @@ START = datetime(2026, 12, 1, tzinfo=UTC)
 def _settings(tmp_path, lexicon_path) -> AppSettings:
     return AppSettings(
         lexicon=lexicon_path,
-        private_repo=tmp_path / "private",
+        private_repo=current_format_repo(tmp_path / "private"),
         data_dir=tmp_path,
         observations=tmp_path / "no-observations.jsonl",
         facts=tmp_path / "no-facts.json",

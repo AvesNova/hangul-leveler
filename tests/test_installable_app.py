@@ -4,13 +4,14 @@ from fastapi.testclient import TestClient
 
 from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
+from private_repo import current_format_repo
 
 
 def test_manifest_icons_and_home_page_links(tmp_path, lexicon_path):
     app = create_app(
         AppSettings(
             lexicon=lexicon_path,
-            private_repo=tmp_path / "external",
+            private_repo=current_format_repo(tmp_path / "external"),
             data_dir=tmp_path,
             observations=tmp_path / "no-observations.jsonl",
             prepare_plans_on_startup=False,
