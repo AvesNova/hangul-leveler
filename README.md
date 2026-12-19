@@ -316,48 +316,47 @@ serves every command: `LearnerModel.word_recall(word)`.
   about 3,000 common words. Without the checkout there are no glosses. Options in one check
   always come from the same source.
 
-## Rewriting (v0, experimental)
+## Rewriting
 
 The live shared continuous learner uses quiz answers and completed reading encounters. Reader
 chapter data includes the expected number of lookups and rates by paragraph. Text scoring and
 rewrite plans use the reading forecast. General quiz selection uses the bare-quiz forecast and
 its uncertainty. The results page retains the three-class quiz baseline diagnostics.
 
-`leveler rewrite` asks an LLM to rewrite a text chunk by chunk and checks every
-attempt with the scorer. It exists to answer: how close does prompting alone get,
-at which model tier, and how much does scorer feedback help?
+`leveler rewrite` retells a book section by section at the learner's level with an LLM. Code plans
+the vocabulary, checks every attempt and decides the next step; the model only writes. The loop,
+the plan and the checks are described in [docs/SPEC.md](docs/SPEC.md), section 5 (Rewriter).
+BOOK is the book's slug under the private repository's `books/`.
 
 ```bash
-leveler rewrite plan FILE                  # chunks + plans, no model calls
-leveler rewrite plan FILE --prompt plan    # ... and the exact prompts
-leveler rewrite run FILE --provider anthropic --model claude-sonnet-5-5 \
-    --condition feedback --label sonnet-fb
-leveler rewrite run FILE --provider openai-compatible --base-url http://localhost:11434/v1 \
-    --model qwen3:14b --condition plan
-leveler rewrite run FILE --provider fake --condition best-of-n   # offline: echoes the source
-leveler rewrite report data/user/runs/*                          # compare runs side by side
+leveler rewrite breaks BOOK --max-cost USD    # rate each paragraph break as a stopping point
+leveler rewrite sections BOOK                 # split chapters into sections, score against budget
+leveler rewrite plan BOOK                     # per section: words to keep, introduce, replace
+leveler rewrite run BOOK --max-cost USD       # retell the chapters section by section
+leveler rewrite run BOOK --max-cost USD --publish   # ... and write the book the reader reads
+leveler rewrite next BOOK --max-cost USD      # retell and publish the next reading section
+leveler rewrite meanings BOOK --chapter N --kind words --max-cost USD  # popup meanings
+leveler rewrite ambiguity BOOK-rewrite --max-cost USD   # is a listed term the name or the word?
+leveler rewrite quiz-filter RUN_DIR --max-cost USD      # rerun the closed-book quiz filter
+leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs to the blind page
 ```
 
-- **Chunks** (`rewrite/chunking.py`): paragraphs packed to about `--chunk-size` eojeol
-  (default 200). Dialogue paragraphs stay with the paragraph before them. A paragraph
-  is split only if it alone exceeds `--hard-cap` (default 400).
-- **Plan** (`rewrite/plan.py`): per chunk, the unknown words (to avoid), proper nouns
-  and baseline coverage. `--teach-per-1000 X` allows the X most frequent unknown words
-  per 1000 content tokens of the whole text; `--keep` / `--keep-file` list invented
-  terms. Teach and keep words are not counted for coverage.
-- **Conditions** (`rewrite/prompts.py`, all prompts are in this one file):
-  `level-only` (the level as "the N most common words", no lists), `plan` (+ word
-  lists), `feedback` (plan, then up to `--rounds` revisions told the scorer's verdict),
-  `best-of-n` (`--samples` plan attempts, best kept).
-- **Check** (`rewrite/check.py`): accepted if coverage ≥ `--target-coverage` (0.95),
-  length ratio in eojeol within `--min-length`/`--max-length` (0.7-1.5), every source
-  proper noun present, and the output is Korean. The ranking score is documented there.
-- **Providers**: `anthropic` needs `uv sync --extra anthropic` and `ANTHROPIC_API_KEY`;
-  `openai-compatible` talks to any `/v1/chat/completions` server; `fake` is for tests.
-- **Run log**: `data/user/runs/<timestamp>-<label>/` (gitignored) holds `config.json`,
-  `attempts.jsonl` (every call: prompt hash, raw output, full score report, verdict,
-  tokens, latency), `chunks.jsonl` (the chosen attempt per chunk) and `output.txt`.
-  Pass `--run-dir DIR` to resume a run: finished chunks are skipped.
+- **Cost:** `sections`, `plan` and `pairs` make no model calls. Every other subcommand does and
+  requires `--max-cost`, a ceiling in US dollars (`run` and `next` stop before exceeding it).
+- **Models:** each step of the loop is a role: `rewriter`, `editor`, `fact_writer`, `quiz_writer`,
+  `quiz_filter`, `checker`, `answerer`; `ambiguity` has its own. The defaults are in
+  `src/leveler/rewrite/roles.py`. Change one setting of a role with
+  `--role ROLE.SETTING=VALUE`, where the setting is `provider`, `model`, `effort`, `thinking` or
+  `max_tokens`, e.g. `--role rewriter.provider=openrouter --role rewriter.model=MODEL`.
+  `meanings` takes `--model` instead.
+- **Providers** (`src/leveler/rewrite/providers.py`): `anthropic` needs `uv sync --extra anthropic`
+  and `ANTHROPIC_API_KEY`; `openrouter` needs `OPENROUTER_API_KEY`; `openai-compatible` talks to a
+  `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional
+  `OPENAI_API_KEY`; `fake` is for tests.
+- **Output:** a run is a directory `rewrites/<book>/<timestamp>/` in the private repository, with
+  every call (messages, reply, usage, cost) and one record per finished section. `run --run-dir`
+  resumes a run, `--continue-from` starts a new one from another run's finished sections, and
+  `--publish` writes the finished sections as the book the reader shows.
 
 ## Changing a stored format
 
