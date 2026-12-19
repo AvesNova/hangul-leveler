@@ -1,9 +1,8 @@
-"""Prevent future evidence and misclicks from leaking into the comparison."""
+"""Occasions from the reading and quiz logs: misclicks, page completion and evidence counts."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from leveler.learner.chronological_check import compare, format_report
 from leveler.learner.event_replay import (
     EMISSION_INDEX,
     EMISSIONS,
@@ -13,10 +12,8 @@ from leveler.learner.event_replay import (
     Occasion,
     evidence_books,
     occasions,
-    replay,
     word_emission_counts,
 )
-from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import FOUR_BUTTON_SCALE
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
@@ -106,39 +103,6 @@ def test_repeated_completed_views_of_a_page_count_once_but_glosses_stay():
     assert outcomes(view(0, complete=False), view(10)) == ["gloss", "gloss", "no_tap"]
     assert outcomes(view(0), view(10, end=3)).count("no_tap") == 2  # another span: another page
     assert outcomes(view(0), view(10, version="b" * 16)).count("no_tap") == 2
-
-
-def test_comparison_holds_out_later_events_and_tracks_both_history_sources(lexicon):
-    events = []
-    words = sorted(lexicon.by_lemma)[:8]
-    for index, word in enumerate(words):
-        for phase, channel in enumerate((READING, QUIZ, READING, QUIZ)):
-            at = NOW + timedelta(hours=phase, seconds=index)
-            outcome = bool(index % 2)
-            evidence = (
-                ((READING_GROUP, "no_tap" if outcome else "tap"),)
-                if channel == READING
-                else (("first", "know"), ("after_know", "match" if outcome else "miss"))
-            )
-            events.append(Occasion(word, channel, at, at + timedelta(seconds=1), outcome, evidence))
-    events.sort(key=lambda event: event.at)
-    assert all(row.history == "unseen" for row in replay(events)[: len(words)])
-    cutoff = NOW + timedelta(hours=2)
-    scores = compare(events, cutoff, WordFeatureSource(lexicon, {}))
-    assert {score.model for score in scores} == {
-        "direct",
-        "two-class",
-        "three-class",
-        "three-point strength",
-        "continuous strength",
-        "coupled strengths",
-    }
-    assert len(scores) == 18
-    for score in scores:
-        assert len(score.rows) == len(words) * 2
-        assert all(row.history == "both" for row in score.rows)
-        assert all(0 < value < 1 for value in score.probabilities)
-    assert "Calibration by forecast band" in format_report(scores, cutoff, [], [])
 
 
 def test_reading_evidence_is_counted_per_book_slot_most_recent_book_last():

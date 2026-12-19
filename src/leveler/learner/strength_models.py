@@ -38,7 +38,6 @@ from scipy.optimize import minimize
 from scipy.special import expit, logsumexp
 
 from leveler.learner.class_model import Readout
-from leveler.learner.comparison_models import GROUP_SLICES, REGULARIZATION
 from leveler.learner.event_replay import (
     EMISSION_INDEX,
     EMISSIONS,
@@ -52,7 +51,12 @@ from leveler.learner.ordered_readout import (
     ordered_log_probabilities,
     ordered_logit_gradients,
 )
-from leveler.learner.repeat_curve import ReadingTerms, RepeatCurve, outcome_probabilities
+from leveler.learner.repeat_curve import (
+    REGULARIZATION,
+    ReadingTerms,
+    RepeatCurve,
+    outcome_probabilities,
+)
 
 # Each conditional group has a reference slope of zero. For the first response, the
 # low-strength options may decrease and Know may increase, allowing Familiar a middle peak.
@@ -76,7 +80,10 @@ SLOPE_BOUNDS = {
     (second_tap_group("known"), "known"): (0, None),
 }
 SLOPE_INDEX = [EMISSION_INDEX[key] for key in SLOPE_BOUNDS]
-EMISSION_CHANNEL = np.array([int(group != READING_GROUP) for group, _ in EMISSIONS])
+# the emission indices of each categorical group
+GROUP_SLICES = tuple(
+    np.array([EMISSION_INDEX[group, value] for value in values]) for group, values in GROUPS.items()
+)
 CONTINUOUS_POINTS = 17
 READ_TAP = EMISSION_INDEX[READING_GROUP, "tap"]
 READ_CHECK = EMISSION_INDEX[READING_GROUP, "check"]
@@ -89,31 +96,22 @@ QUIZ_MATCH = EMISSION_INDEX["after_know", "match"]
 
 @dataclass(frozen=True)
 class StrengthModel:
-    """Shared scalar strength or a bivariate reading and recall strength, with book offsets."""
+    """One shared scalar strength per word, with book offsets."""
 
     coefficients: np.ndarray
     intercepts: np.ndarray
     slopes: np.ndarray
     offsets: np.ndarray  # tap-rate offset of each book slot, slot 1 first
-    correlation_parameter: float | None
     nodes: np.ndarray
     log_weights: np.ndarray
-
-    @property
-    def correlation(self) -> float | None:
-        return (
-            None
-            if self.correlation_parameter is None
-            else float(np.tanh(self.correlation_parameter))
-        )
 
     def parameters(
         self, books: Sequence[str], fitted_books: Sequence[str], columns: int
     ) -> np.ndarray | None:
         """This fit as the starting point of a fit on newer evidence (a warm start): the same
         layout as `fit` uses, each book's offset moved to its slot in `books` (a new book starts
-        at 0). None when the lexical design changed shape or the model is coupled."""
-        if self.correlation_parameter is not None or self.coefficients.shape != (columns, 1):
+        at 0). None when the lexical design changed shape."""
+        if self.coefficients.shape != (columns, 1):
             return None
         offsets = dict(zip(fitted_books, self.offsets, strict=True))
         return np.r_[
@@ -130,7 +128,6 @@ class StrengthModel:
         counts: np.ndarray,
         points: int,
         *,
-        coupled: bool = False,
         initial: np.ndarray | None = None,
     ) -> StrengthModel:
         """Fit the marginal likelihood of each word's earlier observations. `counts` is
@@ -141,13 +138,9 @@ class StrengthModel:
         nodes, weights = hermgauss(points)
         nodes = np.sqrt(2) * nodes
         weights = weights / np.sqrt(np.pi)
-        if coupled:
-            nodes = np.stack(np.meshgrid(nodes, nodes, indexing="ij"), axis=-1).reshape(-1, 2)
-            weights = np.outer(weights, weights).ravel()
         log_weights = np.log(weights)
         columns = lexical.shape[1]
-        mean_columns = columns * (2 if coupled else 1)
-        intercept_end = mean_columns + len(EMISSIONS)
+        intercept_end = columns + len(EMISSIONS)
         slope_end = intercept_end + len(SLOPE_INDEX)
         offset_end = slope_end + books
         # A slope starts half a unit into the side its bound allows. A group with no evidence
@@ -162,18 +155,14 @@ class StrengthModel:
             else 0.5
             for (group, _), bound in SLOPE_BOUNDS.items()
         ]
-        if initial is None or initial.shape != (offset_end,) or coupled:
+        if initial is None or initial.shape != (offset_end,):
             initial = np.r_[
                 np.zeros(intercept_end),
                 initial_slopes,
                 np.zeros(books),  # book offsets
-                [0.5] if coupled else [],
             ]
         bounds = (
-            [(None, None)] * intercept_end
-            + list(SLOPE_BOUNDS.values())
-            + [(None, None)] * books
-            + ([(-2.65, 2.65)] if coupled else [])
+            [(None, None)] * intercept_end + list(SLOPE_BOUNDS.values()) + [(None, None)] * books
         )
         # a warm start must lie inside the slope bounds
         initial = np.clip(
@@ -186,11 +175,10 @@ class StrengthModel:
             slopes = np.zeros(len(EMISSIONS))
             slopes[SLOPE_INDEX] = parameters[intercept_end:slope_end]
             return cls(
-                parameters[:mean_columns].reshape(columns, -1),
-                parameters[mean_columns:intercept_end].copy(),
+                parameters[:columns].reshape(columns, 1),
+                parameters[columns:intercept_end].copy(),
                 slopes,
                 parameters[slope_end:offset_end].copy(),
-                float(parameters[-1]) if coupled else None,
                 nodes,
                 log_weights,
             )
@@ -221,18 +209,11 @@ class StrengthModel:
             score_gradient *= posterior[:, :, None, None]
             by_emission = score_gradient.sum(axis=2)  # every slot shares intercepts and slopes
 
-            channel_gradients = []
-            for channel in range(2 if coupled else 1):
-                mask = EMISSION_CHANNEL == channel if coupled else slice(None)
-                channel_gradients.append(by_emission[..., mask] @ model.slopes[mask])
-            mean_gradients = np.stack(
-                [gradient.sum(axis=1) for gradient in channel_gradients], axis=1
-            )
-            lexical_gradient = lexical.T @ mean_gradients
+            # (words,): d log-likelihood / d the word's mean strength
+            mean_gradient = (by_emission @ model.slopes).sum(axis=1)
+            lexical_gradient = lexical.T @ mean_gradient[:, None]
             intercept_gradient = by_emission.sum(axis=(0, 1))
-            slope_gradient = np.einsum(
-                "wne,wne->e", by_emission, strengths[..., model._emission_dimensions()]
-            )
+            slope_gradient = np.einsum("wne,wn->e", by_emission, strengths[..., 0])
             offset_gradient = score_gradient[:, :, 1:, READ_NO_TAP].sum(axis=(0, 1))
             gradient = np.r_[
                 lexical_gradient.ravel(),
@@ -240,11 +221,6 @@ class StrengthModel:
                 slope_gradient[SLOPE_INDEX],
                 offset_gradient,
             ]
-            if coupled:
-                correlation = np.tanh(parameters[-1])
-                residual = np.sqrt(1 - correlation**2)
-                derivative = residual**2 * nodes[:, 0] - correlation * residual * nodes[:, 1]
-                gradient = np.r_[gradient, (channel_gradients[1] @ derivative).sum()]
             return (
                 -totals.sum() + 0.5 * REGULARIZATION * (parameters @ parameters),
                 -gradient + REGULARIZATION * parameters,
@@ -256,18 +232,9 @@ class StrengthModel:
         return model_at(fit.x)
 
     def _strengths(self, lexical: np.ndarray) -> np.ndarray:
+        """(words, nodes, 1): each word's strength at every quadrature node."""
         means = lexical @ self.coefficients
-        if self.correlation_parameter is None:
-            return means[:, None, :] + self.nodes[None, :, None]
-        correlation = np.tanh(self.correlation_parameter)
-        reading, residual = self.nodes.T
-        quiz = correlation * reading + np.sqrt(1 - correlation**2) * residual
-        return means[:, None, :] + np.column_stack((reading, quiz))
-
-    def _emission_dimensions(self) -> np.ndarray:
-        if self.correlation_parameter is None:
-            return np.zeros(len(EMISSIONS), dtype=int)
-        return EMISSION_CHANNEL
+        return means[:, None, :] + self.nodes[None, :, None]
 
     @property
     def check_width(self) -> float:
@@ -283,14 +250,13 @@ class StrengthModel:
 
     def _no_tap_logits(self, strengths: np.ndarray) -> np.ndarray:
         """(words, nodes, slots): the no-tap logit at each strength node in each slot."""
-        dimension = self._emission_dimensions()[READ_NO_TAP]
         slot_base = self.intercepts[READ_NO_TAP] + np.r_[0.0, self.offsets]
-        return self.slopes[READ_NO_TAP] * strengths[..., dimension, None] + slot_base
+        return self.slopes[READ_NO_TAP] * strengths[..., 0, None] + slot_base
 
     def _log_emissions(self, strengths: np.ndarray) -> np.ndarray:
         """(words, nodes, slots, emissions): softmax within each quiz group, the ordered
         readout for the reading group."""
-        logits = self.slopes * strengths[..., self._emission_dimensions()] + self.intercepts
+        logits = self.slopes * strengths + self.intercepts
         slots = len(self.offsets) + 1
         logits = np.broadcast_to(logits[:, :, None, :], (*logits.shape[:2], slots, len(EMISSIONS)))
         log_emissions = np.empty(logits.shape)

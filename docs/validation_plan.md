@@ -40,31 +40,6 @@ answers (`last_answer`, `last_answer_scale`, `meaning_shown_before`, `earlier_an
 need a bank gloss. A word the reader's word lanes track is in no branch. Pre-reading probes
 belong to a separate collection.
 
-Run the first spatial comparison without an explicit temporal term using a cutoff chosen before
-inspecting the test outcomes:
-
-```sh
-uv run leveler learner compare --book the-hand-in-the-darkness \
-  --cutoff 2026-12-06T00:00:00+09:00 --report /tmp/learner-comparison.md
-```
-
-The command fits the following models using earlier events. It replays quiz-only, reading-only
-and joint word histories and reports log loss and calibration on the same later events by target,
-history, delay and validation branch.
-
-- The direct predictors fit separate logistic heads with some shared lexical coefficients.
-- The two-class and three-class models fit separate categorical response profiles with a lexical
-  prior over classes.
-- The three-point and continuous strength models use the same categorical response curves with a
-  single lexical strength. The Gaussian prior is integrated by three-point and 17-point quadrature,
-  respectively, giving a controlled comparison of latent resolution.
-- The coupled model fits separate Gaussian strengths with channel-specific lexical means and a
-  learned residual correlation. The report includes the fitted correlation. The report
-describes the logged sample. Historical chapters must match the recorded version to recover their
-lemmas, and the initial evaluator uses original quiz responses so later corrections cannot enter
-earlier histories. Further comparisons will add temporal models and uncertainty estimates
-that account for repeated words and passages.
-
 # Validation batch 1: analysis plan
 
 Written 2026-12-03, before looking at the batch. The analysis follows this plan; anything else is

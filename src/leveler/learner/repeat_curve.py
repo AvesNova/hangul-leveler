@@ -31,7 +31,6 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit
 
-from leveler.learner.comparison_models import REGULARIZATION
 from leveler.learner.ordered_readout import NO_TAP_INDEX, ordered_probabilities
 from leveler.rewrite.sections import SECTION_LENGTH_EOJEOL
 from leveler.text.lexicon.table import Resolved
@@ -39,6 +38,9 @@ from leveler.text.lexicon.table import Resolved
 # How far back in the text a use of a lemma counts towards k: one section's length (the
 # retelling's configured section size), the same for every book.
 REPEAT_WINDOW_EOJEOL = SECTION_LENGTH_EOJEOL
+# The ridge penalty of the learner model's fits (this curve and strength_models.py): a
+# N(0, 1 / REGULARIZATION) prior on every parameter.
+REGULARIZATION = 2.0
 
 
 @dataclass(frozen=True)
