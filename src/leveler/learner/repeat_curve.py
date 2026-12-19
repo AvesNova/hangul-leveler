@@ -1,23 +1,20 @@
 """The repeat curve: how a word's recent uses in the text change its reading outcome.
 
-A forecast is made at a present (the last page read). The static model fitted on the evidence
-before the present gives each word an ordered reading readout (ordered_readout.py: tap, check,
-no tap); an occurrence m of the word has k = `repeat_counts`: the uses of the same lemma within
-one section's length of text before m (`REPEAT_WINDOW_EOJEOL`), read or not, section and
-chapter breaks ignored:
+An occurrence m of a word has k = `repeat_counts`: the uses of the same lemma within one
+section's length of text before m (`REPEAT_WINDOW_EOJEOL`), read or not, section and chapter
+breaks ignored. With strength s, the reading scale at m is
 
-    logit P(no tap at m | strength s)          = v = base + shift * log(1 + k)
-                                                     + slope * (1 + k) ** decay * s
-    logit P(check or no tap at m | strength s) = v + check_width
+    logit P(no tap at m | s)          = v = base + shift * log(1 + k)
+                                            + slope * (1 + k) ** decay * s
+    logit P(check or no tap at m | s) = v + check_width
 
-`base` is minus the static no-tap threshold plus the book's tap-rate offset, `slope` the static
-readout slope and `check_width` the distance between the static model's two thresholds; k = 0
-is the static readout itself. It is one curve: a repeat moves the word along the one reading
-scale and the two thresholds cut it into the three outcomes. The probabilities are averaged
-over the word's strength posterior at the present. `shift` and `decay` are fitted on (present,
-occurrence) pairs of the reading log (the three-way outcome of each) with the static fits at
-each present held fixed; the ridge penalty of every other parameter pulls both to 0 (with
-little data a repeat reads like a first meeting).
+`base` is minus the no-tap threshold plus the book's tap-rate offset, `slope` the readout slope
+and `check_width` the distance between the two thresholds; k = 0 is a first meeting. `shift`
+and `decay` are parameters of the static strength model (strength_models.py), fitted together
+with everything else: every reading outcome enters that likelihood at its own k, so a repeat is
+never read as a first meeting, and a no-tap at a high k (decay < 0) says less about s. A
+forecast averages these probabilities over the word's strength posterior. Counts above
+`REPEAT_COUNT_CAP` are read as the cap, in the fit and in forecasts alike.
 """
 
 from __future__ import annotations
@@ -28,8 +25,6 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
-from scipy.optimize import minimize
-from scipy.special import expit
 
 from leveler.learner.ordered_readout import NO_TAP_INDEX, ordered_probabilities
 from leveler.rewrite.sections import SECTION_LENGTH_EOJEOL
@@ -41,41 +36,33 @@ REPEAT_WINDOW_EOJEOL = SECTION_LENGTH_EOJEOL
 # The ridge penalty of the learner model's fits (this curve and strength_models.py): a
 # N(0, 1 / REGULARIZATION) prior on every parameter.
 REGULARIZATION = 2.0
+# The largest repeat count told apart: a word used this often within one section's length is
+# read the same with more uses. Higher counts are read as the cap.
+REPEAT_COUNT_CAP = 30
 
 
 @dataclass(frozen=True)
 class RepeatCurve:
+    """The repeat terms of the reading scale (see the module docstring)."""
+
     shift: float = 0.0  # added to the reading scale (both outcome logits) per log(1 + k)
     decay: float = 0.0  # the readout slope is scaled by (1 + k) ** decay
 
 
 @dataclass(frozen=True)
 class ReadingTerms:
-    """The static reading readout of some rows (one word in one book each): the posterior
-    weight of each strength quadrature node, the strength there, the base no-tap logit, the
-    slope and the check width (the distance between the two outcome thresholds)."""
+    """The reading readout of some rows (one word in one book each) before its repeat count:
+    the posterior weight of each strength quadrature node, the strength there, the base no-tap
+    logit, the slope and the check width (the distance between the two outcome thresholds)."""
 
     posterior: np.ndarray  # (rows, nodes), each row sums to 1
     strengths: np.ndarray  # (rows, nodes)
     base: np.ndarray  # (rows,)
-    slope: np.ndarray  # (rows,): one value per row, so rows of different fits can be stacked
+    slope: np.ndarray  # (rows,)
     check_width: np.ndarray  # (rows,), positive
 
     def __len__(self) -> int:
         return len(self.base)
-
-    def take(self, rows: np.ndarray | Sequence[int]) -> ReadingTerms:
-        rows = np.asarray(rows, dtype=int)
-        return ReadingTerms(*(getattr(self, name)[rows] for name in _FIELDS))
-
-    @staticmethod
-    def stacked(parts: Sequence[ReadingTerms]) -> ReadingTerms:
-        return ReadingTerms(
-            *(np.concatenate([getattr(part, name) for part in parts]) for name in _FIELDS)
-        )
-
-
-_FIELDS = ("posterior", "strengths", "base", "slope", "check_width")
 
 
 class PlacedUnit(NamedTuple):
@@ -136,7 +123,7 @@ def outcome_probabilities(
 ) -> np.ndarray:
     """(rows, 3): P(tap), P(check), P(no tap) of each row at its repeat count `counts` (k),
     averaged over the posterior."""
-    logits, _ = _logits(terms, np.asarray(counts, dtype=float), curve)
+    logits = _logits(terms, np.asarray(counts, dtype=float), curve)
     by_node = ordered_probabilities(logits, terms.check_width[:, None])
     return np.einsum("rn,rno->ro", terms.posterior, by_node)
 
@@ -148,68 +135,13 @@ def no_tap_probability(
     return outcome_probabilities(terms, counts, curve)[:, NO_TAP_INDEX]
 
 
-def _logits(
-    terms: ReadingTerms, counts: np.ndarray, curve: RepeatCurve
-) -> tuple[np.ndarray, np.ndarray]:
-    """The no-tap logit of each row at each strength node, and log(1 + k) of each row."""
-    log_repeats = np.log1p(counts)
+def _logits(terms: ReadingTerms, counts: np.ndarray, curve: RepeatCurve) -> np.ndarray:
+    """The no-tap logit of each row at each strength node (k capped at `REPEAT_COUNT_CAP`)."""
+    log_repeats = np.log1p(np.minimum(counts, REPEAT_COUNT_CAP))
     scale = np.exp(curve.decay * log_repeats)  # (1 + k) ** decay
     logits = (
         terms.base[:, None]
         + curve.shift * log_repeats[:, None]
         + (terms.slope * scale)[:, None] * terms.strengths
     )
-    return logits, log_repeats
-
-
-def fit_repeat_curve(
-    terms: ReadingTerms,
-    counts: np.ndarray | Sequence[int],
-    outcomes: np.ndarray | Sequence[int],
-    initial: RepeatCurve | None = None,
-) -> RepeatCurve:
-    """Fit shift and decay on pairs: each row's static terms (from the fit at its present), its
-    repeat count and its outcome as an index into `READING_OUTCOMES` (tap, check, no tap).
-    The thresholds stay those of the static terms. `initial` warm-starts the search."""
-    counts = np.asarray(counts, dtype=float)
-    outcomes = np.asarray(outcomes, dtype=int)
-    if not len(counts):
-        return RepeatCurve()
-    start = initial or RepeatCurve()
-    rows = np.arange(len(counts))
-    width = terms.check_width[:, None]
-
-    def objective(parameters: np.ndarray) -> tuple[float, np.ndarray]:
-        curve = RepeatCurve(*parameters)
-        logits, log_repeats = _logits(terms, counts, curve)
-        by_node = ordered_probabilities(logits, width)  # (rows, nodes, outcomes)
-        probability = np.einsum("rn,rno->ro", terms.posterior, by_node)[rows, outcomes]
-        probability = np.clip(probability, 1e-12, 1.0)
-        # d P(outcome) / d logit at each node: the densities at the two thresholds
-        no_tap_density = _density(logits)
-        not_looked_up_density = _density(logits + width)
-        by_logit = np.stack(
-            (-not_looked_up_density, not_looked_up_density - no_tap_density, no_tap_density),
-            axis=-1,
-        )[rows, :, outcomes]
-        weighted = terms.posterior * by_logit  # (rows, nodes)
-        scale = np.exp(curve.decay * log_repeats)
-        d_shift = weighted.sum(axis=1) * log_repeats
-        d_decay = (weighted * terms.strengths).sum(axis=1) * terms.slope * scale * log_repeats
-        outer = -1 / probability  # d(-log likelihood) / d probability
-        gradient = np.array([outer @ d_shift, outer @ d_decay])
-        return (
-            -np.log(probability).sum() + 0.5 * REGULARIZATION * (parameters @ parameters),
-            gradient + REGULARIZATION * parameters,
-        )
-
-    fit = minimize(objective, np.array([start.shift, start.decay]), jac=True, method="L-BFGS-B")
-    if not fit.success:
-        raise RuntimeError(f"repeat curve fit failed: {fit.message}")
-    return RepeatCurve(float(fit.x[0]), float(fit.x[1]))
-
-
-def _density(logits: np.ndarray) -> np.ndarray:
-    """The logistic density: d sigmoid(x) / dx."""
-    sigma = expit(logits)
-    return sigma * (1 - sigma)
+    return logits

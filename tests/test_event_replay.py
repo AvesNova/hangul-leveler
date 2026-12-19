@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import pytest
+
 from leveler.learner.event_replay import (
     EMISSION_INDEX,
     EMISSIONS,
@@ -13,10 +15,12 @@ from leveler.learner.event_replay import (
     evidence_books,
     occasions,
     word_emission_counts,
+    word_reading_counts,
 )
 from leveler.learner.observations import FOUR_BUTTON_SCALE
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
+from leveler.learner.repeat_curve import REPEAT_COUNT_CAP
 from occasion_simulation import observation
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
@@ -122,6 +126,34 @@ def test_reading_evidence_is_counted_per_book_slot_most_recent_book_last():
     assert counts[2, EMISSION_INDEX[READING_GROUP, "no_tap"]] == 1
     # Without books, every reading outcome is pooled into slot 0.
     assert word_emission_counts(events)["가"][0, EMISSION_INDEX[READING_GROUP, "tap"]] == 2
+
+
+def test_reading_outcomes_are_counted_per_book_slot_and_repeat_count():
+    def read(book, outcome, repeat_count):
+        group = ((READING_GROUP, outcome),)
+        return Occasion(
+            "가",
+            READING,
+            NOW,
+            NOW,
+            outcome == "no_tap",
+            group,
+            book=book,
+            repeat_count=repeat_count,
+        )
+
+    events = [
+        Occasion("가", QUIZ, NOW, NOW, True, (("first", "know"),)),
+        read("old", "tap", 0),
+        read("old", "no_tap", 2),
+        read("new", "check", REPEAT_COUNT_CAP + 5),  # above the cap: read as the cap
+    ]
+    counts = word_reading_counts(events, ("old", "new"))["가"]
+    assert counts.shape == (3, REPEAT_COUNT_CAP + 1, 3)
+    assert counts.sum() == 3  # the quiz answer is not a reading outcome
+    assert counts[1, 0, 0] == counts[1, 2, 2] == counts[2, REPEAT_COUNT_CAP, 1] == 1
+    with pytest.raises(ValueError, match="no repeat count"):
+        word_reading_counts([read("old", "tap", None)], ("old",))
 
 
 def test_a_check_is_its_own_reading_outcome_between_tap_and_no_tap():

@@ -28,7 +28,11 @@ def test_reading_forecasts_use_the_book_offset_and_the_latest_book_for_a_new_one
             at = NOW + timedelta(hours=hours)
             outcome = "tap" if index % tap_every == 0 else "no_tap"
             group = ((READING_GROUP, outcome),)
-            events.append(Occasion(word, READING, at, at, outcome == "no_tap", group, book=book))
+            events.append(
+                Occasion(
+                    word, READING, at, at, outcome == "no_tap", group, book=book, repeat_count=0
+                )
+            )
     learner = fit_strength_learner(WordFeatureSource(lexicon, {}), events)
     assert learner.books == ("hard", "easy")
     assert [learner.book_slot(b) for b in ("hard", "easy", "unread", None)] == [1, 2, 2, 2]
@@ -38,8 +42,8 @@ def test_reading_forecasts_use_the_book_offset_and_the_latest_book_for_a_new_one
 
 
 def reading_events(words, book="book"):
-    """Each word read six times: the first third of the words mostly tapped, the second third
-    mostly checked, the rest mostly left alone."""
+    """Each word read six times in a row (repeat counts 0 to 5): the first third of the words
+    mostly tapped, the second third mostly checked, the rest mostly left alone."""
     events = []
     for index, word in enumerate(words):
         usual = ("tap", "check", "no_tap")[3 * index // len(words)]
@@ -47,7 +51,11 @@ def reading_events(words, book="book"):
             outcome = usual if time else ("no_tap", "tap", "check")[index % 3]
             at = NOW + timedelta(minutes=time)
             group = ((READING_GROUP, outcome),)
-            events.append(Occasion(word, READING, at, at, outcome == "no_tap", group, book=book))
+            events.append(
+                Occasion(
+                    word, READING, at, at, outcome == "no_tap", group, book=book, repeat_count=time
+                )
+            )
     return events
 
 

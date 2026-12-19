@@ -15,10 +15,16 @@ from leveler.learner.event_replay import (
     second_tap_group,
 )
 from leveler.learner.observations import FOUR_BUTTON_ANSWERS, SECOND_TAPS, THREE_BUTTON_ANSWERS
-from leveler.learner.ordered_readout import READING_OUTCOMES, ordered_probabilities
-from leveler.learner.strength_models import StrengthModel
+from leveler.learner.ordered_readout import (
+    READING_OUTCOMES,
+    ordered_log_probabilities,
+    ordered_probabilities,
+)
+from leveler.learner.repeat_curve import REPEAT_COUNT_CAP, RepeatCurve
+from leveler.learner.strength_models import Evidence, StrengthModel
 
 THRESHOLDS = (-0.5, 0.7)  # planted c_low, c_high on the reading scale
+as_first_meetings = Evidence.first_meetings  # counts without text order: every outcome at k = 0
 
 
 def evidence(seed: int = 0, words: int = 40, book_shift: float = 0.0, scale: float = 1.0):
@@ -41,7 +47,29 @@ def evidence(seed: int = 0, words: int = 40, book_shift: float = 0.0, scale: flo
     return lexical, counts
 
 
-def test_objective_gradient_matches_finite_differences(monkeypatch):
+PLANTED_CURVE = RepeatCurve(shift=1.0, decay=-0.4)
+
+
+def repeat_evidence(words: int = 600, seed: int = 0, curve: RepeatCurve = PLANTED_CURVE):
+    """Words with a planted strength s (the feature plus unit noise), each read in one book a
+    few times in a row: the i-th reading has repeat count k = i. Every outcome is drawn from the
+    ordered readout with `THRESHOLDS`, slope 1 and `curve`, at its own k."""
+    generator = np.random.default_rng(seed)
+    lexical = np.column_stack((np.ones(words), generator.normal(size=words)))
+    strength = lexical[:, 1] + generator.normal(size=words)
+    reading = np.zeros((words, 2, REPEAT_COUNT_CAP + 1, 3))
+    for word in range(words):
+        for repeat in range(1 + generator.poisson(3)):
+            log_repeats = np.log1p(repeat)
+            scale = (1 + repeat) ** curve.decay * strength[word]
+            no_tap_logit = curve.shift * log_repeats + scale - THRESHOLDS[1]
+            probabilities = ordered_probabilities(no_tap_logit, THRESHOLDS[1] - THRESHOLDS[0])
+            reading[word, 1, repeat, generator.choice(3, p=probabilities)] += 1
+    return lexical, Evidence(np.zeros((words, len(EMISSIONS))), reading)
+
+
+def captured_objective(monkeypatch, lexical, evidence):
+    """The fit's objective and starting point, without running the search."""
     captured = {}
 
     def capture(objective, initial, **_):
@@ -50,9 +78,23 @@ def test_objective_gradient_matches_finite_differences(monkeypatch):
 
     monkeypatch.setattr(strength_models, "minimize", capture)
     with pytest.raises(StopIteration):
-        StrengthModel.fit(*evidence(), points=9)
-    objective = captured["objective"]
-    point = captured["initial"] + np.random.default_rng(1).normal(0, 0.3, captured["initial"].size)
+        StrengthModel.fit(lexical, evidence, points=9)
+    return captured["objective"], captured["initial"]
+
+
+@pytest.mark.parametrize("with_repeats", [False, True])
+def test_objective_gradient_matches_finite_differences(monkeypatch, with_repeats):
+    if with_repeats:
+        lexical, both = repeat_evidence(words=40)
+        _, counts = evidence(words=40)
+        quiz = counts[:, 0].copy()
+        quiz[:, [EMISSION_INDEX[READING_GROUP, outcome] for outcome in READING_OUTCOMES]] = 0
+        both = Evidence(quiz, both.reading)
+    else:
+        lexical, counts = evidence()
+        both = as_first_meetings(counts)
+    objective, initial = captured_objective(monkeypatch, lexical, both)
+    point = initial + np.random.default_rng(1).normal(0, 0.3, initial.size)
     _, gradient = objective(point)
     numeric = approx_fprime(point, lambda parameters: objective(parameters)[0], 1e-6)
     np.testing.assert_allclose(gradient, numeric, rtol=1e-4, atol=1e-4)
@@ -62,14 +104,16 @@ def test_a_warm_start_reaches_the_same_fit():
     """A fit started from an earlier fit on part of the evidence (books moved to their new
     slots, a new book at 0) ends where a fit from scratch does."""
     lexical, counts = evidence(words=80)
-    earlier = StrengthModel.fit(lexical, counts[:, :2], points=9)  # only book "a" so far
-    cold = StrengthModel.fit(lexical, counts, points=9)
+    earlier = StrengthModel.fit(
+        lexical, as_first_meetings(counts[:, :2]), points=9
+    )  # only book "a" so far
+    cold = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     start = earlier.parameters(("a", "b"), ("a",), lexical.shape[1])
-    assert start[-2:].tolist() == [earlier.offsets[0], 0.0]
-    warm = StrengthModel.fit(lexical, counts, points=9, initial=start)
+    assert start[-4:-2].tolist() == [earlier.offsets[0], 0.0]  # then shift and decay
+    warm = StrengthModel.fit(lexical, as_first_meetings(counts), points=9, initial=start)
     rows = len(lexical)
     warm_forecast, cold_forecast = (
-        model.predict(lexical, counts, np.zeros(rows, int), np.full(rows, 2))
+        model.predict(lexical, as_first_meetings(counts), np.zeros(rows, int), np.full(rows, 2))
         for model in (warm, cold)
     )
     np.testing.assert_allclose(warm_forecast, cold_forecast, atol=2e-3)
@@ -79,34 +123,39 @@ def test_book_offsets_recover_a_difference_in_tap_rate():
     """Same words, same strengths: the book read with fewer taps gets the larger no-tap offset,
     by about the planted log-odds difference, and its forecasts have fewer taps."""
     lexical, counts = evidence(words=300, book_shift=1.0, scale=1.0)
-    model = StrengthModel.fit(lexical, counts, points=9)
+    model = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     assert model.offsets[1] - model.offsets[0] == pytest.approx(1.0, abs=0.35)
     rows = len(lexical)
     forecast = [
-        model.predict(lexical, counts, np.zeros(rows, int), np.full(rows, s)) for s in (1, 2)
+        model.predict(lexical, as_first_meetings(counts), np.zeros(rows, int), np.full(rows, s))
+        for s in (1, 2)
     ]
     assert forecast[1].mean() > forecast[0].mean()
 
 
 def test_a_single_slot_has_no_offsets():
     lexical, counts = evidence()
-    model = StrengthModel.fit(lexical, counts.sum(axis=1, keepdims=True), points=9)
+    model = StrengthModel.fit(
+        lexical, as_first_meetings(counts.sum(axis=1, keepdims=True)), points=9
+    )
     assert model.offsets.size == 0
 
 
 def test_the_fitted_reading_readout_is_ordered_and_its_outcomes_sum_to_one():
     lexical, counts = evidence(words=400)
-    model = StrengthModel.fit(lexical, counts, points=9)
+    model = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     low, high = model.reading_thresholds
     assert low < high
     assert model.check_width == pytest.approx(high - low)
     # the planted thresholds are 1.2 apart on a scale the fit may stretch: the width is clear
     assert model.check_width > 0.3
-    outcomes = model.reading_outcomes(lexical, counts, np.full(len(lexical), 1))
+    outcomes = model.reading_outcomes(lexical, as_first_meetings(counts), np.full(len(lexical), 1))
     np.testing.assert_allclose(outcomes.sum(axis=1), 1.0)
     assert (outcomes > 0).all()
     # the yes/no reading forecast is the no-tap column: the gloss stays closed
-    no_tap = model.predict(lexical, counts, np.zeros(len(lexical), int), np.full(len(lexical), 1))
+    no_tap = model.predict(
+        lexical, as_first_meetings(counts), np.zeros(len(lexical), int), np.full(len(lexical), 1)
+    )
     np.testing.assert_allclose(no_tap, outcomes[:, 2])
     # the fit reproduces the share of each outcome in the evidence
     reading = [EMISSION_INDEX[READING_GROUP, outcome] for outcome in READING_OUTCOMES]
@@ -119,15 +168,15 @@ def test_a_check_is_evidence_between_a_tap_and_no_tap():
     read with a closed gloss least often, the one not tapped most often, the checked one
     between them; and the same order holds for not being looked up."""
     lexical, counts = evidence(words=400)
-    model = StrengthModel.fit(lexical, counts, points=9)
+    model = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     word = np.tile(lexical[:1], (3, 1))
     seen = np.zeros((3, 3, len(EMISSIONS)))
     for row, outcome in enumerate(READING_OUTCOMES):
         seen[row, 1, EMISSION_INDEX[READING_GROUP, outcome]] = 1
-    tap, check, no_tap = model.reading_outcomes(word, seen, np.full(3, 1))
+    tap, check, no_tap = model.reading_outcomes(word, as_first_meetings(seen), np.full(3, 1))
     assert tap[2] < check[2] < no_tap[2]  # P(no tap) next time
     assert tap[0] > check[0] > no_tap[0]  # P(tap) next time
-    means = (model.reading_terms(word, seen).posterior * model.nodes).sum(axis=1)
+    means = (model.reading_terms(word, as_first_meetings(seen)).posterior * model.nodes).sum(axis=1)
     assert means[0] < means[1] < means[2]  # the posterior mean of the strength itself
 
 
@@ -171,7 +220,7 @@ def test_without_four_button_answers_their_parameters_stay_at_zero():
     the ridge penalty's optimum, zero, and stay there, and its groups read out as uniform."""
     lexical, counts = evidence(words=200)
     counts[:, :, FOUR_BUTTON_EMISSIONS] = 0
-    model = StrengthModel.fit(lexical, counts, points=9)
+    model = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     assert (model.intercepts[FOUR_BUTTON_EMISSIONS] == 0).all()
     assert (model.slopes[FOUR_BUTTON_EMISSIONS] == 0).all()
     assert abs(model.slopes[EMISSION_INDEX[READING_GROUP, "no_tap"]]) > 0.1  # the rest is fitted
@@ -181,7 +230,7 @@ def test_four_button_answers_are_read_on_the_shared_strength():
     """Four-button taps get their own slopes, and a word answered only on four buttons moves
     the recall readout, which stays the three-button one (Know then Match)."""
     lexical, counts = both_scales_evidence()
-    model = StrengthModel.fit(lexical, counts, points=9)
+    model = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     first = {
         tap: model.slopes[EMISSION_INDEX[FOUR_BUTTON_FIRST_GROUP, tap]]
         for tap in FOUR_BUTTON_ANSWERS
@@ -198,11 +247,13 @@ def test_four_button_answers_are_read_on_the_shared_strength():
         return word
 
     def recall(*emissions):
-        return float(model.quiz_readout(lexical[:1], seen(*emissions)).recall[0])
+        return float(model.quiz_readout(lexical[:1], as_first_meetings(seen(*emissions))).recall[0])
 
     def no_tap(*emissions):
         return float(
-            model.predict(lexical[:1], seen(*emissions), np.zeros(1, int), np.ones(1, int))[0]
+            model.predict(
+                lexical[:1], as_first_meetings(seen(*emissions)), np.zeros(1, int), np.ones(1, int)
+            )[0]
         )
 
     pressed_known = (FOUR_BUTTON_FIRST_GROUP, "known")
@@ -210,3 +261,56 @@ def test_four_button_answers_are_read_on_the_shared_strength():
     assert recall(pressed_known) < recall(pressed_known, ("second_after_known", "known"))
     assert recall(pressed_known, ("second_after_known", "unknown")) < recall(pressed_known)
     assert no_tap((FOUR_BUTTON_FIRST_GROUP, "unknown")) < no_tap() < no_tap(pressed_known)
+
+
+def test_at_a_first_meeting_the_reading_readout_is_the_static_one():
+    """At k = 0 neither shift nor decay enters: the forecast and the likelihood of a reading
+    outcome are those of the scale -c_high + offset + slope * s alone."""
+    lexical, evidence_with_repeats = repeat_evidence(words=300)
+    model = StrengthModel.fit(lexical, evidence_with_repeats, points=9)
+    assert model.repeat_curve != RepeatCurve()
+    flat = StrengthModel(**{**model.__dict__, "repeat_curve": RepeatCurve()})
+    word = lexical[:5]
+    unseen = Evidence(np.zeros((5, len(EMISSIONS))), np.zeros((5, 2, REPEAT_COUNT_CAP + 1, 3)))
+    slot = np.ones(5, int)
+    np.testing.assert_allclose(
+        model.reading_outcomes(word, unseen, slot), flat.reading_outcomes(word, unseen, slot)
+    )
+    # one tap at k = 0: the posterior is the prior times the static readout's P(tap)
+    tapped = Evidence(unseen.quiz, unseen.reading.copy())
+    tapped.reading[:, 1, 0, 0] = 1
+    terms = model.reading_terms(word, tapped, slot)
+    strengths = word @ model.coefficients + model.nodes[None, :]
+    static_logit = model.intercepts[strength_models.READ_NO_TAP] + model.offsets[0]
+    log_tap = ordered_log_probabilities(
+        static_logit + model.slopes[strength_models.READ_NO_TAP] * strengths, model.check_width
+    )[..., 0]
+    expected = np.exp(model.log_weights + log_tap)
+    np.testing.assert_allclose(terms.posterior, expected / expected.sum(axis=1, keepdims=True))
+
+
+def test_the_fit_recovers_planted_repeat_terms():
+    """Outcomes drawn at their own repeat counts from a planted shift and decay: the joint fit
+    finds both, and the reading thresholds and slope with them."""
+    lexical, evidence_with_repeats = repeat_evidence(words=1500, seed=4)
+    model = StrengthModel.fit(lexical, evidence_with_repeats, points=9)
+    slope = model.slopes[strength_models.READ_NO_TAP] * model.coefficients[1, 0]
+    assert slope == pytest.approx(1.0, abs=0.25)
+    assert model.repeat_curve.shift == pytest.approx(PLANTED_CURVE.shift, abs=0.25)
+    assert model.repeat_curve.decay == pytest.approx(PLANTED_CURVE.decay, abs=0.25)
+    assert model.reading_thresholds[1] - model.offsets[0] == pytest.approx(THRESHOLDS[1], abs=0.3)
+
+
+def test_untapped_repeats_say_less_than_untapped_first_meetings():
+    """Ten readings without a tap move a word's strength posterior up; when they are repeats
+    (k = 1 to 10, where a no-tap is likely whatever the strength) they move it less than ten
+    first meetings (k = 0) do."""
+    lexical, evidence_with_repeats = repeat_evidence(words=600, seed=2)
+    model = StrengthModel.fit(lexical, evidence_with_repeats, points=9)
+    word = np.tile(lexical[:1], (3, 1))
+    reading = np.zeros((3, 2, REPEAT_COUNT_CAP + 1, 3))
+    reading[1, 1, 0, 2] = 10  # ten no-taps as first meetings
+    reading[2, 1, 1:11, 2] = 1  # ten no-taps at k = 1, ..., 10
+    seen = Evidence(np.zeros((3, len(EMISSIONS))), reading)
+    means = (model.reading_terms(word, seen).posterior * model.nodes).sum(axis=1)
+    assert means[0] < means[2] < means[1]

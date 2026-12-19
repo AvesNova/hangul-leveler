@@ -21,6 +21,7 @@ from leveler.learner.observations import (
 from leveler.learner.ordered_readout import READING_OUTCOMES
 from leveler.learner.quiz_types import SCREEN_REVEAL
 from leveler.learner.reading_evidence import ReadingEvidence
+from leveler.learner.repeat_curve import REPEAT_COUNT_CAP
 
 READING = "reading"
 QUIZ = "quiz"
@@ -76,6 +77,9 @@ class Occasion:
     emissions: tuple[tuple[str, str], ...]
     passage: str | None = None
     book: str | None = None  # the book of a reading occasion
+    # a reading outcome's repeat count k (repeat_curve.repeat_counts): uses of the lemma within
+    # one section's length of text before the occurrence
+    repeat_count: int | None = None
 
 
 def _answer_emissions(observation: Observation) -> tuple[list[tuple[str, str]], bool | None]:
@@ -151,4 +155,30 @@ def word_emission_counts(
         for emission in event.emissions:
             if (index := EMISSION_INDEX.get(emission)) is not None:
                 word[slot, index] += 1
+    return counts
+
+
+def word_reading_counts(
+    events: Sequence[Occasion], books: Sequence[str] = ()
+) -> dict[str, np.ndarray]:
+    """Each word's reading outcomes as (slots, REPEAT_COUNT_CAP + 1, outcomes) counts: slot b the
+    outcomes in books[b - 1] (slot 0 with no books), at the outcome's repeat count k (counts
+    above the cap at the cap), outcomes in `READING_OUTCOMES` order. Only reading outcomes are
+    counted; one without a repeat count is an error."""
+    slots = {book: number for number, book in enumerate(books, start=1)}
+    counts: dict[str, np.ndarray] = {}
+    for event in events:
+        if event.channel != READING or event.result is None:
+            continue
+        if event.repeat_count is None:
+            raise ValueError(f"reading outcome of {event.word!r} has no repeat count")
+        word = counts.setdefault(
+            event.word, np.zeros((len(books) + 1, REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)))
+        )
+        slot = slots.get(event.book, 0) if event.book is not None else 0
+        for group, outcome in event.emissions:
+            if group == READING_GROUP:
+                word[slot, min(event.repeat_count, REPEAT_COUNT_CAP)] += np.equal(
+                    READING_OUTCOMES, outcome
+                )
     return counts
