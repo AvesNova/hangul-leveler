@@ -357,6 +357,25 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     assert client.get(url).json()["context"] == {school: "school"}
     save_meanings(meanings_dir, 0, "words", "0" * 16, "m", {school: entry})
     assert client.get(url).json()["context"] == {}  # written for another version
+    # A meaning is shown only where the unit it was written for is still that unit, and a
+    # grammar point only when every unit of it is.
+    particle = next(key for key, word in data["words"].items() if word["lemma"] == "에")
+    meanings = {
+        school: {**entry, "lemma": "학"},  # the lemma of another analysis
+        "9:9": entry,  # no unit there now
+    }
+    save_meanings(meanings_dir, 0, "words", data["version"], "m", meanings)
+    point = {"lemma": "에", "surface": "에", "form": "에", "meaning": "to"}
+    grammar = {particle: {**point, "group": [particle, "9:9"]}}
+    save_meanings(meanings_dir, 0, "grammar", data["version"], "m", grammar)
+    shown = client.get(url).json()
+    assert shown["context"] == {} and shown["constructions"] == {}
+    grammar = {particle: {**point, "group": [particle]}}
+    save_meanings(meanings_dir, 0, "grammar", data["version"], "m", grammar)
+    shown = client.get(url).json()
+    assert shown["context"] == {particle: "to"}
+    assert shown["constructions"] == {particle: {"form": "에", "group": [particle]}}
+    (meanings_dir / "00.grammar.json").unlink()
     quiz = data["quiz"]
     assert quiz["section"] == "ch00-s01-x" and quiz["answered"] == {}
     assert "answer" not in quiz["questions"][0]
@@ -389,6 +408,23 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     old_line |= {"chapter": 0, "section": "ch00-s01-x", "rating": "ok"}
     ratings.write_text(json.dumps(old_line) + "\n", encoding="utf-8")
     assert client.get(url).json()["quiz"]["rated"] is True
+
+
+def test_stored_marks_go_to_the_units_that_now_hold_their_positions():
+    from leveler.app.reader import marks_on_current_units
+
+    # Today 0:0-0:4 is one unit; an older analysis had 0:0-0:2 and 0:2-0:4. 1:5 is unchanged.
+    places = {
+        "0:0": {"paragraph": 0, "start": 0, "end": 4},
+        "0:5": {"paragraph": 0, "start": 5, "end": 7},
+        "1:5": {"paragraph": 1, "start": 5, "end": 6},
+    }
+    # tapped if any mark in the unit is a tap; a position in no unit (0:4, 2:0) carries no mark
+    assert marks_on_current_units(places, ["0:2", "0:4", "2:0"], ["0:0", "1:5"]) == (
+        ["0:0"],
+        ["1:5"],
+    )
+    assert marks_on_current_units(places, [], ["0:0", "0:2", "0:5"]) == ([], ["0:0", "0:5"])
 
 
 def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path):

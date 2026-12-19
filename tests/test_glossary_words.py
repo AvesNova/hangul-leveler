@@ -36,7 +36,7 @@ from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.resolver import Resolver
-from test_reading_log import make_reader
+from test_reading_log import _SNAPSHOT_FIELDS, make_reader, shown_event
 
 
 def entry(lemma, pos, rank):
@@ -436,6 +436,24 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
 
     plain_version, plain = lemma_rows()
     assert "친구" in plain and plain["친구"]["kind"] == "content"
+    # marks made on this analysis: a tap on 친구, a check on 일 and a tap on its particle 이
+    before = reader.chapter_data(book, 0, title, body)
+    place = {
+        row["surface"]: (key, row) for key, row in before["layout"]["words"].items()
+    }  # the first sentence's surfaces are distinct
+    after_shown = dict(book="book", version=plain_version, baseline=None)
+    after_shown.update(dict.fromkeys(_SNAPSHOT_FIELDS))
+    reader.reading_log.append(
+        [
+            shown_event(**after_shown, kind=kind, word=place[surface][0], elapsed_ms=elapsed)
+            for elapsed, (kind, surface) in enumerate(
+                [("tap", "친구"), ("check", "일"), ("tap", "이")], start=1
+            )
+        ]
+    )
+    marked = reader.chapter_data(book, 0, title, body)
+    assert marked["marks"] == sorted([place["친구"][0], place["이"][0]])
+    assert marked["checks"] == [place["일"][0]]
     # an active run: 친구 is an invented term with a gloss
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
     store.create(make_run_json(store.run_id, {}))
@@ -443,14 +461,17 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     set_active(glossary_dir(book), store.run_id)
     named_version, named = lemma_rows()
     assert named["친구"]["kind"] == "name" and named["친구"]["meanings"] == ("pal",)
-    assert named_version != plain_version  # recorded taps refer to the old chapter version
-    # a words record: the corrected lemma is shown, and the page version changes again
+    assert named_version == plain_version  # the same text: recorded marks stay with it
+    # a words record: the corrected lemma is shown
     sentence = "친구가 일이 됬다."
     record = {"step": 1, "piece": 1, "chapter": 0, "accepted": [
         fix(sentence, "일이", "slang", "일거리", gloss="work").to_json()]}  # fmt: skip
     store.append_word_record(record)
     fixed_version, fixed = lemma_rows()
-    assert "일거리" in fixed and "일" not in fixed and fixed_version != named_version
+    assert "일거리" in fixed and "일" not in fixed and fixed_version == named_version
+    # the marks made on the first analysis are still on their words
+    fixed_data = reader.chapter_data(book, 0, title, body)
+    assert (fixed_data["marks"], fixed_data["checks"]) == (marked["marks"], marked["checks"])
     assert fixed["일거리"]["meanings"] == ("work",)
     # the stored page context resolves with the same view
     layout = reader.rendered_chapter("book", 0)["layout"]
