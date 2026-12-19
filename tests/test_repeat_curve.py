@@ -1,17 +1,14 @@
-"""The repeat count and the repeat curve fitted on (present, occurrence) pairs."""
+"""The repeat count and the repeat terms of the reading scale."""
 
 import numpy as np
-import pytest
-from scipy.optimize import approx_fprime
 
-from leveler.learner import repeat_curve
 from leveler.learner.repeat_curve import (
+    REPEAT_COUNT_CAP,
     REPEAT_WINDOW_EOJEOL,
     PlacedUnit,
     ReadingTerms,
     RepeatCurve,
     TextUnits,
-    fit_repeat_curve,
     no_tap_probability,
     outcome_probabilities,
     repeat_counts,
@@ -63,46 +60,16 @@ def terms(rows: int, seed: int = 0) -> ReadingTerms:
     )
 
 
-def drawn_outcomes(probabilities: np.ndarray, seed: int) -> np.ndarray:
-    """One outcome index per row, drawn from its (tap, check, no tap) probabilities."""
-    uniform = np.random.default_rng(seed).random(len(probabilities))
-    return (uniform[:, None] > probabilities.cumsum(axis=1)).sum(axis=1).clip(max=2)
-
-
-def test_the_curve_gradient_matches_finite_differences(monkeypatch):
-    captured = {}
-
-    def capture(objective, initial, **_):
-        captured["objective"] = objective
-        raise StopIteration
-
-    monkeypatch.setattr(repeat_curve, "minimize", capture)
-    rows = 50
-    counts = np.random.default_rng(2).integers(0, 6, size=rows)
-    outcomes = np.random.default_rng(3).integers(0, 3, size=rows)  # taps, checks and no taps
-    with pytest.raises(StopIteration):
-        fit_repeat_curve(terms(rows), counts, outcomes)
-    objective = captured["objective"]
-    point = np.array([0.4, -0.3])
-    _, gradient = objective(point)
-    numeric = approx_fprime(point, lambda parameters: objective(parameters)[0], 1e-6)
-    np.testing.assert_allclose(gradient, numeric, rtol=1e-4, atol=1e-4)
-
-
-def test_the_curve_recovers_a_planted_shift_and_count_zero_is_the_static_readout():
-    rows = 20000
-    planted = RepeatCurve(shift=1.0, decay=-0.3)
-    readouts = terms(rows, seed=1)
-    counts = np.random.default_rng(4).integers(0, 8, size=rows)
-    outcomes = drawn_outcomes(outcome_probabilities(readouts, counts, planted), seed=5)
-    assert set(outcomes) == {0, 1, 2}
-    fitted = fit_repeat_curve(readouts, counts, outcomes, RepeatCurve(0.5, 0.0))
-    assert fitted.shift == pytest.approx(planted.shift, abs=0.2)
-    assert fitted.decay == pytest.approx(planted.decay, abs=0.3)
-    # at k = 0 every curve gives the static readout
-    zero = np.zeros(rows)
+def test_counts_above_the_cap_read_as_the_cap():
+    readouts = terms(20, seed=1)
+    curve = RepeatCurve(shift=0.8, decay=-0.2)
     np.testing.assert_allclose(
-        no_tap_probability(readouts, zero, fitted), no_tap_probability(readouts, zero, planted)
+        outcome_probabilities(readouts, np.full(20, REPEAT_COUNT_CAP + 7), curve),
+        outcome_probabilities(readouts, np.full(20, REPEAT_COUNT_CAP), curve),
+    )
+    assert not np.allclose(
+        outcome_probabilities(readouts, np.full(20, REPEAT_COUNT_CAP - 1), curve),
+        outcome_probabilities(readouts, np.full(20, REPEAT_COUNT_CAP), curve),
     )
 
 
@@ -122,14 +89,3 @@ def test_one_curve_moves_all_three_outcomes_along_the_one_scale():
     np.testing.assert_allclose(
         1 - no_tap_probability(readouts, np.full(200, 3), curve), repeated[:, :2].sum(axis=1)
     )
-
-
-def test_checks_pull_the_curve_less_than_taps_do():
-    """The same repeated occurrences fitted three times: all untapped, all checked, all
-    tapped. A check is read between the two, so its fitted shift lies between theirs."""
-    readouts = terms(400, seed=3)
-    counts = np.full(400, 4)
-    shifts = [
-        fit_repeat_curve(readouts, counts, np.full(400, outcome)).shift for outcome in (0, 1, 2)
-    ]
-    assert shifts[0] < shifts[1] < shifts[2]

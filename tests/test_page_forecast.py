@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from leveler.learner.current_strength import fit_strength_learner
-from leveler.learner.event_replay import occasions
+from leveler.learner.event_replay import READING, occasions
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import FollowUp, Observation
 from leveler.learner.page_forecast import forecast_pages
@@ -19,8 +19,12 @@ from leveler.learner.reading_evidence import (
     reading_evidence,
     unit_outcomes,
 )
-from leveler.learner.repeat_curve import RepeatCurve, fit_repeat_curve
-from leveler.learner.rolling_origin import causal_forecasts, repeat_curve_pairs
+from leveler.learner.rolling_origin import (
+    book_texts,
+    causal_forecasts,
+    fits_at_presents,
+    reading_occasions,
+)
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -152,17 +156,30 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
     assert "| Lookups | Forecast lookups | Checks | Forecast checks |" in report
     # Every occurrence ahead of a page turn, up to SECTIONS_AHEAD sections on, is a pair; its
     # repeat count counts the lemma's uses within one section's length before it, read or not.
-    all_occasions = occasions(reading_evidence(events, word_per_token_resolver), quizzes)
-    pairs = repeat_curve_pairs(
-        events,
-        word_per_token_resolver,
+    texts = book_texts(events, word_per_token_resolver)
+    all_occasions = [*occasions([], quizzes), *reading_occasions(texts)]
+    # every reading outcome is evidence at its own repeat count
+    assert sorted(
+        (o.word, o.repeat_count) for o in all_occasions if o.channel == READING
+    ) == sorted(
+        [
+            *((word, 0) for word in words[:3]),
+            (words[2], 1),
+            *((word, 0) for word in words[3:5]),
+            (words[2], 2),
+            (words[3], 1),
+            (words[4], 1),
+        ]
+    )
+    fits = fits_at_presents(
+        texts,
         all_occasions,
         lambda training, warm: fit_strength_learner(WordFeatureSource(lexicon, {}), training),
     )
     by_present = {}
-    for row, count in enumerate(pairs.counts):
-        present = pairs.presents[pairs.present_index[row]]
-        by_present.setdefault(present.page, []).append((pairs.occurrence(row).unit.lemma, count))
+    for row, count in enumerate(fits.counts):
+        present = fits.presents[fits.present_index[row]]
+        by_present.setdefault(present.page, []).append((fits.occurrence(row).unit.lemma, count))
     assert (
         by_present[0]
         == [
@@ -175,21 +192,15 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
         ]
     )
     assert by_present[1][0] == (words[2], 1)  # page 0 is read: it counts all the same
-    # causal: no outcome is known at the first page turn, so its curve is the penalty's (flat);
-    # a later present's curve is fitted only on pairs whose outcome was known before it
-    forecasts = causal_forecasts(pairs)
-    assert forecasts[0].curve == RepeatCurve()
-    known_at_last = [
-        row
-        for row in range(len(pairs.counts))
-        if pairs.occurrence(row).available_at < pairs.presents[-1].at
-    ]
-    terms, counts, outcomes, _, _ = pairs.arrays()
-    assert sorted(set(outcomes.tolist())) == [0, 1, 2]  # tap, check, no tap
-    expected = fit_repeat_curve(
-        terms.take(known_at_last), counts[known_at_last], outcomes[known_at_last]
+    # causal: each present's pairs are forecast by the fit made on the evidence before it
+    forecasts = causal_forecasts(fits)
+    last = fits.presents[-1]
+    known = [o for o in all_occasions if o.available_at < last.at]
+    expected = fit_strength_learner(WordFeatureSource(lexicon, {}), known).unit_outcomes(
+        [words[2]], [2], BOOK
     )
-    assert forecasts[-1].curve.shift == pytest.approx(expected.shift, abs=1e-4)
+    final = next(f for f in forecasts if f.present == last and f.occurrence.unit.lemma == words[2])
+    assert final.tap == pytest.approx(expected[0, 0], abs=1e-4)
 
 
 def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started():

@@ -163,36 +163,40 @@ page and hardest paragraph. Inspect obvious text-analysis failures separately. T
 comprehension are separate checks on the reading experience. To measure learnability, test a
 sample later in a fresh sentence without its cue. Keep personal results in the private repo.
 
-## 9. The repeat count and the repeat curve (rolling-origin fit, 2026-12-16)
+## 9. The repeat count and the repeat terms (joint fit, 2026-12-19)
 
-A forecast is made at a present: the last page the reader has read. The static
-(constant-learner) model, fitted on the evidence before the present, treats every reading
-outcome as one draw of the word's readout. For an occurrence m, k is the number of uses of the
-same lemma within one section's length of text before m (`REPEAT_WINDOW_EOJEOL` = 750 eojeol,
-the retelling's configured section size, the same for every book), read or not, section and
-chapter breaks ignored, no cap (`repeat_curve.repeat_counts`, the one count of the fit, the
-rewrite loop and the reader). It replaced counting only the unread uses between the present
-and m: under the same causal check the window predicted taps better, because a use read a page
-ago still helps (the tap rate rises steadily with the distance to the last use). The repeat
-curve ties the readout at k to the static one by two numbers:
+For an occurrence m, k is the number of uses of the same lemma within one section's length of
+text before m (`REPEAT_WINDOW_EOJEOL` = 750 eojeol, the retelling's configured section size, the
+same for every book), read or not, section and chapter breaks ignored
+(`repeat_curve.repeat_counts`, the one count of the fit, the rewrite loop and the reader); counts
+above `REPEAT_COUNT_CAP` read as the cap. A use read a page ago still helps, so the window counts
+read uses as well as unread ones. Every reading outcome is read at its own k:
 
     logit P(no tap at m | s) = (a + δ_book) + shift · log(1 + k) + b · (1 + k)^decay · s
 
-averaged over the word's strength posterior at the present. The penalty pulls shift and decay to
-0 (a repeat reads like a first meeting); `(1 + k)^decay` keeps the slope's sign.
+and shift and decay are parameters of the static model, fitted with the thresholds, offsets,
+slope and lexical coefficients on one likelihood (`learner/strength_models.py`). The penalty
+pulls shift and decay to 0; `(1 + k)^decay` keeps the slope's sign.
 
-Fit (`learner/rolling_origin.py`): every page turn in the reading log is a present. At each one
-the static model is fitted only on evidence known before it, from every source (quizzes, every
-book's taps), ordered by when it became known; each fit is warm-started from the previous one,
-and fits are cached on disk by their design, so a new page costs one or two warm fits. Each later
-occurrence up to `SECTIONS_AHEAD` sections ahead (the write-ahead distance,
-`app/write_ahead.py`) is a pair (static readout at n, k, tapped at m). Shift and decay are fitted
-on all pairs with the static fits held fixed. `leveler learner pages` checks it causally: each
-present's pairs are forecast with the curve fitted only on pairs known before it.
+Why one likelihood: an earlier version fitted the static model as if every reading outcome
+were a first meeting and fitted shift and decay afterwards, on (present, later occurrence)
+pairs with the static fits held fixed. A book is mostly repeats, and repeats are mostly not
+tapped, so the static fit moved the book offset and the word prior toward "easy"; the curve,
+which has no term at k = 0, then lowered the repeats again and could not correct first
+meetings, which were forecast too easy. In the joint fit a repeat is never read as a first
+meeting, and a no-tap at a high k (decay < 0) says less about the word's strength than one at a
+first meeting, so ten untapped repeats of a word do not count as ten independent proofs that it
+is known.
 
-Assumptions that could be wrong: the pairs overlap (one occurrence is a pair of every present
-within reach), so the curve's likelihood counts an outcome several times (a pseudo-likelihood:
-the estimate is fine, its certainty overstated); the curve does not know time, and knows
-distance only through the window's hard edge; a read use counts in k and is also evidence in
-the static fit; the reader's text in the replay is the pages read (a chapter as long as the
-furthest page group read in it), so text skipped is not counted.
+Fit (`learner/rolling_origin.py`): the reading evidence is the book texts in reading order
+(`reading_occasions`), which give each outcome its k. The app fits once on all evidence; the
+check (`leveler learner pages`) replays the log: every page turn is a present, the static model
+is fitted only on evidence known before it (each fit warm-started from the previous one, fits
+cached on disk by their design), and each later occurrence up to `SECTIONS_AHEAD` sections
+ahead is forecast at its k by the fit made before the present.
+
+Assumptions that could be wrong: k knows distance only through the window's hard edge and does
+not know time; the reader's text in the replay is the pages read (a chapter as long as the
+furthest page group read in it), so text skipped is not counted; repeats of one word in one
+book are independent given its strength (no within-book learning or forgetting beyond what k
+carries).

@@ -1,17 +1,21 @@
 """Gaussian word strengths and categorical readouts, integrated by quadrature.
 
-Evidence is counted per slot: slot 0 holds evidence with no book (quiz answers), and slot b >= 1
-the reading outcomes in book b. A reading outcome is ordered (ordered_readout.py): a tap, a
-check or no tap, read off one scale eta with two thresholds c_low < c_high. A book has its own
-tap-rate offset delta_b on that scale:
+A word's evidence (`Evidence`) is its quiz answers and its reading outcomes. Reading outcomes are
+counted per book slot (slot 0 has no book, slot b >= 1 is book b) and per repeat count k (the
+uses of the lemma within one section's length of text before the occurrence,
+repeat_curve.py). A reading outcome is ordered (ordered_readout.py): a tap, a check or no tap,
+read off one scale with two thresholds c_low < c_high. A book has its own tap-rate offset
+delta_b, and a repeat moves the scale and flattens its slope:
 
-    eta = delta_b + slope * s
-    logit P(no tap | strength s, book b)         = eta - c_high
-    logit P(check or no tap | strength s, book b) = eta - c_low
+    v(s, b, k) = -c_high + delta_b + shift * log(1 + k) + slope * (1 + k) ** decay * s
+    logit P(no tap | s, b, k)          = v
+    logit P(check or no tap | s, b, k) = v + (c_high - c_low)
 
-so word strengths are learned from every book while each book keeps its own readiness to tap
-(its text, genre, the reader's practice when reading it). The offsets share the ridge penalty
-of every other parameter: a N(0, 1 / REGULARIZATION) prior.
+Every reading outcome enters the likelihood at its own k, so shift and decay are fitted with
+everything else: a repeat is never read as a first meeting (k = 0), and a no-tap at a high k says
+less about s than one at a first meeting when decay < 0. Word strengths are learned from every
+book while each book keeps its own readiness to tap. Every parameter, the offsets, shift and
+decay included, has the ridge penalty: a N(0, 1 / REGULARIZATION) prior.
 
 The reading group's three intercept slots hold the thresholds: the no-tap slot is -c_high, the
 check slot a raw width r with c_high - c_low = log(1 + exp(r)) > 0, the tap slot is unused (0).
@@ -22,19 +26,20 @@ parameters at the ridge prior's zero and moves nothing else. Recall (`predict`'s
 `quiz_readout`) is the three-button readout, Know then Match: the answers that pin it down are
 on that scale.
 
-This is the static (constant-learner) model: every reading outcome is one draw of the same
-readout. What repeats ahead of a forecast's present do is the repeat curve (repeat_curve.py),
-fitted apart and applied at prediction.
+The likelihood of a word's reading outcomes is a sum over its (book, k) cells that have
+outcomes: the evidence arrays are dense per word, the fit reads only the cells with counts.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 from numpy.polynomial.hermite import hermgauss
 from scipy.optimize import minimize
+from scipy.sparse import csr_matrix
 from scipy.special import expit, logsumexp
 
 from leveler.learner.class_model import Readout
@@ -48,11 +53,13 @@ from leveler.learner.event_replay import (
 )
 from leveler.learner.ordered_readout import (
     NO_TAP_INDEX,
+    READING_OUTCOMES,
     ordered_log_probabilities,
     ordered_logit_gradients,
 )
 from leveler.learner.repeat_curve import (
     REGULARIZATION,
+    REPEAT_COUNT_CAP,
     ReadingTerms,
     RepeatCurve,
     outcome_probabilities,
@@ -95,13 +102,80 @@ QUIZ_MATCH = EMISSION_INDEX["after_know", "match"]
 
 
 @dataclass(frozen=True)
+class Evidence:
+    """The evidence of some words. `quiz` is (words, emissions): quiz answer counts, nothing in
+    the reading group's columns. `reading` is (words, slots, REPEAT_COUNT_CAP + 1, outcomes):
+    reading outcomes by book slot (0: no book) and repeat count k, outcomes in
+    `READING_OUTCOMES` order."""
+
+    quiz: np.ndarray
+    reading: np.ndarray
+
+    def __post_init__(self) -> None:
+        words, emissions = self.quiz.shape
+        if emissions != len(EMISSIONS):
+            raise ValueError(f"quiz counts need {len(EMISSIONS)} emissions, got {emissions}")
+        if self.reading.ndim != 4 or self.reading.shape[0] != words:
+            raise ValueError("reading counts must be (words, slots, repeat counts, outcomes)")
+        if self.reading.shape[2:] != (REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)):
+            raise ValueError(f"reading counts have the wrong last axes: {self.reading.shape}")
+        if self.quiz[:, READING_SLICE].any():
+            raise ValueError("reading outcomes belong in the reading counts, not the quiz counts")
+
+    def __len__(self) -> int:
+        return len(self.quiz)
+
+    @property
+    def slots(self) -> int:
+        return self.reading.shape[1]
+
+    @classmethod
+    def first_meetings(cls, counts: np.ndarray) -> Evidence:
+        """Evidence from (words, slots, emissions) counts with no text order: the quiz answers of
+        slot 0, and every reading outcome read as a first meeting (k = 0)."""
+        quiz = counts[:, 0].copy()
+        quiz[:, READING_SLICE] = 0
+        reading = np.zeros((len(counts), counts.shape[1], REPEAT_COUNT_CAP + 1, 3))
+        reading[:, :, 0] = counts[:, :, READING_SLICE]
+        return cls(quiz, reading)
+
+
+class _ReadingCells(NamedTuple):
+    """The (word, slot, k) cells of some evidence that have reading outcomes."""
+
+    word: np.ndarray  # (cells,) row of the word
+    slot: np.ndarray  # (cells,)
+    log_repeats: np.ndarray  # (cells,) log(1 + k)
+    counts: np.ndarray  # (cells, outcomes)
+    to_words: csr_matrix  # (words, cells): sums cell rows into word rows
+
+    @classmethod
+    def of(cls, reading: np.ndarray) -> _ReadingCells:
+        word, slot, repeats = np.nonzero(reading.sum(axis=-1))
+        to_words = csr_matrix(
+            (np.ones(len(word)), (word, np.arange(len(word)))), shape=(len(reading), len(word))
+        )
+        return cls(word, slot, np.log1p(repeats), reading[word, slot, repeats], to_words)
+
+
+class _CellReadout(NamedTuple):
+    """The reading scale of each cell at each strength node."""
+
+    no_tap_logits: np.ndarray  # (cells, nodes)
+    strengths: np.ndarray  # (cells, nodes): s at the node
+    slope_scale: np.ndarray  # (cells,): (1 + k) ** decay
+
+
+@dataclass(frozen=True)
 class StrengthModel:
-    """One shared scalar strength per word, with book offsets."""
+    """One shared scalar strength per word, with book offsets and the repeat terms of the
+    reading scale."""
 
     coefficients: np.ndarray
     intercepts: np.ndarray
     slopes: np.ndarray
     offsets: np.ndarray  # tap-rate offset of each book slot, slot 1 first
+    repeat_curve: RepeatCurve
     nodes: np.ndarray
     log_weights: np.ndarray
 
@@ -119,22 +193,24 @@ class StrengthModel:
             self.intercepts,
             self.slopes[SLOPE_INDEX],
             [offsets.get(book, 0.0) for book in books],
+            [self.repeat_curve.shift, self.repeat_curve.decay],
         ]
 
     @classmethod
     def fit(
         cls,
         lexical: np.ndarray,
-        counts: np.ndarray,
+        evidence: Evidence,
         points: int,
         *,
         initial: np.ndarray | None = None,
     ) -> StrengthModel:
-        """Fit the marginal likelihood of each word's earlier observations. `counts` is
-        (words, slots, emissions): slot 0 has no offset, every later slot is one book.
-        `initial` (see `parameters`) warm-starts the search; the optimum does not depend on it."""
-        counts = np.asarray(counts, dtype=float)
-        books = counts.shape[1] - 1
+        """Fit the marginal likelihood of each word's evidence. Reading slot 0 has no offset,
+        every later slot is one book. `initial` (see `parameters`) warm-starts the search; the
+        optimum does not depend on it."""
+        quiz = np.asarray(evidence.quiz, dtype=float)
+        cells = _ReadingCells.of(np.asarray(evidence.reading, dtype=float))
+        books = evidence.slots - 1
         nodes, weights = hermgauss(points)
         nodes = np.sqrt(2) * nodes
         weights = weights / np.sqrt(np.pi)
@@ -143,10 +219,12 @@ class StrengthModel:
         intercept_end = columns + len(EMISSIONS)
         slope_end = intercept_end + len(SLOPE_INDEX)
         offset_end = slope_end + books
+        curve_end = offset_end + 2  # shift, decay
         # A slope starts half a unit into the side its bound allows. A group with no evidence
         # has no likelihood term, only the ridge penalty: it starts at that penalty's optimum,
         # 0, stays there, and so leaves the search over every other parameter as it was.
-        answered = counts.sum(axis=(0, 1)) > 0
+        answered = quiz.sum(axis=0) > 0
+        answered[READING_SLICE] = len(cells.word) > 0
         initial_slopes = [
             0.0
             if not any(answered[EMISSION_INDEX[group, value]] for value in GROUPS[group])
@@ -155,14 +233,16 @@ class StrengthModel:
             else 0.5
             for (group, _), bound in SLOPE_BOUNDS.items()
         ]
-        if initial is None or initial.shape != (offset_end,):
+        if initial is None or initial.shape != (curve_end,):
             initial = np.r_[
                 np.zeros(intercept_end),
                 initial_slopes,
-                np.zeros(books),  # book offsets
+                np.zeros(books + 2),  # book offsets, shift, decay
             ]
         bounds = (
-            [(None, None)] * intercept_end + list(SLOPE_BOUNDS.values()) + [(None, None)] * books
+            [(None, None)] * intercept_end
+            + list(SLOPE_BOUNDS.values())
+            + [(None, None)] * (books + 2)
         )
         # a warm start must lie inside the slope bounds
         initial = np.clip(
@@ -179,6 +259,7 @@ class StrengthModel:
                 parameters[columns:intercept_end].copy(),
                 slopes,
                 parameters[slope_end:offset_end].copy(),
+                RepeatCurve(float(parameters[offset_end]), float(parameters[offset_end + 1])),
                 nodes,
                 log_weights,
             )
@@ -186,40 +267,57 @@ class StrengthModel:
         def objective(parameters: np.ndarray) -> tuple[float, np.ndarray]:
             model = model_at(parameters)
             strengths = model._strengths(lexical)
-            log_emissions, posterior, totals = model._posterior(strengths, counts)
+            log_emissions = model._quiz_log_emissions(strengths)
+            readout = model._cell_readout(strengths, cells)
+            log_scores = model._log_scores(quiz, log_emissions, cells, readout)
+            totals = logsumexp(log_scores, axis=1)
+            posterior = np.exp(log_scores - totals[:, None])
 
-            # (words, nodes, slots, emissions): d log-likelihood / d logit, posterior-weighted
-            score_gradient = np.broadcast_to(counts[:, None], log_emissions.shape).copy()
+            # quiz: d log-likelihood / d logit of each emission, posterior-weighted
+            quiz_gradient = np.broadcast_to(quiz[:, None], log_emissions.shape).copy()
             for indices in QUIZ_GROUP_SLICES:
-                group_counts = counts[:, :, indices].sum(axis=2)
-                score_gradient[..., indices] -= group_counts[:, None, :, None] * np.exp(
+                group_counts = quiz[:, indices].sum(axis=1)
+                quiz_gradient[..., indices] -= group_counts[:, None, None] * np.exp(
                     log_emissions[..., indices]
                 )
-            # the ordered reading group: its no-tap slot carries the gradient by the no-tap
-            # logit, its check slot the gradient by the raw check width, its tap slot nothing
-            by_logit, by_width = ordered_logit_gradients(
-                model._no_tap_logits(strengths), model.check_width
-            )
-            reading_counts = counts[:, None, :, READING_SLICE]
-            score_gradient[..., READ_TAP] = 0.0
-            score_gradient[..., READ_CHECK] = (reading_counts * by_width).sum(axis=-1) * expit(
+            quiz_gradient *= posterior[:, :, None]
+
+            # reading: d log-likelihood / d no-tap logit and / d check width of each cell
+            by_logit, by_width = ordered_logit_gradients(readout.no_tap_logits, model.check_width)
+            cell_posterior = posterior[cells.word]
+            logit_gradient = cell_posterior * (cells.counts[:, None, :] * by_logit).sum(axis=-1)
+            width_gradient = cell_posterior * (cells.counts[:, None, :] * by_width).sum(axis=-1)
+            reading_slope = model.slopes[READ_NO_TAP]
+
+            # (words,): d log-likelihood / d the word's mean strength; at a reading cell
+            # d logit / d s is the slope scaled by (1 + k) ** decay
+            mean_gradient = (quiz_gradient @ model.slopes).sum(axis=1) + cells.to_words @ (
+                logit_gradient * (reading_slope * readout.slope_scale)[:, None]
+            ).sum(axis=1)
+            lexical_gradient = lexical.T @ mean_gradient[:, None]
+            intercept_gradient = quiz_gradient.sum(axis=(0, 1))
+            intercept_gradient[READ_TAP] = 0.0
+            intercept_gradient[READ_CHECK] = width_gradient.sum() * expit(
                 model.intercepts[READ_CHECK]
             )
-            score_gradient[..., READ_NO_TAP] = (reading_counts * by_logit).sum(axis=-1)
-            score_gradient *= posterior[:, :, None, None]
-            by_emission = score_gradient.sum(axis=2)  # every slot shares intercepts and slopes
-
-            # (words,): d log-likelihood / d the word's mean strength
-            mean_gradient = (by_emission @ model.slopes).sum(axis=1)
-            lexical_gradient = lexical.T @ mean_gradient[:, None]
-            intercept_gradient = by_emission.sum(axis=(0, 1))
-            slope_gradient = np.einsum("wne,wn->e", by_emission, strengths[..., 0])
-            offset_gradient = score_gradient[:, :, 1:, READ_NO_TAP].sum(axis=(0, 1))
+            intercept_gradient[READ_NO_TAP] = logit_gradient.sum()
+            slope_gradient = np.einsum("wne,wn->e", quiz_gradient, strengths[..., 0])
+            slope_gradient[READ_NO_TAP] = (
+                logit_gradient * readout.slope_scale[:, None] * readout.strengths
+            ).sum()
+            cell_gradient = logit_gradient.sum(axis=1)
+            offset_gradient = np.bincount(cells.slot, cell_gradient, minlength=books + 1)[1:]
+            shift_gradient = cell_gradient @ cells.log_repeats
+            decay_gradient = (logit_gradient * readout.strengths).sum(axis=1) @ (
+                reading_slope * readout.slope_scale * cells.log_repeats
+            )
             gradient = np.r_[
                 lexical_gradient.ravel(),
                 intercept_gradient,
                 slope_gradient[SLOPE_INDEX],
                 offset_gradient,
+                shift_gradient,
+                decay_gradient,
             ]
             return (
                 -totals.sum() + 0.5 * REGULARIZATION * (parameters @ parameters),
@@ -243,54 +341,78 @@ class StrengthModel:
 
     @property
     def reading_thresholds(self) -> tuple[float, float]:
-        """(c_low, c_high) on the reading scale eta = book offset + slope * strength: a tap
-        below c_low, no tap above c_high, a check between."""
+        """(c_low, c_high) on the reading scale eta = book offset + slope * strength (at k = 0):
+        a tap below c_low, no tap above c_high, a check between."""
         high = -float(self.intercepts[READ_NO_TAP])
         return high - self.check_width, high
 
-    def _no_tap_logits(self, strengths: np.ndarray) -> np.ndarray:
-        """(words, nodes, slots): the no-tap logit at each strength node in each slot."""
-        slot_base = self.intercepts[READ_NO_TAP] + np.r_[0.0, self.offsets]
-        return self.slopes[READ_NO_TAP] * strengths[..., 0, None] + slot_base
+    def _reading_strengths(self, strengths: np.ndarray) -> np.ndarray:
+        """(words, nodes): the strength the reading readout reads."""
+        return strengths[..., 0]
 
-    def _log_emissions(self, strengths: np.ndarray) -> np.ndarray:
-        """(words, nodes, slots, emissions): softmax within each quiz group, the ordered
-        readout for the reading group."""
+    def _quiz_log_emissions(self, strengths: np.ndarray) -> np.ndarray:
+        """(words, nodes, emissions): log softmax within each quiz group; the reading group's
+        columns are 0 (reading outcomes are read per cell, `_cell_readout`)."""
         logits = self.slopes * strengths + self.intercepts
-        slots = len(self.offsets) + 1
-        logits = np.broadcast_to(logits[:, :, None, :], (*logits.shape[:2], slots, len(EMISSIONS)))
-        log_emissions = np.empty(logits.shape)
+        log_emissions = np.zeros(logits.shape)
         for indices in QUIZ_GROUP_SLICES:
             group = logits[..., indices]
             log_emissions[..., indices] = group - logsumexp(group, axis=-1, keepdims=True)
-        log_emissions[..., READING_SLICE] = ordered_log_probabilities(
-            self._no_tap_logits(strengths), self.check_width
-        )
         return log_emissions
 
-    def _posterior(
-        self, strengths: np.ndarray, counts: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Log emission probabilities (words, nodes, slots, emissions), the posterior over
-        nodes and each word's log marginal likelihood."""
-        log_emissions = self._log_emissions(strengths)
-        log_scores = self.log_weights + np.einsum("wse,wnse->wn", counts, log_emissions)
-        totals = logsumexp(log_scores, axis=1)
-        return log_emissions, np.exp(log_scores - totals[:, None]), totals
+    def _cell_readout(self, strengths: np.ndarray, cells: _ReadingCells) -> _CellReadout:
+        """The no-tap logit of each reading cell at each node: v(s, b, k) above."""
+        cell_strengths = self._reading_strengths(strengths)[cells.word]
+        slope_scale = np.exp(self.repeat_curve.decay * cells.log_repeats)
+        base = (
+            self.intercepts[READ_NO_TAP]
+            + np.r_[0.0, self.offsets][cells.slot]
+            + self.repeat_curve.shift * cells.log_repeats
+        )
+        logits = base[:, None] + (self.slopes[READ_NO_TAP] * slope_scale)[:, None] * cell_strengths
+        return _CellReadout(logits, cell_strengths, slope_scale)
+
+    def _log_scores(
+        self,
+        quiz: np.ndarray,
+        log_emissions: np.ndarray,
+        cells: _ReadingCells,
+        readout: _CellReadout,
+    ) -> np.ndarray:
+        """(words, nodes): log prior weight plus the log-likelihood of each word's evidence."""
+        reading = ordered_log_probabilities(readout.no_tap_logits, self.check_width)
+        cell_scores = (cells.counts[:, None, :] * reading).sum(axis=-1)
+        return (
+            self.log_weights
+            + np.einsum("we,wne->wn", quiz, log_emissions)
+            + cells.to_words @ cell_scores
+        )
+
+    def _posterior(self, lexical: np.ndarray, evidence: Evidence) -> tuple[np.ndarray, np.ndarray]:
+        """The strengths at each node and the posterior over nodes of each word."""
+        strengths = self._strengths(lexical)
+        cells = _ReadingCells.of(np.asarray(evidence.reading, dtype=float))
+        log_scores = self._log_scores(
+            np.asarray(evidence.quiz, dtype=float),
+            self._quiz_log_emissions(strengths),
+            cells,
+            self._cell_readout(strengths, cells),
+        )
+        return strengths, np.exp(log_scores - logsumexp(log_scores, axis=1, keepdims=True))
 
     def reading_terms(
-        self, lexical: np.ndarray, counts: np.ndarray, slot: np.ndarray | None = None
+        self, lexical: np.ndarray, evidence: Evidence, slot: np.ndarray | None = None
     ) -> ReadingTerms:
-        """The ordered reading readout of each row in its book slot (default 0: no offset), for
-        the repeat curve: P(no tap) = sigmoid(base + slope * s) and P(check or no tap) =
-        sigmoid(base + check_width + slope * s), averaged over the posterior of s."""
-        _, posterior, _ = self._posterior(self._strengths(lexical), counts)
+        """The ordered reading readout of each row in its book slot (default 0: no offset)
+        before its repeat count: P(no tap) = sigmoid(base + slope * s) and P(check or no tap) =
+        sigmoid(base + check_width + slope * s) at k = 0, with the posterior of s."""
+        strengths, posterior = self._posterior(lexical, evidence)
         slot = np.zeros(len(lexical), dtype=int) if slot is None else np.asarray(slot)
         offsets = np.r_[0.0, self.offsets][slot]
         rows = len(lexical)
         return ReadingTerms(
             posterior,
-            self._strengths(lexical)[..., 0],
+            self._reading_strengths(strengths),
             self.intercepts[READ_NO_TAP] + offsets,
             np.full(rows, self.slopes[READ_NO_TAP]),
             np.full(rows, self.check_width),
@@ -299,46 +421,40 @@ class StrengthModel:
     def reading_outcomes(
         self,
         lexical: np.ndarray,
-        counts: np.ndarray,
+        evidence: Evidence,
         slot: np.ndarray | None = None,
         repeats: np.ndarray | None = None,
-        curve: RepeatCurve | None = None,
     ) -> np.ndarray:
         """(rows, 3): P(tap), P(check), P(no tap) of each row in book slot `slot` (default 0:
-        no offset) at repeat count `repeats` (default 0: the static readout) along `curve`,
-        averaged over the word's strength posterior."""
+        no offset) at repeat count `repeats` (default 0: a first meeting), averaged over the
+        word's strength posterior."""
         return outcome_probabilities(
-            self.reading_terms(lexical, counts, slot),
+            self.reading_terms(lexical, evidence, slot),
             np.zeros(len(lexical)) if repeats is None else repeats,
-            curve or RepeatCurve(),
+            self.repeat_curve,
         )
 
     def predict(
         self,
         lexical: np.ndarray,
-        counts: np.ndarray,
+        evidence: Evidence,
         channel: np.ndarray,
         slot: np.ndarray | None = None,
         repeats: np.ndarray | None = None,
-        curve: RepeatCurve | None = None,
     ) -> np.ndarray:
         """Average the channel's success probability over the word's strength posterior. For
         reading rows (channel 0): no tap (the gloss stays closed; see `reading_outcomes`);
         quiz rows: recall."""
-        emissions, posterior, _ = self._posterior(self._strengths(lexical), counts)
-        quiz = np.einsum(
-            "wn,wn->w",
-            posterior,
-            np.exp(emissions[:, :, 0, QUIZ_FIRST] + emissions[:, :, 0, QUIZ_MATCH]),
-        )
-        read = self.reading_outcomes(lexical, counts, slot, repeats, curve)[:, NO_TAP_INDEX]
-        return np.where(np.asarray(channel) == 0, read, quiz)
+        recall = self.quiz_readout(lexical, evidence).recall
+        read = self.reading_outcomes(lexical, evidence, slot, repeats)[:, NO_TAP_INDEX]
+        return np.where(np.asarray(channel) == 0, read, recall)
 
-    def quiz_readout(self, lexical: np.ndarray, counts: np.ndarray) -> Readout:
+    def quiz_readout(self, lexical: np.ndarray, evidence: Evidence) -> Readout:
         """Recall probability, its posterior variance, and the probability of a Know response."""
-        emissions, posterior, _ = self._posterior(self._strengths(lexical), counts)
-        know = np.exp(emissions[:, :, 0, QUIZ_FIRST])
-        recall = know * np.exp(emissions[:, :, 0, QUIZ_MATCH])
+        strengths, posterior = self._posterior(lexical, evidence)
+        emissions = self._quiz_log_emissions(strengths)
+        know = np.exp(emissions[:, :, QUIZ_FIRST])
+        recall = know * np.exp(emissions[:, :, QUIZ_MATCH])
         mean = np.einsum("wn,wn->w", posterior, recall)
         variance = np.einsum("wn,wn->w", posterior, (recall - mean[:, None]) ** 2)
         return Readout(mean, variance, np.einsum("wn,wn->w", posterior, know))

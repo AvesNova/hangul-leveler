@@ -2,8 +2,8 @@
 
 Every view that read text for the first time is forecast at the moment it was shown, by the
 rolling-origin replay (`rolling_origin.py`): the static model refitted on the quiz answers and
-reading outcomes known before the page was shown, the repeat curve fitted on the pairs known
-before then, and each occurrence's repeat count over one section's length of text before it
+reading outcomes known before the page was shown (each reading outcome at its own repeat count),
+and each occurrence's repeat count over one section's length of text before it
 (`repeat_curve.repeat_counts`). The page's stored
 text is re-resolved with the current analysis and each content occurrence is scored the way the
 reader and the rewriter score it (`StrengthLearner.unit_outcomes`: a compound is the product of
@@ -13,7 +13,7 @@ check, so P(gloss opened) = P(tap) + P(check) = 1 - P(no tap): what the retellin
 counts.
 
 Alongside the chronological forecast each occurrence carries the in-sample forecast (the model
-and curve fitted on everything, including this page) and the forecast logged when the page was
+fitted on everything, including this page) and the forecast logged when the page was
 shown (an older model and analysis), so the report can show how much fitting on the page
 flatters it.
 
@@ -34,8 +34,13 @@ from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import Observation
 from leveler.learner.ordered_readout import CHECK_INDEX, TAP_INDEX
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_evidence import PageResolver, reading_evidence
-from leveler.learner.rolling_origin import causal_forecasts, repeat_curve_pairs
+from leveler.learner.reading_evidence import PageResolver
+from leveler.learner.rolling_origin import (
+    book_texts,
+    causal_forecasts,
+    fits_at_presents,
+    reading_occasions,
+)
 
 UNALIGNED = "unaligned"  # the current analysis has no unit there: the logged lemma is used
 
@@ -103,20 +108,16 @@ def forecast_pages(
 ) -> list[PageForecast]:
     """Forecast every completed page of `book` at its own page turn from the evidence (of every
     book in `events`) known then."""
-    all_occasions = occasions(reading_evidence(events, resolve_page), quizzes)
-    pairs = repeat_curve_pairs(
-        events,
-        resolve_page,
-        all_occasions,
-        lambda training, warm: fit_strength_learner(source, training, warm),
+    texts = book_texts(events, resolve_page)
+    all_occasions = [*occasions([], quizzes), *reading_occasions(texts)]
+    fits = fits_at_presents(
+        texts, all_occasions, lambda training, warm: fit_strength_learner(source, training, warm)
     )
-    in_sample = fit_strength_learner(source, all_occasions, pairs.last_fit).with_curve(
-        pairs.fit_curve()
-    )
-    learners = dict(zip(pairs.presents, pairs.learners, strict=True))
+    in_sample = fit_strength_learner(source, all_occasions, fits.last_fit)
+    learners = dict(zip(fits.presents, fits.learners, strict=True))
     own_page = [
         forecast
-        for forecast in causal_forecasts(pairs)
+        for forecast in causal_forecasts(fits)
         if forecast.present.book == book and forecast.pages_ahead == 0
     ]
     pages = []

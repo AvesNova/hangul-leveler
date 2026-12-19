@@ -2140,7 +2140,7 @@ def test_card_answers_are_quiz_evidence_and_the_fit_takes_nothing_else(blocks, a
     assert learner is not None and learner.quiz_count == len(cards)
     carded = {card["word"] for card in every_card}
     probed_only = {e["word"] for e in logged(blocks, "probe_answer")} - carded
-    assert probed_only and not probed_only & set(learner.counts)
+    assert probed_only and not probed_only & set(learner.rows)
 
 
 def test_intervals_in_the_app_are_the_models_own(blocks):
