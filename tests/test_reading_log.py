@@ -1,6 +1,5 @@
-"""Self-describing reading events: validation, alignment, conversion and the server's fields."""
+"""Self-describing reading events: validation, alignment and the server's fields."""
 
-import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -8,9 +7,8 @@ import pytest
 from pydantic import ValidationError
 
 from leveler.app.main import create_app
-from leveler.app.reading_log_conversion import ConversionError, convert_reading_log
 from leveler.app.settings import AppSettings
-from leveler.learner.reading_events import ReadingEvent, read_reading_events
+from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ResolvedSpan, align_occurrences, reading_evidence
 from leveler.learner.reading_pages import page_snapshot
 from leveler.learner.rolling_origin import book_texts, pairs_ahead, presents, window_counts
@@ -259,103 +257,26 @@ def test_stored_context_is_analysed_by_whole_paragraphs_like_the_chapter(tmp_pat
     assert reader.resolve_page_in_book("book", cut.context_text) == first_paragraph
 
 
-def log_line(kind, **fields):
-    return json.dumps(
-        dict(
-            id=str(uuid4()),
-            visit="00000000-0000-0000-0000-000000000001",
-            book="book",
-            chapter=0,
-            version="a" * 16,
-            time=f"2026-12-01T00:00:0{fields.pop('second')}+00:00",
-            elapsed_ms=fields.pop("elapsed_ms"),
-            kind=kind,
-            page_view=fields.pop("page_view", "00000000-0000-0000-0000-000000000002"),
-            start=0,
-            end=3,
-            **fields,
-        ),
-        ensure_ascii=False,
-        separators=(",", ":"),
+def test_attachment_tap_alone_leaves_the_word_without_evidence():
+    shown = shown_event()
+    after = dict(page_view=shown.page_view, baseline=None, **dict.fromkeys(_SNAPSHOT_FIELDS))
+    word_tap = shown_event(**after, kind="tap", word="0:0", elapsed_ms=1000)
+    attachment_tap = shown_event(
+        **after, kind="tap", word="0:3", attachment_tap=True, elapsed_ms=2000
     )
+    later_tap = shown_event(**after, kind="tap", word="0:3", elapsed_ms=4000)
+    advance = shown_event(**after, kind="advance", elapsed_ms=5000)
 
-
-def old_page_view(second, **fields):
-    """A page view as logged before kinds were recorded (but already self-describing)."""
-    snapshot = page_snapshot_fields({"0:0": "학교", "0:3": "친구"})
-    for name in ("kinds", "tappable_kinds"):
-        del snapshot[name]
-    return log_line(
-        "shown", second=second, elapsed_ms=0, baseline={"0:0": None, "0:3": None}, **snapshot
-    )
-
-
-def test_conversion_adds_kinds_marks_attachment_taps_and_keeps_every_other_line(tmp_path):
-    lines = [
-        old_page_view(0),
-        log_line("tap", second=1, elapsed_ms=1000, word="0:0", tap_area="word"),
-        log_line("tap", second=2, elapsed_ms=2000, word="0:3", tap_area="attachment"),
-        log_line("gloss", second=3, elapsed_ms=3000, word="0:3", meaning_shown=True),
-        log_line("tap", second=4, elapsed_ms=4000, word="0:3"),
-        log_line("advance", second=5, elapsed_ms=5000),
-    ]
-    source = tmp_path / "old.jsonl"
-    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    destination = tmp_path / "new.jsonl"
-
-    report = convert_reading_log(source, destination)
-    assert (report.converted_page_views, report.attachment_taps, report.word_taps_unmarked) == (
-        1,
-        1,
-        1,
-    )
-    converted = destination.read_text(encoding="utf-8").splitlines()
-    assert [converted[3], converted[4], converted[5]] == [lines[3], lines[4], lines[5]]
-    shown = json.loads(converted[0])
-    assert shown["kinds"] == {"0:0": "content", "0:3": "content"}
-    assert shown["tappable_kinds"] == ["content"]
-    assert "tap_area" not in converted[1] and "attachment_tap" not in converted[1]
-    assert json.loads(converted[2])["attachment_tap"] is True
-    assert "tap_area" not in converted[2]
-    events = read_reading_events(destination)  # every converted line passes the validator
-    assert [event.attachment_tap for event in events if event.kind == "tap"] == [None, True, None]
-
-    # The attachment tap is neither evidence the word was unknown nor that it was known.
-    outcomes = reading_evidence([events[0], events[1], events[5]], word_per_token_resolver)
+    outcomes = reading_evidence([shown, word_tap, advance], word_per_token_resolver)
     assert [(row.word, row.outcome) for row in outcomes] == [("학교", "tap"), ("친구", "no_tap")]
+    # An attachment tap alone leaves the word without evidence.
+    outcomes = reading_evidence([shown, word_tap, attachment_tap, advance], word_per_token_resolver)
+    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "tap")]
     # A later real tap on the same word still counts.
-    outcomes = reading_evidence(events, word_per_token_resolver)
-    assert [(row.word, row.outcome) for row in outcomes if row.outcome != "gloss"] == [
-        ("학교", "tap"),
-        ("친구", "tap"),
-    ]
-
-
-def test_attachment_tap_alone_leaves_the_word_without_evidence(tmp_path):
-    lines = [
-        old_page_view(0),
-        log_line("tap", second=2, elapsed_ms=2000, word="0:3", tap_area="attachment"),
-        log_line("advance", second=5, elapsed_ms=5000),
-    ]
-    source = tmp_path / "old.jsonl"
-    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    convert_reading_log(source, tmp_path / "new.jsonl")
-    events = read_reading_events(tmp_path / "new.jsonl")
-    outcomes = reading_evidence(events, word_per_token_resolver)
-    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "no_tap")]
-
-
-def test_conversion_never_writes_over_its_source_or_guesses_a_page_view(tmp_path):
-    source = tmp_path / "old.jsonl"
-    source.write_text(old_page_view(0) + "\n", encoding="utf-8")
-    with pytest.raises(ConversionError, match="never modified"):
-        convert_reading_log(source, source)
-    legacy = tmp_path / "legacy.jsonl"
-    legacy.write_text(
-        log_line("shown", second=0, elapsed_ms=0, baseline={"0:0": None}) + "\n", encoding="utf-8"
+    outcomes = reading_evidence(
+        [shown, word_tap, attachment_tap, later_tap, advance], word_per_token_resolver
     )
-    with pytest.raises(ConversionError, match="does not describe itself"):
-        convert_reading_log(legacy, tmp_path / "new.jsonl")
+    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "tap"), ("친구", "tap")]
 
 
 def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_occurrence():

@@ -40,39 +40,6 @@ def _run(args: argparse.Namespace) -> None:
     uvicorn.run(create_app(settings), host=HOST, port=args.port)
 
 
-def _convert_observations(args: argparse.Namespace) -> None:
-    from leveler.learner.observation_conversion import ConversionError, convert_observations
-
-    try:
-        report = convert_observations(args.source, args.destination)
-    except ConversionError as error:
-        raise SystemExit(f"Not converted: {error}") from error
-    print(
-        f"{report.lines} lines; {report.changed_lines} rewritten. Answers: "
-        f"{dict(report.answers_by_new_name)}. Written to {args.destination}"
-    )
-
-
-def _convert_reading_log(args: argparse.Namespace) -> None:
-    from leveler.app.reader import Reader
-    from leveler.app.reading_log_conversion import ConversionError, convert_reading_log
-    from leveler.learner.reading_events import read_reading_events
-    from leveler.learner.reading_evidence import alignment_audit
-
-    try:
-        report = convert_reading_log(args.source, args.destination)
-    except ConversionError as error:
-        raise SystemExit(f"Not converted:\n{error}") from error
-    reader = Reader(AppSettings(lexicon=args.lexicon, private_repo=args.private_repo))
-    audit = alignment_audit(read_reading_events(args.destination), reader.resolve_page_in_book)
-    print(
-        f"{report.lines} lines; {report.converted_page_views} page views given kinds, "
-        f"{report.attachment_taps} attachment taps marked, {report.word_taps_unmarked} word taps "
-        f"unmarked. Re-resolving every page: {audit.unaligned} unaligned, {audit.changed} with a "
-        f"changed lemma, excluded by kind {dict(audit.excluded)}. Written to {args.destination}"
-    )
-
-
 def add_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("app", help=f"Run the web app on http://{HOST}:{DEFAULT_PORT}")
     model_arguments(p)
@@ -99,21 +66,3 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         help="do not commit and push learner logs when the server stops",
     )
     p.set_defaults(handler=_run)
-
-    convert = sub.add_parser(
-        "convert-reading-log",
-        help="Give an old reading log kinds and attachment taps (writes a new file; run once)",
-    )
-    convert.add_argument("source", type=Path)
-    convert.add_argument("destination", type=Path)
-    convert.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
-    convert.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
-    convert.set_defaults(handler=_convert_reading_log)
-
-    convert_answers = sub.add_parser(
-        "convert-observations",
-        help="Rename old answer codes in an observation log (writes a new file; run once)",
-    )
-    convert_answers.add_argument("source", type=Path)
-    convert_answers.add_argument("destination", type=Path)
-    convert_answers.set_defaults(handler=_convert_observations)
