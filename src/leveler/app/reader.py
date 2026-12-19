@@ -284,13 +284,16 @@ class Reader:
 
     def learner_at_hand(self) -> StrengthLearner | None:
         """The model fitted last, without waiting for a fit on newer evidence (the first call
-        fits). Pages are built with it; `refresh_page` follows with the current model."""
+        fits). The word block draws with it."""
         return self.last_learner if self.fitted else self.learner()
 
     def page(self, path: Path, chapter: int, title: str, body: str) -> dict:
         """A section's analysed page with the learner's forecasts. The copy built last for
         this text is returned at once, and brought up to the current learner model in the
-        background: what the reader sees may be one model behind, never one wait behind."""
+        background: what the reader sees may be one model behind, never one wait behind. A page
+        with no copy is built with the model fitted last, and without forecasts while the first
+        fit since the server started is still running (it takes minutes when early evidence has
+        changed): a page never waits for a fit."""
         book = path.parent.name
         text = self.page_text(path, chapter, title, body)
         built = self.page_in_memory(book, chapter, text)
@@ -302,7 +305,7 @@ class Reader:
                     path, chapter, text
                 )
         if built is None:
-            built = self.build_page(path, chapter, text, self.learner_at_hand())
+            built = self.build_page(path, chapter, text, self.last_learner)
         self.prepare_ahead(book, chapter)
         return built.data
 
