@@ -262,10 +262,19 @@ evidence behind it and the comparison that chose it are in `docs/learner_model_d
 
 ### Reading target and model comparison
 
-Predict **P(understood in context)** for each eligible occurrence. On a completed page, a lookup
-counts as not understood unless undone, and every other occurrence counts as understood. Recall,
-recognition and inference can all lead to the same outcome. Opening a gloss remains a recorded
-exposure even after undo. An open or abandoned page supplies no implicit understood labels.
+Predict **P(understood in context)** for each eligible occurrence. In text that was read, a
+lookup counts as not understood unless undone, and every other occurrence counts as understood.
+Recall, recognition and inference can all lead to the same outcome. Opening a gloss remains a
+recorded exposure even after undo.
+
+What was read is decided per page group (a run of non-whitespace characters of the section's
+text), never per page: a page is a window cut by the screen and type size of the moment, and the
+same text is often seen in several views. A group is read once a page holding it has been turned
+forward and it has been on screen, summed over every view of it, for at least a quarter of the
+reader's usual time per group (the median over the groups they read last; 2 seconds until they
+have read 1,000). It counts once, in the view where that first holds. Text flipped past, or on a
+page never turned, supplies no implicit understood labels; a lookup on it still counts for its
+word once the text is read (`reading_evidence.PageView`).
 
 The binary reading outcome does not specify the model's latent states or require binary quiz
 inputs. Start with the current quiz score and a simple calibration fitted on earlier stories.

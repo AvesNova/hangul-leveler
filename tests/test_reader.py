@@ -230,7 +230,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
                     "tappable_kinds": sorted({row["kind"] for row in old["words"].values()}),
                 },
             ),
-            ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=1000, **page),
+            ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=6000, **page),
         ]
     )
     # The page built last is returned at once; the model is fitted on the new evidence and the

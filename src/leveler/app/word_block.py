@@ -898,17 +898,18 @@ class WordBlocks:
         state = self.state
         pending: list[ReadingReview] = []
         for view in views:
-            if not view.first_completion:
+            if not view.first_reading:
                 continue
             shown = view.shown
             for occurrence, lemma in shown.lemmas.items():
                 word = state.words.get(lemma)
                 if (
-                    word is not None
+                    occurrence in view.counted_words
+                    and word is not None
                     and word.pool == POOL_OUT_OF_TEXT
                     and not word.seen_in_text
                     and shown.kinds[occurrence] == KIND_CONTENT
-                    and view.advance.time >= word.assigned_at
+                    and view.completed_at >= word.assigned_at
                 ):
                     self.write(
                         events.KIND_OUT_OF_TEXT_WORD_SEEN,
@@ -919,7 +920,7 @@ class WordBlocks:
                         chapter=shown.chapter,
                         page_view=str(shown.page_view),
                         occurrence=occurrence,
-                        page_turned=view.advance.time.isoformat(),
+                        page_turned=view.completed_at.isoformat(),
                     )
             if not any(
                 lemma in state.words and state.words[lemma].lane == READING_REVIEW_LANE

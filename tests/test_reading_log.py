@@ -281,8 +281,9 @@ def test_attachment_tap_alone_leaves_the_word_without_evidence():
 
 def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_occurrence():
     snapshot = page_snapshot_fields({"0:0": "가운(gown)을", "0:10": "가운을", "0:14": "학교"})
-    shown = shown_event(baseline={"0:0": None, "0:10": None, "0:14": None}, **snapshot)
+    shown = shown_event(baseline={"0:0": None, "0:10": None, "0:14": None}, end=3, **snapshot)
     after = dict(page_view=shown.page_view, baseline=None, **dict.fromkeys(_SNAPSHOT_FIELDS))
+    after["end"] = 3
     tap = shown_event(**after, kind="tap", word="0:0", elapsed_ms=1000)
     advance = shown_event(**after, kind="advance", elapsed_ms=5000)
 

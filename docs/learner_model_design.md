@@ -147,8 +147,9 @@ The rule goes away with knowledge tracing on the three classes with an FSRS-styl
 Keep the shipped quiz model as a baseline. Its current score estimates Know followed by Match
 on an isolated self-test. For reading,
 the outcome is whether an occurrence was understood in context, including understanding by
-inference. An effective tap on a completed page records not understood. Other eligible occurrences
-on completed pages count as understood. Preserve gloss exposures, including those followed by undo.
+inference. An effective tap in text that was read records not understood. Other eligible occurrences
+in text read count as understood (what counts as read: SPEC, "Reading target and model
+comparison"). Preserve gloss exposures, including those followed by undo.
 
 Use the score directly as a baseline and compare it with a simple calibration fitted on previous
 stories. Then test whether joint quiz responses, finer hidden levels, or features such as known word
