@@ -12,9 +12,11 @@ router = APIRouter()
 
 # The installable app (Add to Home Screen / Install). No service worker on purpose: new book
 # sections are published while the app is open, and a stale offline cache would hide them.
-# The manifest holds one colour each. The theme colour is the light paper (the pages' theme-color
-# meta tags switch to the dark paper when the phone is in dark mode); the background, which
-# Android also paints its button bar with, is the dark paper: the reader is used in dark mode.
+# The manifest holds one colour each, and both are the dark paper: the reader is used in dark
+# mode, and Android paints the installed app's button bar from the manifest (from the theme
+# colour or the background colour, depending on the Chrome version), never from the page. With
+# the light paper as the theme colour that bar stayed white under a dark page. The status bar
+# at the top follows the pages' theme-color meta tags, which switch with the phone's mode.
 WEB_APP_MANIFEST = {
     "id": "/",
     "name": "Hangul Leveler",
@@ -24,7 +26,7 @@ WEB_APP_MANIFEST = {
     "start_url": "/",
     "scope": "/",
     "display": "standalone",
-    "theme_color": PALETTES["light"]["paper"],
+    "theme_color": PALETTES["dark"]["paper"],
     "background_color": PALETTES["dark"]["paper"],
     "icons": [
         {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
