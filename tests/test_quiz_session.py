@@ -665,11 +665,15 @@ def test_validation_mixes_retests_reading_probes_focus_bands_and_the_broad_draw(
         assert sum(params[f"{name}_share"] for name in names) == pytest.approx(1.0)
         assert params["focus_bands"] == [[b.lowest, b.highest, b.share] for b in FOCUS_BANDS]
         assert item.selection.design == validation_draw.DESIGN
-    # the first retest slot: three strata equally likely, uniform within each
+    # the first retest slot: the strata that still have a word are equally likely, and the
+    # words of a stratum not yet drawn (a retest word may have come up as a reading probe)
     first_retest = next(i for i in plan.items if i.selection.parameters["branch"] == "retest")
-    in_stratum = 3 if first_retest.word in {words[0], words[3], words[4]} else 1
-    assert first_retest.selection.parameters["retest_probability"] == pytest.approx(
-        1 / (3 * in_stratum)
+    drawn_before = {item.word for item in plan.items[: plan.items.index(first_retest)]}
+    strata = ({words[0], words[3], words[4]}, {words[5]}, {words[6]})
+    (stratum,) = [members for members in strata if first_retest.word in members]
+    parameters = first_retest.selection.parameters
+    assert parameters["retest_probability"] == pytest.approx(
+        1 / (parameters["retest_strata"] * len(stratum - drawn_before))
     )
 
 

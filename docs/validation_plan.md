@@ -2,12 +2,13 @@
 
 The developer validation quiz shows every real word with its reveal and records both taps. A
 slot is a made-up word with the usual chance (6%, no reveal); otherwise it is drawn from a
-four-part mixture, set while the four buttons have few answers:
+four-part mixture (the first batch of four-button answers, 2026-12-19, was drawn with 30%
+retest and 30% reading; every answer records the shares it was drawn with):
 
 | Component | Share of real-word slots | Words | Within the component |
 |---|---|---|---|
-| retest | 30% | last answered on the old three buttons | balanced over (that answer, meaning ever shown) |
-| reading | 30% | read in any book and not quizzed since | balanced over (outcome, delay) |
+| retest | 10% | last answered on the old three buttons | balanced over (that answer, meaning ever shown) |
+| reading | 50% | read in any book and not quizzed since | balanced over (outcome, delay) |
 | focus | 12% ranks 500 to 1,999; 8% ranks 2,000 to 4,999 | never answered | uniform within each band |
 | broad | 20% | never answered | the smooth rank target |
 

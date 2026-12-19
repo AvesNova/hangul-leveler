@@ -126,13 +126,15 @@ QUIZ_TYPES = {
         title="Validation quiz",
         draw=Draw(
             SMOOTH_DESIGN,
-            # Set while the four buttons have few answers (docs/validation_plan.md): about a
-            # third each to words answered on the old buttons, words read, and fresh words.
-            # The focus bands are the ranks where this learner's answers are most mixed: the
-            # middle answers (familiar, guess) are the rarest and are given there most.
+            # docs/validation_plan.md. Half to words read: what a reading outcome says about
+            # a later quiz answer, by outcome and delay, is what the answers so far say least
+            # about. A tenth to words answered on the old buttons (the first batch tied the two
+            # scales; a retest still retires an old answer). The focus bands are the ranks
+            # where this learner's answers are most mixed: the middle answers (familiar, guess)
+            # are the rarest and are given there most.
             mixture=MixtureShares(
-                retest=0.30,
-                reading=0.30,
+                retest=0.10,
+                reading=0.50,
                 focus_bands=(FocusBand(500, 1_999, 0.12), FocusBand(2_000, 4_999, 0.08)),
             ),
         ),
