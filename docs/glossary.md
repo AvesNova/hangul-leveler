@@ -393,8 +393,10 @@ was a homograph, and the labels are one annotator's.
   re-resolution of stored page contexts all call `shown_units`. With an active run the app
   shows names, invented terms with their gloss, homograph decisions (ambiguity pass), corrections and joins, each
   block with the terms of its step; without one, the plain Resolver output (joins included). The
-  chapter version hash is made from the content words shown, so it changes when a name, a
-  join or a correction changes them.
+  chapter version is a hash of the chapter's text alone (`blocks.section_version`), so
+  bookmarks, marks and popup meanings stay with the chapter when a name, a join or a
+  correction changes its units: a mark goes to the unit that now holds its position, a meaning
+  is shown where its unit still has the same written form and lemma.
 - **Report:** pieces and failed pieces, cost, tokens, hosts, words listed by problem, drops by
   reason (`report.txt`, `glossary report`, which also shows the ambiguity pass's section).
 - **Old records:** `words.jsonl` records written before the ambiguity pass hold `kind: term`

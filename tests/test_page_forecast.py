@@ -43,7 +43,7 @@ def page_events(
         chapter=chapter,
         version="a" * 16,
         start=start,
-        end=start + 2,
+        end=start + len(lemmas),
     )
     events = [
         ReadingEvent(
@@ -127,11 +127,12 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
         for index, word in enumerate(words)
     ]
     first = {f"0:{3 * index}": word for index, word in enumerate(words[:3])}
-    second = {f"0:{3 * index}": word for index, word in enumerate(words[2:5])}
+    # the same section's next page: its word ids go on where the first page's stop
+    second = {f"0:{3 * index}": word for index, word in enumerate(words[2:5], start=3)}
     third = {f"0:{3 * index}": word for index, word in enumerate(words[2:5])}
     events = (
         page_events(first, START, [("tap", "0:0"), ("tap", "0:3"), ("check", "0:3")])
-        + page_events(second, START + timedelta(hours=1), start=2)
+        + page_events(second, START + timedelta(hours=1), start=3)
         + page_events(third, START + timedelta(hours=2), chapter=1)
     )
     pages = forecast_pages(

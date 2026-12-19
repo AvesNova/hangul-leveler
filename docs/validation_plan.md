@@ -21,8 +21,8 @@ four-part mixture, set while the four buttons have few answers:
   answer on the four buttons.
 - **Reading.** The strata are the reading outcome (no tap, check, tap) by the delay since it
   (under a day, one to seven days, seven days and longer), drawn equally, so the rare checks
-  and taps are asked far above their share of the words read. A word is eligible after a
-  completed page and until a later quiz presents it.
+  and taps are asked far above their share of the words read. A word is eligible once its
+  text was read and until a later quiz presents it.
 - **Focus.** The bands are the ranks where this learner's answers are most mixed: the middle
   answers (familiar, guess) are the rarest and are given there most.
 - **Broad.** Keeps every never-answered word's chance above zero over the whole rank range.

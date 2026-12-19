@@ -230,7 +230,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
                     "tappable_kinds": sorted({row["kind"] for row in old["words"].values()}),
                 },
             ),
-            ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=1000, **page),
+            ReadingEvent(id=uuid4(), kind="advance", elapsed_ms=6000, **page),
         ]
     )
     # The page built last is returned at once; the model is fitted on the new evidence and the
@@ -357,6 +357,25 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     assert client.get(url).json()["context"] == {school: "school"}
     save_meanings(meanings_dir, 0, "words", "0" * 16, "m", {school: entry})
     assert client.get(url).json()["context"] == {}  # written for another version
+    # A meaning is shown only where the unit it was written for is still that unit, and a
+    # grammar point only when every unit of it is.
+    particle = next(key for key, word in data["words"].items() if word["lemma"] == "에")
+    meanings = {
+        school: {**entry, "lemma": "학"},  # the lemma of another analysis
+        "9:9": entry,  # no unit there now
+    }
+    save_meanings(meanings_dir, 0, "words", data["version"], "m", meanings)
+    point = {"lemma": "에", "surface": "에", "form": "에", "meaning": "to"}
+    grammar = {particle: {**point, "group": [particle, "9:9"]}}
+    save_meanings(meanings_dir, 0, "grammar", data["version"], "m", grammar)
+    shown = client.get(url).json()
+    assert shown["context"] == {} and shown["constructions"] == {}
+    grammar = {particle: {**point, "group": [particle]}}
+    save_meanings(meanings_dir, 0, "grammar", data["version"], "m", grammar)
+    shown = client.get(url).json()
+    assert shown["context"] == {particle: "to"}
+    assert shown["constructions"] == {particle: {"form": "에", "group": [particle]}}
+    (meanings_dir / "00.grammar.json").unlink()
     quiz = data["quiz"]
     assert quiz["section"] == "ch00-s01-x" and quiz["answered"] == {}
     assert "answer" not in quiz["questions"][0]
@@ -389,6 +408,23 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     old_line |= {"chapter": 0, "section": "ch00-s01-x", "rating": "ok"}
     ratings.write_text(json.dumps(old_line) + "\n", encoding="utf-8")
     assert client.get(url).json()["quiz"]["rated"] is True
+
+
+def test_stored_marks_go_to_the_units_that_now_hold_their_positions():
+    from leveler.app.reader import marks_on_current_units
+
+    # Today 0:0-0:4 is one unit; an older analysis had 0:0-0:2 and 0:2-0:4. 1:5 is unchanged.
+    places = {
+        "0:0": {"paragraph": 0, "start": 0, "end": 4},
+        "0:5": {"paragraph": 0, "start": 5, "end": 7},
+        "1:5": {"paragraph": 1, "start": 5, "end": 6},
+    }
+    # tapped if any mark in the unit is a tap; a position in no unit (0:4, 2:0) carries no mark
+    assert marks_on_current_units(places, ["0:2", "0:4", "2:0"], ["0:0", "1:5"]) == (
+        ["0:0"],
+        ["1:5"],
+    )
+    assert marks_on_current_units(places, [], ["0:0", "0:2", "0:5"]) == ([], ["0:0", "0:5"])
 
 
 def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path):
@@ -487,3 +523,41 @@ def test_a_page_built_in_the_background_during_a_request_is_served_from_memory(
     built = reader.pages["story", 0]
     assert reader.page_file("story", 0).is_file()
     assert built.learner is not FROM_DISK and data is built.data
+
+
+def test_a_page_does_not_wait_for_the_first_fit(tmp_path, lexicon_path):
+    """After a restart the first fit can take minutes (every fit behind the repeat curve is made
+    again when early evidence has changed). A page with no stored copy is shown meanwhile,
+    without forecasts, and is built again once the model is there."""
+    private = current_format_repo(tmp_path / "external")
+    settings = AppSettings(
+        lexicon=lexicon_path,
+        private_repo=private,
+        data_dir=tmp_path,
+        observations=tmp_path / "no-observations.jsonl",
+        cache_dir=tmp_path / "cache",
+        prepare_plans_on_startup=False,
+    )
+    reader = create_app(settings).state.reader
+    book = private / "books" / "story" / "book.md"
+    book.parent.mkdir(parents=True)
+    book.write_text("# 책\n\n## 하나\n\n민지가 학교에 갔다.", encoding="utf-8")
+    fit_may_finish = Event()
+    fits_ended: list[bool] = []
+
+    def fit_held_back(_evidence):
+        # A request that waited for this fit would get its page only after the timeout.
+        fits_ended.append(fit_may_finish.wait(timeout=20))
+        return None
+
+    reader.load_model = fit_held_back
+    reader.background.submit("model", reader.learner)
+    title, body = reader.chapters(book)[0]
+    try:
+        data = reader.page(book, 0, title, body)
+        assert fits_ended == []  # the page came back while the fit was still running
+        assert data["baseline_model"] is None and data["paragraphs"]
+    finally:
+        fit_may_finish.set()
+    reader.background.wait()
+    assert fits_ended and all(fits_ended)

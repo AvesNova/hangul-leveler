@@ -696,7 +696,7 @@ def add_parser(sub) -> None:
     p.add_argument(
         "--reader",
         help="What the rewriter is told of the reader's level, comma separated "
-        "(level, known-list, star-list; default level,known-list)",
+        "(level, known-list; default level,known-list)",
     )
     p.add_argument(
         "--brief",

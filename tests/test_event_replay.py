@@ -79,7 +79,7 @@ def test_reader_replay_keeps_gloss_after_a_misclick_and_waits_for_page_completio
     assert all(event.available_at == advance.time for event in scored)
 
 
-def test_repeated_completed_views_of_a_page_count_once_but_glosses_stay():
+def test_text_read_again_counts_once_but_glosses_stay():
     visit = uuid4()
 
     def view(minutes, *, complete=True, version="a" * 16, end=2):
@@ -94,9 +94,9 @@ def test_repeated_completed_views_of_a_page_count_once_but_glosses_stay():
 
         events = [
             event("shown", 0, baseline={"0:0": None}, **page_snapshot_fields({"0:0": "word"})),
-            event("gloss", 1, word="0:0", meaning_shown=True),
+            event("gloss", 1000, word="0:0", meaning_shown=True),
         ]
-        return events + ([event("advance", 5)] if complete else [])
+        return events + ([event("advance", 5000)] if complete else [])
 
     def outcomes(*views):
         found = reading_evidence([e for v in views for e in v], word_per_token_resolver)
@@ -105,7 +105,7 @@ def test_repeated_completed_views_of_a_page_count_once_but_glosses_stay():
     assert outcomes(view(0), view(10)) == ["gloss", "no_tap", "gloss"]  # second view: gloss only
     assert outcomes(view(10), view(0)) == ["gloss", "no_tap", "gloss"]  # the earlier one is first
     assert outcomes(view(0, complete=False), view(10)) == ["gloss", "gloss", "no_tap"]
-    assert outcomes(view(0), view(10, end=3)).count("no_tap") == 2  # another span: another page
+    assert outcomes(view(0), view(10, end=3)).count("no_tap") == 1  # other pages, the same text
     assert outcomes(view(0), view(10, version="b" * 16)).count("no_tap") == 2
 
 

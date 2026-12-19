@@ -15,9 +15,9 @@ Every tap is a review of its own at its real time: Again when it led to the mean
 when the reader then marked it "just checking"; a tap undone as a misclick is no review. A tap
 that takes a "just checking" mark back turns that review into Again instead of adding one.
 
-Only a page's first completed view yields reviews (`reading_evidence.PageView`), as for the
-learner model. Occurrences shown with an inline English gloss, and content words looked up
-only as part of a grammar point, yield none.
+Only the words a view counts, text read for the first time, yield reviews
+(`reading_evidence.PageView`), as for the learner model. Occurrences shown with an inline
+English gloss, and content words looked up only as part of a grammar point, yield none.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from datetime import datetime
 
 from leveler.books.rewritten import glossed_word_spans
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_evidence import CHECK, NO_TAP, TAP, PageView
+from leveler.learner.reading_evidence import CHECK, NO_TAP, TAP, PageView, seconds_on_screen
 from leveler.text.tags import KIND_CONTENT
 
 
@@ -65,10 +65,10 @@ def _positions(shown: ReadingEvent) -> dict[str, float]:
 
 
 def page_anchors(view: PageView) -> list[tuple[float, datetime]]:
-    """(position, time) anchors of a completed page view, increasing in both."""
+    """(position, time) anchors of a view that counts words, increasing in both."""
     shown = view.shown
     positions = _positions(shown)
-    turned = max(view.advance.time, shown.time)
+    turned = max(view.completed_at, shown.time)
     anchors = [(0.0, shown.time)]
     taps = sorted(
         (event for event in view.events if event.kind == "tap" and event.word in positions),
@@ -113,8 +113,8 @@ def _tap_reviews(marks: Sequence[ReadingEvent]) -> list[tuple[ReadingEvent, str]
 
 
 def page_reading_reviews(view: PageView) -> list[ReadingReview]:
-    """Every review the first completed view of a page gives, in time order."""
-    if not view.first_completion or view.advance is None:
+    """Every review the words a view counts give (`PageView.counted_words`), in time order."""
+    if not view.first_reading:
         return []
     shown = view.shown
     positions = _positions(shown)
@@ -125,7 +125,7 @@ def page_reading_reviews(view: PageView) -> list[ReadingReview]:
     }
     reviews = []
     for occurrence, (start, _end) in shown.spans.items():
-        if shown.kinds[occurrence] != KIND_CONTENT:
+        if occurrence not in view.counted_words or shown.kinds[occurrence] != KIND_CONTENT:
             continue
         if any(gloss_start <= start < gloss_end for gloss_start, gloss_end in glossed):
             continue
@@ -146,7 +146,7 @@ def page_reading_reviews(view: PageView) -> list[ReadingReview]:
             True,
             positions[occurrence],
             shown.time,
-            view.advance.time,
+            view.completed_at,
         )
         if not taps:
             reviews.append(base)
@@ -157,25 +157,23 @@ def page_reading_reviews(view: PageView) -> list[ReadingReview]:
 
 
 def section_eojeol_read(views: Sequence[PageView], book: str, chapter: int) -> int:
-    """How many eojeol of a section were read: the groups of its pages' first completed views,
-    the pages whose time `section_reading_seconds` counts."""
+    """How many eojeol of a section were read: the page groups its views read first, the
+    views whose time `section_reading_seconds` counts."""
     return sum(
-        view.shown.end - view.shown.start
+        view.counted_groups
         for view in views
-        if view.first_completion and (view.shown.book, view.shown.chapter) == (book, chapter)
+        if (view.shown.book, view.shown.chapter) == (book, chapter)
     )
 
 
 def section_reading_seconds(
     views: Sequence[PageView], book: str, chapter: int, longest_page_seconds: float
 ) -> float:
-    """The measured reading time of a section: the time from shown to turned of each of its
-    pages' first completed views (on the page's reading clock, which stops while the menu or
-    a word block is over the page), a page counting at most `longest_page_seconds`."""
-    total = 0.0
-    for view in views:
-        shown = view.shown
-        if view.first_completion and (shown.book, shown.chapter) == (book, chapter):
-            seconds = (view.advance.elapsed_ms - shown.elapsed_ms) / 1000.0
-            total += min(max(seconds, 0.0), longest_page_seconds)
-    return total
+    """The measured reading time of a section: the time every view of it was on screen
+    (`seconds_on_screen`, on the page's reading clock, which stops while the menu or a word
+    block is over the page), a view counting at most `longest_page_seconds`."""
+    return sum(
+        min(seconds_on_screen(view.events), longest_page_seconds)
+        for view in views
+        if (view.shown.book, view.shown.chapter) == (book, chapter)
+    )

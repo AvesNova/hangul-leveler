@@ -1,6 +1,6 @@
 """Chronological check of the level scorer against the reading log.
 
-Every completed page (its first completed view) is forecast at its own page turn, by the
+Every view that read text for the first time is forecast at the moment it was shown, by the
 rolling-origin replay (`rolling_origin.py`): the static model refitted on the quiz answers and
 reading outcomes known before the page was shown (each reading outcome at its own repeat count),
 and each occurrence's repeat count over one section's length of text before it

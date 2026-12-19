@@ -1,4 +1,4 @@
-"""Derive completed-page outcomes and gloss exposures from the raw reader log.
+"""Derive the outcomes of text that was read, and gloss exposures, from the raw reader log.
 
 The log records what a page showed (the whole paragraphs it was cut from, its window in them and
 the word spans). Which lemma each occurrence is evidence about is derived here by re-resolving
@@ -9,13 +9,16 @@ not tapping it says nothing about knowing it.
 """
 
 import logging
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
+from statistics import median
 from typing import NamedTuple
 
+from leveler.books.blocks import PAGE_GROUP
 from leveler.books.rewritten import glossed_word_spans
 from leveler.learner.reading_events import ReadingEvent
 from leveler.text.lexicon.table import Resolved
@@ -112,22 +115,48 @@ CHECKS_UNRECORDED = (
 MARK_KINDS = frozenset({"tap", "undo", "check"})
 
 
+# A page group was read, not flipped past, once it has been on screen for at least this share
+# of the reader's usual time per page group (the median over the groups they read last).
+READING_PACE_SHARE = 0.25
+PACE_GROUPS = 5000  # the page groups read last that the usual pace is taken from
+# Until the reader has read this many page groups, the usual pace is that of the readers the
+# project is for (intermediate learners): the owner's median over 179 pages was 2.4.
+GROUPS_FOR_OWN_PACE = 1000
+USUAL_SECONDS_PER_GROUP_AT_FIRST = 2.0
+
+
 @dataclass(frozen=True)
 class PageView:
     """One view of a page: its "shown" event and the events from then until it was left.
 
-    `advance` is the event that completed the page (None if it was never completed). Only the
-    first completed view of a page (book, chapter, version, start, end) yields outcomes: later
-    views of text the reader already knows are not fresh evidence. Its outcomes count every tap
-    on the page's occurrences, in any view of the page, from its first view until the reader
-    starts another chapter of the book (`marks_events`): going back to check a word after
-    reading on is part of reading the section."""
+    A page is only a window on a section's text, cut by the screen and the type size of the
+    moment, and one page is often seen in several views (the app comes back to the front, the
+    layout changes), so nothing is counted per page or per view. Each page group of a section's
+    text (a run of non-whitespace characters) collects the time it was on screen, a view's time
+    shared equally among its groups. A group is read once the reader has turned a page holding
+    it forward (`advance`: the app logs the first forward turn of each page) and it has been on
+    screen long enough (`READING_PACE_SHARE`); until then it was only flipped past.
+
+    A group counts once, in the view at whose end it was first read: `counted_words` are that
+    view's stored occurrences in those groups, read at `completed_at`, and only they yield
+    outcomes (later views of text the reader already knows are not fresh evidence). Their
+    outcomes count every tap on them, in any view of the section, until the reader starts
+    another chapter of the book (`marks_events`): going back to check a word after reading on
+    is part of reading the section."""
 
     shown: ReadingEvent
     events: list[ReadingEvent]  # from the shown event on, in order, up to and including advance
     advance: ReadingEvent | None
-    first_completion: bool
-    marks_events: list[ReadingEvent] = field(default_factory=list)  # tap, undo, check, by time
+    counted_words: frozenset[str] = frozenset()
+    counted_groups: int = 0  # the page groups of the section first read in this view
+    completed_at: datetime | None = None  # when they were read: the view's last event
+    # tap, undo, check on the counted words, by time, under this view's word ids
+    marks_events: list[ReadingEvent] = field(default_factory=list)
+
+    @property
+    def first_reading(self) -> bool:
+        """Whether text of the section was read for the first time in this view."""
+        return self.counted_groups > 0
 
     def marks(self) -> dict[str, ReadingEvent]:
         """word id -> the reader's last tap, undo or check on it."""
@@ -156,12 +185,12 @@ def evidence_outcome(outcome: str, at: datetime) -> str:
 
 
 class UnitOutcome(NamedTuple):
-    """The outcome of one current content unit of a completed page."""
+    """The outcome of one current content unit of text that was read."""
 
     word_ids: tuple[str, ...]  # the stored occurrences that lie in it, in page order
     unit: ResolvedSpan
     outcome: str  # tap | check | no_tap | glossed
-    at: datetime  # the first tap or check, or the page's completion when neither
+    at: datetime  # the first tap or check, or when the word was read when neither
 
     @property
     def tapped(self) -> bool:
@@ -169,7 +198,7 @@ class UnitOutcome(NamedTuple):
 
 
 def unit_outcomes(view: PageView, alignment: Alignment) -> list[UnitOutcome]:
-    """One outcome per current content unit of a completed page view.
+    """One outcome per current content unit among the words a view counts (`counted_words`).
 
     Several stored occurrences can lie in one current unit (an older analysis split 이병 into
     이 and 병): together they are one sighting of it. It was tapped if any of them was, else
@@ -177,7 +206,8 @@ def unit_outcomes(view: PageView, alignment: Alignment) -> list[UnitOutcome]:
     a glossed word is `GLOSSED` (callers count its appearance but take no evidence from it)."""
     groups: dict[tuple[int, int], list[str]] = {}
     for word_id, unit in alignment.units.items():
-        groups.setdefault((unit.start, unit.end), []).append(word_id)
+        if word_id in view.counted_words:
+            groups.setdefault((unit.start, unit.end), []).append(word_id)
     marks = view.marks()
     glossed = glossed_word_spans(view.shown.context_text)
     result = []
@@ -185,7 +215,7 @@ def unit_outcomes(view: PageView, alignment: Alignment) -> list[UnitOutcome]:
         outcomes = [view.outcome(word_id) for word_id in word_ids]
         unit = alignment.units[word_ids[0]]
         if any(start <= unit.start < end for start, end in glossed):
-            result.append(UnitOutcome(tuple(word_ids), unit, GLOSSED, view.advance.time))
+            result.append(UnitOutcome(tuple(word_ids), unit, GLOSSED, view.completed_at))
             continue
         for kind in (TAP, CHECK):
             if kind in outcomes:
@@ -195,7 +225,7 @@ def unit_outcomes(view: PageView, alignment: Alignment) -> list[UnitOutcome]:
                 break
         else:
             if None not in outcomes:
-                result.append(UnitOutcome(tuple(word_ids), unit, NO_TAP, view.advance.time))
+                result.append(UnitOutcome(tuple(word_ids), unit, NO_TAP, view.completed_at))
     return result
 
 
@@ -215,12 +245,9 @@ def page_views(events: Iterable[ReadingEvent]) -> list[PageView]:
         views.append((shown, after, advance))
     views.sort(key=lambda view: view[0].time)
 
-    def page_of(shown: ReadingEvent) -> tuple:
-        return (shown.book, shown.chapter, shown.version, shown.start, shown.end)
-
-    marks_by_page: dict[tuple, list[ReadingEvent]] = {}
+    marks_by_section: dict[tuple, list[ReadingEvent]] = {}
     for shown, after, _ in views:
-        marks_by_page.setdefault(page_of(shown), []).extend(
+        marks_by_section.setdefault(_section_of(shown), []).extend(
             event for event in after if event.kind in MARK_KINDS and event.word is not None
         )
     chapter_starts: dict[str, list[tuple[datetime, int]]] = {}
@@ -238,21 +265,126 @@ def page_views(events: Iterable[ReadingEvent]) -> list[PageView]:
             None,
         )
 
-    completed_pages = set()
+    seconds: dict[tuple, dict[int, float]] = {}  # section -> page group -> time on screen
+    turned: dict[tuple, set[int]] = {}  # the groups of pages turned forward
+    read: dict[tuple, set[int]] = {}
+    paces: list[float] = []  # the time on screen of each group read, when it was read
     result = []
     for shown, after, advance in views:
-        page = page_of(shown)
-        first = advance is not None and page not in completed_pages
-        marks_events: list[ReadingEvent] = []
-        if first:
-            completed_pages.add(page)
-            end = window_end(shown, advance.time)
-            marks_events = sorted(
-                (e for e in marks_by_page[page] if end is None or e.time < end),
-                key=lambda event: event.time,
-            )
-        result.append(PageView(shown, after, advance, first, marks_events))
+        section = _section_of(shown)
+        groups = range(shown.start, shown.end)
+        on_screen = seconds.setdefault(section, {})
+        for group in groups:
+            on_screen[group] = on_screen.get(group, 0.0) + seconds_on_screen(after) / len(groups)
+        if advance is not None:
+            turned.setdefault(section, set()).update(groups)
+        enough = READING_PACE_SHARE * _usual_pace(paces)
+        fresh = {
+            group
+            for group in turned.get(section, set()).intersection(groups)
+            if on_screen[group] >= enough and group not in read.get(section, set())
+        }
+        if not fresh:
+            result.append(PageView(shown, after, advance))
+            continue
+        read.setdefault(section, set()).update(fresh)
+        paces.extend(on_screen[group] for group in sorted(fresh))
+        counted = frozenset(
+            word for word, group in _groups_of_words(shown).items() if group in fresh
+        )
+        completed = after[-1].time
+        end = window_end(shown, completed)
+        marks = (
+            _under_the_words_of(shown, event)
+            for event in marks_by_section[section]
+            if end is None or event.time < end
+        )
+        marks_events = sorted(
+            (
+                event
+                for event in marks
+                if event is not None
+                and (event.word in counted or counted.intersection(event.construction or ()))
+            ),
+            key=lambda event: event.time,
+        )
+        result.append(PageView(shown, after, advance, counted, len(fresh), completed, marks_events))
     return result
+
+
+def _section_of(shown: ReadingEvent) -> tuple:
+    """The section text a view is a window on (the version names the text)."""
+    return (shown.book, shown.chapter, shown.version)
+
+
+def seconds_on_screen(events: list[ReadingEvent]) -> float:
+    """How long a view was on screen: its events from "shown" to the one that ended it, on
+    the reading clock (`elapsed_ms`), less the stretches between "hidden" and "visible"."""
+    total = 0.0
+    since: float | None = events[0].elapsed_ms
+    for event in events:
+        if event.kind == "hidden" and since is not None:
+            total += event.elapsed_ms - since
+            since = None
+        elif event.kind == "visible" and since is None:
+            since = event.elapsed_ms
+    if since is not None:
+        total += events[-1].elapsed_ms - since
+    return total / 1000.0
+
+
+def _usual_pace(paces: list[float]) -> float:
+    """The reader's usual seconds on screen per page group: the median over the groups they
+    read last, before this view."""
+    if len(paces) < GROUPS_FOR_OWN_PACE:
+        return USUAL_SECONDS_PER_GROUP_AT_FIRST
+    return median(paces[-PACE_GROUPS:])
+
+
+def _groups_of_words(shown: ReadingEvent) -> dict[str, int]:
+    """word id -> the page group of the section each stored occurrence of a view starts in."""
+    window_start = shown.page_window[0] if shown.page_window else 0
+    window = shown.context_text[window_start:]
+    starts = [window_start + match.start() for match in PAGE_GROUP.finditer(window)]
+    return {
+        word: shown.start + max(bisect_right(starts, start) - 1, 0)
+        for word, (start, _end) in shown.spans.items()
+    }
+
+
+def _under_the_words_of(shown: ReadingEvent, mark: ReadingEvent) -> ReadingEvent | None:
+    """A mark of the section as a mark on the stored occurrences of the view `shown`.
+
+    A mark carries the word id of the analysis of its day (paragraph:offset). When that is not
+    an occurrence of this view (the analysis changed between the two views), the occurrence
+    holding that position takes it; None when there is none. The words of a grammar point
+    (`construction`) are moved the same way."""
+    if mark.word in shown.spans and all(word in shown.spans for word in mark.construction or ()):
+        return mark
+    holder = _holders(shown)
+    word = holder.get(_position(mark.word))
+    if word is None:
+        return None
+    construction = None
+    if mark.construction is not None:
+        moved = (holder.get(_position(member)) for member in mark.construction)
+        construction = list(dict.fromkeys(member for member in moved if member is not None))
+    return mark.model_copy(update={"word": word, "construction": construction})
+
+
+def _position(word: str) -> tuple[int, int]:
+    paragraph, offset = word.split(":")
+    return int(paragraph), int(offset)
+
+
+def _holders(shown: ReadingEvent) -> dict[tuple[int, int], str]:
+    """(paragraph, offset) -> the stored occurrence of the view that covers that character."""
+    return {
+        (paragraph, offset + step): word
+        for word, (start, end) in shown.spans.items()
+        for paragraph, offset in [_position(word)]
+        for step in range(end - start)
+    }
 
 
 def reading_evidence(
@@ -260,8 +392,8 @@ def reading_evidence(
 ) -> list[ReadingEvidence]:
     """Re-resolve every shown page's stored text with `resolve_page`; log unaligned occurrences.
 
-    Outcomes come from each page's first completed view (see `PageView`); gloss exposures of
-    every view are kept."""
+    Outcomes come from the words each view counts (see `PageView`); gloss exposures of every
+    view are kept."""
     evidence = []
     unaligned_count = 0
     for view in page_views(events):
@@ -276,21 +408,21 @@ def reading_evidence(
 
 
 def outcomes_available_at(view: PageView) -> datetime:
-    """When a completed page's outcomes are known: at its completion, or at the last tap or
-    check counted on it, if later."""
-    return max([view.advance.time, *(event.time for event in view.marks_events)])
+    """When the outcomes of the words a view counts are known: when they were read, or at
+    the last tap or check counted on them, if later."""
+    return max([view.completed_at, *(event.time for event in view.marks_events)])
 
 
 def _page_evidence(view: PageView, alignment: Alignment) -> Iterable[ReadingEvidence]:
-    """Gloss exposures of one page view and, on its first completion, its tap, check or no-tap
-    outcomes (one per current unit, see `unit_outcomes`)."""
+    """Gloss exposures of one page view and the tap, check or no-tap outcomes of the words it
+    counts (one per current unit, see `unit_outcomes`)."""
     shown = view.shown
     lemmas = alignment.lemmas
     for event in view.events:
         word = lemmas.get(event.word)
         if event.kind == "gloss" and word and event.meaning_shown:
             yield ReadingEvidence(word, shown.book, shown.chapter, event.time, event.time, "gloss")
-    if not view.first_completion:
+    if not view.first_reading:
         return
     available = outcomes_available_at(view)
     for outcome in sorted(unit_outcomes(view, alignment), key=lambda item: item.unit.start):
