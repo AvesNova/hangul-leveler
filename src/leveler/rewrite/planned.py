@@ -25,7 +25,7 @@ from leveler.learner.repeat_curve import PlacedUnit
 from .attempt import failed_fact_lines
 from .difficulty import Budget, Difficulty, SectionScorer, WordTap
 from .plan import FREE, INTRODUCED, KEPT, REPLACE, PlannedWord, SectionPlan
-from .prompts import writer_texts
+from .prompts import PLAN_REWRITER_SYSTEM, TRANSLATED_SOURCE
 from .questions import Graded
 
 HARD_TAP = 0.3  # a word outside the keep list counts as hard from this tap chance
@@ -36,17 +36,17 @@ WORDS_LISTED = 40  # per kind of point in a repair request
 class PlanArm:
     plan: SectionPlan
     reader: str  # the reader's description with their level (level.py)
-    # the retelling's passes in order (retelling.PASSES), each `name` or `name:N`; the
-    # default recipe is retelling.DEFAULT_PASSES
+    # the retelling's passes in order, by name (retelling.PASSES); the default recipe is
+    # retelling.DEFAULT_PASSES
     passes: tuple[str, ...]
     brief: tuple[str, ...] = ()  # changes to the instructions, by name (prompts.BRIEF_PARTS)
-    checks: tuple[str, ...] = ()  # checks of style, by name (style.STYLE_CHECKS)
 
 
 def plan_system(reader: str, budget: Budget, brief: tuple[str, ...] = ()) -> str:
-    texts = writer_texts(brief)
-    system = texts.system.format(reader=reader, low=budget.target.low, high=budget.target.high)
-    return system + (texts.translated_source if "translated-source" in brief else "")
+    system = PLAN_REWRITER_SYSTEM.format(
+        reader=reader, low=budget.target.low, high=budget.target.high
+    )
+    return system + (TRANSLATED_SOURCE if "translated-source" in brief else "")
 
 
 def plan_block(plan: SectionPlan, source: Difficulty) -> str:

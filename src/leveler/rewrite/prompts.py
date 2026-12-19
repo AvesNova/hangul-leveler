@@ -17,12 +17,8 @@ PROMPT_VERSION hashes every template here; it is logged with every run.
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
-from dataclasses import dataclass
-
-from . import prompts_korean as korean
 
 SCENE_BREAK_LINE = "* * *"  # as book files mark a scene break
 
@@ -175,54 +171,6 @@ from 1, each with its complete text (no title, numbering or comments in the text
 form as listed) with the reason; `note` says in a sentence or two what was hardest to tell \
 simply."""
 
-PLAN_DRAFT_PROSE_FORMAT = """\
-Retell the source section for the reader: plain Korean prose, dialogue in quotation marks. \
-Reply with the retelling only, its paragraphs a blank line apart: no title, numbering, notes \
-or comments. You may divide the paragraphs as the retelling needs."""
-
-RATED_LINES_KEY = """\
-A program that knows exactly which words this reader knows has rated every line (the words \
-to keep are not counted): EASY: the reader can read it; A LITTLE HARD: one word or so is in \
-the reader's way; HARD: several words the reader does not know; MUCH TOO HARD: the reader \
-would be lost."""
-RATED_SOURCE_NOTE = (
-    "In <rated_lines> the source section is shown once more, one sentence to a line. "
-    + RATED_LINES_KEY
-    + " The ratings show where the telling needs the most care; they are no reason to keep "
-    "the wording of an easy line."
-)
-RATED_RETELLING_NOTE = (
-    "In <rated_lines> your retelling is shown once more, one sentence to a line. "
-    + RATED_LINES_KEY
-    + " Put your work where the ratings say."
-)
-
-# the sentence of NATURAL_SYSTEM that is left out when code keeps no old paragraph
-NATURAL_REFEREE = (
-    " A program scores every paragraph against what this reader knows and keeps the old "
-    "paragraph where yours is harder."
-)
-# With `repair-thread`: the repair that follows a naturalness pass, in the rewriter's
-# conversation, where the text is no longer the one the rewriter last wrote.
-THREAD_EDITOR_NOTE = (
-    "Since your last reply an editor has gone over your retelling to make its Korean read "
-    "naturally, without looking at the source. <your_rewrite> is the retelling as it stands "
-    "now, with the editor's changes; keep them wherever the check has no complaint.\n\n"
-)
-
-NATURAL_READER = """
-
-The reader the section was written for:
-
-<reader>
-{reader}
-</reader>"""
-NATURAL_SOURCE = """
-
-The section of the original novel that was retold is given in <source_section>, so that you \
-can see what each moment is and lose or change nothing. Do not take its wording or its \
-harder words: the retelling's words are the ones this reader knows."""
-
 PLAN_REPAIR_TASK = """\
 An automatic check of your retelling found the points above. Fix them by changing only the \
 paragraphs that need it; leave the others as they are, and keep everything else the retelling \
@@ -254,54 +202,9 @@ PLAN_CHANGES_SCHEMA = {
     "additionalProperties": False,
 }
 
-# --- retelling by proposals (proposals.py): several versions a paragraph, code chooses -------
+# --- the naturalness pass (retelling.py) and its code referee (referee.py) ---------------
 
-PROPOSALS_DRAFT_FORMAT = """\
-Retell the source section for the reader: plain Korean prose, dialogue in quotation marks. \
-Write {versions} versions of each paragraph, each a complete telling of that paragraph. A \
-program that holds the model of this reader scores every version and takes, paragraph by \
-paragraph, the one with the fewest words the reader does not know. Whichever it takes, the \
-paragraphs must read as one text, so every version of a paragraph tells the same content, \
-starts from the same point and leaves off at the same point. Versions that differ by a word \
-or two give the program nothing to choose from: build each one differently (other words for \
-the hard moments, another sentence shape, another order of telling), not the first one \
-reworded. A paragraph that is one short line with no hard word may have a single version.
-
-Reply in JSON: `paragraphs` holds one item per source paragraph in order, numbered from 1, \
-each with its `versions` (complete texts, each one paragraph; no title, numbering or comments \
-in them); `note` says in a sentence or two what was hardest to tell simply."""
-
-PROPOSALS_REPAIR_TASK = """\
-<your_retelling> is the text the program chose from your versions, and an automatic check \
-of it found the points above. Write {versions} new versions of each paragraph listed to \
-tell again, and of no other. The words listed with a paragraph are the ones in your earlier \
-versions of it that the reader probably does not know: a new version that swaps them for \
-other words the reader does not know gains nothing, so tell the moment with words the reader \
-surely knows, or tell it another way, not by describing the word. A missing or wrong fact is \
-fixed by telling it as the source does. Each version must fit between the paragraphs before \
-and after it in <your_retelling>. No English in the text.
-
-Reply in JSON: `paragraphs` lists each paragraph you tell again by its number, with its \
-`versions` (complete texts, each one paragraph); `note` says in a sentence what you \
-changed."""
-
-PROPOSALS_SHEET_TASK = """\
-<your_retelling> is the text the program chose from your versions, and <word_sheet> is what \
-the model of this reader says of every word your versions used: the answer to which of the \
-words you reach for this reader knows. Now retell the whole section once more, knowing that: \
-{versions} versions of every paragraph, built from the words the reader surely or probably \
-knows, without the words listed as unknown. A word that is not on the sheet has not been \
-rated: prefer the rated ones, and when you need another, choose the plainest. Where a moment \
-cannot be told without an unknown word, tell it another way, not by describing the word. \
-The program again takes the best version of each paragraph, and keeps the one above where \
-none of the new ones is better. A missing or wrong fact is fixed by telling it as the source \
-does. No English in the text.
-
-Reply in JSON: `paragraphs` holds one item per paragraph in order, numbered from 1, each with \
-its `versions` (complete texts, each one paragraph); `note` says in a sentence what you \
-changed."""
-
-PROPOSALS_SCHEMA = {
+NATURAL_SCHEMA = {
     "type": "object",
     "properties": {
         "paragraphs": {
@@ -341,12 +244,17 @@ what this reader knows and keeps the old paragraph where yours is harder.
 - No harder grammar and no longer sentences than the text has now.
 - Every fact and its order, who says what, each speaker's speech level, the names: exactly \
 as given. Add nothing and drop nothing. A paragraph stays one paragraph, under its number.
-- A word in {{braces}} is marked on purpose: keep it and its braces. No English.
+- A word in {braces} is marked on purpose: keep it and its braces. No English.
 
 Reply in JSON: `paragraphs` holds one item for every paragraph in order, with its number and \
-its `versions` ({versions}, each the complete paragraph); `note` says in a sentence what you \
+its `versions` (one version, each the complete paragraph); `note` says in a sentence what you \
 changed most."""
 
+# the sentence of NATURAL_SYSTEM that is left out when code keeps no old paragraph
+NATURAL_REFEREE = (
+    " A program scores every paragraph against what this reader knows and keeps the old "
+    "paragraph where yours is harder."
+)
 assert NATURAL_REFEREE in NATURAL_SYSTEM
 
 FACTS_SYSTEM = """\
@@ -522,71 +430,12 @@ ANSWERS_SCHEMA = {
 }
 
 
-@dataclass(frozen=True)
-class WriterTexts:
-    """The retelling's instructions in one language, with the optional parts of a brief."""
-
-    reader: str
-    reader_level: str
-    known_words: str
-    star_words: str
-    system: str
-    draft: str
-    repair: str
-    translated_source: str
-
-
-ENGLISH = WriterTexts(
-    READER,
-    READER_LEVEL,
-    KNOWN_WORDS,
-    STAR_WORDS,
-    PLAN_REWRITER_SYSTEM,
-    PLAN_DRAFT_FORMAT,
-    PLAN_REPAIR_TASK,
-    TRANSLATED_SOURCE,
-)
-KOREAN = WriterTexts(
-    korean.READER_KO,
-    korean.READER_LEVEL_KO,
-    korean.KNOWN_WORDS_KO,
-    korean.STAR_WORDS_KO,
-    korean.PLAN_REWRITER_SYSTEM_KO,
-    korean.PLAN_DRAFT_FORMAT_KO,
-    korean.PLAN_REPAIR_TASK_KO,
-    korean.TRANSLATED_SOURCE_KO,
-)
-
 # What can be changed in the retelling's instructions, by name (`--brief`):
-#   korean             the instructions in Korean, asking for thinking in Korean
 #   translated-source  a note that the source is a translation whose pronouns and sentence
 #                      shapes are not to be carried over
-#   line-ratings       the rewriter also sees the text one sentence to a line, each line rated
-#                      for this reader by code: the source with the draft, its own retelling
-#                      with a repair
-#   prose              the draft is replied as free prose, not as JSON with a paragraph an item
-#   repair-without-source   a repair sees its retelling and the check's report only
-#   natural-sees-source     the naturalness pass is shown the source section too
-#   natural-sees-reader     the naturalness pass is told the reader's level
 #   no-referee         the naturalness pass's paragraphs are all taken: code neither keeps an
 #                      old paragraph that was easier nor puts back one that lost a fact
-#   repair-thread      the draft and the repairs of a section are one conversation: each repair
-#                      request follows the rewriter's earlier replies (with their reasoning),
-#                      where otherwise every pass is a call that knows nothing of the others
-SWITCHES = (
-    "line-ratings",
-    "prose",
-    "repair-without-source",
-    "natural-sees-source",
-    "natural-sees-reader",
-    "no-referee",
-    "repair-thread",
-)
-BRIEF_PARTS = ("korean", "translated-source", *SWITCHES)
-
-
-def writer_texts(brief: tuple[str, ...]) -> WriterTexts:
-    return KOREAN if "korean" in brief else ENGLISH
+BRIEF_PARTS = ("translated-source", "no-referee")
 
 
 PROMPT_VERSION = hashlib.sha256(
@@ -602,11 +451,7 @@ PROMPT_VERSION = hashlib.sha256(
             PLAN_REPAIR_TASK,
             PLAN_CHANGES_SCHEMA,
             TRANSLATED_SOURCE,
-            dataclasses.astuple(KOREAN),
-            PROPOSALS_DRAFT_FORMAT,
-            PROPOSALS_REPAIR_TASK,
-            PROPOSALS_SHEET_TASK,
-            PROPOSALS_SCHEMA,
+            NATURAL_SCHEMA,
             NATURAL_SYSTEM,
             FACTS_SYSTEM,
             FACTS_SCHEMA,

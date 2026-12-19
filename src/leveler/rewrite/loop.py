@@ -37,8 +37,7 @@ from .planned import (
     plan_record,
     plan_system,
 )
-from .prompts import numbered
-from .providers import assistant_turn
+from .prompts import PLAN_CHANGES_SCHEMA, numbered
 from .questions import (
     QUIZ_KEPT,
     FilteredQuiz,
@@ -70,8 +69,6 @@ class Context:
     next_source: tuple[str, ...] = ()  # the first paragraphs of the next section's source
     # the whole chapter's source, so the rewriter knows where the story goes; empty: not shown
     chapter_source: tuple[str, ...] = ()
-    # paragraphs of a retelling in the voice wanted, shown as an example; empty: not shown
-    voice_example: tuple[str, ...] = ()
 
 
 def book_message(context: Context) -> str:
@@ -80,14 +77,6 @@ def book_message(context: Context) -> str:
     parts = [f"<book>{context.book_title}</book>"]
     if context.names:
         parts.append(f"<names>\n{', '.join(context.names)}\n</names>")
-    if context.voice_example:
-        example = "\n\n".join(context.voice_example)
-        parts.append(
-            "<voice_example>\nAn earlier part of this book as already retold for this reader, "
-            "by a writer whose Korean reads as a novel written in Korean. Write in this voice: "
-            f"its plainness, its sentence rhythm, how it names people.\n\n{example}\n"
-            "</voice_example>"
-        )
     if context.chapter_source:
         chapter = "\n\n".join(context.chapter_source)
         parts.append(
@@ -135,17 +124,6 @@ def rewriter_messages(book: str, section: str, request: str) -> list[dict]:
         {"type": "text", "text": request},
     ]
     return [{"role": "user", "content": content}]
-
-
-def thread_turn(request: str, cached: bool) -> dict:
-    """A later request of the rewriter's conversation. `cached`: as the newest turn, it marks
-    how far the conversation is cached for the next one; an earlier turn carries no mark (a
-    request may have four, and the system, chapter and section hold three). Moving the mark
-    changes nothing the conversation's earlier reasoning is bound to."""
-    block = {"type": "text", "text": request}
-    if cached:
-        block["cache_control"] = SECTION_CACHE
-    return {"role": "user", "content": [block]}
 
 
 @dataclass
@@ -196,29 +174,18 @@ def rewrite_section(
     system = plan_system(planned.reader, aimed, planned.brief)
     section_text = section_message(section, context, plan_block(planned.plan, source))
 
-    # with `repair-thread`: the section's rewriter conversation so far, only ever added to
-    thread: list[dict] = []
-    threaded = "repair-thread" in planned.brief
-
-    def rewriter_call(request: str, schema: dict | None, with_source: bool = True):
-        """One rewriter call. `schema` None: the reply is prose and its text is returned.
-        `with_source` False: the request alone, without the chapter and the section. In a
-        thread, every call after the first is the next turn of one conversation, which
-        began with the chapter and the section."""
-        if thread:
-            messages = [*thread, thread_turn(request, cached=True)]
-        elif with_source or threaded:
-            messages = rewriter_messages(book, section_text, request)
-        else:
-            messages = [{"role": "user", "content": request}]
+    def rewriter_call(request: str) -> dict:
+        """One rewriter call: a fresh conversation of the chapter, the section and `request`."""
+        messages = rewriter_messages(book, section_text, request)
         reply = calls.text(
-            REWRITER, system, messages, section.id, schema, system_cache_ttl=SYSTEM_CACHE_TTL
+            REWRITER,
+            system,
+            messages,
+            section.id,
+            PLAN_CHANGES_SCHEMA,
+            system_cache_ttl=SYSTEM_CACHE_TTL,
         )
-        if threaded:
-            earlier = thread or messages
-            asked = [] if not thread else [thread_turn(request, cached=False)]
-            thread[:] = [*earlier, *asked, assistant_turn(reply)]
-        return json.loads(reply.text) if schema else reply.text
+        return json.loads(reply.text)
 
     shop = Workshop(
         calls,

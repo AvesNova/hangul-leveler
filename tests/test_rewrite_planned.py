@@ -16,11 +16,11 @@ from leveler.rewrite.prompts import (
     PLAN_REWRITER_SYSTEM,
     QUIZ_SYSTEM,
 )
-from leveler.rewrite.providers import Completion, FakeProvider, content_text
+from leveler.rewrite.providers import FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.run import rewrite_sections
 from leveler.rewrite.sections import Chapter, Section
-from leveler.rewrite.style import pronoun_counts, style_lines
+from leveler.rewrite.style import pronoun_counts, pronoun_rate
 from leveler.text import tags
 
 # Tap chance per word at repeat count 0; every repeat ahead of the present halves it.
@@ -139,53 +139,6 @@ def test_one_repair_for_a_dropped_keep_word_and_a_risky_substitute(tmp_path):
     assert not repair_check["dropped"] and not repair_check["hard_words"]
 
 
-def _proposing(draft_versions: list[str], repair_versions: list[str]):
-    """A model whose rewriter answers with versions of the one paragraph."""
-
-    def model(system: str, messages: list[dict]) -> str:
-        if not system.startswith(PLAN_REWRITER_SYSTEM[:40]):
-            return _model(system, messages)
-        repair = "<your_retelling>" in content_text(messages[-1]["content"])
-        versions = repair_versions if repair else draft_versions
-        return json.dumps({"paragraphs": [{"paragraph": 1, "versions": versions}], "note": "n"})
-
-    return model
-
-
-def test_the_version_the_readers_model_scores_best_is_taken(tmp_path):
-    # the second version keeps the keep word and has no unknown word: nothing to repair
-    result, requests = _rewrite(
-        tmp_path, _proposing([DRAFT, REPAIRED], []), ("draft:2", "repair:2")
-    )
-    assert (
-        len(requests) == 1
-        and "Write 2 versions" in requests[0]["messages"][0]["content"][2]["text"]
-    )
-    assert [attempt.kind for attempt in result.attempts] == ["draft"]
-    assert result.final.paragraphs == [REPAIRED]
-    (choice,) = result.plan["choices"]
-    (paragraph,) = choice["paragraphs"]
-    assert paragraph["chosen"] == 1
-    # the draft's cost: two uses of 낯선 (0.6 + 0.3), 드문 (0.6), seven uses of the easy word
-    # (0.02, halved at each repeat) and the missing keep word
-    assert paragraph["versions"][0]["cost"] == round(0.9 + 0.6 + 0.02 * (2 - 1 / 64) + 2.0, 3)
-
-
-def test_a_repair_lists_tap_chances_and_cannot_make_a_paragraph_worse(tmp_path):
-    worse = "쉬운 자주 낯선 드문 낯선 드문 쉬운 쉬운 쉬운 쉬운"
-    better = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
-    # both versions of the repair are worse than the standing text (`better`), which stays
-    result, requests = _rewrite(
-        tmp_path, _proposing([worse, better], [worse, DRAFT]), ("draft:2", "repair:2")
-    )
-    repair = requests[1]["messages"][0]["content"][2]["text"]
-    assert "- [1] " in repair and "낯선 60%" in repair and "드문 60%" in repair
-    assert [attempt.kind for attempt in result.attempts] == ["draft"]
-    assert result.final.paragraphs == [better]
-    assert [choice["kind"] for choice in result.plan["choices"]] == ["draft", "repair"]
-    assert result.plan["choices"][1]["paragraphs"][0]["chosen"] == 0
-
-
 def _naturalising(version: str):
     """A model whose pass for naturalness answers with `version` of the one paragraph."""
 
@@ -226,34 +179,13 @@ def test_without_the_referee_a_harder_paragraph_is_taken_and_the_prompt_says_not
         seen.append((system, content_text(messages[-1]["content"])))
         return json.dumps({"paragraphs": [{"paragraph": 1, "versions": [harder]}], "note": "n"})
 
-    brief = ("no-referee", "natural-sees-reader", "natural-sees-source")
-    result, _ = _rewrite(tmp_path, model, ("draft", "repair", "natural"), brief)
+    result, _ = _rewrite(tmp_path, model, ("draft", "repair", "natural"), ("no-referee",))
     assert [attempt.kind for attempt in result.attempts] == ["draft", "repair", "natural"]
     assert result.final.paragraphs == [harder]
     assert result.plan["choices"] == []
     ((system, text),) = seen
     assert "keeps the old paragraph" not in system and "keeps the old paragraph" in NATURAL_SYSTEM
-    assert "<reader>\nthe reader\n</reader>" in system and "<source_section>" in system
-    assert f"<source_section>\n[1] {SOURCE}\n</source_section>" in text
-
-
-def test_a_prose_draft_with_line_ratings_and_a_repair_that_does_not_see_the_source(tmp_path):
-    def model(system: str, messages: list[dict]) -> str:
-        text = content_text(messages[-1]["content"])
-        if system.startswith(PLAN_REWRITER_SYSTEM[:40]) and "<your_rewrite>" not in text:
-            return DRAFT[:8] + "\n\n" + DRAFT[9:]  # two paragraphs for the source's one
-        return _model(system, messages)
-
-    brief = ("prose", "line-ratings", "repair-without-source")
-    result, (draft, repair) = _rewrite(tmp_path, model, ("draft", "repair"), brief)
-    assert result.attempts[0].paragraphs == [DRAFT[:8], DRAFT[9:]]
-    draft_text = content_text(draft["messages"][-1]["content"])
-    assert f"<rated_lines>\nA LITTLE HARD: {SOURCE}\n</rated_lines>" in draft_text
-    assert "Reply with the retelling only" in draft_text and not draft["schema"]
-    repair_text = content_text(repair["messages"][-1]["content"])
-    assert "<source_section>" in draft_text and "<source_section>" not in repair_text
-    assert f": {DRAFT[9:]}\n</rated_lines>" in repair_text
-    assert result.final.paragraphs == [REPAIRED, DRAFT[9:]]
+    assert "the reader" not in system and "<source_section>" not in text
 
 
 def test_reader_level_gives_bands_and_examples():
@@ -290,63 +222,13 @@ def test_the_reader_parts_list_known_words_and_stars():
     assert level.endswith("낱말1 5\n낱말2 4\n낱말3 3\n낱말4 2\n낱말5 1")
 
 
-def test_pronouns_are_counted_with_a_particle_and_reported_over_the_limit():
+def test_pronouns_are_counted_with_a_particle():
     paragraphs = [
         "그는 그 사람을 봤다. 그녀의 눈이 차가웠다.",
         "빈은 고개를 들었다. 그렇게 말했다.",
     ]
     assert pronoun_counts(paragraphs) == [2, 0]  # not the determiner 그, not 그렇게
-    (line,) = style_lines(("pronouns",), paragraphs)
-    assert "2 times" in line and line.endswith("[1] 2")
-    assert style_lines((), paragraphs) == [] and style_lines(("pronouns",), paragraphs[1:]) == []
-
-
-def test_a_repair_thread_is_one_conversation_that_is_only_added_to(tmp_path):
-    thinking = {"type": "thinking", "thinking": "", "signature": "signed-draft"}
-
-    def model(system: str, messages: list[dict]) -> str | Completion:
-        text = _model(system, messages)
-        if system.startswith(PLAN_REWRITER_SYSTEM[:40]) and len(messages) == 1:
-            blocks = [thinking, {"type": "text", "text": text}]
-            return Completion(text, "echo", "end_turn", {"output_tokens": 1}, content=blocks)
-        return text
-
-    result, (draft, repair) = _rewrite(tmp_path, model, ("draft", "repair"), ("repair-thread",))
-    first, reply, request = repair["messages"]
-    assert first == draft["messages"][0] and draft["system"] == repair["system"]
-    # the draft's reply goes back as it came, its thinking block before its text
-    assert reply == {
-        "role": "assistant",
-        "content": [thinking, {"type": "text", "text": draft["reply"]}],
-    }
-    (block,) = request["content"]
-    assert "<your_rewrite>" in block["text"] and "editor" not in block["text"]
-    assert block["cache_control"] == {"type": "ephemeral"}
-    assert result.final.paragraphs == [REPAIRED]
-
-
-def test_a_repair_after_the_naturalness_pass_is_told_of_the_editor_in_the_thread(tmp_path):
-    harder = "쉬운 쉬운 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 드문"
-
-    def model(system: str, messages: list[dict]) -> str:
-        if system.startswith(NATURAL_SYSTEM[:40]):
-            return json.dumps({"paragraphs": [{"paragraph": 1, "versions": [harder]}], "note": "n"})
-        return _model(system, messages)
-
-    brief = ("repair-thread", "no-referee")
-    passes = ("draft", "repair", "natural", "repair")
-    result, (draft, repair, again) = _rewrite(tmp_path, model, passes, brief)
-    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair", "natural", "repair"]
-    assert again["messages"][:3] == [
-        *repair["messages"][:2],
-        {
-            "role": "user",
-            "content": [{"type": "text", "text": repair["messages"][2]["content"][0]["text"]}],
-        },
-    ]
-    assert again["messages"][3]["content"] == [{"type": "text", "text": repair["reply"]}]
-    latest = again["messages"][4]["content"][0]["text"]
-    assert latest.startswith("Since your last reply an editor") and harder in latest
+    assert pronoun_rate(paragraphs) == 100 * 2 / 12  # per 100 eojeol
 
 
 def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_as_written(

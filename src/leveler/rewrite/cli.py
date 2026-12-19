@@ -253,29 +253,18 @@ def _role_overrides(items: list[str]) -> dict[str, dict]:
     return overrides
 
 
-def _voice_example(path: Path | None) -> tuple[str, ...]:
-    """The paragraphs of a voice example file (blank-line separated); none without a file."""
-    if path is None:
-        return ()
-    text = path.read_text(encoding="utf-8")
-    return tuple(part.strip() for part in text.split("\n\n") if part.strip())
-
-
-def _recipe(
-    args: argparse.Namespace,
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """The retelling's passes, the parts of the reader's level, the changes to the
-    instructions and the checks of style, as asked for or the defaults, checked."""
+def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """The retelling's passes, the parts of the reader's level and the changes to the
+    instructions, as asked for or the defaults, checked."""
     from .level import DEFAULT_PARTS, READER_PARTS
     from .prompts import BRIEF_PARTS
-    from .retelling import DEFAULT_PASSES, parsed_pass
-    from .style import STYLE_CHECKS
+    from .retelling import DEFAULT_PASSES, check_pass
 
     passes = tuple(args.passes.split(",")) if args.passes else DEFAULT_PASSES
     parts = tuple(args.reader.split(",")) if args.reader else DEFAULT_PARTS
     try:
-        for spec in passes:
-            parsed_pass(spec)
+        for name in passes:
+            check_pass(name)
     except ValueError as error:
         raise SystemExit(str(error)) from None
     unknown = [part for part in parts if part not in READER_PARTS]
@@ -285,11 +274,7 @@ def _recipe(
     unknown = [part for part in brief if part not in BRIEF_PARTS]
     if unknown:
         raise SystemExit(f"unknown --brief parts {unknown}; parts: {', '.join(BRIEF_PARTS)}")
-    checks = tuple(args.checks.split(",")) if args.checks else ()
-    unknown = [check for check in checks if check not in STYLE_CHECKS]
-    if unknown:
-        raise SystemExit(f"unknown --checks {unknown}; checks: {', '.join(STYLE_CHECKS)}")
-    return passes, parts, brief, checks
+    return passes, parts, brief
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -300,7 +285,6 @@ def _run(args: argparse.Namespace) -> None:
     from .library import Library
     from .plan import BookWords, plan_sections
     from .planned import PlanArm
-    from .prompts import writer_texts
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -325,7 +309,7 @@ def _run(args: argparse.Namespace) -> None:
         / datetime.now().strftime("%Y%m%d-%H%M%S")
     )
     plan_settings = _plan_settings(args)
-    passes, reader_parts, brief, checks = _recipe(args)
+    passes, reader_parts, brief = _recipe(args)
     config = run_config(
         args.book,
         chosen,
@@ -334,13 +318,7 @@ def _run(args: argparse.Namespace) -> None:
         roles,
         library.learner_fingerprint(),
         plan_settings,
-        {
-            "passes": passes,
-            "reader": reader_parts,
-            "brief": brief,
-            "checks": checks,
-            "voice_example": str(args.voice_example) if args.voice_example else None,
-        },
+        {"passes": passes, "reader": reader_parts, "brief": brief},
     )
     start_run(run_dir, config, args.settings_may_change)
     print(f"run directory: {run_dir}", file=sys.stderr)
@@ -359,8 +337,8 @@ def _run(args: argparse.Namespace) -> None:
         budget.for_rewriter(),
         plan_settings,
     )
-    reader = library.reader_level(path, reader_parts, writer_texts(brief))
-    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief, checks) for plan in plans}
+    reader = library.reader_level(path, reader_parts)
+    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief) for plan in plans}
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -380,7 +358,6 @@ def _run(args: argparse.Namespace) -> None:
             plan_arms,
             args.limit,
             publish,
-            voice_example=_voice_example(args.voice_example),
         )
     except CostCeilingReached as error:
         raise SystemExit(f"stopped: {error}") from None
@@ -713,9 +690,8 @@ def add_parser(sub) -> None:
     _plan_arguments(p)
     p.add_argument(
         "--passes",
-        help="The retelling's passes in order, comma separated, each NAME or "
-        "NAME:N for N versions a paragraph (draft, repair, natural, sheet; default "
-        "draft,repair,repair,natural,repair,natural)",
+        help="The retelling's passes in order, comma separated (draft, repair, natural; "
+        "default draft,repair,repair,natural,repair,natural)",
     )
     p.add_argument(
         "--reader",
@@ -724,16 +700,8 @@ def add_parser(sub) -> None:
     )
     p.add_argument(
         "--brief",
-        help="Changes to the rewriter's instructions, comma separated (korean, translated-source)",
-    )
-    p.add_argument(
-        "--checks",
-        help="Checks of style reported to the rewriter in a repair, comma separated (pronouns)",
-    )
-    p.add_argument(
-        "--voice-example",
-        type=Path,
-        help="A text file of paragraphs shown to the rewriter as the voice to write in",
+        help="Changes to the rewriter's instructions, comma separated "
+        "(translated-source, no-referee)",
     )
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(

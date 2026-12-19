@@ -196,7 +196,7 @@ def run_config(
     retelling: dict,
 ) -> dict:
     """`plan_settings`: how the sections' vocabulary plans are made. `retelling`: how the
-    rewriter works (passes, the reader's level, brief, checks, voice example), as the command
+    rewriter works (passes, the reader's level, brief), as the command
     line set it."""
     return {
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -225,11 +225,9 @@ def rewrite_sections(
     limit: int | None,
     on_finished: Callable[[list[dict]], None],
     progress: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
-    voice_example: tuple[str, ...] = (),
 ) -> list[dict]:
     """Rewrite the sections not yet in the run, in order; returns every finished record.
     `plan_arms`: each section's plan and retelling recipe by section id.
-    `voice_example`: paragraphs shown to the rewriter as the voice to write in.
     A section is scored after one section's length of the sections before it
     (`SectionScorer.units_before`): they are finished by then, as written, because sections
     run in order."""
@@ -258,7 +256,6 @@ def rewrite_sections(
             previous,
             tuple(following),
             chapter_source,
-            voice_example,
         )
         section_scorer = scorer.for_chapter(section.chapter)
         units_before = section_scorer.units_before(

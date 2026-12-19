@@ -95,10 +95,6 @@ class Completion:
     request_id: str | None = None
     provider: str | None = None  # the host that served it (OpenRouter reports it)
     reasoning: str | None = None  # reasoning text, when the API returns it
-    # anthropic: the reply's content blocks as returned (thinking blocks with their
-    # signatures, then the text), to send back unchanged as the assistant turn of a
-    # conversation that goes on: the model then has its earlier reasoning
-    content: list[dict] | None = None
 
 
 class ProviderError(RuntimeError):
@@ -129,9 +125,8 @@ class AnthropicProvider:
     (only if they are longer than the model's minimum cacheable prefix; check
     `cache_read_input_tokens` in the log); `system_cache_ttl="1h"` keeps that
     entry an hour instead of five minutes. `thinking=True` turns on adaptive
-    thinking (billed as output tokens) and asks for its summary, which is logged; the
-    thinking itself is not returned, only a signed block (`Completion.content`) that a
-    later turn of the same conversation can carry. `effort` maps to output_config.effort and
+    thinking (billed as output tokens) and asks for its summary, which is logged.
+    `effort` maps to output_config.effort and
     `schema` (a JSON schema) to output_config.format, which guarantees the reply
     is JSON matching it. No temperature: current models reject sampling parameters.
     """
@@ -176,7 +171,6 @@ class AnthropicProvider:
         with self.client.messages.stream(**kwargs) as stream:
             msg = stream.get_final_message()
         text = "".join(b.text for b in msg.content if b.type == "text")
-        content = [reply_block(b) for b in msg.content]
         reasoning = "\n\n".join(
             b.thinking for b in msg.content if b.type == "thinking" and b.thinking
         )
@@ -196,27 +190,7 @@ class AnthropicProvider:
             usage=usage,
             request_id=getattr(msg, "_request_id", None),
             reasoning=reasoning or None,
-            content=content,
         )
-
-
-def reply_block(block) -> dict:
-    """One content block of a reply as the request form of the same block. A thinking block
-    keeps its (possibly empty) text and its signature exactly: a block that is changed or
-    left out of the middle of a conversation makes the later ones invalid."""
-    if block.type == "thinking":
-        return {"type": "thinking", "thinking": block.thinking, "signature": block.signature}
-    if block.type == "redacted_thinking":
-        return {"type": "redacted_thinking", "data": block.data}
-    if block.type == "text":
-        return {"type": "text", "text": block.text}
-    raise ValueError(f"a reply block of type {block.type} cannot be sent back")
-
-
-def assistant_turn(completion: Completion) -> dict:
-    """The reply as the assistant message of the conversation's next request."""
-    content = completion.content or [{"type": "text", "text": completion.text}]
-    return {"role": "assistant", "content": content}
 
 
 # --- openai-compatible -------------------------------------------------------

@@ -13,7 +13,6 @@ from leveler.books.rewritten import rewritten_slug
 
 from .difficulty import SectionScorer
 from .level import DEFAULT_PARTS, reader_level
-from .prompts import ENGLISH, WriterTexts
 
 
 class Library:
@@ -62,7 +61,6 @@ class Library:
         self,
         glossary_book: Path,
         parts: Sequence[str] = DEFAULT_PARTS,
-        texts: WriterTexts = ENGLISH,
     ) -> str:
         """The reader's description with the named parts of their level (level.py), from the
         learner model's first-meeting tap chances in `glossary_book`'s rewrite."""
@@ -74,7 +72,6 @@ class Library:
             self.reader.lexicon(revision(self.settings.lexicon)),
             lambda lemmas: (1 - learner.reading(list(lemmas), None, reading_book)).tolist(),
             parts=parts,
-            texts=texts,
         )
 
     def names(self, glossary_book: Path):
