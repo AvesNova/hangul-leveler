@@ -13,6 +13,7 @@ from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.reader import BOOK, FROM_DISK
 from leveler.app.settings import AppSettings
+from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
@@ -20,7 +21,9 @@ from reading_snapshots import page_snapshot_fields
 
 def listed_in_reading_view(book):
     """Make a test book count as rewritten (its own source); the reading view lists only those."""
-    info = {"source_book": book.parent.name, "sections": []}
+    count = len(split_chapters(book.read_text(encoding="utf-8"), "책"))
+    sections = [{"id": f"ch{index:02d}-s01-x"} for index in range(count)]
+    info = {"source_book": book.parent.name, "sections": sections}
     (book.parent / REWRITE_FILE).write_text(json.dumps(info), encoding="utf-8")
 
 
@@ -561,3 +564,58 @@ def test_a_page_does_not_wait_for_the_first_fit(tmp_path, lexicon_path):
         fit_may_finish.set()
     reader.background.wait()
     assert fits_ended and all(fits_ended)
+
+
+def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
+    from leveler.rewrite.run import write_book
+
+    private = current_format_repo(tmp_path / "external")
+    client = TestClient(
+        create_app(
+            AppSettings(
+                lexicon=lexicon_path,
+                private_repo=private,
+                data_dir=tmp_path,
+                observations=tmp_path / "no-observations.jsonl",
+                prepare_plans_on_startup=False,
+            )
+        )
+    )
+    source = private / "books" / "story" / "book.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "# 책\n\n## 하나\n\n민지가 학교에 갔다.\n\n## 둘\n\n아침이다.\n\n## 셋\n\n밤이다.",
+        encoding="utf-8",
+    )
+    write_active_run(source, ["민지"])
+
+    def section(chapter, number):
+        return {
+            "id": f"ch{chapter:02d}-s{number:02d}-x",
+            "title": f"장 ({number}/2)",
+            "accepted": True,
+            "quiz": [],
+            "paragraphs": ["민지가 학교에 갔다."],
+        }
+
+    def following(book, chapter):
+        response = client.get(f"/reader/books/{book}/chapters/{chapter}")
+        assert response.status_code == 200
+        return response.json()["following"]
+
+    # Written up to the source's second chapter of three: the source has more text.
+    write_book(private / "books", "story", tmp_path / "run", [section(0, 1), section(1, 1)])
+    assert following("story-rewrite", 0) == "written"
+    assert following("story-rewrite", 1) == "not_written_yet"
+    assert client.get("/reader/books/story-rewrite/chapters/2").status_code == 404
+
+    # Written up to the source's last chapter: the book may be over, or its sections left.
+    write_book(
+        private / "books", "story", tmp_path / "run", [section(0, 1), section(1, 1), section(2, 1)]
+    )
+    assert following("story-rewrite", 1) == "written"
+    assert following("story-rewrite", 2) == "unknown"
+
+    # An ordinary book's last chapter is the end of the book.
+    assert client.get("/dev/reader/books/story/chapters/2").json()["following"] == "end_of_book"
+    assert client.get("/dev/reader/books/story/chapters/0").json()["following"] == "written"

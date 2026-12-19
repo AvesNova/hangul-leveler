@@ -129,11 +129,15 @@ function loadChapter(book, chapter) {
 }
 
 // Fetches the section after the open one, so that turning to it never waits. Until it answers
-// (it may not be written yet, or the server may be out of reach) it is asked for again.
+// (it may not be written yet, or the server may be out of reach) it is asked for again: a
+// section written while this one is read is fetched before the reader reaches its end.
 function keepNextReady() {
   clearTimeout(nextRetry);
   if (!data) return;
   const { book, chapter } = data;
+  // Nothing is ever written after the last chapter of a book that is not a retelling.
+  const last = chapter + 1 >= library.books[book].chapters.length;
+  if (last && data.following === "end_of_book") return;
   fetchChapter(book, chapter + 1).catch(() => {
     nextRetry = setTimeout(() => {
       if (data.book === book && data.chapter === chapter) keepNextReady();
@@ -402,8 +406,44 @@ function paginate() {
   showPage(Math.max(index, 0), true);
 }
 
+// After the last written section: asks the server once whether one has been written since
+// (the section list comes with the section), then goes on to it or says there is none. The
+// server's `following` says why: the source has more text, or this is the end of the book.
+const endOfText = element("end-of-text");
+const END_OF_TEXT_MESSAGES = {
+  not_written_yet: "The next section is not written yet.",
+  end_of_book: "This is the end of the book.",
+  unknown: "No further section is written yet. This may be the end of the book.",
+};
+
+async function showEndOfText() {
+  const { book, chapter } = data;
+  let following = data.following;
+  try {
+    following = (await fetchChapter(book, chapter)).following;
+  } catch { /* out of reach: the message of the copy in hand stands */ }
+  if (data.book !== book || data.chapter !== chapter) return;
+  if (chapter + 1 < library.books[book].chapters.length) {
+    void openChapter(book, chapter + 1, "start");
+    return;
+  }
+  element("end-of-text-message").textContent = END_OF_TEXT_MESSAGES[following]
+    ?? END_OF_TEXT_MESSAGES.unknown;
+  endOfText.hidden = false;
+}
+
+element("end-of-text-recheck").addEventListener("click", () => {
+  endOfText.hidden = true;
+  void showEndOfText();
+});
+element("end-of-text-back").addEventListener("click", () => { endOfText.hidden = true; });
+element("end-of-text-menu").addEventListener("click", () => {
+  endOfText.hidden = true;
+  element("open-reader-menu").click();
+});
+
 function turn(direction) {
-  if (!data || menu.open || loading || endingSection || quizOpen() || wordBlockOpen()) return;
+  if (!data || menu.open || loading || endingSection || !endOfText.hidden || quizOpen() || wordBlockOpen()) return;
   const page = pages[current];
   if (page && direction > 0) {
     const key = `${page.start}:${page.end}`;
@@ -421,6 +461,8 @@ function turn(direction) {
     const go = () => {
       if (chapter >= 0 && chapter < library.books[data.book].chapters.length) {
         void openChapter(data.book, chapter, direction < 0 ? "end" : "start");
+      } else if (direction > 0) {
+        void showEndOfText();
       } else {
         closeGloss();
       }

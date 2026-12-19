@@ -221,6 +221,14 @@ main:has(.reader) {
    (templates/item_screens.html, styled in style.css); here they are only fitted to the panel
    so that a screen never scrolls: the word (and, once shown, its meaning) in the middle, the
    buttons at the bottom within thumb reach, in the same place on every screen and item. */
+/* After the last written section: a calm message over the page, buttons in thumb reach. */
+.end-of-text { position: absolute; inset: 0; box-sizing: border-box; padding: 1.5rem 1.2rem;
+  background: var(--paper, #fff); display: flex; flex-direction: column; justify-content: center;
+  gap: 0.8rem; }
+.end-of-text[hidden] { display: none; }
+.end-of-text-message { margin: 0 0 0.6rem; text-align: center; line-height: 1.5; }
+.end-of-text .choice { min-height: 3rem; }
+
 .word-block { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden;
   padding: 0.6rem 0.9rem 0.5rem; background: var(--paper, #fff);
   display: flex; flex-direction: column; }

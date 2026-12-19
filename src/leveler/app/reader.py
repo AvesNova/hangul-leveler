@@ -45,6 +45,7 @@ from leveler.books.rewritten import (
     english_gloss_spans,
     rewrite_source,
     section_quiz,
+    section_source_chapter,
 )
 from leveler.books.slug import is_valid_slug
 from leveler.learner.current import NoObservations
@@ -449,6 +450,22 @@ class Reader:
             "checks": checks,
             "quiz": shown,
         }
+
+    def what_follows(self, path: Path, chapter: int) -> str:
+        """What comes after section `chapter`: "written" (the next section exists),
+        "end_of_book" (an ordinary book's last chapter), "not_written_yet" (a rewritten book
+        whose source has later chapters) or "unknown" (a rewritten book written up to the
+        source's last chapter; the source may still have sections of it left). Cheap: it
+        reads the section list and the source's chapter count, and plans nothing."""
+        if chapter + 1 < len(self.chapters(path)):
+            return "written"
+        source = rewrite_source(path)
+        if source is None:
+            return "end_of_book"
+        source_chapters = len(self.chapters(source))
+        if section_source_chapter(path, chapter) < source_chapters - 1:
+            return "not_written_yet"
+        return "unknown"
 
     def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
         """Materialize evidence from a consistent read of the append-only log."""
@@ -949,6 +966,7 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
     reader.prepare_ahead(book, chapter + 1)  # the next section is ready before it is asked for
     # The titles of the sections written so far: the page learns of one written while it is open.
     data["chapters"] = [title for title, _ in chapters]
+    data["following"] = reader.what_follows(path, chapter)
     return JSONResponse(data, headers=PRIVATE)
 
 

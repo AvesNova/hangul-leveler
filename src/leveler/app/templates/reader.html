@@ -60,6 +60,12 @@
         {% include "item_screens.html" %}
       </div>
     </section>
+    <section id="end-of-text" class="end-of-text" aria-label="End of the written text" hidden>
+      <p id="end-of-text-message" class="end-of-text-message" role="status"></p>
+      <button type="button" id="end-of-text-recheck" class="choice">Check again</button>
+      <button type="button" id="end-of-text-menu" class="choice">Choose another book</button>
+      <button type="button" id="end-of-text-back" class="link">Back to the last page</button>
+    </section>
   </div>
   <footer id="reader-status" class="reader-status" role="status">{% if not data.books %}The private book checkout is unavailable.{% endif %}</footer>
   <dialog id="reader-menu" class="reader-menu" aria-label="Reader menu">

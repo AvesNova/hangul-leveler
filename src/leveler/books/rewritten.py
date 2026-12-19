@@ -71,6 +71,16 @@ def section_quiz(book_path: Path, chapter: int) -> dict | None:
     return {"section": sections[chapter]["id"], "questions": sections[chapter]["quiz"]}
 
 
+def section_source_chapter(book_path: Path, chapter: int) -> int | None:
+    """The source book's chapter index that section `chapter` of a rewritten book was cut from
+    (read from its id, `ch03-s02-...` is 3), or None when the book is not rewritten."""
+    info = book_path.parent / REWRITE_FILE
+    if not info.is_file():
+        return None
+    sections = json.loads(info.read_text(encoding="utf-8"))["sections"]
+    return int(re.match(r"ch(\d+)-", sections[chapter]["id"]).group(1))
+
+
 MEANINGS_DIR = "meanings"
 
 
