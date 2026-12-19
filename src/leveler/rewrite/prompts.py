@@ -69,17 +69,6 @@ is not on it (and is not a name) the reader probably does not know.
 
 {bands}"""
 
-STAR_WORDS = """\
-The reader's vocabulary as the same model rates it: each of the {count:,} most common Korean \
-words (dictionary form) on a line with its stars, from the surest to the least known. The \
-stars are the chance that the reader knows the word: 5 stars {five} or more, 4 stars {four} to \
-{five}, 3 stars {three} to {four}, 2 stars {two} to {three}, 1 star less than {two}. Build the \
-retelling from 5- and 4-star words, with a 3-star word now and then. A 2- or 1-star word is an \
-unknown word however common it is in Korean. A word that is not listed is rarer than all of \
-these and almost surely unknown (names aside). When you weigh a word, look it up here.
-
-{words}"""
-
 PLAN_REWRITER_SYSTEM = """\
 You retell a Korean novel, one section at a time, for one particular reader.
 
@@ -445,7 +434,6 @@ PROMPT_VERSION = hashlib.sha256(
             CHANGES_SCHEMA,
             READER_LEVEL,
             KNOWN_WORDS,
-            STAR_WORDS,
             PLAN_REWRITER_SYSTEM,
             PLAN_DRAFT_FORMAT,
             PLAN_REPAIR_TASK,

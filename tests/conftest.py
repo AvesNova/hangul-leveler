@@ -188,10 +188,11 @@ def joint_learner_args(learner_args, tmp_path_factory) -> list[str]:
             baseline=dict.fromkeys(measured),
             **page_snapshot_fields({key: row.word for key, row in measured.items()}),
         )
+        # two seconds on screen for each word: read, not flipped past
         for index, (key, row) in enumerate(measured.items(), start=1):
             if row.answer != "know":
-                append("tap", index, word=key)
-        append("advance", len(measured) + 1)
+                append("tap", 2000 * index, word=key)
+        append("advance", 2000 * (len(measured) + 1))
 
     return [
         "--observations",

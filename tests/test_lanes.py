@@ -240,7 +240,7 @@ WORDS = {
 
 
 def page(marks: list[tuple[float, str, str]], seconds: float = 100.0, words=WORDS):
-    """The first completed view of a page of single-letter words (each a tenth of the page
+    """The view that first read a page of single-letter words (each a tenth of the page
     apart, so `WORDS` lie at 0, 0.2, 0.4, 0.6 and 0.8), shown at START and turned `seconds`
     later, with (seconds, kind, word id) marks."""
     common = dict(visit=uuid4(), page_view=uuid4(), book="story", chapter=0, version="a" * 16)
@@ -262,7 +262,7 @@ def page(marks: list[tuple[float, str, str]], seconds: float = 100.0, words=WORD
     shown = event("shown", 0, baseline=dict.fromkeys(words), **snapshot)
     marked = [event(kind, at, word=word) for at, kind, word in marks]
     view = page_views([shown, *marked, event("advance", seconds)])[0]
-    assert view.first_completion
+    assert view.first_reading
     return view
 
 

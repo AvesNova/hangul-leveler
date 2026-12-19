@@ -297,8 +297,8 @@ def test_validation_plan_refreshes_when_a_reader_page_finishes(preparing_client,
             **page,
             "id": str(uuid4()),
             "kind": "advance",
-            "elapsed_ms": 1000,
-            "time": "2026-12-03T09:15:01+09:00",
+            "elapsed_ms": 60_000,  # two seconds a word: read, not flipped past
+            "time": "2026-12-03T09:16:00+09:00",
         }
     )
     assert client.post("/reader/events", json={"events": batch}).status_code == 200

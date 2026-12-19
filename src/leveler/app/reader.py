@@ -33,6 +33,7 @@ from leveler.books.blocks import (
     PAGE_GROUP,
     Block,
     page_group_count,
+    section_version,
     split_blocks,
     split_chapters,
 )
@@ -283,13 +284,16 @@ class Reader:
 
     def learner_at_hand(self) -> StrengthLearner | None:
         """The model fitted last, without waiting for a fit on newer evidence (the first call
-        fits). Pages are built with it; `refresh_page` follows with the current model."""
+        fits). The word block draws with it."""
         return self.last_learner if self.fitted else self.learner()
 
     def page(self, path: Path, chapter: int, title: str, body: str) -> dict:
         """A section's analysed page with the learner's forecasts. The copy built last for
         this text is returned at once, and brought up to the current learner model in the
-        background: what the reader sees may be one model behind, never one wait behind."""
+        background: what the reader sees may be one model behind, never one wait behind. A page
+        with no copy is built with the model fitted last, and without forecasts while the first
+        fit since the server started is still running (it takes minutes when early evidence has
+        changed): a page never waits for a fit."""
         book = path.parent.name
         text = self.page_text(path, chapter, title, body)
         built = self.page_in_memory(book, chapter, text)
@@ -301,7 +305,7 @@ class Reader:
                     path, chapter, text
                 )
         if built is None:
-            built = self.build_page(path, chapter, text, self.learner_at_hand())
+            built = self.build_page(path, chapter, text, self.last_learner)
         self.prepare_ahead(book, chapter)
         return built.data
 
@@ -427,6 +431,7 @@ class Reader:
         data = self.page(path, chapter, title, body)
         with log.lock:
             position, marks, checks = log.history.chapter(book, chapter, data["version"])
+        marks, checks = marks_on_current_units(data["layout"]["words"], marks, checks)
         quiz = section_quiz(path, chapter)
         shown = None
         if quiz:
@@ -436,7 +441,7 @@ class Reader:
             )
         return {
             **data,
-            **_context(path, chapter, data["version"]),
+            **_context(path, chapter, data),
             "book": book,
             "chapter": chapter,
             "position": position,
@@ -677,7 +682,6 @@ class Reader:
         units = {}
         places = {}
         rendered = []
-        content_rendered = []
         groups = []
         for number, block_units in enumerate(
             self.analyse_blocks(blocks, glossary, steps, lexicon_revision)
@@ -689,13 +693,7 @@ class Reader:
                 units[word_id] = unit
                 places[word_id] = WordPlace(number, unit.start, unit.end)
                 spans[unit.start] = (unit.end, word_id)
-            content_spans = {
-                start: span
-                for start, span in spans.items()
-                if units[span[1]].kind == tags.KIND_CONTENT
-            }
             paragraph_groups = []
-            content_groups = []
             glosses = english_gloss_spans(paragraph)
             for match in PAGE_GROUP.finditer(paragraph):  # as books.blocks numbers them
                 start, end = match.span()
@@ -706,20 +704,9 @@ class Reader:
                 paragraph_groups.append(
                     flag_glosses(group_pieces(paragraph, start, end, spans), start, glosses)
                 )
-                content_groups.append(group_pieces(paragraph, start, end, content_spans))
             rendered.append(paragraph_groups)
-            content_rendered.append(content_groups)
-        # Only content words identify a chapter version: other kinds do not change what a
-        # bookmark or a visual mark refers to.
-        content_lemmas = {
-            key: unit.resolved.lemma
-            for key, unit in units.items()
-            if unit.kind == tags.KIND_CONTENT
-        }
-        identity = [title, content_rendered, content_lemmas]
-        version = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
         return {
-            "version": version,
+            "version": section_version(title, paragraphs),
             "paragraphs": rendered,
             "units": units,
             "layout": ChapterLayout(paragraphs, groups, places),
@@ -842,12 +829,59 @@ class ReadingHistory:
         return position.start if position else 0, marked, checked
 
 
-def _context(path: Path, chapter: int, version: str) -> dict:
-    """What a model wrote for the chapter's popups: `context`, word id -> the meaning of a word
-    or the job of a grammar piece in this passage; `constructions`, grammar word id -> the form
-    and the word ids of the grammar point it belongs to (tapped and shown as one)."""
-    words = chapter_meanings(path, chapter, version, "words")
-    grammar = chapter_meanings(path, chapter, version, "grammar")
+def marks_on_current_units(
+    places: dict[str, dict], marked: list[str], checked: list[str]
+) -> tuple[list[str], list[str]]:
+    """The stored marks of a section as marks on its units of today: (tapped, checked) word ids.
+
+    `places`: word id -> the paragraph, start and end of each current unit. A mark is stored
+    under the word id of its day; when the analysis has changed since, the unit that now
+    holds that position carries it, and a position in no unit carries none. A unit is tapped
+    if any mark in it is a tap, else checked, as reading evidence counts it (`unit_outcomes`)."""
+    unit_at = {
+        (place["paragraph"], offset): word
+        for word, place in places.items()
+        for offset in range(place["start"], place["end"])
+    }
+
+    def units(word_ids: list[str]) -> set[str]:
+        positions = (tuple(int(part) for part in word.split(":")) for word in word_ids)
+        return {unit_at[position] for position in positions if position in unit_at}
+
+    tapped = units(marked)
+    return sorted(tapped), sorted(units(checked) - tapped)
+
+
+def _context(path: Path, chapter: int, data: dict) -> dict:
+    """What a model wrote for the popups of the chapter `data` (its prepared page): `context`,
+    word id -> the meaning of a word or the job of a grammar piece in this passage;
+    `constructions`, grammar word id -> the form and the word ids of the grammar point it
+    belongs to (tapped and shown as one).
+
+    The meanings were written for the units of their day. One is shown only where that unit
+    is still there, with the same written form and lemma; a grammar point only when that holds
+    for every unit of it."""
+    words = chapter_meanings(path, chapter, data["version"], "words")
+    grammar = chapter_meanings(path, chapter, data["version"], "grammar")
+
+    def current(key: str, entry: dict) -> bool:
+        unit = data["words"].get(key)
+        return (
+            unit is not None
+            and unit["lemma"] == entry["lemma"]
+            and data["layout"]["words"][key]["surface"] == entry["surface"]
+        )
+
+    words = {key: entry for key, entry in words.items() if current(key, entry)}
+    grammar = {key: entry for key, entry in grammar.items() if current(key, entry)}
+    grammar = {
+        key: entry
+        for key, entry in grammar.items()
+        if all(
+            member in data["words"] and (member in grammar or member in words)
+            for member in entry["group"]
+        )
+    }
     return {
         "context": {key: entry["meaning"] for key, entry in {**words, **grammar}.items()},
         "constructions": {

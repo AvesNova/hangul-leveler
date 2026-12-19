@@ -1,12 +1,13 @@
 """Rolling-origin replay of the reading log: the static fit at every page turn and the causal
 forecasts it is checked with.
 
-Every page turn in the reading log is a present: the moment a page (its first completed view)
-was shown. At each present the static model is fitted on the evidence of every source known
-before it (quiz answers, reading outcomes of any book, ordered by when they became known, never
-by book position); evidence from before a book was opened is there from that book's first page.
-Each reading outcome is evidence at its own repeat count (`reading_occasions`), so the fit
-carries the repeat terms of the reading scale itself (strength_models.py).
+Every view of the reading log that read text for the first time (`reading_evidence.PageView`)
+is a present, at the moment it was shown. At each present the static model is fitted on the
+evidence of every source known before it (quiz answers, reading outcomes of any book, ordered by
+when they became known, never by book position); evidence from before a book was opened is
+there from that book's first page. Each reading outcome is evidence at its own repeat count
+(`reading_occasions`), so the fit carries the repeat terms of the reading scale itself
+(strength_models.py).
 
 For a present n, each later occurrence m of the book's text, from the page shown at n to the end
 of the section `SECTIONS_AHEAD` sections past n's (as far ahead as the rewriter writes), is a
@@ -64,7 +65,7 @@ class BookOccurrence:
     book: str
     section: int  # the reader chapter: a section of a rewritten book
     page: int  # index of its page among the book's pages read, in book order
-    shown_at: datetime  # when its page (first completed view) was shown
+    shown_at: datetime  # when the view that read it first was shown
     available_at: datetime  # when its outcome was known
     outcome_at: datetime  # the first tap or check, or the page's completion when neither
     unit: ResolvedSpan
@@ -101,9 +102,10 @@ class Present:
 def book_texts(
     events: Sequence[ReadingEvent], resolve_page: PageResolver
 ) -> dict[str, list[BookOccurrence]]:
-    """Each book's occurrences on the pages read (first completed views), in book order:
-    reader chapter, then first page group; one occurrence per current content unit."""
-    read = [view for view in page_views(events) if view.first_completion]
+    """Each book's occurrences in the views that read text for the first time (the words each
+    counts, `PageView`), in book order: reader chapter, then first page group; one occurrence
+    per current content unit."""
+    read = [view for view in page_views(events) if view.first_reading]
     texts = {}
     by_book = sorted(read, key=lambda view: view.shown.book)
     for book, views in groupby(by_book, key=lambda view: view.shown.book):

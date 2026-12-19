@@ -14,6 +14,8 @@ guesses at. Image blocks are never scored, never rendered and never counted (`im
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -124,6 +126,17 @@ def split_chapters(source: str, fallback_title: str) -> list[tuple[str, str]]:
 
 def _plain(paragraph: str) -> str:
     return re.sub(r"^[#*\s]+|[*\s]+$", "", paragraph)
+
+
+def section_version(title: str, paragraphs: list[str]) -> str:
+    """Identifies the text of a section: its title and its paragraphs as `split_blocks` gives
+    them, image blocks left out.
+
+    Everything stored about a place in a section is stored under this id: a word id is a
+    paragraph number and an offset in it, a page is a range of its whitespace groups. The id
+    depends on the text alone, so bookmarks, marks and popup meanings stay with their section
+    when the analysis of the text changes (a new name, a corrected lemma, a lexicon update)."""
+    return hashlib.sha256(json.dumps([title, paragraphs]).encode()).hexdigest()[:16]
 
 
 def split_blocks(body: str, title: str) -> list[Block]:

@@ -203,7 +203,7 @@ def test_reader_level_gives_bands_and_examples():
     assert len(known) == 30 and all(int(word[2:]) <= 100 for word in known)
 
 
-def test_the_reader_parts_list_known_words_and_stars():
+def test_the_known_list_part_alone_lists_the_known_words_in_bands():
     entries = {
         (f"낱말{rank}", "NNG"): SimpleNamespace(lemma=f"낱말{rank}", rank=rank)
         for rank in range(1, 6)
@@ -213,13 +213,12 @@ def test_the_reader_parts_list_known_words_and_stars():
     level = reader_level(
         lexicon,
         lambda lemmas: [chance[lemma] for lemma in lemmas],
-        parts=("known-list", "star-list"),
+        parts=("known-list",),
     )
     assert "Known with a chance of 95% to 100% (1 words): 낱말1" in level
     assert "Known with a chance of 70% to 80% (1 words): 낱말2" in level
     assert "almost surely know" not in level  # the part named `level` was not asked for
-    # the surest first: 98% known is 5 stars, 75% 4, 55% 3, 35% 2, 5% 1
-    assert level.endswith("낱말1 5\n낱말2 4\n낱말3 3\n낱말4 2\n낱말5 1")
+    assert "낱말3" not in level and "낱말5" not in level  # known with a chance under 70%
 
 
 def test_pronouns_are_counted_with_a_particle():

@@ -94,6 +94,7 @@ def _read_up_to(reader: Reader, chapter: int, end: int, minutes: int) -> None:
 def _reader(settings: AppSettings) -> Reader:
     reader = Reader(settings)
     reader.load_model = lambda key: MadeUpLearner()
+    reader.learner()  # the server fits when it starts; a page is built with the model at hand
     return reader
 
 

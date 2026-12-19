@@ -190,11 +190,18 @@ def run_block(blocks: WordBlocks, step: Step, policy, seconds_per_item: float = 
 
 
 def read_page(
-    blocks: WordBlocks, chapter: int, lemmas: list[str], marks=(), seconds=60.0, first_group=0
+    blocks: WordBlocks,
+    chapter: int,
+    lemmas: list[str],
+    marks=(),
+    seconds=60.0,
+    first_group=0,
+    turned=True,
 ):
-    """Log a completed page of `lemmas` (space-separated) shown now and turned `seconds`
-    later, with (seconds, kind, index of the word) marks; the clock ends at the page turn.
-    Pages of one section must start at different groups to count as different pages."""
+    """Log a view of a page of `lemmas` (space-separated) shown now and turned `seconds` later
+    (not `turned`: left then, the app going to the background), with (seconds, kind, index of
+    the word) marks; the clock ends when the view does. Pages of one section must start at
+    different groups to be different text."""
     words = {f"0:{index}": lemma for index, lemma in enumerate(lemmas)}
     common = dict(visit=uuid4(), page_view=uuid4(), book=BOOK, chapter=chapter, version="a" * 16)
     common |= dict(start=first_group, end=first_group + len(lemmas))
@@ -208,7 +215,7 @@ def read_page(
 
     shown = event("shown", 0, baseline=dict.fromkeys(words), **page_snapshot_fields(words))
     marked = [event(kind, at, word=f"0:{index}") for at, kind, index in marks]
-    blocks.reading_log.append([shown, *marked, event("advance", seconds)])
+    blocks.reading_log.append([shown, *marked, event("advance" if turned else "hidden", seconds)])
     blocks.now.tick(seconds=seconds)
     return shown
 
@@ -1141,7 +1148,9 @@ def test_two_reading_reviews_never_share_a_time(blocks):
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     reviewed = words_of(blocks, "C", chapter=0)[0]
     blocks.now.tick(hours=1)
-    read_page(blocks, 1, [reviewed, reviewed, reviewed], seconds=0.0)  # turned at once
+    # read with the page left open, then turned at once on coming back: one moment for all
+    read_page(blocks, 1, [reviewed, reviewed, reviewed], seconds=6.0, turned=False)
+    read_page(blocks, 1, [reviewed, reviewed, reviewed], seconds=0.0)
     blocks.start(BOOK, 1)
     reviews = logged(blocks, "reading_review")
     times = [datetime.fromisoformat(review["review_time"]) for review in reviews]

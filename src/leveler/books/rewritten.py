@@ -80,9 +80,10 @@ def meanings_file(directory: Path, chapter: int, kind: str) -> Path:
 
 
 def chapter_meanings(book_path: Path, chapter: int, version: str, kind: str) -> dict[str, dict]:
-    """word id -> the entry written for this chapter version (meaning; for grammar also the
-    construction's form and group); empty when there are none, or they were written for another
-    version of the chapter (the ids would not match)."""
+    """word id -> the entry written for this chapter version (the unit's lemma and written form,
+    its meaning; for grammar also the construction's form and group); empty when there are
+    none, or they were written for another text of the chapter (`blocks.section_version`; the
+    ids would not match)."""
     path = meanings_file(book_path.parent / MEANINGS_DIR, chapter, kind)
     if not path.is_file():
         return {}
