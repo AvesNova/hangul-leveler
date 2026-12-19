@@ -4,7 +4,8 @@ Every page names its scripts and styles by an address that carries this version,
 can never reuse an older copy (a phone kept old scripts in memory across page loads, whatever
 the cache headers said), and a page left open learns from `/app-version` that it is out of
 date and reloads itself. The files are read from disk on every request, so the version follows
-them as soon as they change.
+them as soon as they change. The commit the server started from is part of it, so a page left
+open also reloads after a restart on new code, and its version line is the server's.
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+
+from leveler.app.code_version import STARTED_FROM
 
 PACKAGE_DIR = Path(__file__).parent
 STATIC_DIR = PACKAGE_DIR / "static"
@@ -27,8 +30,9 @@ def versioned_files() -> list[Path]:
 
 
 def asset_version() -> str:
-    """A hash of the names, sizes and change times of `versioned_files()`."""
-    digest = hashlib.sha256()
+    """A hash of the names, sizes and change times of `versioned_files()`, and of the commit
+    the server started from."""
+    digest = hashlib.sha256(STARTED_FROM.short_hash.encode())
     for path in versioned_files():
         status = path.stat()
         digest.update(f"{path.name}:{status.st_size}:{status.st_mtime_ns};".encode())

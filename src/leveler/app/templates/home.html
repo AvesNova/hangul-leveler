@@ -13,6 +13,7 @@
   <button type="button" id="sync" class="button quiet">Sync</button>
   <span id="sync-status" role="status"></span>
 </p>
+<p class="note">Version {{ version_line() }}</p>
 <script type="module">
   import { syncButton } from "/static/sync.js";
   const status = document.getElementById("sync-status");

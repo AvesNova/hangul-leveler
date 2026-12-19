@@ -445,6 +445,28 @@ def test_pages_name_their_scripts_by_the_app_version(client):
     assert client.get(f"/static/word_block.js?v={version}").status_code == 200
 
 
+def test_pages_show_the_commit_the_server_started_from(client, monkeypatch):
+    from leveler.app import code_version
+
+    started = code_version.STARTED_FROM
+    assert started == code_version.checkout_commit() and started.short_hash and started.committed
+    line = f"Version {started.short_hash} · {started.committed}"
+    assert line + "</p>" in client.get("/").text
+    assert line + "</p>" in client.get("/reader").text
+    # the checkout moved on while the server kept running: the line says a restart is pending
+    monkeypatch.setattr(code_version, "checkout_commit", lambda: code_version.Commit("0a1b2c3", ""))
+    moved = f"{line} (restart pending: the files are at 0a1b2c3)</p>"
+    assert moved in client.get("/").text and moved in client.get("/reader").text
+
+
+def test_app_version_changes_with_the_commit_the_server_started_from(monkeypatch):
+    from leveler.app import assets, code_version
+
+    before = assets.asset_version()
+    monkeypatch.setattr(assets, "STARTED_FROM", code_version.Commit("0a1b2c3", ""))
+    assert assets.asset_version() != before
+
+
 def test_app_version_follows_the_files(tmp_path, monkeypatch):
     from leveler.app import assets
 
