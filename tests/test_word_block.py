@@ -102,6 +102,11 @@ def rewritten_book(private: Path, sections: int = 3) -> None:
     source.parent.mkdir(parents=True)
     source.write_text("# 장\n\n민지가 학교에 갔다.", encoding="utf-8")
     write_active_run(source, ["민지"])
+    write_sections(private, sections)
+
+
+def write_sections(private: Path, sections: int) -> None:
+    """The rewritten book as it is once `sections` sections are written."""
     question = {"question": "Where?", "options": list("vwxyz"), "answer": "C", "paragraphs": [1]}
     records = [
         {
@@ -253,6 +258,56 @@ def words_of(blocks: WordBlocks, lane: str, chapter: int | None = None) -> list[
 
 
 # ---- assignment and the flow of a block --------------------------------------------------
+
+
+def read_to_the_end_of_the_written_text(blocks: WordBlocks) -> None:
+    for chapter in range(3):
+        run_block(blocks, blocks.start(BOOK, chapter), lambda word: GOOD)
+
+
+def test_a_section_written_after_the_block_before_it_gets_a_block_for_its_words(blocks, app):
+    read_to_the_end_of_the_written_text(blocks)
+    assert blocks.state.sections_awaited == {(BOOK, 3)}
+    assert blocks.start(BOOK, 2).done  # while the next section is not written: nothing more
+    write_sections(app.state.reader.settings.private_repo, 4)
+    blocks.now.tick(hours=2)
+    step = blocks.start(BOOK, 2)  # the reader goes on
+    assert not step.done
+    assignment = logged(blocks, "assignment")[-1]
+    # the new section has not been read: its words can be taught before it, as always
+    assert (assignment["chapter"], assignment["late"]) == (3, False)
+    assert {w["timing_probability"] for w in assignment["words"] if w["lane"] in "BC"} == {0.5}
+    assert not blocks.state.sections_awaited
+    starts = logged(blocks, "block_start")
+    assert [(start["chapter"], start["trigger"]) for start in starts][2:] == [
+        (2, "section_end"),
+        (2, "section_end"),
+    ]
+    assert comparable(LaneState.from_log(blocks.log)) == comparable(blocks.state)
+    run_block(blocks, step, lambda word: GOOD)
+    assert blocks.start(BOOK, 2).done  # once: the section's words are assigned now
+    assert len(logged(blocks, "block_start")) == 4
+
+
+def test_a_late_section_the_reader_has_already_opened_is_assigned_late(blocks, app):
+    read_to_the_end_of_the_written_text(blocks)
+    write_sections(app.state.reader.settings.private_repo, 4)
+    read_page(blocks, 3, ["가", "나"], turned=False)  # opened from the list of sections
+    assert not blocks.start(BOOK, 2).done
+    assignment = logged(blocks, "assignment")[-1]
+    assert (assignment["chapter"], assignment["late"]) == (3, True)
+    assert {w["timing"] for w in assignment["words"] if w["lane"] in "BC"} == {"after"}
+
+
+def test_a_section_whose_words_could_not_be_assigned_is_not_awaited_again(blocks, app):
+    read_to_the_end_of_the_written_text(blocks)
+    write_sections(app.state.reader.settings.private_repo, 4)
+    blocks.candidates.in_text = lambda book_path, chapter, tracked: ([], {})
+    run_block(blocks, blocks.start(BOOK, 2), lambda word: GOOD)
+    skipped = logged(blocks, "assignment_skipped")[-1]
+    assert (skipped["chapter"], skipped["reason"]) == (3, "no_candidates")
+    assert not blocks.state.sections_awaited
+    assert blocks.start(BOOK, 2).done
 
 
 def test_the_first_block_assigns_the_section_just_read_late_and_the_next_one(blocks):
@@ -1272,6 +1327,7 @@ def comparable(state: LaneState) -> tuple:
     return (
         state.words,
         state.assigned_sections,
+        state.sections_awaited,
         state.blocks,
         state.block_of_section,
         state.reading_reviews,

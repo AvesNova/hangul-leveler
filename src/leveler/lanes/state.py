@@ -7,9 +7,11 @@ the state is always exactly what the log says: `LaneState.from_log(path)` rebuil
 Lines are never rewritten. A change of mind about an answered item is an `answer_correction`
 line that carries the item's taps and, for a card, its grade and the word's memory as they
 are after the change. Lines are read in the current shape only: a log in an older shape is
-converted once. A line of a kind this module does not know is an error. Two kinds are
-records that change no state (`RECORD_ONLY_KINDS`): a section whose words were not assigned,
-and a request for the cards due now that had nothing to show.
+converted once. A line of a kind this module does not know is an error. One kind is a
+record that changes no state (`RECORD_ONLY_KINDS`): a request for the cards due now that had
+nothing to show. A section whose words were not assigned (`assignment_skipped`) changes one
+thing: a section that was not written yet is awaited (`LaneState.sections_awaited`), so that
+its words are assigned once it is.
 
 Every line about an item (`item_shown`, the three answer kinds, `answer_correction`) names its
 `answer_scale`. An item of today is on the four buttons (`observations.FOUR_BUTTON_SCALE`):
@@ -51,7 +53,9 @@ KIND_BLOCK_END = "block_end"
 # record, no block.
 KIND_STUDY_NOW_NOTHING_DUE = "study_now_nothing_due"
 # Kinds written as a record only: they change no state.
-RECORD_ONLY_KINDS = frozenset({KIND_ASSIGNMENT_SKIPPED, KIND_STUDY_NOW_NOTHING_DUE})
+RECORD_ONLY_KINDS = frozenset({KIND_STUDY_NOW_NOTHING_DUE})
+# Why a section's assignment was skipped: the reader reached the end of the written text
+SKIPPED_NOT_WRITTEN_YET = "section_not_written_yet"
 
 ITEM_CARD = "card"
 ITEM_PROBE = "probe"
@@ -191,6 +195,9 @@ class LaneState:
     def __init__(self) -> None:
         self.words: dict[str, TrackedWord] = {}
         self.assigned_sections: set[tuple[str, int]] = set()
+        # The sections that were not written yet when their words were to be assigned, and
+        # for which no assignment has been tried since.
+        self.sections_awaited: set[tuple[str, int]] = set()
         self.blocks: dict[str, Block] = {}
         self.block_of_section: dict[tuple[str, int], str] = {}
         self.showings: dict[str, Showing] = {}
@@ -217,8 +224,16 @@ class LaneState:
             raise ValueError(f"word lanes log: unknown kind {kind!r} (line id {event.get('id')})")
         handler(event)
 
+    def _apply_assignment_skipped(self, event: dict) -> None:
+        section = (event["book"], event["chapter"])
+        if event["reason"] == SKIPPED_NOT_WRITTEN_YET:
+            self.sections_awaited.add(section)
+        else:
+            self.sections_awaited.discard(section)
+
     def _apply_assignment(self, event: dict) -> None:
         self.assigned_sections.add((event["book"], event["chapter"]))
+        self.sections_awaited.discard((event["book"], event["chapter"]))
         for word in event["words"]:
             self.words[word["word"]] = TrackedWord(
                 word["word"],

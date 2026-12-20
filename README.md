@@ -92,6 +92,14 @@ the page asks for one item at a time and runs it with the vocabulary quiz's scre
 Everything is logged to `reader/word_lanes.jsonl` in the private repo, from which the server's
 state is rebuilt; a changed answer is a new `answer_correction` line, never an edit.
 
+A section's words are assigned at the block before it, so that some can be taught before they
+are read. When the reader reaches the end of the written text, the next section's assignment is
+skipped (`assignment_skipped`, reason `section_not_written_yet`) and the page says that the next
+section is not written yet, then that it is ready. Going on from there opens a second block for
+the section just read: it assigns the new section's words and shows the cards that fell due in
+the wait. A section the reader had already opened is assigned late (no word of it is
+pre-taught).
+
 Every item, here and in the vocabulary quiz, is the same one or two screens:
 
 - **Screen 1:** the word and four buttons in one row: Unknown, Familiar, Guess, Known. The tap

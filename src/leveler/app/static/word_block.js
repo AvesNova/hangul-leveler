@@ -21,6 +21,7 @@ const NOT_SAVED = "Could not save. Tap again.";
 
 let open = false;
 let finished = null;
+let itemShown = false; // whether the block on show has shown an item
 let startedAt = ""; // local ISO time the block was opened on this page
 let item = null; // the item on show: {showing, word, follow_up: {screens, meaning}}
 // The item answered before it: {item, responses: {answer, self_grade}} (its two taps).
@@ -50,7 +51,7 @@ function close(message) {
   corrections = [];
   const done = finished;
   finished = null;
-  done(message);
+  done(message, itemShown);
 }
 
 // Posts to the block and returns the reply; throws when the server did not take it
@@ -70,8 +71,9 @@ const unlessRefused = (error) => { if (!error.refused) throw error; };
 const blockUrl = (content) =>
   `${base}/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/word-block`;
 
-// Opens the block after the section `content` once `ready` has resolved; `onFinished()` runs
-// when the block is over, when there is none, and when the server cannot be reached.
+// Opens the block after the section `content` once `ready` has resolved; `onFinished(message,
+// shown)` runs when the block is over, when there is none, and when the server cannot be
+// reached; `shown` says whether the block showed an item.
 export function openWordBlock(content, onFinished, ready) {
   const request = () => fetch(blockUrl(content), { cache: "no-store" });
   return openBlock(request, onFinished, ready, false);
@@ -88,6 +90,7 @@ export function studyNow(content, position, onFinished, ready) {
 
 async function openBlock(request, onFinished, ready, fromMenu) {
   open = true;
+  itemShown = false;
   finished = onFinished;
   await ready;
   const slow = setTimeout(() => {
@@ -132,6 +135,7 @@ function take(step) {
 // ---- one item: walk its screens ----------------------------------------------------------
 
 function showItem() {
+  itemShown = true;
   responses = newResponses();
   timeline = new Timeline(startedAt);
   screenIndex = 0;

@@ -78,6 +78,7 @@ from leveler.lanes.settings import POOL_OUT_OF_TEXT, READING_REVIEW_LANE, LaneSe
 from leveler.lanes.state import (
     ITEM_CARD,
     ITEM_EXTRA,
+    SKIPPED_NOT_WRITTEN_YET,
     TRIGGER_MENU,
     TRIGGER_SECTION_END,
     Block,
@@ -247,7 +248,12 @@ class WordBlocks:
 
     def start(self, book: str, chapter: int) -> Step:
         """The first item of the block after section `chapter` of `book` (or of what is left
-        of it, after a reload); a done step when the section has no block (any more)."""
+        of it, after a reload); a done step when the section has no block (any more).
+
+        A section can have a second block: when the next section was not written yet at its
+        block and has been written since (`next_section_arrived`), the reader going on gets
+        a block that assigns that section's words, so that they can still be taught before
+        they are read, and shows what has fallen due in the wait."""
         path = self.experiment_book(book, chapter)
         if path is None:
             return Step()
@@ -255,11 +261,13 @@ class WordBlocks:
             state = self.state
             now = self.now()
             existing = state.blocks.get(state.block_of_section.get((book, chapter), ""))
-            if existing is not None:
+            if existing is not None and not (
+                existing.ended and self.next_section_arrived(path, chapter)
+            ):
                 return self.current_step(existing, now)
             views = self.page_views()
             self.take_readings(views, now)
-            self.assign_sections(path, chapter, now)
+            self.assign_sections(path, chapter, views, now)
             seconds = section_reading_seconds(
                 views, book, chapter, self.settings.longest_counted_page_seconds
             )
@@ -990,20 +998,29 @@ class WordBlocks:
 
     # ---- assignment -----------------------------------------------------------------------
 
-    def assign_sections(self, book_path: Path, chapter: int, now: datetime) -> None:
+    def next_section_arrived(self, book_path: Path, chapter: int) -> bool:
+        """Whether the section after `chapter` was not written yet when its words were to be
+        assigned and is written now."""
+        awaited = (book_path.parent.name, chapter + 1) in self.state.sections_awaited
+        return awaited and chapter + 1 < len(self.reader.chapters(book_path))
+
+    def assign_sections(
+        self, book_path: Path, chapter: int, views: list[PageView], now: datetime
+    ) -> None:
         """Assign words for the section after the one just read (it is normally written
         already), and for the one just read if it has none (the experiment's first block, or
-        a section that was not written in time): that one is late, its words cannot be
-        pre-taught."""
+        a section the reader opened without a block before it). A section the reader has
+        already been shown a page of is late: its words cannot be pre-taught."""
         book = book_path.parent.name
         written = len(self.reader.chapters(book_path))
+        opened = {view.shown.chapter for view in views if view.shown.book == book}
         for section in (chapter, chapter + 1):
             if (book, section) in self.state.assigned_sections:
                 continue
             if section >= written:
-                self.skip_assignment(book, section, "section_not_written_yet", now)
+                self.skip_assignment(book, section, SKIPPED_NOT_WRITTEN_YET, now)
                 continue
-            self.assign_section(book_path, section, section <= chapter, now)
+            self.assign_section(book_path, section, section <= chapter or section in opened, now)
 
     def skip_assignment(self, book: str, chapter: int, reason: str, now: datetime) -> None:
         self.write(events.KIND_ASSIGNMENT_SKIPPED, now, book=book, chapter=chapter, reason=reason)

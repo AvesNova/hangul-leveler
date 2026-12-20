@@ -138,7 +138,12 @@ function keepNextReady() {
   // Nothing is ever written after the last chapter of a book that is not a retelling.
   const last = chapter + 1 >= library.books[book].chapters.length;
   if (last && data.following === "end_of_book") return;
-  fetchChapter(book, chapter + 1).catch(() => {
+  fetchChapter(book, chapter + 1).then(() => {
+    // The reader is waiting at the end of the written text: say that it goes on.
+    if (data.book !== book || data.chapter !== chapter || element("end-of-text").hidden) return;
+    element("end-of-text-message").textContent = NEXT_SECTION_READY;
+    element("end-of-text-recheck").textContent = "Continue";
+  }, () => {
     nextRetry = setTimeout(() => {
       if (data.book === book && data.chapter === chapter) keepNextReady();
     }, NEXT_RETRY_MS);
@@ -410,6 +415,7 @@ function paginate() {
 // (the section list comes with the section), then goes on to it or says there is none. The
 // server's `following` says why: the source has more text, or this is the end of the book.
 const endOfText = element("end-of-text");
+const NEXT_SECTION_READY = "The next section is ready.";
 const END_OF_TEXT_MESSAGES = {
   not_written_yet: "The next section is not written yet.",
   end_of_book: "This is the end of the book.",
@@ -424,12 +430,21 @@ async function showEndOfText() {
   } catch { /* out of reach: the message of the copy in hand stands */ }
   if (data.book !== book || data.chapter !== chapter) return;
   if (chapter + 1 < library.books[book].chapters.length) {
-    void openChapter(book, chapter + 1, "start");
+    // It was written after this section's block: the server then has a second block, for
+    // the new section's words, which are taught before they are read.
+    const section = data;
+    void openWordBlock(section, () => {
+      syncReadingClock();
+      void openChapter(book, chapter + 1, "start");
+    }, queueSent());
+    syncReadingClock();
     return;
   }
   element("end-of-text-message").textContent = END_OF_TEXT_MESSAGES[following]
     ?? END_OF_TEXT_MESSAGES.unknown;
+  element("end-of-text-recheck").textContent = "Check again";
   endOfText.hidden = false;
+  keepNextReady(); // asks until the section is written, and says so here when it is
 }
 
 element("end-of-text-recheck").addEventListener("click", () => {
@@ -475,8 +490,13 @@ function turn(direction) {
       keepNextReady(); // again while the quiz is answered: the newest copy of what comes next
       const section = data;
       // The block waits for the page times just logged: its length follows them.
-      const wordBlock = () => {
-        void openWordBlock(section, () => { syncReadingClock(); go(); }, queueSent());
+      // After a block that showed items the server is asked once more: the next section may
+      // have been written meanwhile, and its words then get a block of their own before it.
+      const wordBlock = (askAgain = true) => {
+        void openWordBlock(section, (_message, shown) => {
+          syncReadingClock();
+          if (shown && askAgain) wordBlock(false); else go();
+        }, queueSent());
         syncReadingClock();
       };
       // An out-of-date page reloads here, before the quiz and the block, which need the
@@ -486,7 +506,7 @@ function turn(direction) {
       void reloadIfOutOfDate().then(() => {
         endingSection = false;
         if (quizPending(section.quiz)) {
-          openQuiz(section, wordBlock);
+          openQuiz(section, () => wordBlock());
           syncReadingClock();
         } else {
           wordBlock();
