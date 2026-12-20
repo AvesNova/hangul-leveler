@@ -1,6 +1,7 @@
 """The vocabulary plan: which hard words of a section code keeps, introduces or leaves to the
 rewriter, with a made-up learner model."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer
@@ -151,3 +152,24 @@ def test_a_section_is_planned_after_the_text_before_it_as_written_or_planned():
     # planned (its kept words, where its source has them)
     assert placed(next_chapter)[:4] == [(lemma, at - 10) for lemma, at in placed(second)]
     assert len(next_chapter.units_before) > 4
+
+
+def test_without_keep_words_every_unknown_word_is_left_to_the_rewriter():
+    first, second = _plans(PlanSettings(introduction_share=1.0, keep_words=False))
+    assert _groups(first) == {"쉬운": FREE, "자주": REPLACE, "드문": REPLACE}
+    assert _groups(second) == {"쉬운": FREE, "자주": REPLACE, "흔한": REPLACE}
+
+
+def test_a_kept_word_that_must_recur_is_replaced_where_it_no_longer_does():
+    # 자주 is worth 1 + 0.5 * 5 = 3.5 in the first section and 1 + 0.5 * 4 = 3.0 in the second
+    settings = PlanSettings(
+        introduction_share=1.0,
+        near_eojeol=10,
+        far_weight=0.5,
+        least_keep_value=3.2,
+        free_tap=0.2,
+    )
+    first, second = _plans(settings)
+    assert _groups(first)["자주"] == INTRODUCED and _groups(second)["자주"] == KEPT
+    first, second = _plans(replace(settings, kept_must_recur=True))
+    assert _groups(first)["자주"] == INTRODUCED and _groups(second)["자주"] == REPLACE

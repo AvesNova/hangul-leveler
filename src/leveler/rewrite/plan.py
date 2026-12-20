@@ -63,6 +63,12 @@ class PlanSettings:
     # True: the words that recur most are introduced first, whatever they cost; False: the
     # most recurrence per expected tap first, which favours words the reader nearly knows
     most_recurring_first: bool = True
+    # Experiment switches of 2026-12-20 (each goes, with the losing option, once decided):
+    # False: no word is kept or introduced; every word that is not free is to be replaced
+    keep_words: bool = True
+    # True: a word introduced earlier is kept in a section only while it still passes the
+    # test a new word must pass (`least_keep_value`); otherwise it is to be replaced there
+    kept_must_recur: bool = False
 
 
 @dataclass(frozen=True)
@@ -177,10 +183,15 @@ def plan_sections(
                 in_book,
                 ranks.get(lemma),
             )
-            if lemma in kept:
+            still_worth_it = (
+                not settings.kept_must_recur or word.keep_value >= settings.least_keep_value
+            )
+            if lemma in kept and still_worth_it:
                 plan.words.append(_grouped(word, KEPT))
             elif word.tap_chance < settings.free_tap:
                 plan.words.append(_grouped(word, FREE))
+            elif lemma in kept or not settings.keep_words:
+                plan.words.append(word)
             else:
                 candidates.append(word)
         left = plan.budget_taps - plan.taps(FREE) - plan.taps(KEPT)

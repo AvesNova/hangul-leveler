@@ -12,7 +12,7 @@ from leveler.books.blocks import Block
 from leveler.books.rewritten import rewritten_slug
 
 from .difficulty import SectionScorer
-from .level import DEFAULT_PARTS, reader_level
+from .level import DEFAULT_PARTS, TapChances, reader_level
 
 
 class Library:
@@ -64,15 +64,20 @@ class Library:
     ) -> str:
         """The reader's description with the named parts of their level (level.py), from the
         learner model's first-meeting tap chances in `glossary_book`'s rewrite."""
+        return reader_level(
+            self.reader.lexicon(revision(self.settings.lexicon)),
+            self.tap_chances(glossary_book),
+            parts=parts,
+        )
+
+    def tap_chances(self, glossary_book: Path) -> TapChances:
+        """A function giving the learner model's first-meeting tap chance of each lemma (in
+        dictionary form) in `glossary_book`'s rewrite."""
         learner = self.reader.learner()
         if learner is None:
             raise SystemExit("the learner model has no observations to fit")
         reading_book = rewritten_slug(glossary_book.parent.name)
-        return reader_level(
-            self.reader.lexicon(revision(self.settings.lexicon)),
-            lambda lemmas: (1 - learner.reading(list(lemmas), None, reading_book)).tolist(),
-            parts=parts,
-        )
+        return lambda lemmas: (1 - learner.reading(list(lemmas), None, reading_book)).tolist()
 
     def names(self, glossary_book: Path):
         """A function giving the names and invented terms of `glossary_book` (the terms the

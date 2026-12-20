@@ -10,6 +10,12 @@ in order, each named:
   ease       one job, the difficulty: the hard words outside the keep list and the less-known
              words of crowded places, told another way (planned.ease_points). Not made when
              the last pass was an `ease` that gained less than `EASE_STALL`
+  best-draft `DRAFTS` drafts, each a conversation of its own; the one with the fewest lost
+             facts, then the lowest rate, is the text the next pass starts from
+  redraft    the whole section told again from the source by a rewriter that sees its last
+             text and the words of it that are too hard (not made when nothing is)
+  polish     `natural` without the referee for the paragraphs changed since the text was
+             last written for naturalness, the rest given as context
   fix        one job, what is wrong: the facts a reader got wrong twice (the checker is asked
              the failed ones again; a fact right the second time counts as kept) and the
              keep words that went missing. The rewriter may answer that nothing needs changing
@@ -50,6 +56,7 @@ from .planned import (
     plan_check_report,
 )
 from .prompts import (
+    AVOID_WORDS,
     EASE_TASK,
     FIX_TASK,
     NATURAL_REFEREE,
@@ -57,6 +64,8 @@ from .prompts import (
     NATURAL_SYSTEM,
     PLAN_DRAFT_FORMAT,
     PLAN_REPAIR_TASK,
+    POLISH_TASK,
+    REDRAFT_TASK,
     numbered,
 )
 from .questions import Graded, Question, check_facts
@@ -77,6 +86,7 @@ NATURAL_MARGIN = 0.05
 # followed by another. A guess: a Haiku rewriter's repairs stopped gaining after the third
 # (series of 2026-12-15), and 0.15 is about one expected tap in a section of 800 eojeol.
 EASE_STALL = 0.15
+DRAFTS = 3  # of a `best-draft` pass
 
 
 @dataclass
@@ -137,10 +147,13 @@ class Telling:
     # the rewriter's own list of unknown words it left in, by the attempt it came with
     kept_words: dict[int, list[dict]] = field(default_factory=dict)
     choices: list[dict] = field(default_factory=list)  # every choice of the code referee
+    # by how much the last attempt lowered the rate, when it was an `ease`; else None
+    last_ease_gain: float | None = None
 
     def add(self, shop: Workshop, attempt: Attempt) -> int:
         self.attempts.append(attempt)
         self.checks.append(shop.check(attempt.paragraphs))
+        self.last_ease_gain = None
         return len(self.attempts) - 1
 
     def needs_repair(self) -> bool:
@@ -152,12 +165,60 @@ class Telling:
         return self.kept_words[max(earlier)] if earlier else []
 
 
-def draft(shop: Workshop, telling: Telling) -> None:
-    reply = shop.rewriter(PLAN_DRAFT_FORMAT)
+def _words_not_to_use(shop: Workshop, telling: Telling) -> str:
+    """The block of a rewriter request naming the words not to use (empty: no block): the
+    arm's, from earlier sections, and with the brief's avoid-list the unknown words that the
+    section's versions so far brought in. Keep words are never among them."""
+    words = list(shop.arm.avoid)
+    if shop.has("avoid-list"):
+        words += [lemma for check in telling.checks for lemma in check.new_hard]
+    keep = set(shop.keep_lemmas())
+    words = [word for word in dict.fromkeys(words) if word not in keep]
+    if not words:
+        return ""
+    return f"<words_not_to_use>\n{AVOID_WORDS}{', '.join(words)}\n</words_not_to_use>\n\n"
+
+
+def _whole_text(shop: Workshop, telling: Telling, request: str, kind: str) -> int:
+    """One rewriter reply holding the whole section, added as an attempt; its index."""
+    reply = shop.rewriter(request)
     paragraphs = all_paragraphs(reply["changes"])
-    index = telling.add(shop, shop.attempt(paragraphs, "draft", reply["note"]))
+    index = telling.add(shop, shop.attempt(paragraphs, kind, reply["note"]))
     telling.kept_words[index] = reply.get("kept_words", [])
-    telling.standing = telling.working = index
+    return index
+
+
+def draft(shop: Workshop, telling: Telling) -> None:
+    request = _words_not_to_use(shop, telling) + PLAN_DRAFT_FORMAT
+    telling.standing = telling.working = _whole_text(shop, telling, request, "draft")
+
+
+def best_draft(shop: Workshop, telling: Telling) -> None:
+    request = _words_not_to_use(shop, telling) + PLAN_DRAFT_FORMAT
+    drafts = [_whole_text(shop, telling, request, "draft") for _ in range(DRAFTS)]
+    best = min(
+        drafts,
+        key=lambda index: (
+            telling.attempts[index].failed_facts,
+            telling.attempts[index].difficulty.rate,
+        ),
+    )
+    telling.choices.append({"kind": "best-draft", "drafts": drafts, "chosen": best})
+    telling.standing = telling.working = best
+
+
+def redraft(shop: Workshop, telling: Telling) -> None:
+    before, check = telling.attempts[telling.working], telling.checks[telling.working]
+    points = ease_points(check, shop.aimed)
+    if not points:
+        return
+    request = (
+        f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
+        + f"<words_to_tell_without>\n{ease_report(points)}\n</words_to_tell_without>\n\n"
+        + _words_not_to_use(shop, telling)
+        + REDRAFT_TASK
+    )
+    telling.standing = telling.working = _whole_text(shop, telling, request, "redraft")
 
 
 def repair(shop: Workshop, telling: Telling) -> None:
@@ -183,25 +244,19 @@ def repair(shop: Workshop, telling: Telling) -> None:
 def ease(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
     points = ease_points(check, shop.aimed)
-    if not points or _ease_stalled(telling):
+    stalled = telling.last_ease_gain is not None and telling.last_ease_gain < EASE_STALL
+    if not points or stalled:
         return
     reply = shop.rewriter(
         f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
         + f"<words_to_tell_without>\n{ease_report(points)}\n</words_to_tell_without>\n\n"
+        + _words_not_to_use(shop, telling)
         + EASE_TASK
     )
     paragraphs = apply_changes(before.paragraphs, reply["changes"])
     index = telling.add(shop, shop.attempt(paragraphs, "ease", reply["note"]))
+    telling.last_ease_gain = before.difficulty.rate - telling.attempts[index].difficulty.rate
     telling.standing = telling.working = index
-
-
-def _ease_stalled(telling: Telling) -> bool:
-    """The text the next pass starts from is an `ease` that gained less than `EASE_STALL`."""
-    last = telling.working
-    if last == 0 or telling.attempts[last].kind != "ease":
-        return False
-    gained = telling.attempts[last - 1].difficulty.rate - telling.attempts[last].difficulty.rate
-    return gained < EASE_STALL
 
 
 def fix(shop: Workshop, telling: Telling) -> None:
@@ -212,6 +267,7 @@ def fix(shop: Workshop, telling: Telling) -> None:
     reply = shop.rewriter(
         f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
         + f"<check_results>\n{fix_report(check, shop.source, wrong)}\n</check_results>\n\n"
+        + _words_not_to_use(shop, telling)
         + FIX_TASK
     )
     paragraphs = apply_changes(before.paragraphs, reply["changes"])
@@ -309,6 +365,45 @@ def natural(shop: Workshop, telling: Telling) -> None:
     telling.standing = telling.working = index
 
 
+def polish(shop: Workshop, telling: Telling) -> None:
+    before = telling.attempts[telling.working]
+    paragraphs = before.paragraphs
+    finished = [a.paragraphs for a in telling.attempts if a.kind in ("natural", "polish")]
+    if not finished:
+        return
+    if len(finished[-1]) == len(paragraphs):
+        changed = [
+            index
+            for index, (old, new) in enumerate(zip(finished[-1], paragraphs, strict=True))
+            if old != new
+        ]
+    else:  # a paragraph was split or dropped since: no paragraph can be told apart
+        changed = list(range(len(paragraphs)))
+    if not changed:
+        return
+    keep = shop.keep_lemmas()
+    parts = [f"<names>\n{', '.join(shop.names)}\n</names>"] if shop.names else []
+    if keep:
+        parts.append(f"<words_to_keep>\n{', '.join(keep)}\n</words_to_keep>")
+    parts.append(f"<text>\n{numbered(paragraphs)}\n</text>")
+    parts.append(POLISH_TASK.format(numbers=", ".join(f"[{index + 1}]" for index in changed)))
+    reply = shop.calls.json(
+        EDITOR,
+        NATURAL_SYSTEM.replace(NATURAL_REFEREE, ""),
+        [{"role": "user", "content": "\n\n".join(parts)}],
+        shop.section.id,
+        NATURAL_SCHEMA,
+    )
+    proposed = versions_in(reply, len(paragraphs))
+    rewritten = [
+        proposed[index][0] if index in changed and index in proposed else old
+        for index, old in enumerate(paragraphs)
+    ]
+    if rewritten != paragraphs:
+        index = telling.add(shop, shop.attempt(rewritten, "polish", reply["note"]))
+        telling.standing = telling.working = index
+
+
 def _natural_system(shop: Workshop) -> str:
     if shop.has("no-referee"):
         return NATURAL_SYSTEM.replace(NATURAL_REFEREE, "")
@@ -334,6 +429,9 @@ PASSES: dict[str, Callable[[Workshop, Telling], None]] = {
     "repair": repair,
     "ease": ease,
     "fix": fix,
+    "best-draft": best_draft,
+    "redraft": redraft,
+    "polish": polish,
 }
 
 
@@ -348,7 +446,7 @@ def retell(shop: Workshop) -> Telling:
     telling = Telling()
     for name in shop.arm.passes:
         check_pass(name)
-        if not telling.attempts and name != "draft":
+        if not telling.attempts and name not in ("draft", "best-draft"):
             raise ValueError(f"a recipe starts with a draft, not {name!r}")
         PASSES[name](shop, telling)
     return telling

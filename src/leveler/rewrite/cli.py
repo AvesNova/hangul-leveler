@@ -171,9 +171,17 @@ def _plan_settings(args: argparse.Namespace):
     from .plan import PlanSettings
 
     settings = PlanSettings(most_new_words=args.most_new_words)
-    if args.most_recurring_first is not None:
-        settings = replace(settings, most_recurring_first=args.most_recurring_first)
-    return replace(settings, free_tap=args.free_tap) if args.free_tap is not None else settings
+    for name in (
+        "most_recurring_first",
+        "free_tap",
+        "near_eojeol",
+        "far_weight",
+        "keep_words",
+        "kept_must_recur",
+    ):
+        if getattr(args, name) is not None:
+            settings = replace(settings, **{name: getattr(args, name)})
+    return settings
 
 
 def _plan_arguments(p: argparse.ArgumentParser) -> None:
@@ -188,6 +196,29 @@ def _plan_arguments(p: argparse.ArgumentParser) -> None:
         "--free-tap",
         type=float,
         help="Tap chance below which a word is left alone (default 0.3)",
+    )
+    p.add_argument(
+        "--near-eojeol",
+        type=int,
+        help="How far ahead in the book an appearance counts in full towards keeping a word "
+        "(default 20000)",
+    )
+    p.add_argument(
+        "--far-weight",
+        type=float,
+        help="What an appearance further ahead than that counts (default 0.2)",
+    )
+    p.add_argument(
+        "--keep-words",
+        action=argparse.BooleanOptionalAction,
+        help="With --no-keep-words no word is kept or introduced: every word the reader "
+        "probably does not know is to be replaced",
+    )
+    p.add_argument(
+        "--kept-must-recur",
+        action=argparse.BooleanOptionalAction,
+        help="Keep a word introduced earlier only in sections where it still recurs enough "
+        "to be introduced",
     )
 
 
@@ -285,7 +316,7 @@ def _run(args: argparse.Namespace) -> None:
     from .difficulty import Budget
     from .library import Library
     from .plan import BookWords, plan_sections
-    from .planned import PlanArm
+    from .planned import PlanArm, words_to_avoid
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -339,7 +370,11 @@ def _run(args: argparse.Namespace) -> None:
         plan_settings,
     )
     reader = library.reader_level(path, reader_parts)
-    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief) for plan in plans}
+    avoid: tuple[str, ...] = ()
+    if "avoid-list-book" in brief:
+        avoid = words_to_avoid(list(finished.values()), library.tap_chances(path))
+        print(f"  words not to use, from the sections written: {len(avoid)}", file=sys.stderr)
+    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief, avoid) for plan in plans}
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -697,8 +732,8 @@ def add_parser(sub) -> None:
     _plan_arguments(p)
     p.add_argument(
         "--passes",
-        help="The retelling's passes in order, comma separated (draft, repair, ease, fix, "
-        "natural; default draft,repair,repair,natural,repair,natural)",
+        help="The retelling's passes in order, comma separated (retelling.PASSES; "
+        "default draft,repair,repair,natural,repair,natural)",
     )
     p.add_argument(
         "--reader",
@@ -707,8 +742,7 @@ def add_parser(sub) -> None:
     )
     p.add_argument(
         "--brief",
-        help="Changes to the rewriter's instructions, comma separated "
-        "(translated-source, no-referee)",
+        help="Changes to the rewriter's instructions, comma separated (prompts.BRIEF_PARTS)",
     )
     p.add_argument("--run-dir", type=Path, help="Exact run directory; reuse one to resume")
     p.add_argument(

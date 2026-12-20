@@ -20,7 +20,7 @@ section's length of the text before it (`units_before`, `SectionScorer.units_bef
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from leveler.learner.repeat_curve import PlacedUnit
@@ -28,7 +28,7 @@ from leveler.learner.repeat_curve import PlacedUnit
 from .attempt import failed_fact_lines
 from .difficulty import Budget, Difficulty, SectionScorer, WordTap
 from .plan import FREE, INTRODUCED, KEPT, REPLACE, PlannedWord, SectionPlan
-from .prompts import PLAN_REWRITER_SYSTEM, TRANSLATED_SOURCE
+from .prompts import CLOSED_LIST, GUESSABLE_KEEPS, PLAN_REWRITER_SYSTEM, TRANSLATED_SOURCE
 from .questions import Graded
 
 HARD_TAP = 0.3  # a word outside the keep list counts as hard from this tap chance
@@ -46,13 +46,21 @@ class PlanArm:
     # retelling.DEFAULT_PASSES
     passes: tuple[str, ...]
     brief: tuple[str, ...] = ()  # changes to the instructions, by name (prompts.BRIEF_PARTS)
+    # unknown words that retellings of earlier sections brought in, in dictionary form
+    # (the brief's avoid-list-book): every rewriter request names them as words not to use
+    avoid: tuple[str, ...] = ()
 
 
 def plan_system(reader: str, budget: Budget, brief: tuple[str, ...] = ()) -> str:
     system = PLAN_REWRITER_SYSTEM.format(
         reader=reader, low=budget.target.low, high=budget.target.high
     )
-    return system + (TRANSLATED_SOURCE if "translated-source" in brief else "")
+    added = {
+        "translated-source": TRANSLATED_SOURCE,
+        "closed-list": CLOSED_LIST,
+        "guessable-keeps": GUESSABLE_KEEPS,
+    }
+    return system + "".join(text for part, text in added.items() if part in brief)
 
 
 def plan_block(plan: SectionPlan, source: Difficulty) -> str:
@@ -229,6 +237,24 @@ def fix_report(check: PlanCheck, source: Difficulty, facts: list[Graded]) -> str
     if check.dropped:
         lines.append(dropped_line(check, source))
     return "\n".join(lines)
+
+
+def words_to_avoid(
+    records: Sequence[dict], tap_chances: Callable[[Sequence[str]], Sequence[float]]
+) -> tuple[str, ...]:
+    """The unknown words that the retellings of finished sections (`records`, their run
+    records) brought in at any attempt: the lemmas their checks marked as hard and not in the
+    source, that today's model (`tap_chances`: first-meeting tap chance per lemma) still gives
+    `HARD_TAP` or more; those brought in by the most sections first."""
+    sections_with: dict[str, int] = {}
+    for record in records:
+        checks = (record.get("plan") or {}).get("attempt_checks", [])
+        brought_in = {w["lemma"] for check in checks for w in check["hard_words"] if w["new"]}
+        for lemma in brought_in:
+            sections_with[lemma] = sections_with.get(lemma, 0) + 1
+    lemmas = sorted(sections_with, key=lambda lemma: (-sections_with[lemma], lemma))
+    chances = tap_chances(lemmas)
+    return tuple(lemma for lemma, chance in zip(lemmas, chances, strict=True) if chance >= HARD_TAP)
 
 
 def plan_record(

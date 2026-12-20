@@ -152,6 +152,42 @@ Korean, call a character by name or leave the subject out, and say an idiom the 
 says it.
 </the_source_is_a_translation>"""
 
+CLOSED_LIST = """\
+
+
+<only_the_reader's_words>
+Write with this reader's vocabulary only. Every noun, verb, adjective and adverb of your \
+retelling is one of: a word on the list of words this reader knows, a name or invented term \
+of the story, a word to keep. Before a word goes in, ask whether it is on that list; if it \
+is not, the sentence is told with words that are. The few words of the source you leave in \
+on purpose (and list in `kept_words`) are the only exception.
+</only_the_reader's_words>"""
+
+GUESSABLE_KEEPS = """\
+
+
+<meeting_a_word_to_keep>
+The reader learns a word to keep by meeting it where the story gives its meaning away. So \
+where a word to keep first appears, tell the moment so that what happens right before or \
+after shows what it means: what the thing is used for, what the action does, how someone \
+reacts to it, all from what the source itself tells there. Around it use only the easiest \
+words. This is not a gloss or a definition, and nothing is added that the source does not say.
+</meeting_a_word_to_keep>"""
+
+AVOID_WORDS = """\
+Words this reader does not know that earlier retellings brought in. Do not use any of them:
+"""
+
+REDRAFT_TASK = """\
+Above is your first retelling of the section, and the words in it that a program modelling \
+this reader found too hard, by paragraph. Do not patch it. Now that you know which words \
+this reader lacks, tell the whole section again from the source, from the first sentence, so \
+that it never needs those words. Everything else asked of a retelling holds as before.
+
+Reply in JSON: `changes` holds the whole new retelling, one item per paragraph in order, \
+numbered from 1; `kept_words` lists every word from the reader's unknown words that is in \
+it, with the reason; `note` says in a sentence what you told differently."""
+
 PLAN_DRAFT_FORMAT = """\
 Retell the source section for the reader: plain Korean prose, dialogue in quotation marks. \
 Reply in JSON: `changes` holds the whole retelling, one item per paragraph in order, numbered \
@@ -266,6 +302,11 @@ as given. Add nothing and drop nothing. A paragraph stays one paragraph, under i
 Reply in JSON: `paragraphs` holds one item for every paragraph in order, with its number and \
 its `versions` (one version, each the complete paragraph); `note` says in a sentence what you \
 changed most."""
+
+POLISH_TASK = """\
+This time only the paragraphs numbered {numbers} are written again: they were changed after \
+the rest was finished. The other paragraphs are final and are given so that you hear the \
+voice around them. `paragraphs` holds only the paragraphs named here."""
 
 # the sentence of NATURAL_SYSTEM that is left out when code keeps no old paragraph
 NATURAL_REFEREE = (
@@ -452,7 +493,20 @@ ANSWERS_SCHEMA = {
 #                      shapes are not to be carried over
 #   no-referee         the naturalness pass's paragraphs are all taken: code neither keeps an
 #                      old paragraph that was easier nor puts back one that lost a fact
-BRIEF_PARTS = ("translated-source", "no-referee")
+# Experiment switches of 2026-12-20 (each goes, with the losing option, once decided):
+#   closed-list        the rewriter writes with the words on the known-words list only
+#   guessable-keeps    a word to keep is first met where the story gives its meaning away
+#   avoid-list         a request after the draft lists the unknown words that earlier versions
+#                      of the section brought in, as words not to use
+#   avoid-list-book    every rewriter request lists those of the sections written before
+BRIEF_PARTS = (
+    "translated-source",
+    "no-referee",
+    "closed-list",
+    "guessable-keeps",
+    "avoid-list",
+    "avoid-list-book",
+)
 
 
 PROMPT_VERSION = hashlib.sha256(
@@ -467,6 +521,11 @@ PROMPT_VERSION = hashlib.sha256(
             PLAN_REPAIR_TASK,
             EASE_TASK,
             FIX_TASK,
+            CLOSED_LIST,
+            GUESSABLE_KEEPS,
+            AVOID_WORDS,
+            REDRAFT_TASK,
+            POLISH_TASK,
             PLAN_CHANGES_SCHEMA,
             TRANSLATED_SOURCE,
             NATURAL_SCHEMA,

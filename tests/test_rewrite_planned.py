@@ -8,15 +8,18 @@ from leveler.rewrite.difficulty import Band, Budget, SectionScorer
 from leveler.rewrite.level import reader_level
 from leveler.rewrite.loop import Context, rewrite_section
 from leveler.rewrite.plan import BookWords, PlanSettings, plan_sections
-from leveler.rewrite.planned import PlanArm
+from leveler.rewrite.planned import PlanArm, plan_system, words_to_avoid
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
     EASE_TASK,
     FACTS_SYSTEM,
     FIX_TASK,
     NATURAL_SYSTEM,
+    PLAN_DRAFT_FORMAT,
     PLAN_REWRITER_SYSTEM,
+    POLISH_TASK,
     QUIZ_SYSTEM,
+    REDRAFT_TASK,
 )
 from leveler.rewrite.providers import FakeProvider, content_text
 from leveler.rewrite.roles import Calls, roles_with
@@ -88,7 +91,7 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair"), brief=()):
+def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair"), brief=(), avoid=()):
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
@@ -106,7 +109,7 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair"), brief
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
-    planned = PlanArm(plan, "the reader", passes, brief)
+    planned = PlanArm(plan, "the reader", passes, brief, avoid)
     result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), planned, ())
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
@@ -246,6 +249,101 @@ def test_a_fix_brings_back_a_missing_keep_word(tmp_path):
     assert "Facts of the source" not in fix
     assert [attempt.kind for attempt in result.attempts] == ["draft", "fix"]
     assert result.plan["final_check"]["dropped"] == []
+
+
+def test_the_avoid_list_names_the_unknown_words_earlier_versions_brought_in(tmp_path):
+    _, calls = _rewrite(tmp_path, _one_job_model(), ("draft", "ease"), ("avoid-list",), ("먼",))
+    draft, ease = _requests(calls)
+    # the draft knows only the words of earlier sections; the ease also the draft's own
+    assert "<words_not_to_use>" in draft and "any of them:\n먼\n</words_not_to_use>" in draft
+    assert draft.endswith(PLAN_DRAFT_FORMAT)
+    assert "any of them:\n먼, 낯선\n</words_not_to_use>" in ease and ease.endswith(EASE_TASK)
+
+
+def test_no_avoid_list_unless_asked_for(tmp_path):
+    _, calls = _rewrite(tmp_path, _one_job_model(), ("draft", "ease"))
+    assert all("<words_not_to_use>" not in request for request in _requests(calls))
+
+
+def test_words_to_avoid_are_the_new_hard_words_of_finished_sections_still_hard_today():
+    def record(*words):
+        hard = [{"lemma": lemma, "new": new} for lemma, new in words]
+        return {"plan": {"attempt_checks": [{"hard_words": hard}]}}
+
+    records = [
+        record(("가", True), ("나", True), ("다", False)),
+        record(("나", True), ("라", True)),
+        {"plan": {}},
+    ]
+    chances = {"가": 0.5, "나": 0.9, "라": 0.1}
+    # 나 was brought in by two sections; 라 is no longer hard; 다 was the source's own
+    assert words_to_avoid(records, lambda lemmas: [chances[lemma] for lemma in lemmas]) == (
+        "나",
+        "가",
+    )
+
+
+def test_the_best_of_three_drafts_is_what_the_next_pass_starts_from(tmp_path):
+    drafts = iter([DRAFT, REPAIRED, DRAFT])
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if text.endswith(PLAN_DRAFT_FORMAT):
+            change = {"paragraph": 1, "text": next(drafts)}
+            return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
+        return _model(system, messages)
+
+    result, calls = _rewrite(tmp_path, model, ("best-draft", "ease"))
+    assert len(calls) == 3  # the best draft is under the target: no ease
+    assert [attempt.kind for attempt in result.attempts] == ["draft"] * 3
+    assert result.chosen == 1 and result.final.paragraphs == [REPAIRED]
+    assert result.plan["choices"] == [{"kind": "best-draft", "drafts": [0, 1, 2], "chosen": 1}]
+
+
+def test_a_redraft_tells_the_whole_section_again_knowing_what_was_too_hard(tmp_path):
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if text.endswith(REDRAFT_TASK):
+            assert "<words_to_tell_without>\n[1] 낯선, 드문\n" in text
+            change = {"paragraph": 1, "text": EASED}
+            return json.dumps({"changes": [change], "kept_words": [], "note": "again"})
+        return _model(system, messages)
+
+    result, calls = _rewrite(tmp_path, model, ("draft", "redraft", "redraft"))
+    assert len(calls) == 2  # nothing is too hard in the second text
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "redraft"]
+    assert result.final.paragraphs == [EASED]
+
+
+def test_a_polish_writes_again_only_what_changed_since_the_naturalness_pass(tmp_path):
+    natural = "쉬운 낯선 쉬운 쉬운 낯선 드문 쉬운 쉬운 쉬운 쉬운"
+    polish_requests = []
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if system.startswith(NATURAL_SYSTEM[:40]):
+            polishing = POLISH_TASK.format(numbers="[1]") in text
+            if polishing:
+                polish_requests.append(text)
+            reply = [{"paragraph": 1, "versions": [MENDED if polishing else natural]}]
+            return json.dumps({"paragraphs": reply, "note": "n"})
+        return _one_job_model()(system, messages)
+
+    passes = ("draft", "polish", "natural", "polish", "ease", "polish")
+    result, _ = _rewrite(tmp_path, model, passes, ("no-referee",))
+    # no polish before a naturalness pass, none right after it: only after the ease
+    assert len(polish_requests) == 1 and EASED in polish_requests[0]
+    assert [a.kind for a in result.attempts] == ["draft", "natural", "ease", "polish"]
+    assert result.final.paragraphs == [MENDED]
+
+
+def test_brief_switches_add_their_part_to_the_rewriters_instructions():
+    plain = plan_system("the reader", BUDGET)
+    closed = plan_system("the reader", BUDGET, ("closed-list",))
+    guessable = plan_system("the reader", BUDGET, ("guessable-keeps", "avoid-list"))
+    assert closed.startswith(plain) and "<only_the_reader's_words>" in closed
+    assert guessable.startswith(plain) and "<meeting_a_word_to_keep>" in guessable
+    assert "<only_the_reader's_words>" not in guessable
 
 
 def _naturalising(version: str):
