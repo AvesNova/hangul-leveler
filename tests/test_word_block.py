@@ -2150,8 +2150,9 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
         assert 'id="back"' not in html
     for element_id in ("word", "prompt", "meaning", "answer-row", "second-row", "next"):
         assert f'id="{element_id}"' in quiz  # what static/quiz_screens.js drives
-    # screen 1: the four answers, left to right; screen 2: the two second taps, half and half
-    # in the same place (both rows and Next are in the one pinned block, shown one at a time)
+    # screen 1: the four answers, left to right; screen 2: the two second taps on the same
+    # columns, in the same place (both rows and Next are in the one pinned block, shown one at
+    # a time)
     assert re.findall(r'data-answer="(\w+)">([^<]+)<', quiz) == [
         ("unknown", "Unknown"),
         ("familiar", "Familiar"),
@@ -2177,6 +2178,10 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     screens = client.get("/static/quiz_screens.js").text
     assert "export const SECOND_TAP_GUARD_MS = 250;" in screens
     assert "SCREENS = { answer, reveal };" in screens
+    # Unknown under Unknown, Known under the other three answers
+    style = client.get("/static/style.css").text
+    assert "#second-row { grid-auto-flow: row; grid-template-columns: repeat(4, " in style
+    assert "#second-row .known { grid-column: span 3; }" in style
     for name in ("show_answer", "recall", "selfGrade", "self_grade:", '"know"'):
         assert name not in screens
 

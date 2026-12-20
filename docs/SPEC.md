@@ -413,7 +413,8 @@ later models can learn timing and forgetting.
   glossed pool, the expected words per 50 in bands 1–1k / 1k–5k / 5k–20k / 20k–50k / 50k–100k
   are about 7.6 / 16.6 / 14.5 / 5.9 / 5.4.
 - **Screens and paths** (one component each): `answer` (the four buttons), `reveal` (the
-  meaning and the second tap).
+  meaning and the second tap: Unknown one answer wide under Unknown, Known three wide under
+  Familiar, Guess and Known).
   none: answer.
   self-test: answer, reveal. A made-up word: the answer only, on any path.
 - **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item

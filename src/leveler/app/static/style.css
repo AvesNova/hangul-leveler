@@ -43,10 +43,12 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .choice.answer.guess { background: var(--guess); color: var(--on-guess); }
 .choice.answer.familiar { background: var(--familiar); color: var(--on-familiar); }
 .answer.unknown, .second.unknown { background: var(--new); }
-/* The rows of an item's two screens: four answers, or two second taps over the same columns
-   (with one gap, a half is exactly two answers and the gap between them). The labels are
-   set small enough that four fit side by side on a narrow phone. */
+/* The rows of an item's two screens: four answers, or two second taps over the same four
+   columns (Unknown takes the first, Known the other three and the gaps between them). The
+   labels are set small enough that four fit side by side on a narrow phone. */
 .taps { gap: 0.4rem; }
+#second-row { grid-auto-flow: row; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#second-row .known { grid-column: span 3; }
 .taps .choice { min-width: 0; padding: 0.5rem 0.1rem; font-size: clamp(0.7rem, 3.5vw, 0.95rem);
   white-space: nowrap; }
 .link { background: none; border: 0; color: var(--muted); font: inherit; font-size: 0.9rem;

@@ -114,7 +114,7 @@ def test_home_and_quiz_pages(client):
     assert 'href="/quiz"' in home and 'href="/quiz/validation"' in home
     page = client.get("/quiz").text
     assert 'data-purpose="general"' in page and "/static/quiz.js" in page
-    # screen 1: the four answers, left to right; screen 2: the two second taps, half and half
+    # screen 1: the four answers, left to right; screen 2: the two second taps, Unknown then Known
     first_taps = ["unknown", "familiar", "guess", "known"]
     assert [page.index(f'data-answer="{name}"') for name in first_taps] == sorted(
         page.index(f'data-answer="{name}"') for name in first_taps
