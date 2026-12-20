@@ -9,6 +9,7 @@ import shutil
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from html import unescape
 from pathlib import Path
 from uuid import uuid4
 
@@ -2159,10 +2160,15 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
         ("guess", "Guess"),
         ("known", "Known"),
     ]
-    assert re.findall(r'data-second="(\w+)">([^<]+)<', quiz) == [
-        ("unknown", "Unknown"),
-        ("known", "Known"),
-    ]
+    # the second taps are named by the first answer, by the script, from the table on the row
+    assert re.findall(r'data-second="(\w+)">([^<]*)<', quiz) == [("unknown", ""), ("known", "")]
+    (labels,) = re.findall(r"id=\"second-row\"[^>]*data-labels='([^']+)'", quiz)
+    assert json.loads(unescape(labels)) == {
+        "unknown": {"unknown": "New", "known": "Recognise"},
+        "familiar": {"unknown": "New", "known": "Recognise"},
+        "guess": {"unknown": "Wrong", "known": "Right"},
+        "known": {"unknown": "Wrong", "known": "Right"},
+    }
     pinned = quiz[quiz.index('<div class="pinned">') :]
     assert (
         pinned.index('id="answer-row"')

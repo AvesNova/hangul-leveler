@@ -6,9 +6,20 @@
     tall, and the meaning appears under the word in space that is already there: nothing
     moves between screens or items. The second taps stand on the same four columns as
     the answers: Unknown one column wide under Unknown, Known three wide under Familiar, Guess
-    and Known, so the likelier second tap is where the first one landed.
+    and Known, so the likelier second tap is where the first one landed. What the two are
+    called depends on the first answer (`second_tap_labels` below, written on the buttons by
+    quiz_screens.js when the meaning is shown); they are stored as unknown / known whatever
+    they were called. After Guess or Known a meaning was in mind, and the meaning shown says
+    whether it was right. After Unknown or Familiar none was, and the tap says whether the
+    word is recognised now that its meaning is seen.
     The ways out and back are not here, so that none is a slip of the thumb from an answer:
     the quiz page has Back and Finish early at the top, the reader has them in its menu. -#}
+{%- set recall_labels = {"unknown": "Wrong", "known": "Right"} %}
+{%- set recognition_labels = {"unknown": "New", "known": "Recognise"} %}
+{%- set second_tap_labels = {
+  "unknown": recognition_labels, "familiar": recognition_labels,
+  "guess": recall_labels, "known": recall_labels,
+} %}
 <div class="stage">
   <div id="word" class="word" lang="ko"></div>
   <p id="prompt" class="prompt"></p>
@@ -21,9 +32,9 @@
       <button type="button" class="choice answer {{ name }}" data-answer="{{ name }}">{{ name|capitalize }}</button>
       {% endfor %}
     </div>
-    <div id="second-row" class="button-row taps" hidden>
+    <div id="second-row" class="button-row taps" data-labels='{{ second_tap_labels|tojson }}' hidden>
       {% for name in second_taps %}
-      <button type="button" class="choice second {{ name }}" data-second="{{ name }}">{{ name|capitalize }}</button>
+      <button type="button" class="choice second {{ name }}" data-second="{{ name }}"></button>
       {% endfor %}
     </div>
     <button type="button" id="next" class="choice primary" hidden>Next</button>

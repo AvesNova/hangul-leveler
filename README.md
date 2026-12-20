@@ -120,9 +120,11 @@ Every item, here and in the vocabulary quiz, is the same one or two screens:
 
 - **Screen 1:** the word and four buttons in one row: Unknown, Familiar, Guess, Known. The tap
   is the first answer. An item without a reveal ends with it.
-- **Screen 2** (an item with a reveal): the meaning and two buttons, Unknown and Known, each
-  half the row, so that Unknown lies under Unknown and Familiar, and Known under Guess and
-  Known. The second tap is stored next to the first and never replaces it. Taps in the first
+- **Screen 2** (an item with a reveal): the meaning and two buttons on the same four columns:
+  the first under Unknown, the second under Familiar, Guess and Known. After Guess or Known
+  they read Wrong and Right (was the meaning in mind the right one?), after Unknown or Familiar
+  New and Recognise (is the word recognised now that its meaning is seen?); either way the tap
+  is stored as `unknown` or `known`, next to the first, and never replaces it. Taps in the first
   250 ms of the screen are ignored (`SECOND_TAP_GUARD_MS` in `static/quiz_screens.js`).
 
 Whether an item has a reveal is decided by the server before the answer and logged

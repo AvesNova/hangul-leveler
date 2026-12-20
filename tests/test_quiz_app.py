@@ -114,7 +114,7 @@ def test_home_and_quiz_pages(client):
     assert 'href="/quiz"' in home and 'href="/quiz/validation"' in home
     page = client.get("/quiz").text
     assert 'data-purpose="general"' in page and "/static/quiz.js" in page
-    # screen 1: the four answers, left to right; screen 2: the two second taps, Unknown then Known
+    # screen 1: the four answers, left to right; screen 2: the two second taps, unknown then known
     first_taps = ["unknown", "familiar", "guess", "known"]
     assert [page.index(f'data-answer="{name}"') for name in first_taps] == sorted(
         page.index(f'data-answer="{name}"') for name in first_taps
@@ -123,8 +123,11 @@ def test_home_and_quiz_pages(client):
     assert page.index('data-second="unknown"') < page.index('data-second="known"')
     for label in ("Unknown", "Familiar", "Guess", "Known"):
         assert f">{label}<" in page
-    for gone in ("data-grade", "data-recalled", "show-answer", ">Match<", ">Know<", ">New<"):
+    for gone in ("data-grade", "data-recalled", "show-answer", ">Match<", ">Know<"):
         assert gone not in page
+    # the second taps are named by the first answer; the start of the quiz says what they mean
+    for label in ("Right", "Wrong", "Recognise", "New"):
+        assert f"<strong>{label}</strong>" in page
     assert [f'data-length="{n}"' in page for n in (20, 40, 80)] == [True] * 3
     assert 'id="length"' in page and ">Finish early<" in page and "Abandon" not in page
     assert 'data-purpose="validation"' in client.get("/quiz/validation").text

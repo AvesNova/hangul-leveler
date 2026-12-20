@@ -326,13 +326,20 @@ later models can learn timing and forgetting.
 ### Quiz design
 
 - **First screen** shows the word alone with four buttons in one row: **Unknown · Familiar ·
-  Guess · Known**. Known means a specific meaning comes to mind and the learner would stake
-  an answer on it. Guess means a specific meaning comes to mind without that confidence.
+  Guess · Known**. Known means a specific meaning comes to mind at once and the learner would
+  stake an answer on it. Guess means a specific meaning comes to mind without that confidence
+  or only after an effort (recall that is not fluent, either way).
   Familiar means the form rings a bell and no meaning worth checking comes. Unknown means no
   useful familiarity. The learner need not estimate a numerical probability on each item.
-- **Second screen** (an item with a reveal) shows the meaning with **Unknown · Known**, half
-  the row each, in the place of the first row, so that tapping twice in place confirms the
-  first tap's side. The second tap is stored next to the first, never instead of it. Taps in
+- **Second screen** (an item with a reveal) shows the meaning with two buttons in the place of
+  the first row, the first under Unknown and the second under the other three answers, so
+  that the likelier second tap is where the first one landed. What they ask depends on the
+  first answer, and so does what they are called (`second_tap_labels` in `templates/item_screens.html`).
+  After Guess or Known a meaning was in mind: **Wrong · Right**, a check of recall. After
+  Unknown or Familiar none was: **New · Recognise**, whether the word is recognised now that
+  its meaning is seen. The tap is stored as `unknown` / `known` under either name, next to the
+  first, never instead of it; a model reads it together with the first tap, and a card is
+  graded Good or Hard only after a right recall (Known then Right, Guess then Right). Taps in
   the first 250 ms after the reveal are ignored. Nothing else moves between the two screens.
   Whether an item has a reveal is decided before the answer and logged.
 - **The three buttons used before** (Know · Familiar · New, then Match · Miss after Know or

@@ -49,9 +49,20 @@ function answer(item, responses, done) {
   }
 }
 
+// Names the two second taps by the first answer, from the server's table on their row: after
+// Guess or Known they ask whether the meaning in mind was right, after Unknown or Familiar
+// whether the word is recognised. The value a tap stands for stays unknown / known.
+function labelSecondTaps(firstAnswer) {
+  const labels = JSON.parse(element("second-row").dataset.labels)[firstAnswer];
+  for (const button of element("second-row").children) {
+    button.textContent = labels[button.dataset.second];
+  }
+}
+
 // Screen 2: the meaning and the two second taps, in the place of the four answers.
 function reveal(item, responses, done) {
   showMeaning(item);
+  labelSecondTaps(responses.answer);
   showZones("second-row");
   const revealedAt = performance.now();
   for (const button of element("second-row").children) {
@@ -88,7 +99,9 @@ export function editPrevious(item, responses, changed, done) {
   };
   const show = () => {
     select("answer-row", "answer", "answer");
-    if (hasReveal) select("second-row", "self_grade", "second");
+    if (!hasReveal) return;
+    labelSecondTaps(responses.answer); // a changed first answer changes what they are called
+    select("second-row", "self_grade", "second");
   };
   show();
   element("prompt").textContent = hasReveal
