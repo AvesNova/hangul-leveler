@@ -2,17 +2,68 @@
 
 A book's reading run (`<private repo>/rewrites/<book>/reading`) is the one run the reader's
 book is published from: `leveler rewrite next` adds one section to it at a time, and the app
-starts that command when the reader opens the last section written (app/write_ahead.py).
+starts that command when fewer than a buffer of written sections follow the page shown
+(app/write_ahead.py). Its calls go through the Message Batches API unless the reader is
+about to run out of written sections.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection
+from pathlib import Path
+
+from leveler.books.rewritten import REWRITE_FILE
+from leveler.learner.reading_events import ReadingEvent
 
 # Written with the retelling's defaults: the passes (retelling.DEFAULT_PASSES), the plan's
 # settings (plan.PlanSettings), what the rewriter is told of the reader (level.DEFAULT_PARTS)
 # and the models (roles.DEFAULT_ROLES).
 READING_RUN = "reading"
+
+# The reader is in the danger zone, and model calls must be direct, when fewer than this many
+# written sections follow the one last shown to them.
+DIRECT_WITHIN_SECTIONS = 2
+
+
+def last_shown_chapter(events_path: Path, book: str) -> int | None:
+    """The chapter (0-based) of the latest `shown` event of `book` in the reader's event log,
+    None when the book was never shown. Only lines that can be `shown` events are parsed."""
+    if not events_path.exists():
+        return None
+    latest: ReadingEvent | None = None
+    with events_path.open(encoding="utf-8") as file:
+        for line in file:
+            if '"shown"' not in line:
+                continue
+            event = ReadingEvent.model_validate_json(line)
+            if event.kind == "shown" and event.book == book:
+                if latest is None or event.time >= latest.time:
+                    latest = event
+    return None if latest is None else latest.chapter
+
+
+def written_sections(books_dir: Path, rewritten_book: str) -> int:
+    """How many sections the published rewritten book has (0 before the first)."""
+    published = books_dir / rewritten_book / REWRITE_FILE
+    if not published.is_file():
+        return 0
+    return len(json.loads(published.read_text(encoding="utf-8"))["sections"])
+
+
+def sections_ahead_of_reader(shown_chapter: int | None, written: int) -> int:
+    """Written sections that follow the last shown one; a book never shown has the reader
+    before its first section, so all of them."""
+    position = -1 if shown_chapter is None else shown_chapter
+    return max(written - 1 - position, 0)
+
+
+def reader_is_near_the_end(events_path: Path, books_dir: Path, rewritten_book: str) -> bool:
+    """Whether fewer than `DIRECT_WITHIN_SECTIONS` written sections follow the reader."""
+    ahead = sections_ahead_of_reader(
+        last_shown_chapter(events_path, rewritten_book), written_sections(books_dir, rewritten_book)
+    )
+    return ahead < DIRECT_WITHIN_SECTIONS
 
 
 def chapter_to_write(

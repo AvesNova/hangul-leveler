@@ -422,8 +422,54 @@ def _run(args: argparse.Namespace) -> None:
 
 
 def _next(args: argparse.Namespace) -> None:
+    """Retell the next section of the book's reading run, or, with `--until-ahead`, section after
+    section while fewer than that many written sections follow the reader. Every model call is
+    made in a batch (half price) unless the reader is near the end of the written sections
+    (`ahead.DIRECT_WITHIN_SECTIONS`) or `--direct`."""
+    from leveler.books.rewritten import rewritten_slug
+
+    from .ahead import (
+        last_shown_chapter,
+        reader_is_near_the_end,
+        sections_ahead_of_reader,
+        written_sections,
+    )
+    from .library import Library
+    from .roles import calling_in_batches
+
+    if args.until_ahead is not None and args.until_ahead < 1:
+        raise SystemExit("--until-ahead must be at least 1")
+    library = Library(library_settings(args))
+    events_path = library.settings.private_repo / "reader" / "events.jsonl"
+    book = rewritten_slug(args.book)
+    books_dir = library.reader.books_dir
+
+    def buffer_is_full() -> bool:
+        shown = last_shown_chapter(events_path, book)
+        return sections_ahead_of_reader(shown, written_sections(books_dir, book)) >= (
+            args.until_ahead
+        )
+
+    def write_sections() -> None:
+        # Each section gets `--max-cost` afresh, and at most `--until-ahead` sections are
+        # written, whatever the reader does meanwhile: a hard ceiling on the loop's spending.
+        for _ in range(1 if args.until_ahead is None else args.until_ahead):
+            if args.until_ahead is not None and buffer_is_full():
+                return
+            if not _next_section(args):
+                return
+
+    if args.direct:
+        write_sections()
+    else:
+        with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
+            write_sections()
+
+
+def _next_section(args: argparse.Namespace) -> bool:
     """Retell the next section of the book's reading run and publish it with its meanings:
-    the steps `breaks`, `run` and `meanings`, each as its own command would run it."""
+    the steps `breaks`, `run`, `ambiguity` and `meanings`, each as its own command would run
+    it. Returns False when every section was already written."""
     from leveler.books.glossary.rewrite_view import source_run_id
     from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
 
@@ -452,7 +498,7 @@ def _next(args: argparse.Namespace) -> None:
     )
     if chapter is None:
         print(f"{args.book}: every section is written")
-        return
+        return False
     inputs = [
         *("--lexicon", str(args.lexicon), "--observations", str(args.observations)),
         *("--facts", str(args.facts), "--private-repo", str(args.private_repo)),
@@ -492,6 +538,7 @@ def _next(args: argparse.Namespace) -> None:
         *("meanings", rewritten_slug(args.book), "--chapter", str(written - 1)),
         *("--kind", "words", "--kind", "grammar", "--max-cost", "0.5"),
     )
+    return True
 
 
 def _ambiguity(args: argparse.Namespace) -> None:
@@ -799,5 +846,19 @@ def add_parser(sub) -> None:
     book_arguments(p)
     p.add_argument(
         "--max-cost", type=float, required=True, help="Stop before spending more (US dollars)"
+    )
+    p.add_argument(
+        "--until-ahead",
+        type=int,
+        metavar="N",
+        help="Keep writing sections while fewer than N written sections follow the reader's last "
+        "shown section (re-read before each section), at most N sections; default: one section. "
+        "--max-cost is for each section, so the loop spends at most N times that",
+    )
+    p.add_argument(
+        "--direct",
+        action="store_true",
+        help="Make every model call directly (full price) instead of in batches (half price, "
+        "direct only when the reader is near the end of the written sections)",
     )
     p.set_defaults(handler=_next, section_sizes=None)
