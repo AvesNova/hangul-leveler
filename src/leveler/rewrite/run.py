@@ -59,7 +59,10 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
             "expected_taps": round(result.source.expected_taps, 2),
             "rate": round(result.source.rate, 3),
         },
-        "facts": [g.to_json() for g in result.facts_written],
+        "facts": [
+            {**g.to_json(), **({} if audit is None else {"audit": audit.to_json()})}
+            for g, audit in zip(result.facts_written, result.fact_audits, strict=True)
+        ],
         "quiz_written": [f.to_json() for f in result.quiz_written.questions],
         "quiz_written_before_option_repair": [
             q.to_json() for q in result.quiz_option_repair.written

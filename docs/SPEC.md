@@ -560,7 +560,11 @@ source uses them, outside that budget.
    (an event, cause, decision, stake or rule of the world), `character` (who someone is, wants,
    feels, how two people stand) or `detail` (an appearance, colour, exact number or wording the
    story reads the same without). The checker answers them from the *source*; a question it gets
-   wrong there is dropped. Only story and character facts gate: a detail is still answered on
+   wrong there is dropped. An audit call (fact auditor, sees the source and each question with
+   its marked answer) then gives every surviving question a verdict: `ok`, `wrong_answer`,
+   `false_premise`, `ambiguous` or `not_answerable`; only `ok` facts (and any the audit gave no
+   verdict, `not_judged`) are checked against the retelling, and the section record keeps every
+   audited fact with its verdict. Only story and character facts gate: a detail is still answered on
    every attempt and recorded (`failed_details`), but it is not a lost fact, is not asked again,
    is never sent to `fix`, is not counted by the referee and does not stop a section from being
    accepted.
@@ -642,6 +646,7 @@ A hybrid of open guidance and specific rules, each where it works best:
 | Role | Sees | Never sees | Model (V0 start, `rewrite/roles.py`) |
 |---|---|---|---|
 | Fact writer | source section | — | Sonnet 5.5, medium effort |
+| Fact auditor | source section, the fact checks with their marked answers | — | Haiku 5.5, high effort |
 | Quiz writer | source section | fact checks | Sonnet 5.5, high effort |
 | Quiz filters | quiz, names masked (closed book); quiz and source (open book) | — | Haiku 5.5 |
 | Rewriter | context, source, hardest words; at `ease` and `fix` its rewrite and the check results (lost facts included) | quiz | Opus 5.5, high effort, adaptive thinking; compared with cheaper models later (§7) |

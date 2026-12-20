@@ -27,6 +27,8 @@ from .prompts import (
     ANSWER_BLIND_SYSTEM,
     ANSWER_FROM_TEXT_SYSTEM,
     ANSWERS_SCHEMA,
+    FACTS_AUDIT_SCHEMA,
+    FACTS_AUDIT_SYSTEM,
     FACTS_SCHEMA,
     FACTS_SYSTEM,
     QUIZ_OPTIONS_SCHEMA,
@@ -38,6 +40,7 @@ from .prompts import (
 from .roles import (
     ANSWERER,
     CHECKER,
+    FACT_AUDITOR,
     FACT_WRITER,
     QUIZ_FILTER,
     QUIZ_WRITER,
@@ -50,6 +53,8 @@ EOJEOL_PER_FACT = 40  # dense while the loop is being checked; can be cut later
 QUIZ_WRITTEN = 20
 QUIZ_KEPT = 8
 NOT_STATED = "not_stated"
+OK = "ok"
+NOT_JUDGED = "not_judged"  # the audit's reply gave no verdict for the fact
 DETAIL = "detail"
 
 
@@ -216,8 +221,57 @@ def grade(questions: list[Question], answers: list[str]) -> list[Graded]:
 
 
 def checkable_facts(calls: Calls, section: Section, facts: list[Question]) -> list[Graded]:
-    """The checker's answers to the fact checks from the source (a fact is kept if correct)."""
+    """The checker's answers to the fact checks from the source (a fact is kept if correct and
+    then audited)."""
     return grade(facts, answer(calls, CHECKER, section.id, facts, section.paragraphs))
+
+
+@dataclass(frozen=True)
+class FactAudit:
+    verdict: str  # a verdict of FACTS_AUDIT_SCHEMA, or not_judged
+    why: str
+
+    @property
+    def keeps_fact(self) -> bool:
+        """A fact stays unless the audit found it faulty; one it did not judge stays."""
+        return self.verdict in (OK, NOT_JUDGED)
+
+    def to_json(self) -> dict:
+        return {"verdict": self.verdict, "why": self.why}
+
+
+def audit_listing(facts: list[Question]) -> str:
+    lines = []
+    for number, fact in enumerate(facts, 1):
+        lines.append(f"{number}. {fact.question}")
+        for letter, option in zip("ABCD", fact.options, strict=False):
+            lines.append(f"   {letter}. {option}")
+        lines.append(f"   marked answer: {fact.answer}")
+    return "\n".join(lines)
+
+
+def audit_facts(calls: Calls, section: Section, facts: list[Question]) -> list[FactAudit]:
+    """One audit per fact, in order: the fact auditor reads the section and judges every fact
+    check (names, who does what, direction of causes; `FACTS_AUDIT_SYSTEM`). No call is made
+    for no facts. A fact with no verdict in the reply, or all of them when the reply is cut
+    off at the output limit, is `not_judged`: a flaw in the audit must not stop the section."""
+    if not facts:
+        return []
+    content = f"{_source_message(section)}\n\n<questions>\n{audit_listing(facts)}\n</questions>"
+    try:
+        reply = calls.json(
+            FACT_AUDITOR,
+            FACTS_AUDIT_SYSTEM,
+            [{"role": "user", "content": content}],
+            section.id,
+            FACTS_AUDIT_SCHEMA,
+        )
+    except ReplyCutOff:
+        return [FactAudit(NOT_JUDGED, "") for _ in facts]
+    by_number = {
+        item["fact"]: FactAudit(item["verdict"], item["why"]) for item in reply["verdicts"]
+    }
+    return [by_number.get(number, FactAudit(NOT_JUDGED, "")) for number in range(1, len(facts) + 1)]
 
 
 def check_facts(

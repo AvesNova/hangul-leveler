@@ -12,6 +12,7 @@ from leveler.rewrite.planned import PlanArm, plan_system
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
     EASE_TASK,
+    FACTS_AUDIT_SYSTEM,
     FACTS_SYSTEM,
     FIX_TASK,
     NATURAL_SYSTEM,
@@ -89,6 +90,12 @@ def _model(system: str, messages: list[dict]) -> str:
     text = content_text(messages[-1]["content"])
     if system.startswith(FACTS_SYSTEM[:40]):
         return json.dumps({"facts": [{**EASY_FACT, "paragraphs": [1]}]})
+    if system == FACTS_AUDIT_SYSTEM:
+        verdicts = [
+            {"fact": number, "verdict": "ok", "why": ""}
+            for number in range(1, text.count("marked answer:") + 1)
+        ]
+        return json.dumps({"verdicts": verdicts})
     if system.startswith(QUIZ_SYSTEM[:40]):
         return json.dumps({"questions": [], "names": []})
     if system == ANSWER_BLIND_SYSTEM:

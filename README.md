@@ -355,8 +355,8 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   section has cost `--section-cost` (default 0.30) no further pass starts and the text it has
   is the retelling, so `--max-cost` is only the emergency stop.
 - **Models:** every model call belongs to a role. The loop's roles are `rewriter`, `editor`,
-  `fact_writer`, `quiz_writer`, `quiz_filter`, `checker` and `answerer` (defaults in
-  `src/leveler/rewrite/roles.py`); `breaks` has the role `segmenter`, `meanings` has `glosser`
+  `fact_writer`, `fact_auditor`, `quiz_writer`, `quiz_filter`, `checker` and `answerer`
+  (defaults in `src/leveler/rewrite/roles.py`); `breaks` has the role `segmenter`, `meanings` has `glosser`
   and `ambiguity` has `ambiguity`. Change one setting of a role with
   `--role ROLE.SETTING=VALUE`, where the setting is `provider`, `model`, `effort`, `thinking` or
   `max_tokens`, e.g. `--role rewriter.provider=openrouter --role rewriter.model=MODEL`.

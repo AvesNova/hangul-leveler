@@ -1,6 +1,7 @@
 """The rewrite loop for one section (docs/SPEC.md, Rewriter, The loop):
 
-  1. fact checks from the source, kept if the checker answers them right from the source;
+  1. fact checks from the source, kept if the checker answers them right from the source and
+     an audit (questions.audit_facts) finds them sound;
      a held-out quiz, its options evened out once where the answer stands out by length,
      kept if a model without the text (names masked) gets it wrong and one with it right
   2. the retelling (retelling.py): the rewriter follows the section's vocabulary plan
@@ -40,9 +41,11 @@ from .planned import (
 from .prompts import PLAN_CHANGES_SCHEMA, numbered
 from .questions import (
     QUIZ_KEPT,
+    FactAudit,
     FilteredQuiz,
     Graded,
     OptionRepair,
+    audit_facts,
     checkable_facts,
     filter_quiz,
     final_answers,
@@ -130,6 +133,8 @@ def rewriter_messages(book: str, section: str, request: str) -> list[dict]:
 class SectionResult:
     section: Section
     facts_written: list[Graded]  # the checker's answers from the source
+    # per fact written: its audit, None for a fact the checker got wrong on the source
+    fact_audits: list[FactAudit | None]
     quiz_written: FilteredQuiz  # the quiz after the option repair, as the filters saw it
     quiz_names: list[str]  # the names as the quiz writer spelled them
     quiz_option_repair: OptionRepair  # the quiz as first written, and what was repaired
@@ -159,7 +164,14 @@ def rewrite_section(
     before the section (`SectionScorer.units_before`)."""
     spent_before = calls.budget.spent
     facts_written = checkable_facts(calls, section, write_facts(calls, section))
-    facts = [g.question for g in facts_written if g.correct]
+    checked = [g.question for g in facts_written if g.correct]
+    audits = iter(audit_facts(calls, section, checked))
+    fact_audits = [next(audits) if g.correct else None for g in facts_written]
+    facts = [
+        g.question
+        for g, audit in zip(facts_written, fact_audits, strict=True)
+        if audit is not None and audit.keeps_fact
+    ]
     questions, quiz_names = write_quiz(calls, section)
     option_repair = repair_option_lengths(calls, section, questions)
     quiz_names = list(dict.fromkeys([*quiz_names, *option_repair.names]))
@@ -168,7 +180,9 @@ def rewrite_section(
     )
     quiz = quiz_written.kept[:QUIZ_KEPT]
     source = scorer.difficulty(section.paragraphs, units_before)
-    result = SectionResult(section, facts_written, quiz_written, quiz_names, option_repair, source)
+    result = SectionResult(
+        section, facts_written, fact_audits, quiz_written, quiz_names, option_repair, source
+    )
 
     aimed = budget.for_rewriter()
     book = book_message(context)

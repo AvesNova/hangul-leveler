@@ -12,6 +12,7 @@ from leveler.rewrite.plan import SectionPlan
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
+    FACTS_AUDIT_SYSTEM,
     FACTS_SYSTEM,
     PLAN_DRAFT_FORMAT,
     QUIZ_OPTIONS_SYSTEM,
@@ -62,6 +63,12 @@ def _model(system: str, messages: list[dict]) -> str:
     text = content_text(messages[-1]["content"])
     if system.startswith(FACTS_SYSTEM[:40]):
         return json.dumps({"facts": [{**FACT, "paragraphs": [1]}]})
+    if system == FACTS_AUDIT_SYSTEM:
+        verdicts = [
+            {"fact": number, "verdict": "ok", "why": ""}
+            for number in range(1, text.count("marked answer:") + 1)
+        ]
+        return json.dumps({"verdicts": verdicts})
     if system.startswith(QUIZ_SYSTEM[:40]):
         return json.dumps({"questions": [{**QUIZ, "paragraphs": [1]}], "names": ["Minji"]})
     if system == ANSWER_BLIND_SYSTEM:
@@ -519,3 +526,51 @@ def test_importance_is_in_a_facts_json_and_not_in_a_quizs():
     assert Question.from_json(fact.to_json()) == fact
     detail = Question.from_json({**FACT, "importance": "detail", "paragraphs": [1]})
     assert not detail.counts_against_text
+
+
+def _audited(verdicts: list[dict], checker_answer: str | None = None):
+    """The scripted model with its audit reply replaced by `verdicts`, and, when given, every
+    answer to the fact check replaced by `checker_answer`."""
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if system == FACTS_AUDIT_SYSTEM:
+            return json.dumps({"verdicts": verdicts})
+        if checker_answer and "<passage>" in text and "Did 민지" in text:
+            return json.dumps({"answers": [{"number": 1, "answer": checker_answer}]})
+        return _model(system, messages)
+
+    return model
+
+
+def _rewrite_audited(tmp_path, model):
+    calls = _calls(tmp_path, model)
+    section = Section(0, "장", 1, 1, SOURCE)
+    result = rewrite_section(
+        calls, _scorer(), BUDGET, section, Context("책", ()), _arm(section), ()
+    )
+    return calls, result
+
+
+def test_a_fact_the_audit_faults_is_not_checked_against_the_retelling_and_is_recorded(tmp_path):
+    verdict = {"fact": 1, "verdict": "false_premise", "why": "wrong name"}
+    calls, result = _rewrite_audited(tmp_path, _audited([verdict]))
+    assert result.final.facts == []
+    audit = section_record(result, BUDGET, 0.0)["facts"][0]["audit"]
+    assert audit == {"verdict": "false_premise", "why": "wrong name"}
+    (sent,) = (content_text(m[0]["content"]) for _, m in calls.providers["fact_auditor"].calls)
+    assert "1. Did 민지 buy apples?" in sent and "marked answer: yes" in sent
+    assert sent.startswith("<section>\n[1] 민지는") and "</questions>" in sent
+
+
+def test_a_fact_with_no_verdict_in_the_reply_is_kept_as_not_judged(tmp_path):
+    _, result = _rewrite_audited(tmp_path, _audited([]))
+    assert len(result.final.facts) == 1
+    audit = section_record(result, BUDGET, 0.0)["facts"][0]["audit"]
+    assert audit == {"verdict": "not_judged", "why": ""}
+
+
+def test_no_audit_is_made_when_the_checker_dropped_every_fact(tmp_path):
+    calls, result = _rewrite_audited(tmp_path, _audited([], checker_answer="no"))
+    assert "fact_auditor" not in calls.providers and result.final.facts == []
+    assert "audit" not in section_record(result, BUDGET, 0.0)["facts"][0]

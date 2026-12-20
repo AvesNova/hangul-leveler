@@ -339,6 +339,46 @@ FACTS_SCHEMA = {
     "additionalProperties": False,
 }
 
+FACTS_AUDIT_SYSTEM = """\
+You check questions that another writer made about one section of a Korean novel. Each question \
+comes with the answer its writer marked as right. Later the questions test whether a simplified \
+rewrite of the section still tells the same story, so a faulty question does harm: the rewrite \
+is blamed for losing a fact it kept, or is told to put a wrong fact in.
+
+Read the section, then judge every question against it. Give each one verdict:
+- ok: one clear question about one fact, and the marked answer is right by the text.
+- wrong_answer: by the text the marked answer is wrong, or another option is right.
+- false_premise: the question takes for granted something the text does not say: a wrong name, \
+the wrong person doing or saying it, a relation turned around, a thing the text never mentions.
+- ambiguous: a careful reader of the text could defend two answers, or the question joins two \
+claims with "and", or its wording is garbled.
+- not_answerable: the text does not give the answer.
+Check names, who does what to whom, and the direction of every cause, one question at a time. \
+Most questions are ok; do not find faults that are not there. `why` is a few words."""
+
+FACTS_AUDIT_VERDICTS = ["ok", "wrong_answer", "false_premise", "ambiguous", "not_answerable"]
+
+FACTS_AUDIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "fact": {"type": "integer"},
+                    "verdict": {"type": "string", "enum": FACTS_AUDIT_VERDICTS},
+                    "why": {"type": "string"},
+                },
+                "required": ["fact", "verdict", "why"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["verdicts"],
+    "additionalProperties": False,
+}
+
 QUIZ_SYSTEM = """\
 You write a multiple-choice comprehension quiz about one section of a Korean novel. An adult \
 learner answers it after reading a simplified rewrite of the section, to measure how well they \
@@ -502,6 +542,8 @@ PROMPT_VERSION = hashlib.sha256(
             NATURAL_SYSTEM,
             FACTS_SYSTEM,
             FACTS_SCHEMA,
+            FACTS_AUDIT_SYSTEM,
+            FACTS_AUDIT_SCHEMA,
             QUIZ_SYSTEM,
             QUIZ_SCHEMA,
             QUIZ_OPTIONS_SYSTEM,

@@ -21,6 +21,7 @@ from .providers import Completion, Provider, cost_usd, make_provider
 REWRITER = "rewriter"
 EDITOR = "editor"
 FACT_WRITER = "fact_writer"
+FACT_AUDITOR = "fact_auditor"
 QUIZ_WRITER = "quiz_writer"
 QUIZ_FILTER = "quiz_filter"
 CHECKER = "checker"
@@ -43,6 +44,7 @@ DEFAULT_ROLES = {
     REWRITER: RoleSettings(effort="high", thinking=True, max_tokens=64000),
     EDITOR: RoleSettings(effort="high", thinking=True, max_tokens=64000),
     FACT_WRITER: RoleSettings(effort="medium", thinking=True, max_tokens=48000),
+    FACT_AUDITOR: RoleSettings(effort="high", thinking=True, max_tokens=48000),
     QUIZ_WRITER: RoleSettings(effort="high", thinking=True, max_tokens=48000),
     QUIZ_FILTER: RoleSettings(),
     CHECKER: RoleSettings(),
@@ -52,7 +54,8 @@ DEFAULT_ROLES = {
 
 # The ambiguity pass (`books/glossary/rewrite_ambiguity.py`) asks a short structured question per
 # flagged word. It is kept out of DEFAULT_ROLES because a run's config.json stores every role of
-# the loop, and a new entry would make every earlier run refuse to continue. High effort is
+# the loop, and a new entry would make every earlier experiment run refuse to continue (a
+# book's reading run records the change in config-history.jsonl and carries on). High effort is
 # measured: at low effort this model rarely thinks and errs on about 9 flagged items in 100
 # (docs/glossary.md 3.3).
 AMBIGUITY_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
