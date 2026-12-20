@@ -36,6 +36,7 @@ from .loop import Context, SectionResult, rewrite_section
 from .marks import CUE_TAP_SHARE, published
 from .plan import PlanSettings
 from .planned import PlanArm
+from .prepared import fingerprint, load_preparation
 from .prompts import PROMPT_VERSION, SCENE_BREAK_LINE
 from .roles import Calls, RoleSettings
 from .sections import Section, SectionSizes
@@ -230,12 +231,14 @@ def rewrite_sections(
     limit: int | None,
     on_finished: Callable[[list[dict]], None],
     progress: Callable[[str], None] = lambda message: print(message, file=sys.stderr),
+    prepared_dir: Path | None = None,
 ) -> list[dict]:
     """Rewrite the sections not yet in the run, in order; returns every finished record.
     `plan_arms`: each section's plan and retelling recipe by section id.
     A section is scored after one section's length of the sections before it
     (`SectionScorer.units_before`): they are finished by then, as written, because sections
-    run in order."""
+    run in order. `prepared_dir`: where stored preparations are looked for (prepared.py; the
+    reading run's); a section without a current one prepares itself."""
     path = calls.directory / SECTIONS_FILE
     done = read_records(path)
     previous: tuple[str, ...] = ()
@@ -267,11 +270,24 @@ def rewrite_sections(
             [done[earlier.id]["paragraphs"] for earlier in sections[:index]]
         )
         spent_before = calls.budget.spent
+        preparation = (
+            None
+            if prepared_dir is None
+            else load_preparation(prepared_dir, section, fingerprint(calls.roles, context.names))
+        )
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
         result = rewrite_section(
-            calls, section_scorer, budget, section, context, plan_arms[section.id], units_before
+            calls,
+            section_scorer,
+            budget,
+            section,
+            context,
+            plan_arms[section.id],
+            units_before,
+            preparation,
         )
-        record = section_record(result, budget, calls.budget.spent - spent_before)
+        cost = calls.budget.spent - spent_before + result.prepared_cost
+        record = section_record(result, budget, cost)
         with open(path, "a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")
         done[section.id] = record

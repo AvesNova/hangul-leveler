@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
@@ -319,6 +320,7 @@ def _run(args: argparse.Namespace) -> None:
     from .library import Library
     from .plan import BookWords, plan_sections
     from .planned import SECTION_COST_LIMIT, PlanArm
+    from .prepared import PREPARED_DIR
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -382,6 +384,8 @@ def _run(args: argparse.Namespace) -> None:
         plan.section.id: PlanArm(plan, reader, passes, brief, cost_limit) for plan in plans
     }
 
+    prepared_dir = run_dir / PREPARED_DIR if args.use_prepared else None
+
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
         # published would replace the book being read.
@@ -400,6 +404,7 @@ def _run(args: argparse.Namespace) -> None:
             plan_arms,
             args.limit,
             publish,
+            prepared_dir=prepared_dir,
         )
     except CostCeilingReached as error:
         raise SystemExit(f"stopped: {error}") from None
@@ -460,16 +465,119 @@ def _next(args: argparse.Namespace) -> None:
                 write_section()
 
 
+def _run_step(args: argparse.Namespace, *arguments: str) -> None:
+    """One `rewrite` command with the inputs of `args`, run as its own command would run."""
+    inputs = [
+        *("--lexicon", str(args.lexicon), "--observations", str(args.observations)),
+        *("--facts", str(args.facts), "--private-repo", str(args.private_repo)),
+    ]
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers())
+    parsed = parser.parse_args(["rewrite", *arguments, *inputs])
+    parsed.handler(parsed)
+
+
+def _section_after(
+    path: Path,
+    chapters,
+    finished: dict[str, dict],
+    section,
+    sizes,
+    rate_breaks: Callable[[int], None],
+):
+    """The section `rewrite next` will write once `section` is finished, None at the end of the
+    book. The chapter's remaining sections are planned anew around the finished ones, so they
+    are planned here with `section` among them, as the next writer will; the first section of a
+    next chapter needs that chapter's breaks rated first (`rate_breaks(chapter)`, a step that
+    does nothing for a chapter already rated, so running it now or later is the same)."""
+    from .ahead import chapter_to_write
+
+    after = {
+        **finished,
+        section.id: {
+            "chapter": section.chapter,
+            "number": section.number,
+            "source": list(section.paragraphs),
+        },
+    }
+    chapter = chapter_to_write(
+        {record["chapter"] for record in after.values()},
+        len(chapters),
+        lambda index: [s.id for s in _plan_sections(path, chapters, [index], after, sizes)],
+        set(after),
+    )
+    if chapter is None:
+        return None
+    if chapter != section.chapter:
+        rate_breaks(chapter)
+    return next(
+        s for s in _plan_sections(path, chapters, [chapter], after, sizes) if s.id not in after
+    )
+
+
+def _prepare_after(
+    args: argparse.Namespace,
+    library,
+    run_dir: Path,
+    path: Path,
+    chapters,
+    finished: dict[str, dict],
+    section,
+    sizes,
+) -> None:
+    """Prepare and store the section after `section` (prepared.py), with calls and a spending
+    ceiling (`--max-cost`) of their own. A failure is written to stderr with the section id and
+    leaves no file: the writer of that section then prepares it itself."""
+    from leveler.books.glossary.calls import Budget as SpendCeiling
+
+    from .loop import Context, prepare_section
+    from .prepared import PREPARED_DIR, fingerprint, load_preparation, store_preparation
+    from .roles import Calls, roles_with
+
+    following = None
+    try:
+        following = _section_after(
+            path,
+            chapters,
+            finished,
+            section,
+            sizes,
+            lambda index: _run_step(
+                args, "breaks", args.book, "--chapter", str(index), "--max-cost", "0.5"
+            ),
+        )
+        if following is None:
+            return
+        names = library.names(path)(following.chapter)
+        context = Context(path.parent.name, names)
+        roles = roles_with({})
+        current = fingerprint(roles, names)
+        directory = run_dir / PREPARED_DIR
+        if load_preparation(directory, following, current) is not None:
+            return
+        run_dir.mkdir(parents=True, exist_ok=True)
+        calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
+        preparation = prepare_section(calls, following, context)
+        store_preparation(directory, following, current, preparation)
+        print(f"prepared {following.id}: ${preparation.cost_usd:.3f}", file=sys.stderr)
+    except (Exception, SystemExit) as error:
+        name = f"the section after {section.id}" if following is None else following.id
+        print(f"preparing {name} failed: {error!r}", file=sys.stderr)
+
+
 def _next_section(args: argparse.Namespace) -> bool:
     """Retell the next section of the book's reading run and publish it with its meanings:
     the steps `breaks`, `run`, `ambiguity` and `meanings`, each as its own command would run
-    it. Returns False when every section was already written."""
+    it. While it is retold, a thread prepares the section after it (`_prepare_after`); the
+    thread is joined before this returns. Returns False when every section was already
+    written."""
     from leveler.books.glossary.rewrite_view import source_run_id
     from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
 
     from .ahead import READING_RUN, chapter_to_write
     from .library import Library
     from .run import SECTIONS_FILE, read_records
+    from .together import Pending
 
     library = Library(library_settings(args))
     path, chapters, _ = _chosen_chapters(args, library)
@@ -493,42 +601,46 @@ def _next_section(args: argparse.Namespace) -> bool:
     if chapter is None:
         print(f"{args.book}: every section is written")
         return False
-    inputs = [
-        *("--lexicon", str(args.lexicon), "--observations", str(args.observations)),
-        *("--facts", str(args.facts), "--private-repo", str(args.private_repo)),
-    ]
-    parser = argparse.ArgumentParser()
-    add_parser(parser.add_subparsers())
 
-    def step(*arguments: str) -> None:
-        parsed = parser.parse_args(["rewrite", *arguments, *inputs])
-        parsed.handler(parsed)
-
-    step("breaks", args.book, "--chapter", str(chapter), "--max-cost", "0.5")
-    # Every chapter read so far is part of the run: the book is published from the run's
-    # sections, and the section before the new one is the rewriter's context.
-    chapters_so_far = [
-        argument
-        for index in sorted(finished_chapters | {chapter})
-        for argument in ("--chapter", str(index))
-    ]
-    step(
-        *("run", args.book, *chapters_so_far, "--limit", "1"),
-        *("--run-dir", str(run_dir), "--settings-may-change", "--publish"),
-        *("--max-cost", str(args.max_cost)),
-        *continue_from,
+    _run_step(args, "breaks", args.book, "--chapter", str(chapter), "--max-cost", "0.5")
+    section = next(
+        s
+        for s in _plan_sections(path, chapters, [chapter], finished, sizes)
+        if s.id not in finished
     )
+    preparing = Pending(
+        lambda: _prepare_after(args, library, run_dir, path, chapters, finished, section, sizes)
+    )
+    try:
+        # Every chapter read so far is part of the run: the book is published from the run's
+        # sections, and the section before the new one is the rewriter's context.
+        chapters_so_far = [
+            argument
+            for index in sorted(finished_chapters | {chapter})
+            for argument in ("--chapter", str(index))
+        ]
+        _run_step(
+            args,
+            *("run", args.book, *chapters_so_far, "--limit", "1"),
+            *("--run-dir", str(run_dir), "--settings-may-change", "--publish", "--use-prepared"),
+            *("--max-cost", str(args.max_cost)),
+            *continue_from,
+        )
+    finally:
+        preparing.wait()  # no preparation is half-made when the next writer starts
     written = len(read_records(run_dir / SECTIONS_FILE))
     if written == len(finished):
         raise SystemExit("no section was finished")
     # names or words in the new section, before its meanings are written for the words (a
     # source book without a glossary run has no terms to ask about)
     if source_run_id(library.book_path(rewritten_slug(args.book))) is not None:
-        step(
+        _run_step(
+            args,
             *("ambiguity", rewritten_slug(args.book), "--chapter", str(written - 1)),
             *("--max-cost", "0.1"),
         )
-    step(
+    _run_step(
+        args,
         *("meanings", rewritten_slug(args.book), "--chapter", str(written - 1)),
         *("--kind", "words", "--kind", "grammar", "--max-cost", "0.5"),
     )
@@ -815,6 +927,12 @@ def add_parser(sub) -> None:
         "--publish",
         action="store_true",
         help="Write the finished sections as the book the reader reads (replacing it)",
+    )
+    p.add_argument(
+        "--use-prepared",
+        action="store_true",
+        help="Start a section at its draft when its preparation was stored ahead "
+        "(`<run>/prepared`, made by `rewrite next` while the section before was retold)",
     )
     p.add_argument(
         "--settings-may-change",

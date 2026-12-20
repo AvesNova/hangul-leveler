@@ -5,7 +5,9 @@
      a held-out quiz, its options evened out once where the answer stands out by length,
      kept if a model without the text (names masked) gets it wrong and one with it right.
      The two chains read nothing of each other and run at the same time (`prepare_section`);
-     inside the quiz chain the closed-book and the open-book answers do too
+     inside the quiz chain the closed-book and the open-book answers do too; the preparation
+     needs only the source section, so the writer of the section before may make it ahead and
+     store it (prepared.py), and `rewrite_section` then starts at the draft
   2. the retelling (retelling.py): the rewriter follows the section's vocabulary plan
      (planned.py) through the arm's passes, each checked against the plan and the fact checks
   3. the quiz is answered from the final text by a model
@@ -40,9 +42,9 @@ from .planned import (
     plan_record,
     plan_system,
 )
+from .prepared import Preparation
 from .prompts import PLAN_CHANGES_SCHEMA, numbered
 from .questions import (
-    QUIZ_KEPT,
     FactAudit,
     FilteredQuiz,
     Graded,
@@ -147,21 +149,25 @@ class SectionResult:
     quiz_answers: list[Graded] = field(default_factory=list)
     level: str = ""  # where the final text's difficulty lies on the full budget (difficulty.py)
     plan: dict = field(default_factory=dict)  # the retelling's record (planned.plan_record)
+    # what a stored preparation cost when it was made: it counts for this section as if the
+    # section had prepared itself, but was not spent by this run's calls
+    prepared_cost: float = 0.0
 
     @property
     def final(self) -> Attempt:
         return self.attempts[self.chosen]
 
 
-def prepare_section(calls: Calls, section: Section, context: Context) -> tuple[tuple, tuple]:
+def prepare_section(calls: Calls, section: Section, context: Context) -> Preparation:
     """The fact chain and the quiz chain of a section, made at the same time.
 
     What each call needs: the fact writer, the section; the checker on the facts, the facts; the
     audit, the facts the checker got right; the quiz writer, the section; the option repair, the
     quiz; the closed-book and open-book answers, the repaired quiz and its names. Nothing in the
     quiz chain reads the fact chain, so they are independent (and `rewrite_section` reads the quiz
-    only after the retelling). Returns (facts_written, fact_audits, facts) and (quiz, quiz_names,
-    option_repair, quiz_written)."""
+    only after the retelling). Its cost is what `calls.budget` spent meanwhile, so `calls` must
+    make no other calls at the same time."""
+    spent_before = calls.budget.spent
 
     def fact_chain() -> tuple[list[Graded], list[FactAudit | None], list]:
         facts_written = checkable_facts(calls, section, write_facts(calls, section))
@@ -175,17 +181,26 @@ def prepare_section(calls: Calls, section: Section, context: Context) -> tuple[t
         ]
         return facts_written, fact_audits, facts
 
-    def quiz_chain() -> tuple[list, list[str], OptionRepair, FilteredQuiz]:
+    def quiz_chain() -> tuple[list[str], OptionRepair, FilteredQuiz]:
         questions, quiz_names = write_quiz(calls, section)
         option_repair = repair_option_lengths(calls, section, questions)
         quiz_names = list(dict.fromkeys([*quiz_names, *option_repair.names]))
         quiz_written = filter_quiz(
             calls, section, option_repair.questions, [*context.names, *quiz_names]
         )
-        return quiz_written.kept[:QUIZ_KEPT], quiz_names, option_repair, quiz_written
+        return quiz_names, option_repair, quiz_written
 
-    facts_part, quiz_part = run_together([fact_chain, quiz_chain])
-    return facts_part, quiz_part
+    (facts_written, fact_audits, _), (quiz_names, option_repair, quiz_written) = run_together(
+        [fact_chain, quiz_chain]
+    )
+    return Preparation(
+        facts_written,
+        fact_audits,
+        quiz_names,
+        option_repair,
+        quiz_written,
+        calls.budget.spent - spent_before,
+    )
 
 
 def rewrite_section(
@@ -196,17 +211,31 @@ def rewrite_section(
     context: Context,
     planned: PlanArm,
     units_before: tuple[PlacedUnit, ...],
+    preparation: Preparation | None = None,
 ) -> SectionResult:
     """The section retold (retelling.py): the rewriter follows the section's vocabulary plan
     through the arm's passes. `units_before`: the content units within one section's length
-    before the section (`SectionScorer.units_before`)."""
+    before the section (`SectionScorer.units_before`). `preparation`: the section's stored
+    preparation (prepared.py), made by another set of calls; without it the section prepares
+    itself. Either way its cost counts against the section's cost limit and is in its record."""
     spent_before = calls.budget.spent
-    (facts_written, fact_audits, facts), (quiz, quiz_names, option_repair, quiz_written) = (
-        prepare_section(calls, section, context)
-    )
+    prepared_cost = 0.0
+    if preparation is None:
+        preparation = prepare_section(calls, section, context)
+    else:
+        prepared_cost = preparation.cost_usd
+        spent_before -= prepared_cost  # as if this run's calls had spent it
+    facts, quiz = preparation.facts, preparation.quiz
     source = scorer.difficulty(section.paragraphs, units_before)
     result = SectionResult(
-        section, facts_written, fact_audits, quiz_written, quiz_names, option_repair, source
+        section,
+        preparation.facts_written,
+        preparation.fact_audits,
+        preparation.quiz_written,
+        preparation.quiz_names,
+        preparation.option_repair,
+        source,
+        prepared_cost=prepared_cost,
     )
 
     aimed = budget.for_rewriter()

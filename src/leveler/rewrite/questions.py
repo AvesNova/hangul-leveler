@@ -149,6 +149,25 @@ class OptionRepair:
             "option_repairs_replaced": len(self.replaced),
         }
 
+    def to_json(self) -> dict:
+        return {
+            "written": [q.to_json() for q in self.written],
+            "questions": [q.to_json() for q in self.questions],
+            "flagged": self.flagged,
+            "replaced": self.replaced,
+            "names": self.names,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict) -> OptionRepair:
+        return cls(
+            [Question.from_json(q) for q in data["written"]],
+            [Question.from_json(q) for q in data["questions"]],
+            list(data["flagged"]),
+            list(data["replaced"]),
+            list(data["names"]),
+        )
+
 
 def repair_option_lengths(calls: Calls, section: Section, quiz: list[Question]) -> OptionRepair:
     """The quiz with the options rewritten of every question whose correct option stands out
@@ -216,6 +235,10 @@ class Graded:
     def to_json(self) -> dict:
         return {"question": self.question.to_json(), "answered": self.answered}
 
+    @classmethod
+    def from_json(cls, data: dict) -> Graded:
+        return cls(Question.from_json(data["question"]), data["answered"])
+
 
 def grade(questions: list[Question], answers: list[str]) -> list[Graded]:
     return [Graded(q, a) for q, a in zip(questions, answers, strict=True)]
@@ -239,6 +262,10 @@ class FactAudit:
 
     def to_json(self) -> dict:
         return {"verdict": self.verdict, "why": self.why}
+
+    @classmethod
+    def from_json(cls, data: dict) -> FactAudit:
+        return cls(data["verdict"], data["why"])
 
 
 def audit_listing(facts: list[Question]) -> str:
@@ -308,6 +335,11 @@ class QuizFilter:
             "answer_stands_out": answer_stands_out(self.question),
         }
 
+    @classmethod
+    def from_json(cls, data: dict) -> QuizFilter:
+        """The inverse of `to_json`; the two derived flags in it are computed again."""
+        return cls(Question.from_json(data), data["closed_book"], data["open_book"])
+
 
 @dataclass
 class FilteredQuiz:
@@ -317,6 +349,13 @@ class FilteredQuiz:
     @property
     def kept(self) -> list[Question]:
         return [f.question for f in self.questions if f.kept]
+
+    def to_json(self) -> dict:
+        return {"questions": [f.to_json() for f in self.questions], "masks": self.masks}
+
+    @classmethod
+    def from_json(cls, data: dict) -> FilteredQuiz:
+        return cls([QuizFilter.from_json(f) for f in data["questions"]], dict(data["masks"]))
 
     def counts(self) -> dict:
         """How many questions each filter dropped (a question can fail both)."""

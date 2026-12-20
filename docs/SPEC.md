@@ -576,6 +576,17 @@ fact writer, then the checker on the source, then the audit; beside them quiz wr
 option repair, then the closed-book and open-book answers (also at the same time). Every call is
 its own one-request batch, so a section waits for the longer chain, not the sum.
 
+The preparation reads only the source section and the book's names, so in the reading run
+(`rewrite next`) the writer of section k also prepares the section after it, in a thread of the
+same process while it prepares and retells k, and stores it as `<run>/prepared/<section id>.json`
+(`rewrite/prepared.py`: the parts, what they cost, and a fingerprint of the roles' settings, the
+digests of their prompts and schemas and the book's names). The writer of the next section starts
+at its draft when the file's fingerprint is current; its cost counts for that section (its record
+and its cost limit) as if the section had made it. The section after k is planned with k among
+the finished ones, as its writer will plan it, so the section ids match; the first section of a
+next chapter has that chapter's breaks rated first. A failed preparation is logged to stderr and
+the next writer prepares the section itself.
+
 1. **Fact checks** (fact writer, sees the source): yes/no questions (about half answered "no")
    and A–D questions, written in Korean with one fact each, about one per 40 eojeol while the
    loop is being checked, each with the source paragraphs it rests on and an importance: `story`

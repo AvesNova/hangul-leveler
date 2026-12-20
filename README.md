@@ -397,6 +397,9 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   the section last shown; a batch waiting then is cancelled (not billed if it had not started)
   and called directly. `next --direct` always calls directly. Other commands call directly.
   One `next` at a time writes a book's reading run; a second one stops with an error.
+  While it retells a section, the same process prepares the next one (facts and quiz, from the
+  source alone) and stores it in the run's `prepared/` directory; the next writer starts at its
+  draft.
   Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request

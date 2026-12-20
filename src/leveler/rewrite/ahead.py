@@ -16,7 +16,7 @@ import json
 import tempfile
 import time
 from collections.abc import Callable, Collection, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 from leveler.books.rewritten import REWRITE_FILE
@@ -72,16 +72,53 @@ def reader_is_near_the_end(events_path: Path, books_dir: Path, rewritten_book: s
     return ahead < DIRECT_WITHIN_SECTIONS
 
 
-# `a_writer_is_at_work` holds the lock for an instant to ask its question; a writer that meets
-# it then must not take that for another writer, so it tries again for a second before stopping.
+# Two locks per book's reading run, one implementation (`_held`): the writer's, held while a
+# process retells and publishes a section (and prepares the next), and the meanings', held while a
+# process writes ambiguity answers and meanings of published sections. They are separate so that
+# the next writer starts while the meanings of the last section are still being written.
+WRITER_LOCK = "rewrite-next"
+MEANINGS_LOCK = "meanings"
+
+# `a_writer_is_at_work` holds the lock for an instant to ask its question; a process that meets
+# it then must not take that for another holder, so it tries again for a second before stopping.
 LOCK_TRIES = 5
 LOCK_TRY_SECONDS = 0.25
 
 
-def _lock_path(run_dir: Path) -> Path:
-    """The lock file of the run at `run_dir`: in the temporary directory, named by the path."""
-    name = hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16]
-    return Path(tempfile.gettempdir()) / f"leveler-rewrite-next-{name}.lock"
+def _lock_path(run_dir: Path, name: str = WRITER_LOCK) -> Path:
+    """The lock file `name` of the run at `run_dir`: in the temporary directory, named by the
+    path."""
+    digest = hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"leveler-{name}-{digest}.lock"
+
+
+@contextmanager
+def _held(run_dir: Path, name: str) -> Iterator[bool]:
+    """Try to hold the lock `name` of the run at `run_dir` (`flock` on a file in the temporary
+    directory: the operating system's lock, which ends with the process however it ends);
+    yields whether it is held, which lasts to the end of the block."""
+    with _lock_path(run_dir, name).open("w") as lock:
+        held = False
+        for tries_left in reversed(range(LOCK_TRIES)):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except BlockingIOError:
+                if tries_left:
+                    time.sleep(LOCK_TRY_SECONDS)
+        yield held
+
+
+def _is_held(run_dir: Path, name: str) -> bool:
+    """Whether some process holds the lock `name`: it is tried without blocking and released at
+    once."""
+    with _lock_path(run_dir, name).open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
 
 
 @contextmanager
@@ -89,29 +126,28 @@ def only_writer_of(run_dir: Path) -> Iterator[None]:
     """Hold the reading run at `run_dir` for one process: a second `rewrite next` on the same
     run stops with an error instead of writing the same section twice. A writer runs for an hour
     or more (its calls go through batches) and outlives the server, so the server may be
-    restarted while one is still at work. The lock is the operating system's (`flock` on a file
-    in the temporary directory) and ends with the process, however it ends."""
-    with _lock_path(run_dir).open("w") as lock:
-        for tries_left in reversed(range(LOCK_TRIES)):
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if not tries_left:
-                    raise SystemExit(f"another `rewrite next` is writing {run_dir}") from None
-                time.sleep(LOCK_TRY_SECONDS)
+    restarted while one is still at work."""
+    with _held(run_dir, WRITER_LOCK) as held:
+        if not held:
+            raise SystemExit(f"another `rewrite next` is writing {run_dir}")
         yield
 
 
 def a_writer_is_at_work(run_dir: Path) -> bool:
-    """Whether some process holds the lock of the run at `run_dir` (`only_writer_of`): the same
-    lock is tried without blocking and released at once."""
-    with _lock_path(run_dir).open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        return False
+    """Whether some process holds the writer lock of the run at `run_dir` (`only_writer_of`)."""
+    return _is_held(run_dir, WRITER_LOCK)
+
+
+def meanings_lock(run_dir: Path) -> AbstractContextManager[bool]:
+    """Try to hold the meanings lock of the run at `run_dir`: one process at a time writes the
+    ambiguity answers and meanings of its book's published sections. Yields whether it is held;
+    a process that does not get it leaves the work to the one that has it."""
+    return _held(run_dir, MEANINGS_LOCK)
+
+
+def meanings_are_being_written(run_dir: Path) -> bool:
+    """Whether some process holds the meanings lock of the run at `run_dir`."""
+    return _is_held(run_dir, MEANINGS_LOCK)
 
 
 def chapter_to_write(

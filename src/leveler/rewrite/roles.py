@@ -116,13 +116,20 @@ def call_params(settings: RoleSettings, schema: dict | None = None) -> dict:
     return params
 
 
+# One lock for every write to a run's `calls.jsonl` and `prompts/`, shared by all `Calls` of the
+# process: the writer of a section and its thread preparing the next section log to the same
+# files, and a long line written in several pieces must not be cut in two by the other's.
+_log_lock = Lock()
+
+
 class ReplyCutOff(RuntimeError):
     """The reply stopped at the output limit."""
 
 
 class Calls:
     """Makes and logs the calls of one run. Safe to use from several threads at once (calls that
-    do not depend on each other are made together, see `together.py`)."""
+    do not depend on each other are made together, see `together.py`), and several `Calls` may
+    log to one directory."""
 
     def __init__(
         self,
@@ -136,7 +143,7 @@ class Calls:
         self.budget = budget
         self.provider_factory = provider_factory or provider_for
         self.providers: dict[str, Provider] = {}
-        self._lock = Lock()  # guards the provider cache, the prompt files and the log
+        self._lock = Lock()  # guards the provider cache
 
     def _provider(self, role: str) -> Provider:
         with self._lock:
@@ -147,7 +154,7 @@ class Calls:
     def _save_prompt(self, system: str) -> str:
         digest = hashlib.sha256(system.encode()).hexdigest()[:12]
         path = self.directory / "prompts" / f"{digest}.txt"
-        with self._lock:
+        with _log_lock:
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(system, encoding="utf-8")
@@ -195,7 +202,7 @@ class Calls:
             "network_errors": result.network_errors,
             "request_id": completion.request_id,
         }
-        with self._lock, open(self.directory / "calls.jsonl", "a", encoding="utf-8") as file:
+        with _log_lock, open(self.directory / "calls.jsonl", "a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")
         if completion.stop_reason in CUT_OFF_REASONS:
             raise ReplyCutOff(f"{role} reply for {section} stopped at the output limit")

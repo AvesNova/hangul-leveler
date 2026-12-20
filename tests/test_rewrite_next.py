@@ -1,0 +1,346 @@
+"""`rewrite next` with a scripted fake model: the next section prepared beside the retelling."""
+
+import argparse
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from leveler.books.glossary.calls import Budget as SpendCeiling
+from leveler.books.rewritten import REWRITE_FILE
+from leveler.rewrite import cli, roles
+from leveler.rewrite import library as library_module
+from leveler.rewrite.breaks import has_ratings, save_ratings
+from leveler.rewrite.plan import SectionPlan
+from leveler.rewrite.planned import PlanArm
+from leveler.rewrite.prepared import PREPARED_DIR, fingerprint, load_preparation
+from leveler.rewrite.prompts import FACTS_SYSTEM, PLAN_DRAFT_FORMAT
+from leveler.rewrite.providers import FakeProvider, content_text
+from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.run import SECTIONS_FILE, read_records, rewrite_sections, write_book
+from test_rewrite_loop import BUDGET, WAIT_SECONDS, _model, _scorer
+
+BOOK = "story"
+SIZES = "20,10,40"  # eojeol: a chapter of four paragraphs of ten is two sections of two
+NAMES = ("민지",)
+
+
+def _paragraph(number: int, words: int = 10) -> str:
+    return " ".join([f"문단{number}", *(f"말{number}{index:02d}" for index in range(words - 1))])
+
+
+def _book_text() -> str:
+    first = "\n\n".join(_paragraph(n) for n in range(4))  # chapter 0: sections of 0-1 and 2-3
+    second = "\n\n".join(_paragraph(n) for n in (4, 5))  # chapter 1: one section
+    return f"# 첫째\n\n{first}\n\n# 둘째\n\n{second}\n"
+
+
+class Setup:
+    """A private repo with a two-chapter book, a fake library and a fake model; `steps` lists
+    the steps `rewrite next` ran, in order."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.repo = tmp_path / "repo"
+        (self.repo / "books" / BOOK).mkdir(parents=True)
+        (self.repo / "books" / BOOK / "book.md").write_text(_book_text(), encoding="utf-8")
+        self.run_dir = self.repo / "rewrites" / BOOK / "reading"
+        self.steps: list[str] = []
+        self.model_calls: list[tuple[str, str]] = []
+        self.model = _model
+        self.meanings_gate = None
+        path = self.repo / "books" / BOOK / "book.md"
+        books_dir = self.repo / "books"
+
+        class FakeLibrary:
+            def __init__(self, settings):
+                self.settings = settings
+                self.reader = SimpleNamespace(books_dir=books_dir)
+
+            def book_path(self, slug):
+                return books_dir / slug / "book.md" if slug != BOOK else path
+
+            def names(self, glossary_book):
+                return lambda chapter: NAMES
+
+        monkeypatch.setattr(library_module, "Library", FakeLibrary)
+        monkeypatch.setattr(
+            roles,
+            "make_provider",
+            lambda name, model, **options: FakeProvider(model, fn=self._reply),
+        )
+        monkeypatch.setattr(cli, "_run_step", self._step)
+
+    def _reply(self, system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        self.model_calls.append((system, text))
+        return self.model(system, messages)
+
+    def arguments(self, *extra: str) -> argparse.Namespace:
+        parser = argparse.ArgumentParser()
+        cli.add_parser(parser.add_subparsers())
+        args = parser.parse_args(
+            ["rewrite", "next", BOOK, "--max-cost", "1", "--private-repo", str(self.repo), *extra]
+        )
+        args.section_sizes = SIZES
+        return args
+
+    def preparation_calls(self, marker: str) -> list[str]:
+        """The fact-writer calls made for the section whose source holds `marker`."""
+        return [
+            text
+            for system, text in self.model_calls
+            if system.startswith(FACTS_SYSTEM[:40]) and marker in text
+        ]
+
+    def _step(self, args, *arguments: str) -> None:
+        name = arguments[0]
+        self.steps.append(" ".join(arguments[:4]) if name == "breaks" else name)
+        if name == "breaks":
+            path, chapters, _ = cli._chosen_chapters(args, library_module.Library(None))
+            index = int(arguments[arguments.index("--chapter") + 1])
+            save_ratings(path.parent, index, chapters[index].paragraphs, "fake", {})
+        elif name == "run":
+            self._run(args, arguments)
+        elif name == "ambiguity" or name == "meanings":
+            self._write_meanings(args, arguments)
+        else:
+            raise AssertionError(f"unexpected step {arguments}")
+
+    def _run(self, args, arguments) -> None:
+        library = library_module.Library(None)
+        path, chapters, _ = cli._chosen_chapters(args, library)
+        chosen = [int(arguments[i + 1]) for i, a in enumerate(arguments) if a == "--chapter"]
+        finished = read_records(self.run_dir / SECTIONS_FILE)
+        sections = cli._plan_sections(path, chapters, chosen, finished, cli._section_sizes(args))
+        calls = Calls(roles_with({}), self.run_dir, SpendCeiling(None))
+        books_dir = self.repo / "books"
+
+        def publish(records):
+            write_book(books_dir, BOOK, self.run_dir, records)
+
+        rewrite_sections(
+            sections,
+            _scorer(),
+            calls,
+            BUDGET,
+            path.parent.name,
+            lambda chapter: NAMES,
+            {
+                s.id: PlanArm(SectionPlan(s, 0.0, 0.0, ()), "the reader", ("draft", "fix"))
+                for s in sections
+            },
+            1,
+            publish,
+            lambda message: None,
+            prepared_dir=self.run_dir / PREPARED_DIR if "--use-prepared" in arguments else None,
+        )
+
+    def _write_meanings(self, args, arguments) -> None:
+        pass  # part 2
+
+    def sections(self, finished: dict | None = None, sizes: str = SIZES) -> list:
+        """The book's sections planned around `finished` records (all chapters)."""
+        args = self.arguments()
+        args.section_sizes = sizes
+        library = library_module.Library(None)
+        path, chapters, _ = cli._chosen_chapters(args, library)
+        chosen = [  # the chapters whose breaks were rated so far
+            index
+            for index, c in enumerate(chapters)
+            if has_ratings(path.parent, index, c.paragraphs)
+        ]
+        return cli._plan_sections(path, chapters, chosen, finished or {}, cli._section_sizes(args))
+
+    def next(self, *extra: str, sizes: str = SIZES) -> bool:
+        args = self.arguments(*extra)
+        args.section_sizes = sizes
+        return cli._next_section(args)
+
+    def records(self) -> dict[str, dict]:
+        return read_records(self.run_dir / SECTIONS_FILE)
+
+    def prepared(self) -> list[str]:
+        directory = self.run_dir / PREPARED_DIR
+        return sorted(p.name for p in directory.iterdir()) if directory.is_dir() else []
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    return Setup(tmp_path, monkeypatch)
+
+
+def _without_time(record: dict) -> dict:
+    return {key: value for key, value in record.items() if key != "finished"}
+
+
+def _is_draft_of(marker: str):
+    def is_it(system: str, text: str) -> bool:
+        return text.endswith(PLAN_DRAFT_FORMAT) and marker in text
+
+    return is_it
+
+
+def _baseline(tmp_path, monkeypatch, nexts: int) -> list[dict]:
+    """The records of `nexts` sections written with no preparation made ahead."""
+    with monkeypatch.context() as context:
+        context.setattr(cli, "_prepare_after", lambda *arguments: None)
+        baseline = Setup(tmp_path / "baseline", context)
+        for _ in range(nexts):
+            baseline.next()
+        return list(baseline.records().values())
+
+
+def _same_record(record: dict, other: dict) -> None:
+    assert record["cost_usd"] == pytest.approx(other["cost_usd"], abs=1e-4)
+    assert _without_time({**record, "cost_usd": 0}) == _without_time({**other, "cost_usd": 0})
+
+
+def _stored(setup: Setup, section) -> object:
+    fingerprint_now = fingerprint(roles_with({}), NAMES)
+    return load_preparation(setup.run_dir / PREPARED_DIR, section, fingerprint_now)
+
+
+def test_the_next_section_is_prepared_while_this_one_is_retold(setup):
+    started = threading.Event()
+    model = setup.model
+
+    def held(system, messages):
+        text = content_text(messages[-1]["content"])
+        if system.startswith(FACTS_SYSTEM[:40]) and "문단2" in text:  # the next section
+            started.set()
+        elif _is_draft_of("문단0")(system, text):  # the first section's retelling
+            assert started.wait(WAIT_SECONDS), "the next section was not prepared meanwhile"
+        return model(system, messages)
+
+    setup.model = held
+    assert setup.next()
+    first, following = setup.sections()[:2]
+    assert list(setup.records()) == [first.id]
+    assert setup.prepared() == [f"{following.id}.json"]
+    stored = _stored(setup, following)
+    assert stored is not None and stored.cost_usd > 0
+    calls = [json.loads(line) for line in (setup.run_dir / "calls.jsonl").read_text().splitlines()]
+    assert {c["section"] for c in calls} == {first.id, following.id}  # one log, both sections
+
+
+def test_a_second_next_uses_the_stored_preparation_and_writes_the_same_records(
+    setup, tmp_path, monkeypatch
+):
+    baseline = _baseline(tmp_path, monkeypatch, 2)
+    setup.next()
+    setup.model_calls.clear()
+    setup.next()
+    assert setup.preparation_calls("문단2") == []  # found, not made again
+    records = list(setup.records().values())
+    assert len(records) == 2
+    for record, expected in zip(records, baseline, strict=True):
+        _same_record(record, expected)  # the first one's cost is not changed by the thread beside
+
+
+def test_a_stored_preparation_of_a_section_that_is_no_longer_planned_is_not_used(setup):
+    setup.next()
+    setup.model_calls.clear()
+    # other sizes: the rest of the chapter is two sections of one paragraph, not one of two
+    setup.next(sizes="10,5,15")
+    assert len(setup.preparation_calls("문단2")) == 1
+    second = list(setup.records().values())[1]
+    assert second["source"] == [_paragraph(2)]
+
+
+def test_a_stored_preparation_of_another_fingerprint_is_made_again_and_replaced(setup):
+    setup.next()
+    following = setup.sections()[1]
+    path = setup.run_dir / PREPARED_DIR / f"{following.id}.json"
+    stored = json.loads(path.read_text())
+    stored["fingerprint"]["roles"]["checker"]["model"] = "an-older-model"
+    path.write_text(json.dumps(stored))
+    setup.model_calls.clear()
+    setup.next()
+    assert len(setup.preparation_calls("문단2")) == 1  # prepared by the writer itself
+    # the writer of the section before it replaces the old file
+    first = setup.sections()[0]
+    setup.model_calls.clear()
+    cli._prepare_after(
+        setup.arguments(),
+        library_module.Library(None),
+        setup.run_dir,
+        *_book_and_chapters(setup),
+        {},
+        first,
+        cli._section_sizes(setup.arguments()),
+    )
+    assert _stored(setup, following) is not None and len(setup.preparation_calls("문단2")) == 1
+
+
+def _book_and_chapters(setup):
+    path, chapters, _ = cli._chosen_chapters(setup.arguments(), library_module.Library(None))
+    return path, chapters
+
+
+def test_a_malformed_stored_preparation_fails_the_writer_that_reads_it(setup):
+    setup.next()
+    following = setup.sections()[1]
+    (setup.run_dir / PREPARED_DIR / f"{following.id}.json").write_text("{not json")
+    with pytest.raises(Exception, match="malformed"):
+        setup.next()
+
+
+def test_a_failing_preparation_leaves_the_section_and_its_book_as_without_it(
+    setup, tmp_path, monkeypatch, capsys
+):
+    baseline = _baseline(tmp_path, monkeypatch, 1)
+    baseline_book = json.loads(
+        (tmp_path / "baseline/repo/books/story-rewrite" / REWRITE_FILE).read_text()
+    )
+    model = setup.model
+
+    def refusing(system, messages):
+        if system.startswith(FACTS_SYSTEM[:40]) and "문단2" in content_text(
+            messages[-1]["content"]
+        ):
+            raise roles_provider_error()
+        return model(system, messages)
+
+    setup.model = refusing
+    assert setup.next()
+    following = setup.sections()[1]
+    assert f"preparing {following.id} failed" in capsys.readouterr().err
+    assert setup.prepared() == []
+    (record,) = setup.records().values()
+    _same_record(record, baseline[0])
+    book = json.loads((setup.repo / "books/story-rewrite" / REWRITE_FILE).read_text())
+    assert book["sections"] == baseline_book["sections"]
+    setup.model = model
+    setup.next()  # the writer of the next section prepares it itself
+    assert len(setup.records()) == 2
+
+
+def roles_provider_error():
+    from leveler.rewrite.providers import ProviderError
+
+    return ProviderError("refused", retryable=False)
+
+
+def test_the_first_section_of_the_next_chapter_is_prepared_with_its_breaks(setup):
+    setup.next()
+    setup.next()  # the second and last section of chapter 0
+    assert "breaks story --chapter 1" in setup.steps
+    sections = setup.sections({r["id"]: r for r in setup.records().values()})
+    assert [s.chapter for s in sections] == [0, 0, 1]
+    assert f"{sections[2].id}.json" in setup.prepared()
+    path, chapters = _book_and_chapters(setup)
+    assert has_ratings(path.parent, 1, chapters[1].paragraphs)
+    setup.model_calls.clear()
+    setup.next()
+    assert setup.preparation_calls("문단4") == []  # used
+
+
+def test_nothing_is_prepared_at_the_end_of_the_book(setup):
+    for _ in range(3):
+        setup.next()
+    files = setup.prepared()
+    assert len(files) == 2  # the second section and the next chapter's, nothing after the last
+    setup.model_calls.clear()
+    assert not setup.next()  # every section is written
+    assert setup.model_calls == [] and setup.prepared() == files
