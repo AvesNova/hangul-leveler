@@ -555,8 +555,15 @@ source uses them, outside that budget.
 ### The loop, per section (`rewrite/loop.py`)
 
 1. **Fact checks** (fact writer, sees the source): yes/no questions (about half answered "no")
-   and A–D questions, about one per 40 eojeol while the loop is being checked, each with the source paragraphs it rests on. The
-   checker answers them from the *source*; a question it gets wrong there is dropped.
+   and A–D questions, written in Korean with one fact each, about one per 40 eojeol while the
+   loop is being checked, each with the source paragraphs it rests on and an importance: `story`
+   (an event, cause, decision, stake or rule of the world), `character` (who someone is, wants,
+   feels, how two people stand) or `detail` (an appearance, colour, exact number or wording the
+   story reads the same without). The checker answers them from the *source*; a question it gets
+   wrong there is dropped. Only story and character facts gate: a detail is still answered on
+   every attempt and recorded (`failed_details`), but it is not a lost fact, is not asked again,
+   is never sent to `fix`, is not counted by the referee and does not stop a section from being
+   accepted.
 2. **Held-out quiz** (quiz writer, sees the source): twenty A–E questions in English on causes,
    motives, sequence and reveals, and the names as it spelled them. A question whose correct
    option stands out by length (strictly the longest, at least 1.25 times and at least 8

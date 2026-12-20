@@ -295,7 +295,18 @@ Write the questions and options in plain Korean. Copy every name and every term 
 story's world exactly as the text writes it. Ask about one fact per question: never join two \
 claims with "and". Each must be answerable from the section alone, not from general \
 knowledge, with one clear answer. `paragraphs` lists the numbers of the source paragraphs that \
-state the fact. `options` is empty for yes_no."""
+state the fact. `options` is empty for yes_no.
+
+Give each question an `importance`:
+- story: an event, a cause, a decision, a danger or what is at stake, or a rule of the story's \
+world (which power or tool does what): something later scenes depend on.
+- character: who someone is, what they want or feel, what they are like, how two people stand \
+to each other.
+- detail: an appearance, a colour, an exact number, place or wording that the story would read \
+the same without.
+Ask about what a fact means for the story, not about its surface: "Does the man at the door \
+serve the temple?" and not "Does he wear a grey sash?", unless the surface itself matters. Most \
+questions should be story or character; a few details are fine."""
 
 FACTS_SCHEMA = {
     "type": "object",
@@ -310,8 +321,16 @@ FACTS_SCHEMA = {
                     "options": {"type": "array", "items": {"type": "string"}},
                     "answer": {"type": "string", "enum": ["yes", "no", "A", "B", "C", "D"]},
                     "paragraphs": {"type": "array", "items": {"type": "integer"}},
+                    "importance": {"type": "string", "enum": ["story", "character", "detail"]},
                 },
-                "required": ["question", "kind", "options", "answer", "paragraphs"],
+                "required": [
+                    "question",
+                    "kind",
+                    "options",
+                    "answer",
+                    "paragraphs",
+                    "importance",
+                ],
                 "additionalProperties": False,
             },
         }

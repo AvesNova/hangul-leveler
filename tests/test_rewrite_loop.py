@@ -25,7 +25,13 @@ from leveler.text import tags
 
 SOURCE = ("민지는 시장에 갔다 그리고 어려운 사과를 샀다", "민지는 집에 돌아왔다")
 DRAFT = "민지는 시장에 갔다 그리고 어려운 과일을 샀다\n\n민지는 집에 돌아왔다"
-FACT = {"question": "Did 민지 buy apples?", "kind": "yes_no", "options": [], "answer": "yes"}
+FACT = {
+    "question": "Did 민지 buy apples?",
+    "kind": "yes_no",
+    "options": [],
+    "answer": "yes",
+    "importance": "story",
+}
 QUIZ = {
     "question": "Where did 민지 go first?",
     "options": ["home", "the market", "Minji's school", "a park", "a shop"],
@@ -501,3 +507,15 @@ def test_a_record_written_before_the_option_repair_is_still_read(tmp_path):
     ]
     book = books / "story-rewrite" / "book.md"
     assert section_quiz(book, 0) == {"section": sections[0].id, "questions": [old_question]}
+
+
+def test_importance_is_in_a_facts_json_and_not_in_a_quizs():
+    from leveler.rewrite.questions import Question
+
+    quiz = Question.from_json({**QUIZ, "paragraphs": [1]})
+    assert "importance" not in quiz.to_json()
+    fact = Question.from_json({**FACT, "paragraphs": [1]})
+    assert fact.importance == "story" and fact.counts_against_text
+    assert Question.from_json(fact.to_json()) == fact
+    detail = Question.from_json({**FACT, "importance": "detail", "paragraphs": [1]})
+    assert not detail.counts_against_text

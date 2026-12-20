@@ -26,7 +26,11 @@ class Attempt:
 
     @property
     def failed_facts(self) -> int:
-        return sum(not g.correct for g in self.facts)
+        return sum(g.lost for g in self.facts)
+
+    @property
+    def failed_details(self) -> int:
+        return sum(not g.correct and not g.question.counts_against_text for g in self.facts)
 
     @property
     def accepted(self) -> bool:
@@ -46,6 +50,7 @@ class Attempt:
             "window_max": {c.eojeol: round(d.window_max(c.eojeol), 3) for c in budget.target.caps},
             "problems": [p.message for p in self.problems],
             "failed_facts": self.failed_facts,
+            "failed_details": self.failed_details,
             "fact_answers": [g.answered for g in self.facts],
             "note": self.note,
             "paragraphs": self.paragraphs,
@@ -106,7 +111,7 @@ def all_paragraphs(changes: list[dict]) -> list[str]:
 def failed_fact_lines(facts: list[Graded]) -> list[str]:
     """The facts a reader of the rewrite got wrong, as the rewriter sees them in a fix
     request (none failed: no lines)."""
-    failed = [graded for graded in facts if not graded.correct]
+    failed = [graded for graded in facts if graded.lost]
     if not failed:
         return []
     lines = ["Facts of the source that a reader of your rewrite got wrong or could not find:"]

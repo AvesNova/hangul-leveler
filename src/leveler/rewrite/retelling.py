@@ -225,14 +225,14 @@ def fix(shop: Workshop, telling: Telling) -> None:
 
 def _wrong_twice(shop: Workshop, telling: Telling, index: int) -> list[Graded]:
     """The facts a reader of attempt `index` got wrong in its check and again when the checker
-    is asked those facts alone. A fact right the second time becomes right in the attempt
-    (both answers are recorded in the telling's choices).
+    is asked those facts alone (a wrong detail is not asked again). A fact right the second
+    time becomes right in the attempt (both answers are recorded in the telling's choices).
 
     Assumption that could be wrong: a wrong answer followed by a right one is the checker's
     slip, not the text's fault. If the checker misses a real fault with chance m on each
     asking, a real fault is now caught with chance (1 - m)^2 where it was 1 - m."""
     attempt = telling.attempts[index]
-    failed = [number for number, graded in enumerate(attempt.facts) if not graded.correct]
+    failed = [number for number, graded in enumerate(attempt.facts) if graded.lost]
     if not failed:
         return []
     again = check_facts(
@@ -259,7 +259,7 @@ def _wrong_twice(shop: Workshop, telling: Telling, index: int) -> list[Graded]:
     for number, second in zip(failed, again, strict=True):
         if second.correct:
             attempt.facts[number] = second
-    return [second for second in again if not second.correct]
+    return [second for second in again if second.lost]
 
 
 def natural(shop: Workshop, telling: Telling) -> None:

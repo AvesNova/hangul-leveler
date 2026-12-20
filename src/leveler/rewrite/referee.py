@@ -113,10 +113,11 @@ def scored_versions(
 
 
 def lost_since(before: Attempt, after: Attempt) -> set[int]:
-    """Indices of the source paragraphs named by facts `after` loses that `before` had."""
+    """Indices of the source paragraphs named by facts `after` loses that `before` had (details
+    are not counted)."""
     return {
         number - 1
         for was, now in zip(before.facts, after.facts, strict=True)
-        if was.correct and not now.correct
+        if was.correct and now.lost
         for number in now.question.paragraphs
     }

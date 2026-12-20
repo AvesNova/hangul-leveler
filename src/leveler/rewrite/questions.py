@@ -50,6 +50,7 @@ EOJEOL_PER_FACT = 40  # dense while the loop is being checked; can be cut later
 QUIZ_WRITTEN = 20
 QUIZ_KEPT = 8
 NOT_STATED = "not_stated"
+DETAIL = "detail"
 
 
 @dataclass(frozen=True)
@@ -58,9 +59,19 @@ class Question:
     options: tuple[str, ...]
     answer: str  # yes | no | a letter
     paragraphs: tuple[int, ...]  # source paragraphs (from 1) that state it
+    # story | character | detail: fact checks only (the quiz has none). A detail never counts
+    # against a text: it is answered and recorded but is not a lost fact.
+    importance: str | None = None
+
+    @property
+    def counts_against_text(self) -> bool:
+        return self.importance != DETAIL
 
     def to_json(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if self.importance is None:
+            del data["importance"]
+        return data
 
     @classmethod
     def from_json(cls, data: dict) -> Question:
@@ -69,6 +80,7 @@ class Question:
             tuple(data["options"]),
             data["answer"],
             tuple(data["paragraphs"]),
+            data.get("importance"),
         )
 
 
@@ -189,6 +201,11 @@ class Graded:
     @property
     def correct(self) -> bool:
         return self.answered == self.question.answer
+
+    @property
+    def lost(self) -> bool:
+        """Answered wrong, and a fact that counts against a text (a wrong detail does not)."""
+        return not self.correct and self.question.counts_against_text
 
     def to_json(self) -> dict:
         return {"question": self.question.to_json(), "answered": self.answered}

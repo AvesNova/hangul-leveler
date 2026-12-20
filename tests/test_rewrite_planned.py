@@ -76,11 +76,19 @@ def _scorer() -> SectionScorer:
     return SectionScorer(analyse, forecast_reading)
 
 
+EASY_FACT = {
+    "question": "Is it easy?",
+    "kind": "yes_no",
+    "options": [],
+    "answer": "yes",
+    "importance": "story",
+}
+
+
 def _model(system: str, messages: list[dict]) -> str:
     text = content_text(messages[-1]["content"])
     if system.startswith(FACTS_SYSTEM[:40]):
-        fact = {"question": "Is it easy?", "kind": "yes_no", "options": [], "answer": "yes"}
-        return json.dumps({"facts": [{**fact, "paragraphs": [1]}]})
+        return json.dumps({"facts": [{**EASY_FACT, "paragraphs": [1]}]})
     if system.startswith(QUIZ_SYSTEM[:40]):
         return json.dumps({"questions": [], "names": []})
     if system == ANSWER_BLIND_SYSTEM:
@@ -146,12 +154,18 @@ def test_the_record_names_what_became_of_each_planned_word_and_each_attempt(tmp_
 MENDED = "자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 
 
-def _one_job_model(eased: str = EASED, mended: str = MENDED, fact_answers=lambda text: "yes"):
+def _one_job_model(
+    eased: str = EASED, mended: str = MENDED, fact_answers=lambda text: "yes", importance="story"
+):
     """A model that answers an `ease` request with `eased` and a `fix` request with `mended`
-    (None: no change), and the fact check of a passage with `fact_answers(the request)`."""
+    (None: no change), and the fact check of a passage with `fact_answers(the request)`. The
+    one fact it writes has `importance`."""
 
     def model(system: str, messages: list[dict]) -> str:
         text = content_text(messages[-1]["content"])
+        if system.startswith(FACTS_SYSTEM[:40]):
+            fact = {**EASY_FACT, "importance": importance, "paragraphs": [1]}
+            return json.dumps({"facts": [fact]})
         if "<passage>" in text:
             return json.dumps({"answers": [{"number": 1, "answer": fact_answers(text)}]})
         for task, reply in ((EASE_TASK, eased), (FIX_TASK, mended)):
@@ -237,6 +251,21 @@ def test_a_fact_wrong_once_and_right_when_asked_again_is_not_sent_for_a_fix(tmp_
         }
     ]
     assert result.final.failed_facts == 0 and result.accepted
+
+
+def test_a_failed_detail_is_neither_asked_again_nor_mended_nor_blocks_acceptance(tmp_path):
+    def fact_answers(text: str) -> str:
+        return "yes" if SOURCE in text else "no"
+
+    model = _one_job_model(fact_answers=fact_answers, importance="detail")
+    result, calls = _rewrite(tmp_path, model, ("draft", "ease", "fix"))
+    assert len(calls) == 2  # no fix request
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert not [c for c in result.plan["choices"] if c["kind"] == "facts_asked_again"]
+    final = result.final
+    assert final.failed_facts == 0 and final.failed_details == 1 and result.accepted
+    summary = final.summary(BUDGET, result.source)
+    assert summary["failed_details"] == 1 and summary["fact_answers"] == ["no"]
 
 
 def test_a_fact_wrong_twice_is_mended_by_a_fix_that_is_sent_only_what_is_wrong(tmp_path):
