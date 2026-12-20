@@ -92,6 +92,27 @@ def _reading_summary(args: argparse.Namespace) -> None:
     print(format_interruptions(interruptions(events, lengths)))
 
 
+def _lead_time_look(args: argparse.Namespace) -> None:
+    from leveler.app.word_block import LOG_FILE
+    from leveler.lanes.lead_time_analysis import (
+        first_meetings_from_reading,
+        format_report,
+        lead_time_look,
+    )
+    from leveler.lanes.state import read_events
+    from leveler.learner.reading_events import read_reading_events
+
+    reader_directory = args.private_repo / "reader"
+    lane_log = args.lane_log or reader_directory / LOG_FILE
+    reading_log = args.reading_log or reader_directory / "events.jsonl"
+    report = lead_time_look(
+        read_events(lane_log), lambda: first_meetings_from_reading(read_reading_events(reading_log))
+    )
+    print(format_report(report))
+    if args.json:
+        args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
 def model_arguments(p: argparse.ArgumentParser) -> None:
     """The inputs of the current learner model, for every command that needs it."""
     p.add_argument("--observations", type=Path, default=observation_log_path())
@@ -145,3 +166,17 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     summary.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
     summary.add_argument("--book", help="Restrict to this book")
     summary.set_defaults(handler=_reading_summary)
+
+    look = learner_sub.add_parser(
+        "lead-time-look",
+        help="The look analysis of the card lead-time experiment (counts only before look 1)",
+    )
+    look.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
+    look.add_argument(
+        "--lane-log", type=Path, help="default: <private-repo>/reader/word_lanes.jsonl"
+    )
+    look.add_argument(
+        "--reading-log", type=Path, help="default: <private-repo>/reader/events.jsonl"
+    )
+    look.add_argument("--json", type=Path, help="also write the report as JSON here")
+    look.set_defaults(handler=_lead_time_look)

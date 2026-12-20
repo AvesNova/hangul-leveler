@@ -1,7 +1,10 @@
 # Card lead-time experiment: analysis plan and stopping rule
 
 Written 2026-12-21, before any comparison of the arms, and agreed with the owner that day. The
-analysis follows this plan; anything else is reported as exploratory.
+analysis follows this plan; anything else is reported as exploratory. The analysis is
+`leveler learner lead-time-look` (`src/leveler/lanes/lead_time_analysis.py`), written the same
+day on made-up data, before any section of the experiment had been read; the definitions marked
+"as built" below were fixed then.
 
 ## Design (as built: `src/leveler/lanes/settings.py`, `lanes/assignment.py`)
 
@@ -22,18 +25,32 @@ Does the lead change how often the reader opens the word's gloss when the word i
 
 - **Unit:** a lane B or C word with `first_card: "lead"`, of a section that counts (below).
 - **Outcome:** Y = 1 when its gloss was opened (a lookup or a check) at its first meeting in its
-  own section, else 0.
+  own section, else 0. As built: the meetings are the reading reviews of the scheduler
+  (`lanes/reading_reviews.py`); the first meeting is the occurrence of the word in its section
+  whose earliest review is first, and it is opened when any review of that occurrence is a tap
+  or a check. A unit with no meeting in a counted section is an error, not a missing value.
 - **Model:** logit P(Y = 1) = logit(p) + a_s + g * L, where p is the word's forecast tap chance
   logged at assignment (fixed before the outcome), L its lead in sections, and a_s one intercept
   per set of leads that was possible for its section (`sections_before` 0-1: {0}; 2-3: {0, 2};
   4-5: {0, 2, 4}; 6 and more: all four). The strata keep the comparison inside words that had
   the same draw. Words of the first stratum have one possible lead and carry no information on g.
 - **Statistic:** z = g_hat / SE(g_hat), maximum likelihood, SE from the observed information.
+- **When there is no estimate (as built).** A stratum whose units all have one outcome is left
+  out of the fit and named in the report: its intercept runs to infinity and its units say
+  nothing about g. If g still has no maximum-likelihood estimate (the lead separates the
+  outcomes, or one lead only among the units that can inform it), the look reports "not
+  estimable" and the experiment continues; at the last look it stops without an estimate.
 
 ## Looks and stopping
 
 A section counts once it was assigned under this design with a lead possible
-(`sections_before` not null) and the reader has finished it. There are four looks, after 15, 30,
+(`sections_before` not null) and the reader has finished it. As built: "under this design"
+means the assignment's logged settings hold `lead_sections` (the assignments made before the
+experiment do not, and never count), and "finished" is the first word block opened at the end
+of the section (`block_start` with trigger `section_end`), whose time orders the sections. A
+look uses exactly the first 15, 30, 45 or 60 counted sections, so the command gives the same
+answer however many sections have been read since, and running it again is not another look.
+Before 15 counted sections it reads no outcome at all. There are four looks, after 15, 30,
 45 and 60 counted sections, and no comparison of outcomes by arm between them.
 
 1. **A difference.** Stop at look k if |z| reaches the bound b_k = 2.024 * sqrt(4 / k): 4.05,
@@ -43,7 +60,9 @@ A section counts once it was assigned under this design with a lead possible
    looks; the first sections have fewer words with every lead possible, which makes the early
    looks, if anything, harder to pass.
 2. **No difference worth having.** Let D be the fitted difference in opening probability
-   between lead 6 and lead 0 at the mean forecast of the units. Stop at look k if the interval
+   between lead 6 and lead 0. As built: the mean, over the fitted units that could have drawn
+   more than one lead, of sigmoid(logit(p) + a_s + 6 g) - sigmoid(logit(p) + a_s), each unit
+   with its own forecast and its stratum's intercept. Stop at look k if the interval
    D_hat +/- b_k * SE(D_hat) (delta method) lies within +/- 0.10. The lead is then chosen by the
    secondary outcomes.
 3. **The maximum.** At 60 counted sections the experiment stops whatever z is, and the result
@@ -53,6 +72,29 @@ Rough sizes, assuming an opening chance near 0.4 and every lead possible from th
 units a section): the standard error of D is about 0.42 / sqrt(sections), so stopping for a
 difference needs |D| of about 0.44 at 15 sections, 0.22 at 30, 0.15 at 45 and 0.11 at 60.
 
+### What the rules do, by simulation
+
+Made-up experiments of 60 sections (12 timed words a section, forecasts uniform between 0.1 and
+0.7, the first six sections with 0 to 5 sections before them and the rest with 6), 1,500 per
+row. "Stopped for a difference" is cumulative over the looks.
+
+| g per section | true D | by look 1 | by look 2 | by look 3 | by look 4 | mean sections read |
+|---|---|---|---|---|---|---|
+| 0.00 | 0.000 | 0.0% | 0.5% | 1.6% | 5.2% | 59.7 |
+| 0.05 | 0.064 | 0.0% | 2.0% | 9.2% | 21.9% | 58.3 |
+| 0.10 | 0.129 | 0.0% | 11.0% | 39.8% | 65.2% | 52.4 |
+| 0.15 | 0.193 | 0.6% | 31.5% | 78.1% | 95.0% | 43.5 |
+| 0.20 | 0.254 | 1.3% | 62.6% | 95.8% | 99.8% | 36.0 |
+| 0.30 | 0.362 | 10.5% | 95.6% | 100% | 100% | 29.1 |
+| -0.10 | -0.119 | 0.0% | 8.4% | 35.0% | 60.7% | 53.5 |
+| -0.20 | -0.215 | 0.5% | 52.0% | 90.8% | 99.1% | 38.5 |
+
+The false-stop rate with no effect is 5.2% (4.8% in the test's 2,000 experiments). Rule 2 never
+fired in any row: at look 4 the interval's half-width is about 0.108, wider than the margin of
+0.10, and it is wider still at the earlier looks. As the plan stands, the experiment therefore
+ends early only for a difference, and otherwise at 60 counted sections with an interval of
+about +/- 0.11 on D.
+
 When the experiment stops, the draw is replaced by what was decided from it (one lead, or a
 narrower draw), with the owner.
 
@@ -60,8 +102,9 @@ narrower draw), with the owner.
 
 - A card before the meeting (any lead) against none (`after` words and lane D), same outcome.
 - Lane B against lane C.
-- Every later meeting of the word. One curve over all meetings of words with a card:
-  logit P(open) = logit(model forecast for that meeting) + f(state of the word's card at the
+- Every later meeting of the word (not built yet: it needs the card's retrievability at each
+  meeting and a forecast for each later meeting). One curve over all meetings of words with a
+  card: logit P(open) = logit(model forecast for that meeting) + f(state of the word's card at the
   meeting), the state being its FSRS retrievability and stability. The state depends on the
   reader's own answers, so this curve is observational; the randomized lead is the check on it.
 - The delayed probe (1 to 7 days) by arm.
