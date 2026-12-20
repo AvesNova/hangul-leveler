@@ -188,6 +188,24 @@ def test_an_ease_that_gained_nothing_is_not_followed_by_another(tmp_path):
     assert result.final.paragraphs == [DRAFT]
 
 
+def test_an_ease_that_came_out_harder_does_not_stand_and_another_is_tried(tmp_path):
+    harder = "낯선 낯선 낯선 쉬운 낯선 드문 쉬운 쉬운 쉬운 쉬운"
+    replies = iter([harder, EASED])
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if text.endswith(EASE_TASK):
+            assert f"[1] {DRAFT}" in text  # both start from the draft
+            change = {"paragraph": 1, "text": next(replies)}
+            return json.dumps({"changes": [change], "kept_words": [], "note": "eased"})
+        return _one_job_model()(system, messages)
+
+    result, calls = _rewrite(tmp_path, model, ("draft", "ease", "ease"))
+    assert len(calls) == 3
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "ease"]
+    assert result.chosen == 2 and result.final.paragraphs == [EASED]
+
+
 def test_a_fact_wrong_once_and_right_when_asked_again_is_not_sent_for_a_fix(tmp_path):
     asked = []
 

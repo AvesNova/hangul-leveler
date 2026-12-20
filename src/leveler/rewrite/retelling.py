@@ -9,7 +9,8 @@ in order, each named:
              keep word in one request
   ease       one job, the difficulty: the hard words outside the keep list and the less-known
              words of crowded places, told another way (planned.ease_points). Not made when
-             the last pass was an `ease` that gained less than `EASE_STALL`
+             the last pass was an `ease` that gained less than `EASE_STALL`; one whose text
+             came out harder is recorded as an attempt and does not stand
   best-draft `DRAFTS` drafts, each a conversation of its own; the one with the fewest lost
              facts, then the lowest rate, is the text the next pass starts from
   redraft    the whole section told again from the source by a rewriter that sees its last
@@ -31,8 +32,8 @@ Which text stands: a `repair` stands when it lost no fact the first attempt had 
 such one; a repair that lost one is still what the next repair starts from). `natural` puts
 back a paragraph that lost a fact, so its result always stands and it and `repair` can be
 alternated: one pass lowers the difficulty, the next mends the prose within the margin.
-An `ease` or a `fix` always stands: a fact an `ease` lost is the next `fix`'s job, so no
-gain in difficulty is thrown away for it.
+An `ease` that lowered the rate and a `fix` always stand: a fact an `ease` lost is the next
+`fix`'s job, so no gain in difficulty is thrown away for it.
 """
 
 from __future__ import annotations
@@ -262,7 +263,12 @@ def ease(shop: Workshop, telling: Telling) -> None:
     )
     paragraphs = apply_changes(before.paragraphs, reply["changes"])
     index = telling.add(shop, shop.attempt(paragraphs, "ease", reply["note"]))
-    telling.last_ease_gain = before.difficulty.rate - telling.attempts[index].difficulty.rate
+    gain = before.difficulty.rate - telling.attempts[index].difficulty.rate
+    if gain < 0:
+        # a text that came out harder does not stand: the next pass starts from the one
+        # before it, and another `ease` may be tried (one run in 36 of 2026-12-20 did this)
+        return
+    telling.last_ease_gain = gain
     telling.standing = telling.working = index
 
 
