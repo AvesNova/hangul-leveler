@@ -361,7 +361,7 @@ leveler rewrite plan BOOK                     # per section: words to keep, intr
 leveler rewrite run BOOK --max-cost USD       # retell the chapters section by section
 leveler rewrite run BOOK --max-cost USD --publish   # ... and write the book the reader reads
 leveler rewrite next BOOK --max-cost USD      # retell and publish the next reading section
-leveler rewrite next BOOK --max-cost USD --until-ahead 7   # ... until 7 written sections follow the reader
+leveler rewrite next BOOK --max-cost USD --until-ahead 7   # ... one section, only if fewer than 7 written sections follow the reader
 leveler rewrite meanings BOOK --chapter N --kind words --max-cost USD  # popup meanings
 leveler rewrite ambiguity BOOK-rewrite --max-cost USD   # is a listed term the name or the word?
 leveler rewrite quiz-filter RUN_DIR --max-cost USD      # rerun the closed-book quiz filter
@@ -384,9 +384,14 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional
   `OPENAI_API_KEY`; `fake` is for tests.
 - **Write-ahead and batch calls:** the server (`leveler app --write-ahead USD`) keeps the book 7
-  written sections ahead of the reader: at start-up (for the book last shown) and at every page
-  shown it runs `rewrite next BOOK --until-ahead 7`, one section after another, each at most
-  `--max-cost` (so the loop is at most 7 times that). `next` makes every model call through the
+  written sections ahead of the reader: at start-up (for the book last shown), at every page shown
+  and then every 60 seconds it starts `rewrite next BOOK --until-ahead 7` when fewer than 7
+  written sections follow the reader, no writer is at work and the section count has grown since
+  its last start. Each process writes one section, costing at most `--max-cost`, and exits, so
+  every section is written by the code on disk when it starts. The writer is started through an
+  intermediate process in a new session, so it is not a descendant of the server: stopping or
+  restarting the server leaves a writer (and its paid hour of work) alone, and the next server
+  waits for it (the run's lock, `flock`). `next` makes every model call through the
   Anthropic Message Batches API (half price on every token kind, polled every 10 seconds, no
   time limit) and calls directly (full price) only while fewer than 2 written sections follow
   the section last shown; a batch waiting then is cancelled (not billed if it had not started)

@@ -1009,8 +1009,9 @@ def start_write_ahead(reader: Reader, write_ahead, book: str, chapter: int) -> b
 
 
 def start_write_ahead_from_last_shown(reader: Reader, write_ahead) -> bool:
-    """At server start: the write-ahead for the book of the most recent `shown` event, so the
-    buffer fills while the reader is away, without waiting for a page turn."""
+    """At server start and at every check after it (main.keep_writing_ahead): the write-ahead
+    for the book of the most recent `shown` event, so the buffer fills while the reader is
+    away, without waiting for a page turn."""
     with reader.reading_log.lock:
         last_views = list(reader.reading_log.history.last_views.values())
     if not last_views:

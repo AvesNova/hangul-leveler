@@ -1,11 +1,15 @@
 """Writing ahead of the reader: which chapter is next, and when the app starts a retelling."""
 
 import json
+import os
+import subprocess
+import sys
+import time
 
 import pytest
 
 from leveler.app.settings import AppSettings
-from leveler.app.write_ahead import SECTIONS_AHEAD, WriteAhead
+from leveler.app.write_ahead import SECTIONS_AHEAD, WriteAhead, start_process
 from leveler.lanes.settings import LaneSettings
 from leveler.rewrite.ahead import chapter_to_write
 from leveler.rewrite.run import start_run
@@ -36,40 +40,37 @@ def test_a_run_resumes_when_its_config_has_a_setting_that_no_longer_exists(tmp_p
     assert not (tmp_path / "config-history.jsonl").exists()
 
 
-class Process:
-    def __init__(self):
-        self.exit_code = None
-
-    def poll(self):
-        return self.exit_code
-
-
 def test_the_book_is_kept_one_section_past_the_longest_lead_ahead():
     assert SECTIONS_AHEAD == max(LaneSettings().lead_sections) + 1 == 7
 
 
-def test_a_retelling_starts_while_fewer_than_seven_written_sections_follow(tmp_path):
+def test_a_writer_starts_while_fewer_than_seven_written_sections_follow(tmp_path):
     started = []
+    at_work = []
 
     def start(command, log):
         started.append((command, log))
-        return Process()
 
-    off = WriteAhead(AppSettings(private_repo=tmp_path), start)
+    def writer_at_work(run_dir):
+        assert run_dir == tmp_path / "rewrites" / "story" / "reading"
+        return bool(at_work)
+
+    off = WriteAhead(AppSettings(private_repo=tmp_path), start, writer_at_work)
     assert not off.reader_opened("story", 2, 3) and not started  # off unless a cost is set
 
-    ahead = WriteAhead(AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0), start)
+    settings = AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0)
+    ahead = WriteAhead(settings, start, writer_at_work)
     assert not ahead.reader_opened("story", 0, 8)  # seven written sections follow it
     assert ahead.reader_opened("story", 1, 8)  # only six follow
     command, log = started[0]
     assert command[3:6] == ["rewrite", "next", "story"] and "2.0" in command
     assert log == tmp_path / "rewrites" / "story" / "write-ahead.log"
-    assert not ahead.reader_opened("story", 2, 8)  # still running
-    ahead.running["story"].exit_code = 1
-    assert not ahead.reader_opened("story", 2, 8)  # it failed: not again for this section
-    ahead.running["story"].exit_code = 0
-    assert ahead.reader_opened("story", 2, 9)  # it was published: on to the one after
-    ahead.running["story"].exit_code = 0
+    assert not ahead.reader_opened("story", 2, 8)  # it ended without a section: not again
+    at_work.append(True)
+    assert not ahead.reader_opened("story", 2, 9)  # a section came, but a writer is at work
+    at_work.clear()
+    assert ahead.reader_opened("story", 2, 9)  # the writer is done: on to the one after
+    assert not ahead.reader_opened("story", 2, 9)  # not twice for the same count
     assert not ahead.reader_opened("story", 2, 10)  # seven ahead again
     assert ahead.reader_opened("story", 4, 10) and len(started) == 3  # the reader moved on
 
@@ -105,7 +106,9 @@ def test_the_write_ahead_starts_for_the_book_last_shown_when_the_server_starts(t
     (tmp_path / "books" / "story-rewrite" / REWRITE_FILE).write_text(json.dumps(info))
     settings = AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0)
     started = []
-    ahead = WriteAhead(settings, lambda command, log: started.append(command) or Process())
+    ahead = WriteAhead(
+        settings, lambda command, log: started.append(command), lambda run_dir: False
+    )
     reader = Reader(settings)
     assert not start_write_ahead_from_last_shown(reader, ahead)  # nothing shown yet
 
@@ -119,3 +122,44 @@ def test_the_write_ahead_starts_for_the_book_last_shown_when_the_server_starts(t
     reader = Reader(settings)
     assert start_write_ahead_from_last_shown(reader, ahead)
     assert started[0][3:6] == ["rewrite", "next", "story"]
+
+
+def test_a_detached_writer_is_not_our_child_and_gets_the_log_and_the_environment(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("LEVELER_TEST_VALUE", "kept-unchanged")
+    log = tmp_path / "logs" / "write-ahead.log"
+    log.parent.mkdir()
+    log.write_text("earlier line\n")
+    program = (
+        "import os, time\n"
+        "print('marker', os.getpid(), os.getppid(), os.getsid(0), "
+        "os.environ['LEVELER_TEST_VALUE'], flush=True)\n"
+        "time.sleep(0.5)\n"
+    )
+    start_process([sys.executable, "-c", program], log)
+    deadline = time.time() + 30
+    while "marker" not in log.read_text() and time.time() < deadline:
+        time.sleep(0.05)
+    lines = log.read_text().splitlines()
+    assert lines[0] == "earlier line"  # appended, not overwritten
+    _, pid, parent, session, value = lines[1].split()
+    try:
+        assert int(parent) != os.getpid()  # not our child
+        assert int(session) == int(pid) != os.getsid(0)  # a session of its own
+        assert value == "kept-unchanged"
+        # no ancestor of the writer is this process
+        ancestor = int(parent)
+        while ancestor > 1:
+            assert ancestor != os.getpid()
+            ancestor = int(
+                subprocess.run(
+                    ["ps", "-o", "ppid=", "-p", str(ancestor)], capture_output=True, text=True
+                ).stdout.strip()
+                or 0
+            )
+    finally:
+        try:
+            os.kill(int(pid), 15)
+        except ProcessLookupError:
+            pass

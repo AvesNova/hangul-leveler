@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import sys
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -29,7 +31,7 @@ from leveler.app.settings import AppSettings
 from leveler.app.word_block import LOG_FILE as WORD_BLOCK_LOG
 from leveler.app.word_block import WordBlocks
 from leveler.app.word_block_routes import router as word_block_router
-from leveler.app.write_ahead import WriteAhead
+from leveler.app.write_ahead import WRITE_AHEAD_CHECK_SECONDS, WriteAhead
 from leveler.data_format import check_data_format
 from leveler.learner.quiz_session import QuizBank
 
@@ -46,13 +48,31 @@ class RevalidatedStaticFiles(StaticFiles):
         return response
 
 
+async def keep_writing_ahead(app: FastAPI, check_seconds: float) -> None:
+    """Start the next writer if the book last shown needs one, now and every `check_seconds`,
+    until cancelled. The check reads the reader's event log, so it runs in a thread. A fault in
+    one check is logged and the next check goes on."""
+    while True:
+        try:
+            await asyncio.to_thread(
+                start_write_ahead_from_last_shown, app.state.reader, app.state.write_ahead
+            )
+        except Exception:
+            logging.getLogger(__name__).exception("write-ahead check failed")
+        await asyncio.sleep(check_seconds)
+
+
 def create_app(
-    settings: AppSettings, load_quiz_bank: Callable[[], QuizBank] | None = None
+    settings: AppSettings,
+    load_quiz_bank: Callable[[], QuizBank] | None = None,
+    write_ahead_check_seconds: float = WRITE_AHEAD_CHECK_SECONDS,
 ) -> FastAPI:
     """The app. Results, the quiz bank and the next quiz plans are prepared in the background
     from startup (`load_quiz_bank` replaces the default bank loader, for tests); reading and quiz
-    logs are backed up in the background too. Raises `DataFormatMismatch` before reading any data
-    unless the private repository is in the format this code expects."""
+    logs are backed up in the background too, and every `write_ahead_check_seconds` the next
+    writer of the book last shown is started if the buffer is short (app/write_ahead.py).
+    Raises `DataFormatMismatch` before reading any data unless the private repository is in the
+    format this code expects."""
     check_data_format(settings.private_repo)
 
     @asynccontextmanager
@@ -63,8 +83,11 @@ def create_app(
             app.state.reader.warm_up()  # model fitted, current section built, before a page opens
             app.state.word_blocks.warm_up()  # the book's words listed before a block
         app.state.backup.start_periodic()
-        start_write_ahead_from_last_shown(app.state.reader, app.state.write_ahead)
+        write_ahead_task = asyncio.create_task(keep_writing_ahead(app, write_ahead_check_seconds))
         yield
+        write_ahead_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await write_ahead_task
         app.state.backup.stop(final_backup=settings.backup_on_shutdown)
 
     app = FastAPI(title="hangul-leveler", lifespan=lifespan)

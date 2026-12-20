@@ -2,8 +2,9 @@
 
 A book's reading run (`<private repo>/rewrites/<book>/reading`) is the one run the reader's
 book is published from: `leveler rewrite next` adds one section to it at a time, and the app
-starts that command when fewer than a buffer of written sections follow the page shown
-(app/write_ahead.py). Its calls go through the Message Batches API unless the reader is
+starts that command, one process per section, when fewer than a buffer of written sections
+follow the page shown and no process holds the run's lock (`a_writer_is_at_work`;
+app/write_ahead.py). Its calls go through the Message Batches API unless the reader is
 about to run out of written sections.
 """
 
@@ -13,6 +14,7 @@ import fcntl
 import hashlib
 import json
 import tempfile
+import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -70,21 +72,46 @@ def reader_is_near_the_end(events_path: Path, books_dir: Path, rewritten_book: s
     return ahead < DIRECT_WITHIN_SECTIONS
 
 
+# `a_writer_is_at_work` holds the lock for an instant to ask its question; a writer that meets
+# it then must not take that for another writer, so it tries again for a second before stopping.
+LOCK_TRIES = 5
+LOCK_TRY_SECONDS = 0.25
+
+
+def _lock_path(run_dir: Path) -> Path:
+    """The lock file of the run at `run_dir`: in the temporary directory, named by the path."""
+    name = hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"leveler-rewrite-next-{name}.lock"
+
+
 @contextmanager
 def only_writer_of(run_dir: Path) -> Iterator[None]:
     """Hold the reading run at `run_dir` for one process: a second `rewrite next` on the same
-    run stops with an error instead of writing the same section twice. A writer runs for hours
-    when it fills the buffer in batches, so the server may be restarted (and start another)
-    while one is still at work. The lock is the operating system's (`flock` on a file in the
-    temporary directory, named by the run's path) and ends with the process, however it ends."""
-    name = hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16]
-    path = Path(tempfile.gettempdir()) / f"leveler-rewrite-next-{name}.lock"
-    with path.open("w") as lock:
+    run stops with an error instead of writing the same section twice. A writer runs for an hour
+    or more (its calls go through batches) and outlives the server, so the server may be
+    restarted while one is still at work. The lock is the operating system's (`flock` on a file
+    in the temporary directory) and ends with the process, however it ends."""
+    with _lock_path(run_dir).open("w") as lock:
+        for tries_left in reversed(range(LOCK_TRIES)):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not tries_left:
+                    raise SystemExit(f"another `rewrite next` is writing {run_dir}") from None
+                time.sleep(LOCK_TRY_SECONDS)
+        yield
+
+
+def a_writer_is_at_work(run_dir: Path) -> bool:
+    """Whether some process holds the lock of the run at `run_dir` (`only_writer_of`): the same
+    lock is tried without blocking and released at once."""
+    with _lock_path(run_dir).open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit(f"another `rewrite next` is writing {run_dir}") from None
-        yield
+            return True
+        return False
 
 
 def chapter_to_write(

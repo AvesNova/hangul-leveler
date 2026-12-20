@@ -1,16 +1,20 @@
 """The reader's place among the written sections, and `rewrite next --until-ahead`."""
 
 import argparse
+import fcntl
 import json
+import multiprocessing
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from leveler.books.rewritten import REWRITE_FILE
-from leveler.rewrite import cli, roles
+from leveler.rewrite import ahead, cli, roles
 from leveler.rewrite.ahead import (
     DIRECT_WITHIN_SECTIONS,
+    a_writer_is_at_work,
     last_shown_chapter,
     only_writer_of,
     reader_is_near_the_end,
@@ -82,7 +86,7 @@ def next_arguments(tmp_path, *extra):
     )
 
 
-def test_next_writes_sections_until_the_buffer_is_full(tmp_path, monkeypatch):
+def test_next_writes_one_section_per_call_and_none_when_the_buffer_is_full(tmp_path, monkeypatch):
     write_events(tmp_path, [(BOOK, 0, 1)])
     publish(tmp_path, 1)
     written = []
@@ -93,33 +97,20 @@ def test_next_writes_sections_until_the_buffer_is_full(tmp_path, monkeypatch):
         return True
 
     monkeypatch.setattr(cli, "_next_section", write_one)
+    for expected in (1, 2, 3):  # sections 1-3 after the reader on section 0: one per call
+        args = next_arguments(tmp_path, "--until-ahead", "3")
+        args.handler(args)
+        assert written == [1.0] * expected
     args = next_arguments(tmp_path, "--until-ahead", "3")
     args.handler(args)
-    assert written == [1.0] * 3  # 3 written after section 0: each gets --max-cost afresh
-
-    args = next_arguments(tmp_path, "--until-ahead", "3")
-    args.handler(args)
-    assert len(written) == 3  # already full: nothing more
+    assert len(written) == 3  # three are ahead: nothing more
 
     args = next_arguments(tmp_path)  # without the option: one section
     args.handler(args)
     assert len(written) == 4
 
 
-def test_next_stops_at_the_cap_and_when_the_book_is_done(tmp_path, monkeypatch):
-    write_events(tmp_path, [(BOOK, 0, 1)])
-    publish(tmp_path, 1)
-    calls = []
-    monkeypatch.setattr(cli, "_next_section", lambda args: calls.append(1) or True)
-    args = next_arguments(tmp_path, "--until-ahead", "4")
-    args.handler(args)
-    assert len(calls) == 4  # nothing was published, still no more than 4 sections
-
-    calls.clear()
-    monkeypatch.setattr(cli, "_next_section", lambda args: calls.append(1) and False)
-    args = next_arguments(tmp_path, "--until-ahead", "4")
-    args.handler(args)
-    assert len(calls) == 1  # every section written
+def test_next_rejects_an_empty_buffer_size(tmp_path):
     with pytest.raises(SystemExit, match="at least 1"):
         next_arguments(tmp_path, "--until-ahead", "0").handler(
             next_arguments(tmp_path, "--until-ahead", "0")
@@ -173,4 +164,50 @@ def test_a_second_writer_of_the_same_run_is_refused_and_another_run_is_not(tmp_p
         with only_writer_of(tmp_path / "other"):
             pass
     with only_writer_of(tmp_path / "reading"):  # free again once the first has ended
+        pass
+
+
+def test_a_writer_waits_out_the_instant_the_lock_is_held_to_ask_about_it(tmp_path):
+    run_dir = tmp_path / "reading"
+    taken, asked = threading.Event(), threading.Event()
+
+    def ask_slowly() -> None:  # as `a_writer_is_at_work` does, but holding the lock for a while
+        with ahead._lock_path(run_dir).open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            taken.set()
+            asked.wait(ahead.LOCK_TRY_SECONDS * 1.5)
+
+    asking = threading.Thread(target=ask_slowly)
+    asking.start()
+    try:
+        assert taken.wait(5)
+        with only_writer_of(run_dir):  # tries again until the question is over
+            assert a_writer_is_at_work(run_dir)
+    finally:
+        asked.set()
+        asking.join(5)
+
+
+def hold_lock_until_told(run_dir, ready, release):
+    with only_writer_of(run_dir):
+        ready.set()
+        release.wait(30)
+
+
+def test_a_writer_is_at_work_while_another_process_holds_the_run_lock(tmp_path):
+    run_dir = tmp_path / "reading"
+    assert not a_writer_is_at_work(run_dir)
+    context = multiprocessing.get_context("spawn")
+    ready, release = context.Event(), context.Event()
+    holder = context.Process(target=hold_lock_until_told, args=(run_dir, ready, release))
+    holder.start()
+    try:
+        assert ready.wait(30)
+        assert a_writer_is_at_work(run_dir)
+        assert not a_writer_is_at_work(tmp_path / "other")
+    finally:
+        release.set()
+        holder.join(30)
+    assert not a_writer_is_at_work(run_dir)  # the lock ended with the process
+    with only_writer_of(run_dir):  # the question did not keep the lock
         pass

@@ -2,12 +2,14 @@
 
 import subprocess
 import threading
+import time
 from datetime import date
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from leveler.app import main as main_module
 from leveler.app.backup import BackupError, backup_logs
 from leveler.app.backup_scheduler import BackgroundBackup
 from leveler.app.chart_theme import ANSWER_LABELS, ANSWER_STYLES, PALETTES, resolve_colours
@@ -484,3 +486,18 @@ def test_app_version_follows_the_files(tmp_path, monkeypatch):
     changed = assets.asset_version()
     (templates / "base.html").write_text("another page")
     assert assets.asset_version() != changed
+
+
+def test_the_server_checks_the_write_ahead_again_and_again_until_shutdown(settings, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        main_module, "start_write_ahead_from_last_shown", lambda *a: calls.append(a)
+    )
+    with TestClient(create_app(settings, write_ahead_check_seconds=0.02)):
+        deadline = time.time() + 10
+        while len(calls) < 3 and time.time() < deadline:
+            time.sleep(0.02)
+    assert len(calls) >= 3
+    count = len(calls)
+    time.sleep(0.2)
+    assert len(calls) == count  # cancelled at shutdown

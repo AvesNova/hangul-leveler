@@ -416,9 +416,10 @@ def _run(args: argparse.Namespace) -> None:
 
 
 def _next(args: argparse.Namespace) -> None:
-    """Retell the next section of the book's reading run, or, with `--until-ahead`, section after
-    section while fewer than that many written sections follow the reader. Every model call is
-    made in a batch (half price) unless the reader is near the end of the written sections
+    """Retell one section of the book's reading run and exit: with `--until-ahead N` only when
+    fewer than N written sections follow the reader. One section per process, so that every
+    section is written by the code on disk when it starts. Every model call is made in a batch
+    (half price) unless the reader is near the end of the written sections
     (`ahead.DIRECT_WITHIN_SECTIONS`) or `--direct`. One process at a time writes a book's
     reading run (`ahead.only_writer_of`)."""
     from leveler.books.rewritten import rewritten_slug
@@ -441,28 +442,22 @@ def _next(args: argparse.Namespace) -> None:
     book = rewritten_slug(args.book)
     books_dir = library.reader.books_dir
 
-    def buffer_is_full() -> bool:
-        shown = last_shown_chapter(events_path, book)
-        return sections_ahead_of_reader(shown, written_sections(books_dir, book)) >= (
-            args.until_ahead
-        )
-
-    def write_sections() -> None:
-        # Each section gets `--max-cost` afresh, and at most `--until-ahead` sections are
-        # written, whatever the reader does meanwhile: a hard ceiling on the loop's spending.
-        for _ in range(1 if args.until_ahead is None else args.until_ahead):
-            if args.until_ahead is not None and buffer_is_full():
+    def write_section() -> None:
+        if args.until_ahead is not None:
+            shown = last_shown_chapter(events_path, book)
+            if sections_ahead_of_reader(shown, written_sections(books_dir, book)) >= (
+                args.until_ahead
+            ):
                 return
-            if not _next_section(args):
-                return
+        _next_section(args)
 
     run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
     with only_writer_of(run_dir):
         if args.direct:
-            write_sections()
+            write_section()
         else:
             with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
-                write_sections()
+                write_section()
 
 
 def _next_section(args: argparse.Namespace) -> bool:
@@ -850,9 +845,9 @@ def add_parser(sub) -> None:
         "--until-ahead",
         type=int,
         metavar="N",
-        help="Keep writing sections while fewer than N written sections follow the reader's last "
-        "shown section (re-read before each section), at most N sections; default: one section. "
-        "--max-cost is for each section, so the loop spends at most N times that",
+        help="Write the section only if fewer than N written sections follow the reader's last "
+        "shown section, else do nothing; default: always write one section. One section per "
+        "process, costing at most --max-cost",
     )
     p.add_argument(
         "--direct",
