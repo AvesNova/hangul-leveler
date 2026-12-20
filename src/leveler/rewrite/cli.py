@@ -316,7 +316,7 @@ def _run(args: argparse.Namespace) -> None:
     from .difficulty import Budget
     from .library import Library
     from .plan import BookWords, plan_sections
-    from .planned import PlanArm, words_to_avoid
+    from .planned import PlanArm
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -370,11 +370,7 @@ def _run(args: argparse.Namespace) -> None:
         plan_settings,
     )
     reader = library.reader_level(path, reader_parts)
-    avoid: tuple[str, ...] = ()
-    if "avoid-list-book" in brief:
-        avoid = words_to_avoid(list(finished.values()), library.tap_chances(path))
-        print(f"  words not to use, from the sections written: {len(avoid)}", file=sys.stderr)
-    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief, avoid) for plan in plans}
+    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief) for plan in plans}
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
