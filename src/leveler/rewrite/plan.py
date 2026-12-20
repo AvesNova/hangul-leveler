@@ -23,9 +23,10 @@ Numbers per lemma:
   tap chance  the learner model's chance that the word's gloss is opened at its first
               appearance here: 1 - P(no tap), a lookup or a check (difficulty.py)
   keep cost   expected taps over all its appearances in the section if it is kept
-  keep value  appearances in this section and the next `near_eojeol` of the book, plus
-              `far_weight` times the appearances in the rest of the book; ties go to the more
-              common word in general (lower frequency rank)
+  keep value  the discounted count of the word's appearances from the section's start on:
+              the sum over them of exp(-distance / `keep_scale_eojeol`), distance in eojeol
+              from the section's start; ties go to the more common word in general (lower
+              frequency rank)
 
 Budget of a section: its target tap rate times its length. The free words' own expected taps
 and the kept and book words' cost come off first; `introduction_share` of what is left pays for new
@@ -44,6 +45,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from math import exp
 
 from leveler.learner.repeat_curve import PlacedUnit, TextUnits, units_before
 
@@ -62,15 +64,20 @@ KEEP_GROUPS = (KEPT, INTRODUCED, BOOK)  # their words are the rewriter's words t
 class PlanSettings:
     free_tap: float = 0.30  # below this first-meeting tap chance a word is free
     introduction_share: float = 0.6  # of the budget left after free and kept words
-    # "soon": about the next two sections. With `far_weight` 0 and `kept_must_recur` this is
-    # the keep rule since 2026-12-20: a word is introduced, and stays kept, only while it
-    # comes up `least_keep_value` times in the section and the 1,500 eojeol after it. Before
-    # (20,000 eojeol, far weight 0.2, kept for good) the kept words alone cost more than the
-    # budget in 3 of 15 planned sections; on the section where they cost most the retelling
-    # came out at 4.32 expected taps per 100 eojeol against 5.44 (three runs each, private
-    # repo, notes/recipe-redesign-2026-12-20).
-    near_eojeol: int = 1500
-    far_weight: float = 0.0  # an appearance later than that counts this much
+    # The keep value is a discounted count (the return of reinforcement learning): an
+    # appearance counts exp(-distance / keep_scale_eojeol), about 1 in the section, 0.37 one
+    # scale ahead, 0.04 at 10,000 eojeol. One value over all time scales replaces the hard
+    # window of 2026-12-20 (a word counted only within the next 1,500 eojeol), which itself
+    # replaced a 20,000-eojeol count with kept words kept for good: with that the kept words
+    # alone cost more than the budget in 3 of 15 planned sections, and on the section where
+    # they cost most the retelling came out at 4.32 expected taps per 100 eojeol against 5.44
+    # (three runs each). The scale was chosen on the argument, not on evidence. On plans of
+    # Mistborn chapters 1-4 (21 sections) the scale 3,000 used the same budget as the window
+    # (planned 3.20 against 3.15 expected taps per 100 eojeol), kept a word 3.1 sections on
+    # average against 2.2, and asked 54 times against 65 for an introduced word to go again;
+    # written (two sections, three runs each) the text came out 0.29 per 100 harder (about 1.8
+    # standard errors), facts and cost the same (private repo, notes/recipe-redesign-2026-12-20).
+    keep_scale_eojeol: float = 3000.0
     least_keep_value: float = 3.0  # a word must recur at least this much to be introduced
     most_new_words: int | None = None  # at most this many introduced per section; None: no cap
     # True: the words that recur most are introduced first, whatever they cost; False: the
@@ -102,7 +109,6 @@ class PlannedWord:
     keep_cost: float  # expected taps over its appearances in the section
     keep_value: float
     in_section: int  # appearances
-    near: int  # appearances in the next `near_eojeol`, this section included
     in_book: int  # appearances from this section to the end of the book
     rank: int | None  # general frequency rank
 
@@ -148,11 +154,19 @@ class BookWords:
                 position += eojeol(paragraph)
         self.eojeol = position
 
-    def count(self, lemma: str, start: int, end: int | None = None) -> int:
-        """Appearances of `lemma` in paragraphs starting at eojeol [start, end) of the book."""
+    def count(self, lemma: str, start: int) -> int:
+        """Appearances of `lemma` in paragraphs starting at eojeol `start` of the book or later."""
         positions = self.positions.get(lemma, [])
-        last = len(positions) if end is None else bisect_left(positions, end)
-        return last - bisect_left(positions, start)
+        return len(positions) - bisect_left(positions, start)
+
+    def discounted(self, lemma: str, start: int, scale: float) -> float:
+        """Appearances of `lemma` from eojeol `start` on, each counted exp(-distance / scale)
+        for its distance in eojeol from `start`."""
+        positions = self.positions.get(lemma, [])
+        return sum(
+            exp((start - position) / scale)
+            for position in positions[bisect_left(positions, start) :]
+        )
 
     def rate(self, lemma: str) -> float:
         """Appearances of `lemma` per 10,000 eojeol, over the whole book."""
@@ -196,7 +210,6 @@ def plan_sections(
             by_lemma.setdefault(word.lemma, []).append(word)
         candidates = []
         for lemma, uses in by_lemma.items():
-            near = book.count(lemma, start, start + settings.near_eojeol)
             in_book = book.count(lemma, start)
             word = PlannedWord(
                 lemma,
@@ -204,9 +217,8 @@ def plan_sections(
                 REPLACE,
                 uses[0].tap,
                 sum(use.tap for use in uses),
-                near + settings.far_weight * (in_book - near),
+                book.discounted(lemma, start, settings.keep_scale_eojeol),
                 len(uses),
-                near,
                 in_book,
                 ranks.get(lemma),
             )
@@ -262,7 +274,7 @@ def _word_line(word: PlannedWord) -> str:
     rank = f"rank {word.rank}" if word.rank else "no rank"
     return (
         f"    {word.lemma} ({word.surface}): tap {word.tap_chance:.0%}, cost {word.keep_cost:.2f}, "
-        f"here {word.in_section}, soon {word.near}, book {word.in_book}, {rank}"
+        f"here {word.in_section}, keep value {word.keep_value:.1f}, book {word.in_book}, {rank}"
     )
 
 

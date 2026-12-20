@@ -546,9 +546,11 @@ baselines all use it. Context given with it: the previous section's
 final rewrite, the first two paragraphs of the next section's source, the book's names and
 invented terms first listed up to this chapter (from the glossary), the whole chapter's source,
 and the section's vocabulary plan (`rewrite/plan.py`: the words to keep and the source's other
-words the reader probably does not know). The words to keep are those that recur soon enough
-to be worth meeting, within a budget, and the book words: hard words the whole book uses at
-least 10 times per 10,000 eojeol (mostly the vocabulary of its world), which stay wherever the
+words the reader probably does not know). The words to keep are those whose appearances ahead,
+each discounted by exp(-distance / 3,000 eojeol), add up to at least 3 (a word is introduced
+only above that, and stays kept only while it holds), within a budget, and the book words: hard
+words the whole book uses at least 10 times per 10,000 eojeol (mostly the vocabulary of its
+world), which stay wherever the
 source uses them, outside that budget.
 
 - **Causal context by default:** nothing from later in the book except the short look-ahead

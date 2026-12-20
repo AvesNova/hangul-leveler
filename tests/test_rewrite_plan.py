@@ -2,6 +2,7 @@
 rewriter, with a made-up learner model."""
 
 from dataclasses import replace
+from math import exp
 from types import SimpleNamespace
 
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer
@@ -29,7 +30,7 @@ LATER = " ".join(["자주 흔한 쉬운 쉬운 쉬운"] * 4)
 def _settings(**changes) -> PlanSettings:
     """Plan settings for the tests' books of a few dozen eojeol, where every word passes the
     default book-word rate (uses per 10,000 eojeol): no book words unless a test asks."""
-    return PlanSettings(**{"book_word_rate": float("inf"), **changes})
+    return PlanSettings(**{"book_word_rate": float("inf"), "keep_scale_eojeol": 100.0, **changes})
 
 
 def _scorer() -> SectionScorer:
@@ -84,16 +85,26 @@ def test_book_words_count_appearances_from_a_position():
     assert book.chapter_starts == [0, 20]
     assert book.count("자주", 0) == 6
     assert book.count("자주", 10) == 5  # from the second paragraph on
-    assert book.count("자주", 0, 20) == 2
     assert book.count("드문", 10) == 0
+
+
+def test_book_words_discount_appearances_by_their_distance_ahead():
+    book = BookWords(_scorer(), [Chapter("one", [FIRST, SECOND], ()), Chapter("two", [LATER], ())])
+    # 자주 appears at eojeol 0 and 10 and four times at 20 (a paragraph counts at its start)
+    assert round(book.discounted("자주", 0, 10.0), 9) == round(1 + exp(-1) + 4 * exp(-2), 9)
+    assert round(book.discounted("자주", 10, 10.0), 9) == round(1 + 4 * exp(-1), 9)
+    assert book.discounted("자주", 20, 10.0) == 4.0  # the ones at the start itself count in full
+    assert book.discounted("자주", 30, 10.0) == 0.0
+    assert book.discounted("없는", 0, 10.0) == 0.0
 
 
 def test_a_recurring_word_is_introduced_and_a_one_off_left_to_the_rewriter():
     first, second = _plans(_settings(introduction_share=1.0, least_keep_value=3.0))
-    # 자주 comes back five more times; 드문 never does
+    # 자주 comes back five more times, close by; 드문 never does
     assert _groups(first) == {"쉬운": FREE, "자주": INTRODUCED, "드문": REPLACE}
     introduced = first.group(INTRODUCED)[0]
-    assert (introduced.in_section, introduced.near, introduced.in_book) == (1, 6, 6)
+    assert (introduced.in_section, introduced.in_book) == (1, 6)
+    assert round(introduced.keep_value, 6) == round(1 + exp(-0.1) + 4 * exp(-0.2), 6)
     assert introduced.keep_cost == 0.6
 
 
@@ -157,7 +168,7 @@ def test_a_section_is_planned_after_the_text_before_it_as_written_or_planned():
         sections,
         written,
         budget,
-        _settings(introduction_share=1.0),
+        _settings(introduction_share=1.0, keep_scale_eojeol=1e9, least_keep_value=2.9),
     )
 
     def placed(plan):
@@ -180,15 +191,18 @@ def test_without_keep_words_every_unknown_word_is_left_to_the_rewriter():
     assert _groups(second) == {"쉬운": FREE, "자주": REPLACE, "흔한": REPLACE}
 
 
+def test_a_word_that_recurs_only_far_ahead_is_not_introduced():
+    # the same appearances, discounted so hard that 자주 is worth 1 + exp(-2) + 4 exp(-4) = 1.2
+    first, second = _plans(_settings(introduction_share=1.0, keep_scale_eojeol=5.0))
+    assert _groups(first)["자주"] == REPLACE
+    assert not first.group(INTRODUCED) and not second.group(KEPT)
+
+
 def test_a_kept_word_that_must_recur_is_replaced_where_it_no_longer_does():
-    # 자주 is worth 1 + 0.5 * 5 = 3.5 in the first section and 1 + 0.5 * 4 = 3.0 in the second
+    # with a scale of 100, 자주 is worth 1 + e^-0.1 + 4 e^-0.2 = 5.18 in the first section and
+    # 1 + 4 e^-0.1 = 4.62 in the second
     settings = _settings(
-        introduction_share=1.0,
-        near_eojeol=10,
-        far_weight=0.5,
-        least_keep_value=3.2,
-        free_tap=0.2,
-        kept_must_recur=False,
+        introduction_share=1.0, least_keep_value=5.0, free_tap=0.2, kept_must_recur=False
     )
     first, second = _plans(settings)
     assert _groups(first)["자주"] == INTRODUCED and _groups(second)["자주"] == KEPT

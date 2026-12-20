@@ -175,8 +175,7 @@ def _plan_settings(args: argparse.Namespace):
     for name in (
         "most_recurring_first",
         "free_tap",
-        "near_eojeol",
-        "far_weight",
+        "keep_scale_eojeol",
         "keep_words",
         "kept_must_recur",
         "book_word_rate",
@@ -200,15 +199,10 @@ def _plan_arguments(p: argparse.ArgumentParser) -> None:
         help="Tap chance below which a word is left alone (default 0.3)",
     )
     p.add_argument(
-        "--near-eojeol",
-        type=int,
-        help="How far ahead in the book an appearance counts in full towards keeping a word "
-        "(default 1500)",
-    )
-    p.add_argument(
-        "--far-weight",
+        "--keep-scale-eojeol",
         type=float,
-        help="What an appearance further ahead than that counts (default 0)",
+        help="How far ahead in the book an appearance still counts towards keeping a word: "
+        "it counts exp(-distance / this) (default 3000)",
     )
     p.add_argument(
         "--keep-words",
