@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,9 +74,31 @@ def roles_with(
     return roles
 
 
+# While `calling_in_batches` is active, every provider made here calls through the Message
+# Batches API unless this says a direct call is needed. Module-level because `rewrite next` runs
+# its steps as sub-commands in one process, and each makes its own providers.
+_direct_needed: Callable[[], bool] | None = None
+
+
+@contextmanager
+def calling_in_batches(direct_needed: Callable[[], bool]) -> Iterator[None]:
+    """Providers made inside the block call in batches, directly while `direct_needed()`."""
+    global _direct_needed
+    previous, _direct_needed = _direct_needed, direct_needed
+    try:
+        yield
+    finally:
+        _direct_needed = previous
+
+
 def provider_for(settings: RoleSettings) -> Provider:
     """The provider a role's settings name (`providers.make_provider`)."""
-    return make_provider(settings.provider, settings.model, max_tokens=settings.max_tokens)
+    return make_provider(
+        settings.provider,
+        settings.model,
+        max_tokens=settings.max_tokens,
+        direct_needed=_direct_needed,
+    )
 
 
 def call_params(settings: RoleSettings, schema: dict | None = None) -> dict:
@@ -144,9 +167,9 @@ class Calls:
         started = datetime.now(UTC)
         result = call_with_retries(self._provider(role), system, messages, params)
         completion = result.completion
-        cost = cost_usd(completion.model, completion.usage)
+        cost = cost_usd(completion.model, completion.usage, completion.batch)
         if cost is None:
-            cost = cost_usd(settings.model, completion.usage) or 0.0
+            cost = cost_usd(settings.model, completion.usage, completion.batch) or 0.0
         self.budget.charge(cost)
         record = {
             "time": started.isoformat(timespec="seconds"),
@@ -161,6 +184,7 @@ class Calls:
             "model": completion.model,
             "stop_reason": completion.stop_reason,
             "usage": completion.usage,
+            "batch": completion.batch,
             "cost_usd": cost,
             "latency_ms": round(result.latency_ms),
             "network_errors": result.network_errors,

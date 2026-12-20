@@ -36,7 +36,7 @@ def attempt_record(
     input_tokens, output_tokens = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
     billed = usage.get("cost_usd")
     # the provider's billed cost, else the Anthropic price table, else the pass's own prices
-    computed = cost_usd(completion.model, usage)
+    computed = cost_usd(completion.model, usage, completion.batch)
     return {
         **record,
         "reply": completion.text,
@@ -46,6 +46,7 @@ def attempt_record(
         "model": completion.model,
         "provider": completion.provider,
         "request_id": completion.request_id,
+        "batch": completion.batch,
         "input_tokens": input_tokens,
         "cached_input_tokens": usage.get("cached_input_tokens", 0),
         "output_tokens": output_tokens,

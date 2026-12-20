@@ -7,7 +7,9 @@ Completion carries the text, token usage, the model that actually answered and
 the stop reason, so every attempt can be logged and costed.
 
   anthropic          official SDK (`uv sync --extra anthropic`); key from
-                     ANTHROPIC_API_KEY (or any credential the SDK resolves)
+                     ANTHROPIC_API_KEY (or any credential the SDK resolves). Given a
+                     `direct_needed` callable it calls through the Message Batches API at half
+                     price and calls directly only while that callable says so.
   openai-compatible  POST {base_url}/chat/completions with urllib; for Ollama,
                      LM Studio, llama.cpp server, vLLM ... Optional key from
                      OPENAI_API_KEY
@@ -26,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -50,9 +53,13 @@ LONG_PROMPT_TOKENS = {"claude-haiku-5-5": 100_000}
 LONG_PROMPT_FACTOR = 5
 
 
-def cost_usd(model: str, usage: dict[str, float]) -> float | None:
+BATCH_DISCOUNT = 0.5  # a Message Batches call costs half the standard price, every token kind
+
+
+def cost_usd(model: str, usage: dict[str, float], batch: bool = False) -> float | None:
     """The cost of one call: the provider's billed cost when reported (OpenRouter), else
-    computed from Anthropic usage and `ANTHROPIC_PRICES`; None for an unknown model."""
+    computed from Anthropic usage and `ANTHROPIC_PRICES` (`batch`: the call was served by the
+    Message Batches API, at `BATCH_DISCOUNT`); None for an unknown model."""
     if "cost_usd" in usage:
         return float(usage["cost_usd"])
     prices = ANTHROPIC_PRICES.get(model)
@@ -67,6 +74,7 @@ def cost_usd(model: str, usage: dict[str, float]) -> float | None:
     factor = LONG_PROMPT_FACTOR if prompt > LONG_PROMPT_TOKENS.get(model, prompt) else 1
     return (
         factor
+        * (BATCH_DISCOUNT if batch else 1)
         * (
             usage.get("input_tokens", 0) * input_price
             + usage.get("output_tokens", 0) * output_price
@@ -95,6 +103,7 @@ class Completion:
     request_id: str | None = None
     provider: str | None = None  # the host that served it (OpenRouter reports it)
     reasoning: str | None = None  # reasoning text, when the API returns it
+    batch: bool = False  # served by the Message Batches API (half price: see `cost_usd`)
 
 
 class ProviderError(RuntimeError):
@@ -117,6 +126,26 @@ class Provider(Protocol):
 # --- anthropic ---------------------------------------------------------------
 
 
+BATCH_POLL_SECONDS = 10
+BATCH_POLL_FAILURES = 30  # consecutive failed requests about a batch before giving up on it
+_REFUSED_ERROR_TYPES = {
+    "invalid_request_error",
+    "authentication_error",
+    "permission_error",
+    "billing_error",
+    "not_found_error",
+}
+
+
+def _transient_sdk_error(error: Exception) -> bool:
+    """A network or server failure of an SDK request: worth asking again."""
+    import anthropic
+
+    if isinstance(error, anthropic.APIConnectionError):
+        return True
+    return isinstance(error, anthropic.APIStatusError) and error.status_code in _RETRYABLE_STATUS
+
+
 class AnthropicProvider:
     """Messages API via the `anthropic` SDK (2.x).
 
@@ -129,14 +158,31 @@ class AnthropicProvider:
     `effort` maps to output_config.effort and
     `schema` (a JSON schema) to output_config.format, which guarantees the reply
     is JSON matching it. No temperature: current models reject sampling parameters.
+
+    `direct_needed`: when given, a call is one request of the Message Batches API (half price,
+    no time limit: it is polled every `BATCH_POLL_SECONDS` until it has ended) unless this
+    callable says a direct call is needed. It is asked before the call and at every poll; when it
+    turns true the batch is cancelled and, unless it had already been processed, the call is
+    made directly. A request cancelled before it started is not billed. `sleep` waits between
+    polls.
     """
 
     name = "anthropic"
 
-    def __init__(self, model: str, max_tokens: int = 16000, effort: str | None = None, client=None):
+    def __init__(
+        self,
+        model: str,
+        max_tokens: int = 16000,
+        effort: str | None = None,
+        client=None,
+        direct_needed: Callable[[], bool] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
         self.model = model
         self.max_tokens = max_tokens
         self.effort = effort
+        self.direct_needed = direct_needed
+        self.sleep = sleep
         if client is None:
             try:
                 import anthropic
@@ -148,6 +194,13 @@ class AnthropicProvider:
         self.client = client
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
+        kwargs = self.request(system, messages, **params)
+        if self.direct_needed is None:
+            return self._complete_directly(kwargs)
+        return self._complete_in_batch(kwargs)
+
+    def request(self, system: str, messages: list[dict], **params) -> dict:
+        """The keyword arguments of one Messages request."""
         cache_control = {"type": "ephemeral"}
         if ttl := params.get("system_cache_ttl"):
             cache_control["ttl"] = ttl
@@ -167,30 +220,96 @@ class AnthropicProvider:
             kwargs["output_config"] = output_config
         if params.get("thinking"):
             kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
+        return kwargs
+
+    def _complete_directly(self, kwargs: dict) -> Completion:
         # streaming avoids HTTP timeouts on long thinking + output
         with self.client.messages.stream(**kwargs) as stream:
-            msg = stream.get_final_message()
-        text = "".join(b.text for b in msg.content if b.type == "text")
-        reasoning = "\n\n".join(
-            b.thinking for b in msg.content if b.type == "thinking" and b.thinking
-        )
-        u = msg.usage
-        usage = {
-            "input_tokens": u.input_tokens,
-            "output_tokens": u.output_tokens,
-            "cache_read_input_tokens": u.cache_read_input_tokens or 0,
-            "cache_creation_input_tokens": u.cache_creation_input_tokens or 0,
-        }
-        if getattr(u, "cache_creation", None) and u.cache_creation.ephemeral_1h_input_tokens:
-            usage["cache_creation_1h_input_tokens"] = u.cache_creation.ephemeral_1h_input_tokens
-        return Completion(
-            text=text,
-            model=msg.model,
-            stop_reason=msg.stop_reason,
-            usage=usage,
-            request_id=getattr(msg, "_request_id", None),
-            reasoning=reasoning or None,
-        )
+            message = stream.get_final_message()
+        return completion_of(message, getattr(message, "_request_id", None), batch=False)
+
+    def _complete_in_batch(self, kwargs: dict) -> Completion:
+        while True:
+            if self.direct_needed():
+                return self._complete_directly(kwargs)
+            batch_id = self.client.messages.batches.create(
+                requests=[{"custom_id": "call", "params": kwargs}]
+            ).id
+            cancelled = self._wait_for_end(batch_id)
+            outcome = self._only_result(batch_id)
+            if outcome.type == "succeeded":
+                return completion_of(outcome.message, batch_id, batch=True)
+            if cancelled:
+                return self._complete_directly(kwargs)
+            if outcome.type == "errored":
+                error = outcome.error.error
+                raise ProviderError(
+                    f"batch request failed: {error.type}: {error.message}",
+                    retryable=error.type not in _REFUSED_ERROR_TYPES,
+                )
+            if outcome.type != "expired":  # cancelled by someone else
+                raise ProviderError(f"batch {batch_id} ended as {outcome.type}", retryable=True)
+            # expired unprocessed after a day: the same request again
+
+    def _wait_for_end(self, batch_id: str) -> bool:
+        """Poll until the batch has ended; cancel it as soon as a direct call is needed.
+        Returns whether it was cancelled."""
+        cancelled = False
+        while True:
+            batch = self._asking(lambda: self.client.messages.batches.retrieve(batch_id))
+            if batch.processing_status == "ended":
+                return cancelled
+            if not cancelled and self.direct_needed():
+                self._asking(lambda: self.client.messages.batches.cancel(batch_id))
+                cancelled = True
+            self.sleep(BATCH_POLL_SECONDS)
+
+    def _only_result(self, batch_id: str):
+        """The result of the batch's one request."""
+        entries = self._asking(lambda: list(self.client.messages.batches.results(batch_id)))
+        if len(entries) != 1:
+            raise ProviderError(f"batch {batch_id} has {len(entries)} results", retryable=False)
+        return entries[0].result
+
+    def _asking(self, ask: Callable):
+        """`ask()`, asked again after a pause when the network or the server fails (the batch is
+        already paid for, so it is never submitted again for that)."""
+        for failures in range(1, BATCH_POLL_FAILURES + 1):
+            try:
+                return ask()
+            except Exception as error:
+                if not _transient_sdk_error(error):
+                    raise
+                if failures == BATCH_POLL_FAILURES:
+                    raise ProviderError(f"batch polling failed: {error}", retryable=True) from error
+                self.sleep(BATCH_POLL_SECONDS)
+        raise AssertionError("unreachable")
+
+
+def completion_of(message, request_id: str | None, batch: bool) -> Completion:
+    """A Messages API message as a Completion."""
+    text = "".join(b.text for b in message.content if b.type == "text")
+    reasoning = "\n\n".join(
+        b.thinking for b in message.content if b.type == "thinking" and b.thinking
+    )
+    u = message.usage
+    usage = {
+        "input_tokens": u.input_tokens,
+        "output_tokens": u.output_tokens,
+        "cache_read_input_tokens": u.cache_read_input_tokens or 0,
+        "cache_creation_input_tokens": u.cache_creation_input_tokens or 0,
+    }
+    if getattr(u, "cache_creation", None) and u.cache_creation.ephemeral_1h_input_tokens:
+        usage["cache_creation_1h_input_tokens"] = u.cache_creation.ephemeral_1h_input_tokens
+    return Completion(
+        text=text,
+        model=message.model,
+        stop_reason=message.stop_reason,
+        usage=usage,
+        request_id=request_id,
+        reasoning=reasoning or None,
+        batch=batch,
+    )
 
 
 # --- openai-compatible -------------------------------------------------------
@@ -417,7 +536,10 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
             model or "claude-opus-5-5",
             max_tokens=opts.get("max_tokens") or 16000,
             effort=opts.get("effort"),
+            direct_needed=opts.get("direct_needed"),
         )
+    if opts.get("direct_needed") is not None and name != "fake":
+        raise SystemExit(f"the {name} provider has no batch calls (only anthropic does)")
     if name == "openai-compatible":
         if not model:
             raise SystemExit("--model is required for the openai-compatible provider")
