@@ -573,12 +573,18 @@ words the reader probably does not know).
    a misclick can be changed, "Later" postpones it); answers are graded on the server and
    logged in `reader/section_quizzes.jsonl` in the private repo.
 3. **Retelling** (`rewrite/retelling.py`, `rewrite/planned.py`): a sequence of passes over the
-   section, by default `draft, repair, repair, natural, repair, natural`
+   section, by default `draft, ease, ease, ease, fix, natural, ease, fix, natural, fix`
    (`retelling.DEFAULT_PASSES`, `--passes` to change). `draft` retells the whole section from
-   the vocabulary plan; `repair` rewrites the paragraphs the plan's check faults (missing keep
-   words, a rate over the budget, a lost fact); `natural` writes every paragraph again as Korean
+   the vocabulary plan. `ease` has one job, the difficulty: it is sent only the words to tell
+   without (the hard words outside the keep list when the section is over its target, and the
+   less-known words of every place over a window cap), and is skipped when there are none or
+   the `ease` before it gained almost nothing. `fix` has one job, what is wrong: the facts a
+   reader got wrong twice (the checker is asked the failed ones again) and the keep words that
+   went missing. `natural` writes every paragraph again as Korean
    prose (the editor's role, without the source or the reader's level) and takes a new
-   paragraph only when it costs the reader no more than a small margin of expected taps. Every
+   paragraph only when it costs the reader no more than a small margin of expected taps. Other
+   passes and instruction switches exist while the recipe experiments of 2026-12-20 are being
+   compared (`retelling.PASSES`, `prompts.BRIEF_PARTS`). Every
    attempt is checked by code and its fact checks answered from it alone; the passes aim at
    85% of every band and cap (`Budget.rewriter_aim`), and the section's acceptance uses the
    full budget.

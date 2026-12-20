@@ -733,7 +733,7 @@ def add_parser(sub) -> None:
     p.add_argument(
         "--passes",
         help="The retelling's passes in order, comma separated (retelling.PASSES; "
-        "default draft,repair,repair,natural,repair,natural)",
+        "default retelling.DEFAULT_PASSES)",
     )
     p.add_argument(
         "--reader",

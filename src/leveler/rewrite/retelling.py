@@ -73,12 +73,19 @@ from .referee import KEEP_MISSING_COST, ScoredVersions, lost_since, scored_versi
 from .roles import EDITOR, Calls
 from .sections import Section
 
-# One repair about halves what a retelling is over the budget by, which left most sections
-# outside the band (comparison of 2026-12-13); two are made before the naturalness pass.
-# The recipe chosen on 2026-12-15 (seven runs of it, and every change tried against it, in the
-# private repo's notes/series-2026-12-15/report.md): a draft, up to two repairs, the
-# naturalness pass, a repair of what that pass left out of range, the naturalness pass again.
-DEFAULT_PASSES = ("draft", "repair", "repair", "natural", "repair", "natural")
+# The recipe since 2026-12-20: a draft, up to three `ease` passes, a `fix`, the naturalness
+# pass, then once more an `ease` and a `fix` for what that pass left, the naturalness pass
+# again and a last `fix`. On two unread sections, three runs each, with a Haiku rewriter
+# (private repo, notes/recipe-redesign-2026-12-20): 3.54 and 5.44 expected taps per 100 eojeol
+# against 4.57 and 5.89 for the recipe before it (draft, repair, repair, natural, repair,
+# natural), the first section accepted in 3 of 3 runs against 0 of 3, for about a tenth more
+# cost. `repair` stays while the experiments that started from it are being compared.
+DEFAULT_PASSES = (
+    "draft",
+    *("ease", "ease", "ease", "fix"),
+    *("natural", "ease", "fix"),
+    *("natural", "fix"),
+)
 # Expected taps a paragraph written again for naturalness may cost above the one it replaces
 # (a guess: 40 paragraphs at the whole margin are 2 taps, 0.4 per 100 eojeol of a section).
 NATURAL_MARGIN = 0.05

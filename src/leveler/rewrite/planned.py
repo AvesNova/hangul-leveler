@@ -5,11 +5,11 @@ the section's vocabulary plan (plan.py).
                probably does not know (information, not a list of edits); no number per word
   the check    one pass of code over the retelling, whatever each word's origin: keep words
                that went missing, and the section's rate against the budget
-  the repair   (two by default, retelling.DEFAULT_PASSES) listing the missing keep words, when the
-               rate is over the hardest words outside the keep list, and any lost fact
-  ease, fix    (retelling.py) the repair's two jobs as passes of their own: `ease` is sent
-               only the words to tell without (`ease_points`), `fix` only what is wrong (lost
-               facts, missing keep words)
+  ease, fix    (retelling.py; the default recipe, retelling.DEFAULT_PASSES) one job each:
+               `ease` is sent only the words to tell without (`ease_points`), `fix` only what
+               is wrong (lost facts, missing keep words)
+  the repair   the recipe before: both jobs in one request, listing the missing keep words,
+               when the rate is over the hardest words outside the keep list, and any lost fact
   the record   per planned word what happened to it and why, for the learner model later: a
                word left in because the rewriter found no other way is on the page for another
                reason than one the plan introduced
