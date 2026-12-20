@@ -48,6 +48,7 @@ from .roles import (
     ReplyCutOff,
 )
 from .sections import Section
+from .together import run_together
 
 EOJEOL_PER_FACT = 40  # dense while the loop is being checked; can be cut later
 QUIZ_WRITTEN = 20
@@ -344,8 +345,13 @@ def closed_book_answers(
 def filter_quiz(
     calls: Calls, section: Section, quiz: list[Question], names: list[str]
 ) -> FilteredQuiz:
-    closed, masks = closed_book_answers(calls, section.id, quiz, names)
-    opened = answer(calls, QUIZ_FILTER, section.id, quiz, section.paragraphs)
+    # the two askings read nothing of each other: they go out together
+    (closed, masks), opened = run_together(
+        [
+            lambda: closed_book_answers(calls, section.id, quiz, names),
+            lambda: answer(calls, QUIZ_FILTER, section.id, quiz, section.paragraphs),
+        ]
+    )
     filters = [QuizFilter(q, c, o) for q, c, o in zip(quiz, closed, opened, strict=True)]
     return FilteredQuiz(filters, masks)
 

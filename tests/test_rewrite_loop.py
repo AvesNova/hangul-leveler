@@ -1,7 +1,10 @@
 """The rewrite loop for one section and a run, with a scripted fake model."""
 
 import json
+import threading
 from types import SimpleNamespace
+
+import pytest
 
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.rewritten import rewrite_source
@@ -18,7 +21,7 @@ from leveler.rewrite.prompts import (
     QUIZ_OPTIONS_SYSTEM,
     QUIZ_SYSTEM,
 )
-from leveler.rewrite.providers import FakeProvider, content_text
+from leveler.rewrite.providers import FakeProvider, ProviderError, content_text
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.run import continue_run, rewrite_sections, section_record, write_book
 from leveler.rewrite.sections import Section
@@ -164,10 +167,7 @@ def test_the_closed_book_filter_sees_names_masked_and_drops_are_counted(tmp_path
     result = rewrite_section(
         calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
     )
-    closed, opened = (
-        content_text(messages[0]["content"])
-        for system, messages in calls.providers["quiz_filter"].calls
-    )
+    closed, opened = _filter_requests(calls)
     assert "민지" not in closed and "Minji" not in closed
     assert "Where did Orvel go first?" in closed and "Semra's school" in closed
     assert "Where did 민지 go first?" in opened and "Minji's school" in opened
@@ -385,6 +385,16 @@ def _quiz_model(written: list[dict], repaired: list[dict]):
     return model
 
 
+def _filter_requests(calls):
+    """The closed-book and the open-book request of the quiz filter: they are asked at the same
+    time, so they are told apart by what they hold, not by the order made."""
+    texts = [
+        content_text(messages[0]["content"]) for _, messages in calls.providers["quiz_filter"].calls
+    ]
+    closed, opened = sorted(texts, key=lambda text: "<passage>" in text)
+    return closed, opened
+
+
 def _quiz_calls(calls):
     """(role, kind of call) of the quiz writer's and the filters' calls, in the order made."""
     lines = (calls.directory / "calls.jsonl").read_text().splitlines()
@@ -404,22 +414,17 @@ def test_flagged_questions_are_repaired_once_before_the_filters(tmp_path):
     result = rewrite_section(
         calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
     )
-    assert _quiz_calls(calls) == [
-        ("quiz_writer", "other"),
-        ("quiz_writer", "repair"),
-        ("quiz_filter", "closed book"),
-        ("quiz_filter", "other"),
-    ]
+    # the writer, then its repair, then the two filters (asked together: either order)
+    quiz_calls = _quiz_calls(calls)
+    assert quiz_calls[:2] == [("quiz_writer", "other"), ("quiz_writer", "repair")]
+    assert sorted(quiz_calls[2:]) == [("quiz_filter", "closed book"), ("quiz_filter", "other")]
     # the repair is sent the source and only the flagged question, under its number
     request = content_text(calls.providers["quiz_writer"].calls[1][1][0]["content"])
     assert "<section>\n[1] 민지는 시장에" in request
     assert "2. What did 민지 buy?" in request and "Correct: B" in request
     assert "Where did 민지 go first?" not in request
     # both filters see the repaired options, with the repair's names masked too
-    closed, opened = (
-        content_text(messages[0]["content"])
-        for system, messages in calls.providers["quiz_filter"].calls
-    )
+    closed, opened = _filter_requests(calls)
     for seen in (closed, opened):
         assert "hard apples" in seen and "she saw at the market" not in seen
     assert "Mina's tea" in opened and "Mina" not in closed
@@ -480,11 +485,9 @@ def test_no_repair_call_is_made_when_no_question_is_flagged(tmp_path):
     result = rewrite_section(
         calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
     )
-    assert _quiz_calls(calls) == [
-        ("quiz_writer", "other"),
-        ("quiz_filter", "closed book"),
-        ("quiz_filter", "other"),
-    ]
+    quiz_calls = _quiz_calls(calls)
+    assert quiz_calls[0] == ("quiz_writer", "other")
+    assert sorted(quiz_calls[1:]) == [("quiz_filter", "closed book"), ("quiz_filter", "other")]
     record = json.loads(json.dumps(section_record(result, BUDGET, 0.0)))  # as it reads back
     assert record["quiz_option_repair"] == {"flagged": [], "replaced": []}
     assert record["quiz_written_before_option_repair"] == [{**QUIZ, "paragraphs": [1]}]
@@ -599,3 +602,129 @@ def test_no_audit_is_made_when_the_checker_dropped_every_fact(tmp_path):
     calls, result = _rewrite_audited(tmp_path, _audited([], checker_answer="no"))
     assert "fact_auditor" not in calls.providers and result.final.facts == []
     assert "audit" not in section_record(result, BUDGET, 0.0)["facts"][0]
+
+
+# --- the fact chain and the quiz chain are prepared at the same time ----------------------------
+
+WAIT_SECONDS = 5  # a failing test fails on an assertion after this long, it does not hang
+
+
+def _gated(model, gates: dict):
+    """`model`, except that a call picked by a gate waits for its event (a timeout fails an
+    assertion) and sets another when it has replied. `gates`: name -> (is_this_call(system,
+    text), event to wait for or None, event to set after replying or None, assertion message)."""
+
+    def gated(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        for is_this_call, wait_for, set_after, message in gates.values():
+            if is_this_call(system, text):
+                if wait_for is not None:
+                    assert wait_for.wait(WAIT_SECONDS), message
+                reply = model(system, messages)
+                if set_after is not None:
+                    set_after.set()
+                return reply
+        return model(system, messages)
+
+    return gated
+
+
+def _is_fact_writer(system, text):
+    return system.startswith(FACTS_SYSTEM[:40])
+
+
+def _is_quiz_writer(system, text):
+    return system.startswith(QUIZ_SYSTEM[:40])
+
+
+def _is_closed_book(system, text):
+    return system == ANSWER_BLIND_SYSTEM
+
+
+def _is_open_book(system, text):
+    return "<passage>" in text and "Where did" in text  # also the final answerer, later
+
+
+def _is_audit(system, text):
+    return system == FACTS_AUDIT_SYSTEM
+
+
+def _prepared(tmp_path, model):
+    calls = _calls(tmp_path, model)
+    section = Section(0, "장", 1, 1, SOURCE)
+    result = rewrite_section(
+        calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
+    )
+    return result, json.loads(json.dumps(section_record(result, BUDGET, 0.0)))
+
+
+def test_the_fact_writer_and_the_quiz_writer_are_asked_at_the_same_time(tmp_path):
+    fact_started, quiz_started = threading.Event(), threading.Event()
+
+    def held(system, messages):
+        text = content_text(messages[-1]["content"])
+        if _is_fact_writer(system, text):
+            fact_started.set()
+            assert quiz_started.wait(WAIT_SECONDS), "the quiz was not asked meanwhile"
+        elif _is_quiz_writer(system, text):
+            quiz_started.set()
+            assert fact_started.wait(WAIT_SECONDS), "the facts were not asked meanwhile"
+        return _model(system, messages)
+
+    result, record = _prepared(tmp_path, held)
+    assert result.quiz_written.counts()["kept"] == 1 and record["lost_facts"] == 0
+
+
+def test_the_closed_book_and_open_book_answers_are_asked_at_the_same_time(tmp_path):
+    closed_started, open_started = threading.Event(), threading.Event()
+
+    def held(system, messages):
+        text = content_text(messages[-1]["content"])
+        if _is_closed_book(system, text):
+            closed_started.set()
+            assert open_started.wait(WAIT_SECONDS), "the open-book call was not made meanwhile"
+        elif _is_open_book(system, text):
+            open_started.set()
+            assert closed_started.wait(WAIT_SECONDS), "the closed-book call was not made meanwhile"
+        return _model(system, messages)
+
+    result, _ = _prepared(tmp_path, held)
+    assert result.quiz_written.counts()["kept"] == 1
+
+
+def test_the_record_is_the_same_whichever_chain_finishes_last(tmp_path):
+    _, plain = _prepared(tmp_path / "plain", _model)
+    quiz_done, audited = threading.Event(), threading.Event()
+    facts_last = _gated(
+        _model,
+        {
+            "facts": (_is_fact_writer, quiz_done, None, "the quiz chain did not finish first"),
+            "open": (_is_open_book, None, quiz_done, ""),
+        },
+    )
+    _, with_facts_last = _prepared(tmp_path / "facts-last", facts_last)
+    quiz_last = _gated(
+        _model,
+        {
+            "quiz": (_is_quiz_writer, audited, None, "the fact chain did not finish first"),
+            "audit": (_is_audit, None, audited, ""),
+        },
+    )
+    _, with_quiz_last = _prepared(tmp_path / "quiz-last", quiz_last)
+    assert with_facts_last == plain and with_quiz_last == plain
+
+
+def test_an_error_in_one_chain_is_raised_after_the_other_chain_has_finished(tmp_path):
+    finished = threading.Event()
+
+    def quiz_fails(system, messages):
+        if _is_quiz_writer(system, ""):
+            raise ProviderError("the quiz writer refused", retryable=False)
+        return _model(system, messages)
+
+    audited_facts = _gated(
+        quiz_fails, {"audit": (_is_audit, None, finished, "")}
+    )  # the fact chain's last call
+    with pytest.raises(ProviderError, match="refused"):
+        _prepared(tmp_path, audited_facts)
+    assert finished.is_set()

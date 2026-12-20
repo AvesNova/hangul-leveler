@@ -571,6 +571,11 @@ source uses them, outside that budget.
 
 ### The loop, per section (`rewrite/loop.py`)
 
+Steps 1 and 2 read nothing of each other, so they are made at the same time (`prepare_section`):
+fact writer, then the checker on the source, then the audit; beside them quiz writer, then the
+option repair, then the closed-book and open-book answers (also at the same time). Every call is
+its own one-request batch, so a section waits for the longer chain, not the sum.
+
 1. **Fact checks** (fact writer, sees the source): yes/no questions (about half answered "no")
    and A–D questions, written in Korean with one fact each, about one per 40 eojeol while the
    loop is being checked, each with the source paragraphs it rests on and an importance: `story`

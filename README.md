@@ -400,7 +400,7 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request
-  batch): the chunk calls of a chapter's meanings, and its word and grammar meanings
+  batch): a section's fact chain and quiz chain (and the quiz's closed-book and open-book answers), the chunk calls of a chapter's meanings, and its word and grammar meanings
   (`rewrite meanings`; the passage carries no cache marker there, as no call could read another's
   cache), and the fact check of each attempt, which runs while the next `ease` is written.
 - **Output:** a run is a directory `rewrites/<book>/<timestamp>/` in the private repository, with

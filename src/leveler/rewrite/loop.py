@@ -3,7 +3,9 @@
   1. fact checks from the source, kept if the checker answers them right from the source and
      an audit (questions.audit_facts) finds them sound;
      a held-out quiz, its options evened out once where the answer stands out by length,
-     kept if a model without the text (names masked) gets it wrong and one with it right
+     kept if a model without the text (names masked) gets it wrong and one with it right.
+     The two chains read nothing of each other and run at the same time (`prepare_section`);
+     inside the quiz chain the closed-book and the open-book answers do too
   2. the retelling (retelling.py): the rewriter follows the section's vocabulary plan
      (planned.py) through the arm's passes, each checked against the plan and the fact checks
   3. the quiz is answered from the final text by a model
@@ -57,6 +59,7 @@ from .retelling import Workshop, retell
 from .roles import REWRITER, Calls
 from .sections import Section
 from .style import pronoun_rate
+from .together import run_together
 
 # Cache lifetimes of the rewriter's blocks (see the module docstring).
 CHAPTER_CACHE = {"type": "ephemeral", "ttl": "1h"}
@@ -150,6 +153,41 @@ class SectionResult:
         return self.attempts[self.chosen]
 
 
+def prepare_section(calls: Calls, section: Section, context: Context) -> tuple[tuple, tuple]:
+    """The fact chain and the quiz chain of a section, made at the same time.
+
+    What each call needs: the fact writer, the section; the checker on the facts, the facts; the
+    audit, the facts the checker got right; the quiz writer, the section; the option repair, the
+    quiz; the closed-book and open-book answers, the repaired quiz and its names. Nothing in the
+    quiz chain reads the fact chain, so they are independent (and `rewrite_section` reads the quiz
+    only after the retelling). Returns (facts_written, fact_audits, facts) and (quiz, quiz_names,
+    option_repair, quiz_written)."""
+
+    def fact_chain() -> tuple[list[Graded], list[FactAudit | None], list]:
+        facts_written = checkable_facts(calls, section, write_facts(calls, section))
+        checked = [g.question for g in facts_written if g.correct]
+        audits = iter(audit_facts(calls, section, checked))
+        fact_audits = [next(audits) if g.correct else None for g in facts_written]
+        facts = [
+            g.question
+            for g, audit in zip(facts_written, fact_audits, strict=True)
+            if audit is not None and audit.keeps_fact
+        ]
+        return facts_written, fact_audits, facts
+
+    def quiz_chain() -> tuple[list, list[str], OptionRepair, FilteredQuiz]:
+        questions, quiz_names = write_quiz(calls, section)
+        option_repair = repair_option_lengths(calls, section, questions)
+        quiz_names = list(dict.fromkeys([*quiz_names, *option_repair.names]))
+        quiz_written = filter_quiz(
+            calls, section, option_repair.questions, [*context.names, *quiz_names]
+        )
+        return quiz_written.kept[:QUIZ_KEPT], quiz_names, option_repair, quiz_written
+
+    facts_part, quiz_part = run_together([fact_chain, quiz_chain])
+    return facts_part, quiz_part
+
+
 def rewrite_section(
     calls: Calls,
     scorer: SectionScorer,
@@ -163,22 +201,9 @@ def rewrite_section(
     through the arm's passes. `units_before`: the content units within one section's length
     before the section (`SectionScorer.units_before`)."""
     spent_before = calls.budget.spent
-    facts_written = checkable_facts(calls, section, write_facts(calls, section))
-    checked = [g.question for g in facts_written if g.correct]
-    audits = iter(audit_facts(calls, section, checked))
-    fact_audits = [next(audits) if g.correct else None for g in facts_written]
-    facts = [
-        g.question
-        for g, audit in zip(facts_written, fact_audits, strict=True)
-        if audit is not None and audit.keeps_fact
-    ]
-    questions, quiz_names = write_quiz(calls, section)
-    option_repair = repair_option_lengths(calls, section, questions)
-    quiz_names = list(dict.fromkeys([*quiz_names, *option_repair.names]))
-    quiz_written = filter_quiz(
-        calls, section, option_repair.questions, [*context.names, *quiz_names]
+    (facts_written, fact_audits, facts), (quiz, quiz_names, option_repair, quiz_written) = (
+        prepare_section(calls, section, context)
     )
-    quiz = quiz_written.kept[:QUIZ_KEPT]
     source = scorer.difficulty(section.paragraphs, units_before)
     result = SectionResult(
         section, facts_written, fact_audits, quiz_written, quiz_names, option_repair, source
