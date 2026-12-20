@@ -359,6 +359,7 @@ leveler rewrite plan BOOK                     # per section: words to keep, intr
 leveler rewrite run BOOK --max-cost USD       # retell the chapters section by section
 leveler rewrite run BOOK --max-cost USD --publish   # ... and write the book the reader reads
 leveler rewrite next BOOK --max-cost USD      # retell and publish the next reading section
+leveler rewrite next BOOK --max-cost USD --until-ahead 7   # ... until 7 written sections follow the reader
 leveler rewrite meanings BOOK --chapter N --kind words --max-cost USD  # popup meanings
 leveler rewrite ambiguity BOOK-rewrite --max-cost USD   # is a listed term the name or the word?
 leveler rewrite quiz-filter RUN_DIR --max-cost USD      # rerun the closed-book quiz filter
@@ -380,6 +381,15 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   and `ANTHROPIC_API_KEY`; `openrouter` needs `OPENROUTER_API_KEY`; `openai-compatible` talks to a
   `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional
   `OPENAI_API_KEY`; `fake` is for tests.
+- **Write-ahead and batch calls:** the server (`leveler app --write-ahead USD`) keeps the book 7
+  written sections ahead of the reader: at start-up (for the book last shown) and at every page
+  shown it runs `rewrite next BOOK --until-ahead 7`, one section after another, each at most
+  `--max-cost` (so the loop is at most 7 times that). `next` makes every model call through the
+  Anthropic Message Batches API (half price on every token kind, polled every 10 seconds, no
+  time limit) and calls directly (full price) only while fewer than 2 written sections follow
+  the section last shown; a batch waiting then is cancelled (not billed if it had not started)
+  and called directly. `next --direct` always calls directly. Other commands call directly.
+  Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them.
 - **Output:** a run is a directory `rewrites/<book>/<timestamp>/` in the private repository, with
   every call (messages, reply, usage, cost) and one record per finished section. `run --run-dir`
   resumes a run, `--continue-from` starts a new one from another run's finished sections, and

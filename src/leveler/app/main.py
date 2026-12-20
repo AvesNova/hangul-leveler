@@ -21,7 +21,7 @@ from leveler.app.comparisons import router as comparisons_router
 from leveler.app.computing import ResultsCache
 from leveler.app.quiz import QuizService, default_bank_loader
 from leveler.app.quiz_routes import router as quiz_router
-from leveler.app.reader import Reader
+from leveler.app.reader import Reader, start_write_ahead_from_last_shown
 from leveler.app.reader import router as reader_router
 from leveler.app.results import compute_results
 from leveler.app.routes import router
@@ -63,6 +63,7 @@ def create_app(
             app.state.reader.warm_up()  # model fitted, current section built, before a page opens
             app.state.word_blocks.warm_up()  # the book's words listed before a block
         app.state.backup.start_periodic()
+        start_write_ahead_from_last_shown(app.state.reader, app.state.write_ahead)
         yield
         app.state.backup.stop(final_backup=settings.backup_on_shutdown)
 

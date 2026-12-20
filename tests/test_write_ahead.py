@@ -72,3 +72,50 @@ def test_a_retelling_starts_while_fewer_than_seven_written_sections_follow(tmp_p
     ahead.running["story"].exit_code = 0
     assert not ahead.reader_opened("story", 2, 10)  # seven ahead again
     assert ahead.reader_opened("story", 4, 10) and len(started) == 3  # the reader moved on
+
+
+def test_the_write_ahead_command_writes_until_the_buffer_is_full(tmp_path):
+    ahead = WriteAhead(
+        AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0), lambda *a: None
+    )
+    command = ahead.command("story")
+    position = command.index("--until-ahead")
+    assert command[position - 3 : position + 2] == [
+        "rewrite",
+        "next",
+        "story",
+        "--until-ahead",
+        "7",
+    ]
+    assert "--direct" not in command  # batch calls are the write-ahead's behaviour
+
+
+def test_the_write_ahead_starts_for_the_book_last_shown_when_the_server_starts(tmp_path):
+    from datetime import UTC, datetime
+
+    from leveler.app.reader import Reader, start_write_ahead_from_last_shown
+    from leveler.books.rewritten import REWRITE_FILE
+    from test_reading_log import shown_event
+
+    for slug in ("story", "story-rewrite"):
+        folder = tmp_path / "books" / slug
+        folder.mkdir(parents=True)
+        (folder / "book.md").write_text("# 책\n\n가나다.\n", encoding="utf-8")
+    info = {"source_book": "story", "sections": [{"id": f"ch00-s0{n}-x"} for n in range(3)]}
+    (tmp_path / "books" / "story-rewrite" / REWRITE_FILE).write_text(json.dumps(info))
+    settings = AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0)
+    started = []
+    ahead = WriteAhead(settings, lambda command, log: started.append(command) or Process())
+    reader = Reader(settings)
+    assert not start_write_ahead_from_last_shown(reader, ahead)  # nothing shown yet
+
+    log = tmp_path / "reader" / "events.jsonl"
+    log.parent.mkdir()
+    events = [
+        shown_event(book="story-rewrite", chapter=1, time=datetime(2026, 12, 2, tzinfo=UTC)),
+        shown_event(book="story-rewrite", chapter=0, time=datetime(2026, 12, 1, tzinfo=UTC)),
+    ]
+    log.write_text("".join(e.model_dump_json(exclude_none=True) + "\n" for e in events))
+    reader = Reader(settings)
+    assert start_write_ahead_from_last_shown(reader, ahead)
+    assert started[0][3:6] == ["rewrite", "next", "story"]

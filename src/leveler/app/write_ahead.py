@@ -1,9 +1,14 @@
 """Keeps a rewritten book `SECTIONS_AHEAD` sections ahead of the reader: whenever a page is
-shown and fewer than that many written sections follow it, the next section's retelling starts.
+shown, and when the server starts (for the book last shown), and fewer than that many written
+sections follow it, `leveler rewrite next --until-ahead` starts and writes sections until the
+buffer is full. Its model calls go through the Message Batches API at half price, with no time
+limit, and are made directly (full price) only while fewer than `DIRECT_WITHIN_SECTIONS`
+(rewrite/ahead.py) written sections follow the reader.
 
-One `leveler rewrite next` process per book at a time, with this server's inputs and
-environment (the model key must be in it). A run that fails is not started again for the same
-section until the server restarts: a fault must not spend money on every page turned.
+One process per book at a time, with this server's inputs and environment (the model key must
+be in it). A run that ends without publishing a section is not started again for the same
+section count until the server restarts: a fault must not spend money on every page turned.
+Each section of a run costs at most `write_ahead_max_cost`.
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ class WriteAhead:
         settings = self.settings
         return [
             *(sys.executable, "-c", "from leveler.cli import main; main()"),
-            *("rewrite", "next", source_book),
+            *("rewrite", "next", source_book, "--until-ahead", str(SECTIONS_AHEAD)),
             *("--max-cost", str(settings.write_ahead_max_cost)),
             *("--lexicon", str(settings.lexicon), "--observations", str(settings.observations)),
             *("--facts", str(settings.facts), "--private-repo", str(settings.private_repo)),
