@@ -248,12 +248,16 @@ FIX_TASK = """\
 One job now: mend the points above, which an automatic check of your retelling found. For \
 each one, read the source paragraphs it names and the same moment in your retelling. If your \
 retelling already tells it as the source does, change nothing for that point. If it does \
-not, change the fewest sentences that mend it, telling it as the source does in words the \
-reader knows. Change nothing else. No English in the text.
+not, change the fewest words that mend it: add or correct the one thing that is missing or \
+wrong, in the reader's words, and leave the rest of the sentence and the paragraph as they \
+are. Do not copy the source's sentence: most of its wording is words this reader does not \
+know (the vocabulary plan lists them). A word from that list comes in only when the point is \
+that very word, such as the name of the thing a question asks for. No English in the text.
 
 Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
-its complete new text (none, if every point was already right); `kept_words` is an empty \
-list; `note` says in a sentence what you changed, or why nothing needed changing."""
+its complete new text (none, if every point was already right); `kept_words` lists each \
+unknown word you had to bring in, with the point it is needed for; `note` says in a sentence \
+what you changed, or why nothing needed changing."""
 
 # --- the naturalness pass (retelling.py) and its code referee (referee.py) ---------------
 

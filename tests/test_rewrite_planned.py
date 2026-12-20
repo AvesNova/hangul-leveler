@@ -247,6 +247,20 @@ def test_a_fact_wrong_twice_is_mended_by_a_fix_that_is_sent_only_what_is_wrong(t
     assert result.final.paragraphs == [MENDED] and result.accepted
 
 
+def test_a_hard_word_a_fix_brought_in_is_not_sent_to_the_next_ease(tmp_path):
+    needs_the_word = "드문 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+
+    def fact_answers(text: str) -> str:
+        return "yes" if SOURCE in text or "[1] 드문" in text else "no"
+
+    model = _one_job_model(mended=needs_the_word, fact_answers=fact_answers)
+    result, calls = _rewrite(tmp_path, model, ("draft", "ease", "fix", "ease"))
+    # the mended text is over the target only by 드문, which the fact needs: no second ease
+    assert len(calls) == 3
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "fix"]
+    assert result.final.paragraphs == [needs_the_word] and result.final.failed_facts == 0
+
+
 def test_a_fix_that_changes_nothing_leaves_the_text_and_is_recorded(tmp_path):
     def fact_answers(text: str) -> str:
         return "yes" if SOURCE in text else "no"

@@ -20,7 +20,7 @@ section's length of the text before it (`units_before`, `SectionScorer.units_bef
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 from leveler.learner.repeat_curve import PlacedUnit
@@ -183,9 +183,12 @@ def plan_check_report(
     return "\n".join(lines + failed_fact_lines(facts))
 
 
-def ease_points(check: PlanCheck, budget: Budget) -> dict[int, list[WordTap]]:
+def ease_points(
+    check: PlanCheck, budget: Budget, needed: Collection[str] = ()
+) -> dict[int, list[WordTap]]:
     """The words an `ease` pass should tell without, per paragraph of the retelling (from 0),
-    in reading order; all are outside the keep list.
+    in reading order; all are outside the keep list, and none is among `needed` (lemmas a
+    `fix` had to bring in for a fact).
 
     Over the target (`budget.target.high`): the first use of every hard word (`HARD_TAP`),
     costliest first, at most `WORDS_LISTED`; with no hard word left, of every less-known word
@@ -195,7 +198,8 @@ def ease_points(check: PlanCheck, budget: Budget) -> dict[int, list[WordTap]]:
     difficulty = check.difficulty
     listed: list[WordTap] = []
     if difficulty.rate > budget.target.high:
-        listed += (check.hard or _first_uses(check, LESS_KNOWN_TAP))[:WORDS_LISTED]
+        hard = [word for word in check.hard if word.lemma not in needed]
+        listed += (hard or _first_uses(check, LESS_KNOWN_TAP))[:WORDS_LISTED]
     for cap in budget.accept.caps:
         for spot in difficulty.dense_spots(cap):
             listed += [
@@ -204,6 +208,7 @@ def ease_points(check: PlanCheck, budget: Budget) -> dict[int, list[WordTap]]:
                 if word.lemma not in check.keep and word.model_tap >= LESS_KNOWN_TAP
             ]
     points: dict[int, list[WordTap]] = {}
+    listed = [word for word in listed if word.lemma not in needed]
     for word in sorted(set(listed), key=lambda word: word.eojeol):
         points.setdefault(word.paragraph, []).append(word)
     return points

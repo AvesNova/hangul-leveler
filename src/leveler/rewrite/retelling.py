@@ -19,7 +19,9 @@ in order, each named:
              last written for naturalness, the rest given as context
   fix        one job, what is wrong: the facts a reader got wrong twice (the checker is asked
              the failed ones again; a fact right the second time counts as kept) and the
-             keep words that went missing. The rewriter may answer that nothing needs changing
+             keep words that went missing. The rewriter may answer that nothing needs
+             changing. The hard words a fix brings in are needed for a fact: no later `ease`
+             asks for them to go
   natural    every paragraph written again as Korean prose by a model (the editor's role)
              that sees the retelling only: not the source, not the reader's level. A new
              paragraph is taken when it costs the reader no more than `NATURAL_MARGIN`
@@ -157,6 +159,9 @@ class Telling:
     choices: list[dict] = field(default_factory=list)  # every choice of the code referee
     # by how much the last attempt lowered the rate, when it was an `ease`; else None
     last_ease_gain: float | None = None
+    # the hard words a `fix` brought in to mend a fact (lemmas): no `ease` asks for them to
+    # go again, or the two passes would undo each other's work
+    needed: set[str] = field(default_factory=set)
 
     def add(self, shop: Workshop, attempt: Attempt) -> int:
         self.attempts.append(attempt)
@@ -217,7 +222,7 @@ def best_draft(shop: Workshop, telling: Telling) -> None:
 
 def redraft(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    points = ease_points(check, shop.aimed)
+    points = ease_points(check, shop.aimed, telling.needed)
     if not points:
         return
     request = (
@@ -251,7 +256,7 @@ def repair(shop: Workshop, telling: Telling) -> None:
 
 def ease(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    points = ease_points(check, shop.aimed)
+    points = ease_points(check, shop.aimed, telling.needed)
     stalled = telling.last_ease_gain is not None and telling.last_ease_gain < EASE_STALL
     if not points or stalled:
         return
@@ -288,6 +293,8 @@ def fix(shop: Workshop, telling: Telling) -> None:
         telling.choices.append({"kind": "fix", "changed": False, "note": reply["note"]})
         return
     index = telling.add(shop, shop.attempt(paragraphs, "fix", reply["note"]))
+    had = {word.lemma for word in before.difficulty.words}
+    telling.needed |= {word.lemma for word in telling.checks[index].hard} - had
     telling.standing = telling.working = index
     # the mended text's own check is one asking too: a fact it fails is asked again, so that
     # the text is not left faulted on one answer
