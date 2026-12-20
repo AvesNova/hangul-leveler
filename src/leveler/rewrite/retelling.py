@@ -76,17 +76,20 @@ from .referee import KEEP_MISSING_COST, ScoredVersions, lost_since, scored_versi
 from .roles import EDITOR, Calls
 from .sections import Section
 
-# The recipe since 2026-12-20: a draft, up to three `ease` passes, a `fix`, the naturalness
-# pass, then once more an `ease` and a `fix` for what that pass left, the naturalness pass
-# again and a last `fix`. On two unread sections, three runs each, with a Haiku rewriter
-# (private repo, notes/recipe-redesign-2026-12-20): 3.54 and 5.44 expected taps per 100 eojeol
-# against 4.57 and 5.89 for the recipe before it (draft, repair, repair, natural, repair,
-# natural), the first section accepted in 3 of 3 runs against 0 of 3, for about a tenth more
-# cost. `repair` stays while the experiments that started from it are being compared.
+# The recipe since 2026-12-20: a draft, up to five `ease` passes, a `fix`, the naturalness
+# pass, then up to two more `ease` and a `fix` for what that pass left, the naturalness pass
+# again and a last `fix`. An `ease` is skipped when it has no word to list or the one before
+# it gained almost nothing (EASE_STALL), so the passes above three cost nothing where three
+# are enough. On two unread sections, three runs each, with a Haiku rewriter (private repo,
+# notes/recipe-redesign-2026-12-20): 3.48 and 3.51 expected taps per 100 eojeol, against 3.49
+# and 4.53 with three and one `ease` (the harder section's eases were still gaining about one
+# tap per 100 when they ran out), and 4.57 and 5.89 for the recipe before both (draft, repair,
+# repair, natural, repair, natural); same cost. `repair` stays while the experiments that
+# started from it are being compared.
 DEFAULT_PASSES = (
     "draft",
-    *("ease", "ease", "ease", "fix"),
-    *("natural", "ease", "fix"),
+    *("ease", "ease", "ease", "ease", "ease", "fix"),
+    *("natural", "ease", "ease", "fix"),
     *("natural", "fix"),
 )
 # Expected taps a paragraph written again for naturalness may cost above the one it replaces

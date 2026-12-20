@@ -573,8 +573,8 @@ words the reader probably does not know).
    a misclick can be changed, "Later" postpones it); answers are graded on the server and
    logged in `reader/section_quizzes.jsonl` in the private repo.
 3. **Retelling** (`rewrite/retelling.py`, `rewrite/planned.py`): a sequence of passes over the
-   section, by default `draft, ease, ease, ease, fix, natural, ease, fix, natural, fix`
-   (`retelling.DEFAULT_PASSES`, `--passes` to change). `draft` retells the whole section from
+   section, by default `draft`, up to five `ease`, `fix`, `natural`, up to two `ease`, `fix`,
+   `natural`, `fix` (`retelling.DEFAULT_PASSES`, `--passes` to change). `draft` retells the whole section from
    the vocabulary plan. `ease` has one job, the difficulty: it is sent only the words to tell
    without (the hard words outside the keep list when the section is over its target, and the
    less-known words of every place over a window cap), and is skipped when there are none or
