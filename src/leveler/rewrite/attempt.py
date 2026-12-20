@@ -1,5 +1,10 @@
 """One version of a section's rewrite, checked: its difficulty against a budget and its fact
-checks answered from it alone; and how replies with paragraphs become a version."""
+checks answered from it alone; and how replies with paragraphs become a version.
+
+The difficulty is computed at once. The fact check is a model call that starts when the attempt
+is made and is waited for only when something first reads `Attempt.facts`: an `ease` reads only
+the difficulty and the plan check, so its rewriter call runs while the previous attempt's check
+is still out. A check that failed raises its error at that first read (and at every later one)."""
 
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ from .difficulty import Budget, Difficulty, Problem, SectionScorer
 from .marks import CUE, GLOSS, published
 from .questions import Graded, Question, check_facts
 from .roles import Calls
+from .together import Pending
 
 
 @dataclass
@@ -21,8 +27,14 @@ class Attempt:
     paragraphs: list[str]  # with support marks
     difficulty: Difficulty
     problems: list[Problem]
-    facts: list[Graded]
+    pending_facts: Pending[list[Graded]]  # the checker's answers, still coming
     note: str = ""
+
+    @property
+    def facts(self) -> list[Graded]:
+        """The graded facts of this attempt; waits for the check. The same list every time, so
+        a fact asked again can be replaced in it."""
+        return self.pending_facts.result()
 
     @property
     def failed_facts(self) -> int:
@@ -66,14 +78,16 @@ def checked_attempt(
 ) -> Attempt:
     """Score `paragraphs` against `budget`, after `units_before` (the content units within
     one section's length before the section, `SectionScorer.units_before`), and have the
-    checker answer the facts from them."""
+    checker answer the facts from them. The checker's call starts now and is not waited for:
+    see the module docstring."""
     difficulty = scorer.difficulty(paragraphs, units_before)
+    rewrite = [published(p) for p in paragraphs]
     return Attempt(
         kind,
         paragraphs,
         difficulty,
         difficulty.problems(budget),
-        check_facts(calls, section_id, facts, [published(p) for p in paragraphs]),
+        Pending(lambda: check_facts(calls, section_id, facts, rewrite)),
         note,
     )
 

@@ -1,7 +1,10 @@
 """The plan arm of the rewrite loop, with a made-up learner model and a scripted fake model."""
 
 import json
+import threading
 from types import SimpleNamespace
+
+import pytest
 
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.rewrite.difficulty import AT_LEVEL, Band, Budget, SectionScorer
@@ -19,7 +22,7 @@ from leveler.rewrite.prompts import (
     PLAN_REWRITER_SYSTEM,
     QUIZ_SYSTEM,
 )
-from leveler.rewrite.providers import FakeProvider, content_text
+from leveler.rewrite.providers import FakeProvider, ProviderError, content_text
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.run import rewrite_sections
 from leveler.rewrite.sections import Chapter, Section
@@ -239,9 +242,9 @@ def test_a_fact_wrong_once_and_right_when_asked_again_is_not_sent_for_a_fix(tmp_
 
     def fact_answers(text: str) -> str:
         asked.append(text)
-        # the eased text's first asking is wrong, its second right (asking 1 is the source,
-        # asking 2 the draft)
-        return "no" if len(asked) == 3 else "yes"
+        # the eased text's first asking is wrong, its second right (the draft's check runs
+        # beside the ease, so the order of the askings is not fixed: go by the text)
+        return "no" if sum(EASED in earlier for earlier in asked if EASED in text) == 1 else "yes"
 
     result, calls = _rewrite(
         tmp_path, _one_job_model(fact_answers=fact_answers), ("draft", "ease", "fix")
@@ -486,3 +489,121 @@ def test_an_ease_lists_the_words_of_a_hard_stretch_and_not_of_a_small_place():
         difficulty=Difficulty(["글"], [0], taps, words), hard=words, keep=frozenset()
     )
     assert [word.eojeol for word in ease_points(check, Budget())[0]] == places[2:]
+
+
+# --- the fact check of an attempt runs while the next pass works --------------------------------
+
+WAIT_SECONDS = 5  # a failing test fails on an assertion after this long, it does not hang
+
+
+def _summaries(result) -> list[dict]:
+    return [attempt.summary(BUDGET, result.source) for attempt in result.attempts]
+
+
+def _checker_held(model, held_text: str, until: threading.Event, message: str):
+    """`model`, except that the checker's reply about a passage holding `held_text` waits until
+    `until` is set (an assertion, not a hang, when it never is)."""
+
+    def held(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if "<passage>" in text and held_text in text:
+            assert until.wait(WAIT_SECONDS), message
+        return model(system, messages)
+
+    return held
+
+
+def test_an_ease_is_written_while_the_previous_attempts_check_is_still_out(tmp_path):
+    """The draft's check is held until the ease's rewriter call has started: written one after
+    the other, the check would time out."""
+    ease_started = threading.Event()
+    base = _one_job_model()
+
+    def model(system: str, messages: list[dict]) -> str:
+        if content_text(messages[-1]["content"]).endswith(EASE_TASK):
+            ease_started.set()
+        return base(system, messages)
+
+    held = _checker_held(model, DRAFT, ease_started, "the ease was not started meanwhile")
+    result, calls = _rewrite(tmp_path, held, ("draft", "ease"))
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert len(calls) == 2 and result.final.paragraphs == [EASED]
+
+
+def test_the_records_are_those_of_the_serial_order_whichever_check_answers_first(tmp_path):
+    """Passes draft, ease, fix with a fact wrong until mended: the draft's check answers only
+    after the ease's check, the opposite of the order they were asked in."""
+    answers = lambda text: "yes" if SOURCE in text or "[1] 자주" in text else "no"  # noqa: E731
+    serial, serial_calls = _rewrite(
+        tmp_path / "serial",
+        _one_job_model(fact_answers=answers),
+        ("draft", "ease", "fix"),
+    )
+    eased_checked = threading.Event()
+    base = _one_job_model(fact_answers=answers)
+
+    def model(system: str, messages: list[dict]) -> str:
+        reply = base(system, messages)
+        text = content_text(messages[-1]["content"])
+        if "<passage>" in text and EASED in text:
+            eased_checked.set()
+        return reply
+
+    held = _checker_held(model, DRAFT, eased_checked, "the ease's check did not come first")
+    overlapped, overlapped_calls = _rewrite(tmp_path / "overlapped", held, ("draft", "ease", "fix"))
+    assert _summaries(overlapped) == _summaries(serial)
+    assert overlapped.plan == serial.plan and overlapped.level == serial.level
+    assert [c["messages"] for c in overlapped_calls] == [c["messages"] for c in serial_calls]
+    assert overlapped.final.failed_facts == serial.final.failed_facts == 0
+    assert [g.answered for g in overlapped.attempts[0].facts] == ["no"]
+
+
+def test_a_failed_check_raises_when_its_result_is_read_at_the_latest_before_retell_returns(
+    tmp_path,
+):
+    asked_rewriter = []
+    base = _one_job_model()
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if text.endswith(EASE_TASK):
+            asked_rewriter.append(text)
+        if "<passage>" in text and DRAFT in text:
+            raise ProviderError("the checker refused", retryable=False)
+        return base(system, messages)
+
+    with pytest.raises(ProviderError, match="refused"):
+        _rewrite(tmp_path, model, ("draft", "ease"))
+    assert len(asked_rewriter) == 1  # the ease ran meanwhile: the error came at the end
+
+
+def test_a_fix_reads_a_failed_check_and_raises_it_there(tmp_path):
+    base = _one_job_model()
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if "<passage>" in text and EASED in text:
+            raise ProviderError("the checker refused", retryable=False)
+        return base(system, messages)
+
+    with pytest.raises(ProviderError, match="refused"):
+        _rewrite(tmp_path, model, ("draft", "ease", "fix"))
+
+
+def test_no_check_outlives_a_section_whose_pass_failed(tmp_path):
+    checked = threading.Event()
+    base = _one_job_model()
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if text.endswith(EASE_TASK):
+            raise ValueError("the rewriter broke")
+        if "<passage>" in text and DRAFT in text:
+            threading.Event().wait(0.3)  # still out when the ease fails
+            checked.set()
+        return base(system, messages)
+
+    threads_before = threading.active_count()
+    with pytest.raises(ValueError, match="rewriter broke"):
+        _rewrite(tmp_path, model, ("draft", "ease"))
+    assert checked.is_set() and threading.active_count() == threads_before

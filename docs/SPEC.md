@@ -615,7 +615,10 @@ source uses them, outside that budget.
    paragraph only when it costs the reader no more than a small margin of expected taps. Other
    passes and instruction switches exist while the recipe experiments of 2026-12-20 are being
    compared (`retelling.PASSES`, `prompts.BRIEF_PARTS`). Every
-   attempt is checked by code and its fact checks answered from it alone; the passes aim at
+   attempt is checked by code and its fact checks answered from it alone (the checker's call
+   starts when the attempt is made and is waited for only where a `fix` or `natural` pass, or the
+   record, first reads it, so an `ease` is written while the previous check is out; the section's
+   cost limit is read before each pass and may lag by checks still out); the passes aim at
    85% of every band and cap (`Budget.rewriter_aim`), and the section's level uses the
    full budget.
    A model answers the quiz from the final text; the owner answers it after reading.

@@ -402,7 +402,7 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   calls that do not depend on each other go out together from threads (each its own one-request
   batch): the chunk calls of a chapter's meanings, and its word and grammar meanings
   (`rewrite meanings`; the passage carries no cache marker there, as no call could read another's
-  cache).
+  cache), and the fact check of each attempt, which runs while the next `ease` is written.
 - **Output:** a run is a directory `rewrites/<book>/<timestamp>/` in the private repository, with
   every call (messages, reply, usage, cost) and one record per finished section. `run --run-dir`
   resumes a run, `--continue-from` starts a new one from another run's finished sections, and

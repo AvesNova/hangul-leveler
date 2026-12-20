@@ -25,6 +25,10 @@ config (`--passes`).
 Cost: the list of passes bounds the model calls of a section, and no pass starts once the
 section has cost the arm's `cost_limit` (`retell`).
 
+Concurrency: the fact check of an attempt starts when the attempt is made and is waited for
+where its result is first read (`fix`, `natural`, the section's record); `ease` reads none, so
+its rewriter call runs while the previous check is out.
+
 Which text stands: `natural` puts back a paragraph that lost a fact, so its result always
 stands and it and `ease` can be alternated: one pass lowers the difficulty, the next mends the
 prose within the margin. An `ease` that lowered the rate and a `fix` always stand: a fact an
@@ -333,22 +337,33 @@ def check_pass(name: str) -> None:
 def retell(shop: Workshop) -> Telling:
     """Run the arm's passes in order over the section. Once the section has cost the arm's
     `cost_limit`, no further pass starts and the text that stands is the retelling: a
-    section that does not settle is published as it is, not paid for without end."""
+    section that does not settle is published as it is, not paid for without end.
+
+    The fact check of an attempt runs while the next pass works (see `attempt.py`), so the cost
+    limit is read before each pass without the checks still out: a section can end a few cents
+    over the limit. Before this function returns, every check has finished and any error of one
+    is raised (also when a pass fails: no check outlives the section)."""
     telling = Telling()
-    for name in shop.arm.passes:
-        check_pass(name)
-        if not telling.attempts and name != "draft":
-            raise ValueError(f"a recipe starts with a draft, not {name!r}")
-        spent = shop.calls.budget.spent - shop.spent_before
-        if telling.attempts and spent >= shop.arm.cost_limit:
-            telling.choices.append(
-                {
-                    "kind": "stopped_at_cost_limit",
-                    "before_pass": name,
-                    "spent_usd": round(spent, 4),
-                    "limit_usd": shop.arm.cost_limit,
-                }
-            )
-            break
-        PASSES[name](shop, telling)
+    try:
+        for name in shop.arm.passes:
+            check_pass(name)
+            if not telling.attempts and name != "draft":
+                raise ValueError(f"a recipe starts with a draft, not {name!r}")
+            spent = shop.calls.budget.spent - shop.spent_before
+            if telling.attempts and spent >= shop.arm.cost_limit:
+                telling.choices.append(
+                    {
+                        "kind": "stopped_at_cost_limit",
+                        "before_pass": name,
+                        "spent_usd": round(spent, 4),
+                        "limit_usd": shop.arm.cost_limit,
+                    }
+                )
+                break
+            PASSES[name](shop, telling)
+    finally:
+        for attempt in telling.attempts:
+            attempt.pending_facts.wait()
+    for attempt in telling.attempts:
+        attempt.pending_facts.result()  # raises the error of a check that failed
     return telling

@@ -39,6 +39,10 @@ class Pending[T]:
         except BaseException as error:  # handed to whoever reads the result
             self._error = error
 
+    def wait(self) -> None:
+        """Wait for the task to finish; its error is not raised here."""
+        self._thread.join()
+
     def result(self) -> T:
         self._thread.join()
         if self._error is not None:
