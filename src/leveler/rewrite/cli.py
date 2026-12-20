@@ -178,6 +178,7 @@ def _plan_settings(args: argparse.Namespace):
         "far_weight",
         "keep_words",
         "kept_must_recur",
+        "book_word_rate",
     ):
         if getattr(args, name) is not None:
             settings = replace(settings, **{name: getattr(args, name)})
@@ -219,6 +220,12 @@ def _plan_arguments(p: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         help="Keep a word introduced earlier only in sections where it still recurs enough "
         "to be introduced (default); with --no-kept-must-recur it is kept for good",
+    )
+    p.add_argument(
+        "--book-word-rate",
+        type=float,
+        help="A hard word the whole book uses at least this often, in uses per 10,000 "
+        "eojeol, stays wherever the source uses it (default 10)",
     )
 
 

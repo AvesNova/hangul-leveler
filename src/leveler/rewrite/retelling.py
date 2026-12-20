@@ -38,7 +38,7 @@ from leveler.learner.repeat_curve import PlacedUnit
 from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt
 from .difficulty import Budget, Difficulty, SectionScorer
 from .marks import published
-from .plan import INTRODUCED, KEPT
+from .plan import KEEP_GROUPS
 from .planned import (
     PlanArm,
     PlanCheck,
@@ -107,7 +107,7 @@ class Workshop:
         return switch in self.arm.brief
 
     def keep_lemmas(self) -> list[str]:
-        return [word.lemma for word in self.arm.plan.words if word.group in (KEPT, INTRODUCED)]
+        return [word.lemma for word in self.arm.plan.words if word.group in KEEP_GROUPS]
 
     def attempt(self, paragraphs: list[str], kind: str, note: str) -> Attempt:
         """`paragraphs` scored on what the rewriter aims at, its facts answered by a model."""

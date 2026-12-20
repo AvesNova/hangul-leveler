@@ -52,7 +52,7 @@ class Candidate:
     # a lookup or a check
     tap_chance: float
     gloss: str  # the meaning an item with a reveal shows
-    plan_group: str | None = None  # "kept" or "introduced" by the section's vocabulary plan
+    plan_group: str | None = None  # the keep group the section's vocabulary plan put it in
 
 
 @dataclass(frozen=True)

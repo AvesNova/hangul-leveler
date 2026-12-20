@@ -21,7 +21,7 @@ from leveler.books.blocks import split_blocks
 from leveler.books.rewritten import REWRITE_FILE, glossed_word_spans, rewrite_source
 from leveler.lanes.assignment import Candidate
 from leveler.learner.quiz_session import QuizBank
-from leveler.rewrite.plan import INTRODUCED, KEPT
+from leveler.rewrite.plan import KEEP_GROUPS
 from leveler.rewrite.run import SECTIONS_FILE
 from leveler.text import tags
 
@@ -207,8 +207,8 @@ class WordCandidates:
 
 
 def section_plan_groups(book_path: Path, chapter: int) -> dict[str, str]:
-    """lemma -> "kept" or "introduced" for the words the vocabulary plan of the rewritten
-    book's section `chapter` keeps or introduces; empty when the run's record is not there."""
+    """lemma -> its group ("kept", "introduced" or "book") for the words the vocabulary plan
+    of the rewritten book's section `chapter` keeps; empty when the run's record is not there."""
     try:
         info = json.loads((book_path.parent / REWRITE_FILE).read_text(encoding="utf-8"))
         section = info["sections"][chapter]["id"]
@@ -218,4 +218,4 @@ def section_plan_groups(book_path: Path, chapter: int) -> dict[str, str]:
         words = record["plan"]["words"]
     except (OSError, ValueError, KeyError, IndexError, TypeError, StopIteration):
         return {}
-    return {word["lemma"]: word["group"] for word in words if word["group"] in (KEPT, INTRODUCED)}
+    return {word["lemma"]: word["group"] for word in words if word["group"] in KEEP_GROUPS}

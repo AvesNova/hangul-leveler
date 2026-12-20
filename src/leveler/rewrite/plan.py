@@ -8,6 +8,9 @@ dictionary word (lemma) of a section falls into one group:
               never mentioned to the rewriter
   kept        introduced by the plan of an earlier section and still recurring enough to
               be introduced (`kept_must_recur`); it stays in the text
+  book        a word the whole book uses very often (`book_word_rate`): mostly the
+              vocabulary of its world, which no telling can do without. It stays in the text
+              wherever the source uses it, whatever it costs and however soon it recurs
   introduced  new in this section and worth meeting: it recurs soon or often in the book.
               Chosen greedily by keep value per expected tap (the usual rule for a knapsack:
               most value per unit of budget first) until the introduction budget is spent
@@ -25,7 +28,7 @@ Numbers per lemma:
               common word in general (lower frequency rank)
 
 Budget of a section: its target tap rate times its length. The free words' own expected taps
-and the kept words' cost come off first; `introduction_share` of what is left pays for new
+and the kept and book words' cost come off first; `introduction_share` of what is left pays for new
 words, the rest is slack for replace words the rewriter has to keep.
 
 Text before: a section is scored after one section's length of the planned sections before
@@ -50,7 +53,9 @@ from .sections import Chapter, Section, eojeol
 FREE = "free"
 KEPT = "kept"
 INTRODUCED = "introduced"
+BOOK = "book"
 REPLACE = "replace"
+KEEP_GROUPS = (KEPT, INTRODUCED, BOOK)  # their words are the rewriter's words to keep
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,15 @@ class PlanSettings:
     # True: a word introduced earlier is kept in a section only while it still passes the
     # test a new word must pass (`least_keep_value`); otherwise it is to be replaced there
     kept_must_recur: bool = True
+    # A hard word the whole book uses at least this often, in uses per 10,000 eojeol, is a
+    # book word. At 10 a novel has 7 to 16 of them (three books) and the plan of a section
+    # costs 0.1 to 0.3 expected taps per 100 eojeol more; at 5 it has 16 to 57, and one section
+    # was planned over the accepted rate. Without book words the retelling put empty words
+    # where the story's own things were named: on the section that names them most, two model
+    # editors scored every text with book words 3 or 4 of 5 (22 scores) and every text
+    # without 2 (10 scores), for 0.5 more expected taps per 100 eojeol (three runs each,
+    # private repo, notes/recipe-redesign-2026-12-20).
+    book_word_rate: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -114,7 +128,7 @@ class SectionPlan:
     @property
     def planned_taps(self) -> float:
         """Expected taps if every replace word is replaced by free words at no cost."""
-        return self.taps(FREE) + self.taps(KEPT) + self.taps(INTRODUCED)
+        return self.taps(FREE) + sum(self.taps(name) for name in KEEP_GROUPS)
 
 
 class BookWords:
@@ -140,6 +154,10 @@ class BookWords:
         last = len(positions) if end is None else bisect_left(positions, end)
         return last - bisect_left(positions, start)
 
+    def rate(self, lemma: str) -> float:
+        """Appearances of `lemma` per 10,000 eojeol, over the whole book."""
+        return 10000 * len(self.positions.get(lemma, [])) / self.eojeol
+
 
 def plan_sections(
     scorer: SectionScorer,
@@ -157,6 +175,7 @@ def plan_sections(
     settings = settings or PlanSettings()
     target_rate = (budget.target.low + budget.target.high) / 2
     kept: set[str] = set()
+    book_words: set[str] = set()  # those met so far
     # per section: its content units as written, or its kept words' as planned
     as_scored: list[TextUnits] = []
     within_chapter: dict[int, int] = {}
@@ -198,11 +217,14 @@ def plan_sections(
                 plan.words.append(_grouped(word, KEPT))
             elif word.tap_chance < settings.free_tap:
                 plan.words.append(_grouped(word, FREE))
+            elif book.rate(lemma) >= settings.book_word_rate:
+                book_words.add(lemma)
+                plan.words.append(_grouped(word, BOOK))
             elif lemma in kept or not settings.keep_words:
                 plan.words.append(word)
             else:
                 candidates.append(word)
-        left = plan.budget_taps - plan.taps(FREE) - plan.taps(KEPT)
+        left = plan.budget_taps - plan.taps(FREE) - plan.taps(KEPT) - plan.taps(BOOK)
         to_spend = settings.introduction_share * max(left, 0.0)
         # most keep value per expected tap first; the more common word wins a tie
         candidates.sort(
@@ -227,7 +249,7 @@ def plan_sections(
         if section.id in written:
             as_scored.append(section_scorer.text_units(written[section.id]))
         else:
-            as_scored.append(source.only(kept))
+            as_scored.append(source.only(kept | book_words))
         plans.append(plan)
     return plans
 
@@ -258,11 +280,11 @@ def plan_report(plans: Sequence[SectionPlan], shown: int = 40) -> str:
         lines.append(
             f"  if every replace word goes: {plan.planned_taps:.1f} expected taps "
             f"({100 * plan.planned_taps / section.eojeol:.1f}/100) = free "
-            f"{plan.taps(FREE):.1f} + kept {plan.taps(KEPT):.1f} + introduced "
-            f"{plan.taps(INTRODUCED):.1f}; slack for replace words that stay "
+            f"{plan.taps(FREE):.1f} + kept {plan.taps(KEPT):.1f} + book {plan.taps(BOOK):.1f} + "
+            f"introduced {plan.taps(INTRODUCED):.1f}; slack for replace words that stay "
             f"{plan.budget_taps - plan.planned_taps:.1f}"
         )
-        for name in (INTRODUCED, KEPT, REPLACE):
+        for name in (INTRODUCED, KEPT, BOOK, REPLACE):
             words = sorted(plan.group(name), key=lambda w: -w.keep_cost)
             total = sum(w.keep_cost for w in words)
             uses = sum(w.in_section for w in words)

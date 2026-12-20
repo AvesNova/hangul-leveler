@@ -36,6 +36,12 @@ EASED = "쉬운 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 BUDGET = Budget(target=Band(10.0, 10.0, ()), accept=Band(0.0, 10.0, ()), rewriter_aim=1.0)
 
 
+def _settings(**changes) -> PlanSettings:
+    """Plan settings for the tests' books of a few dozen eojeol, where every word passes the
+    default book-word rate (uses per 10,000 eojeol): no book words unless a test asks."""
+    return PlanSettings(**{"book_word_rate": float("inf"), **changes})
+
+
 def _scorer() -> SectionScorer:
     """Every eojeol is one content unit whose lemma is the eojeol itself."""
 
@@ -98,7 +104,7 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=()):
         [section],
         {},
         BUDGET,
-        PlanSettings(introduction_share=1.0),
+        _settings(introduction_share=1.0),
     )
     calls = Calls(
         roles_with({}),
@@ -386,7 +392,7 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
         sections,
         {},
         budget,
-        PlanSettings(introduction_share=1.0),
+        _settings(introduction_share=1.0),
     )
     calls = Calls(
         roles_with({}),

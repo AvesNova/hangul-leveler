@@ -25,7 +25,7 @@ from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import failed_fact_lines
 from .difficulty import Budget, Difficulty, SectionScorer, WordTap
-from .plan import FREE, INTRODUCED, KEPT, REPLACE, PlannedWord, SectionPlan
+from .plan import BOOK, FREE, INTRODUCED, KEEP_GROUPS, KEPT, REPLACE, PlannedWord, SectionPlan
 from .prompts import GUESSABLE_KEEPS, PLAN_REWRITER_SYSTEM, TRANSLATED_SOURCE
 from .questions import Graded
 
@@ -62,11 +62,11 @@ def plan_block(plan: SectionPlan, source: Difficulty) -> str:
     the reader probably does not know, in dictionary form (with the form written in the source),
     in the order they first appear."""
     groups = {word.lemma: word.group for word in plan.words}
-    listed: dict[str, dict[str, str]] = {KEPT: {}, INTRODUCED: {}, REPLACE: {}}
+    listed: dict[str, dict[str, str]] = {KEPT: {}, INTRODUCED: {}, BOOK: {}, REPLACE: {}}
     for word in source.words:
         if groups.get(word.lemma) in listed:
             listed[groups[word.lemma]].setdefault(word.lemma, word.surface)
-    keep = {**listed[KEPT], **listed[INTRODUCED]}
+    keep = {**listed[KEPT], **listed[INTRODUCED], **listed[BOOK]}
     return "\n".join(
         [
             "<vocabulary_plan>",
@@ -107,7 +107,7 @@ def check_plan(
     """The plan's check of `paragraphs`, scored after `units_before` (the content units within
     one section's length before the section, `SectionScorer.units_before`)."""
     difficulty = scorer.difficulty(paragraphs, units_before)
-    keep = {word.lemma for word in plan.words if word.group in (KEPT, INTRODUCED)}
+    keep = {word.lemma for word in plan.words if word.group in KEEP_GROUPS}
     in_source = {word.lemma for word in source.words}
     first: dict[str, WordTap] = {}
     costs: dict[str, float] = {}
@@ -120,7 +120,7 @@ def check_plan(
     )
     return PlanCheck(
         difficulty,
-        [w for w in plan.words if w.group in (KEPT, INTRODUCED) and w.lemma not in first],
+        [w for w in plan.words if w.group in KEEP_GROUPS and w.lemma not in first],
         hard,
         [w.lemma for w in hard if w.lemma not in in_source],
         difficulty.rate > budget.accept.high,
@@ -229,7 +229,7 @@ def plan_record(
             continue
         in_rewrite = uses.get(word.lemma, 0)
         reason = reasons.get(word.lemma, reasons.get(word.surface))
-        if word.group in (KEPT, INTRODUCED):
+        if word.group in KEEP_GROUPS:
             action = "kept as told" if in_rewrite else "dropped"
         elif not in_rewrite:
             action = "replaced"
@@ -252,7 +252,7 @@ def plan_record(
         )
     return {
         "budget_taps": round(plan.budget_taps, 2),
-        "taps": {name: round(plan.taps(name), 2) for name in (FREE, KEPT, INTRODUCED, REPLACE)},
+        "taps": {name: round(plan.taps(name), 2) for name in (FREE, *KEEP_GROUPS, REPLACE)},
         # content units the section was scored after: by the plan (the text before it, written
         # or planned) and by the checks (as written)
         "plan_units_before": len(plan.units_before),

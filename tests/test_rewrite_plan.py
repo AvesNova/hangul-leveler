@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer
 from leveler.rewrite.plan import (
+    BOOK,
     FREE,
     INTRODUCED,
     KEPT,
@@ -23,6 +24,12 @@ TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "흔한": 0.6}
 FIRST = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 SECOND = "쉬운 자주 흔한 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 LATER = " ".join(["자주 흔한 쉬운 쉬운 쉬운"] * 4)
+
+
+def _settings(**changes) -> PlanSettings:
+    """Plan settings for the tests' books of a few dozen eojeol, where every word passes the
+    default book-word rate (uses per 10,000 eojeol): no book words unless a test asks."""
+    return PlanSettings(**{"book_word_rate": float("inf"), **changes})
 
 
 def _scorer() -> SectionScorer:
@@ -82,7 +89,7 @@ def test_book_words_count_appearances_from_a_position():
 
 
 def test_a_recurring_word_is_introduced_and_a_one_off_left_to_the_rewriter():
-    first, second = _plans(PlanSettings(introduction_share=1.0, least_keep_value=3.0))
+    first, second = _plans(_settings(introduction_share=1.0, least_keep_value=3.0))
     # 자주 comes back five more times; 드문 never does
     assert _groups(first) == {"쉬운": FREE, "자주": INTRODUCED, "드문": REPLACE}
     introduced = first.group(INTRODUCED)[0]
@@ -91,7 +98,7 @@ def test_a_recurring_word_is_introduced_and_a_one_off_left_to_the_rewriter():
 
 
 def test_an_introduced_word_stays_kept_and_gets_cheaper():
-    first, second = _plans(PlanSettings(introduction_share=1.0, least_keep_value=3.0))
+    first, second = _plans(_settings(introduction_share=1.0, least_keep_value=3.0))
     groups = _groups(second)
     assert groups["자주"] == KEPT
     kept = second.group(KEPT)[0]
@@ -102,19 +109,32 @@ def test_an_introduced_word_stays_kept_and_gets_cheaper():
 
 
 def test_no_introduction_fits_a_spent_budget():
-    first, _ = _plans(PlanSettings(introduction_share=0.5, least_keep_value=3.0))
+    first, _ = _plans(_settings(introduction_share=0.5, least_keep_value=3.0))
     # half of what the free words leave (under 0.5 expected taps) cannot pay for 자주 (0.6)
     assert _groups(first)["자주"] == REPLACE
 
 
+def test_a_word_the_whole_book_uses_often_stays_whatever_the_budget_pays_for():
+    # uses per 10,000 eojeol of the 40-eojeol book: 자주 1,500 (6 uses), 흔한 1,250, 드문 250
+    first, second = _plans(_settings(introduction_share=0.5, book_word_rate=1400.0))
+    assert _groups(first) == {"쉬운": FREE, "자주": BOOK, "드문": REPLACE}
+    groups = _groups(second)
+    assert groups["자주"] == BOOK
+    # as planned it was met in the first section, so it costs half here
+    assert round(second.group(BOOK)[0].tap_chance, 6) == 0.3
+    # and its cost comes off the budget before any introduction: none is left for 흔한
+    assert groups["흔한"] == REPLACE
+    assert "book: 1 words" in plan_report([first, second])
+
+
 def test_a_cap_on_new_words_stops_introductions_the_budget_would_pay_for():
-    first, second = _plans(PlanSettings(introduction_share=1.0, most_new_words=0))
+    first, second = _plans(_settings(introduction_share=1.0, most_new_words=0))
     assert _groups(first)["자주"] == REPLACE
     assert not second.group(INTRODUCED)
 
 
 def test_report_lists_each_group():
-    report = plan_report(_plans(PlanSettings(introduction_share=1.0)))
+    report = plan_report(_plans(_settings(introduction_share=1.0)))
     assert "introduced: 1 words" in report
     assert "자주 (자주): tap 60%" in report
 
@@ -137,7 +157,7 @@ def test_a_section_is_planned_after_the_text_before_it_as_written_or_planned():
         sections,
         written,
         budget,
-        PlanSettings(introduction_share=1.0),
+        _settings(introduction_share=1.0),
     )
 
     def placed(plan):
@@ -155,14 +175,14 @@ def test_a_section_is_planned_after_the_text_before_it_as_written_or_planned():
 
 
 def test_without_keep_words_every_unknown_word_is_left_to_the_rewriter():
-    first, second = _plans(PlanSettings(introduction_share=1.0, keep_words=False))
+    first, second = _plans(_settings(introduction_share=1.0, keep_words=False))
     assert _groups(first) == {"쉬운": FREE, "자주": REPLACE, "드문": REPLACE}
     assert _groups(second) == {"쉬운": FREE, "자주": REPLACE, "흔한": REPLACE}
 
 
 def test_a_kept_word_that_must_recur_is_replaced_where_it_no_longer_does():
     # 자주 is worth 1 + 0.5 * 5 = 3.5 in the first section and 1 + 0.5 * 4 = 3.0 in the second
-    settings = PlanSettings(
+    settings = _settings(
         introduction_share=1.0,
         near_eojeol=10,
         far_weight=0.5,

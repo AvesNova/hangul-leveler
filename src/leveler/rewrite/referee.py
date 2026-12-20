@@ -23,7 +23,7 @@ from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import Attempt, paragraphs_of
 from .difficulty import Difficulty, SectionScorer
-from .plan import INTRODUCED, KEPT, SectionPlan
+from .plan import KEEP_GROUPS, SectionPlan
 
 # A keep word of the source paragraph missing from a version costs this many expected taps in
 # the choice: more than any one word's tap, so a version is not chosen for having dropped it.
@@ -73,7 +73,7 @@ def versions_in(reply: dict, paragraph_count: int) -> dict[int, list[str]]:
 
 def keep_words_wanted(plan: SectionPlan, source: Difficulty) -> list[set[str]]:
     """Per source paragraph, the keep words the source uses there."""
-    keep = {word.lemma for word in plan.words if word.group in (KEPT, INTRODUCED)}
+    keep = {word.lemma for word in plan.words if word.group in KEEP_GROUPS}
     wanted: list[set[str]] = [set() for _ in source.paragraphs]
     for word in source.words:
         if word.lemma in keep:
@@ -91,7 +91,7 @@ def scored_versions(
     """Score every version: version k of every paragraph is scored as one text (a paragraph
     with fewer versions lends its last), so each version is costed among neighbours, after
     `units_before` (the content units within one section's length before the section)."""
-    keep = {word.lemma for word in plan.words if word.group in (KEPT, INTRODUCED)}
+    keep = {word.lemma for word in plan.words if word.group in KEEP_GROUPS}
     wanted = keep_words_wanted(plan, source)
     costs: list[list[float]] = [[] for _ in texts]
     lacking: list[list[int]] = [[] for _ in texts]
