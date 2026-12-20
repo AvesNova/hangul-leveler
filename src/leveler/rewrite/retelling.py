@@ -22,6 +22,9 @@ in order, each named:
 To try an idea, write its pass and add it to `PASSES`; a run's recipe is recorded in its
 config (`--passes`).
 
+Cost: the list of passes bounds the model calls of a section, and no pass starts once the
+section has cost the arm's `cost_limit` (`retell`).
+
 Which text stands: `natural` puts back a paragraph that lost a fact, so its result always
 stands and it and `ease` can be alternated: one pass lowers the difficulty, the next mends the
 prose within the margin. An `ease` that lowered the rate and a `fix` always stand: a fact an
@@ -102,6 +105,7 @@ class Workshop:
     units_before: tuple[PlacedUnit, ...]
     # one rewriter call: the request, after the cached book and section; returns the reply
     rewriter: Callable[[str], dict]
+    spent_before: float  # what the run had spent when the section began, in US dollars
 
     def has(self, switch: str) -> bool:
         return switch in self.arm.brief
@@ -337,11 +341,24 @@ def check_pass(name: str) -> None:
 
 
 def retell(shop: Workshop) -> Telling:
-    """Run the arm's passes in order over the section."""
+    """Run the arm's passes in order over the section. Once the section has cost the arm's
+    `cost_limit`, no further pass starts and the text that stands is the retelling: a
+    section that does not settle is published as it is, not paid for without end."""
     telling = Telling()
     for name in shop.arm.passes:
         check_pass(name)
         if not telling.attempts and name != "draft":
             raise ValueError(f"a recipe starts with a draft, not {name!r}")
+        spent = shop.calls.budget.spent - shop.spent_before
+        if telling.attempts and spent >= shop.arm.cost_limit:
+            telling.choices.append(
+                {
+                    "kind": "stopped_at_cost_limit",
+                    "before_pass": name,
+                    "spent_usd": round(spent, 4),
+                    "limit_usd": shop.arm.cost_limit,
+                }
+            )
+            break
         PASSES[name](shop, telling)
     return telling

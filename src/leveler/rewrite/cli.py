@@ -323,7 +323,7 @@ def _run(args: argparse.Namespace) -> None:
     from .difficulty import Budget
     from .library import Library
     from .plan import BookWords, plan_sections
-    from .planned import PlanArm
+    from .planned import SECTION_COST_LIMIT, PlanArm
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -349,6 +349,7 @@ def _run(args: argparse.Namespace) -> None:
     )
     plan_settings = _plan_settings(args)
     passes, reader_parts, brief = _recipe(args)
+    cost_limit = SECTION_COST_LIMIT if args.section_cost is None else args.section_cost
     config = run_config(
         args.book,
         chosen,
@@ -357,7 +358,12 @@ def _run(args: argparse.Namespace) -> None:
         roles,
         library.learner_fingerprint(),
         plan_settings,
-        {"passes": passes, "reader": reader_parts, "brief": brief},
+        {
+            "passes": passes,
+            "reader": reader_parts,
+            "brief": brief,
+            "section_cost_limit": cost_limit,
+        },
     )
     start_run(run_dir, config, args.settings_may_change)
     print(f"run directory: {run_dir}", file=sys.stderr)
@@ -377,7 +383,9 @@ def _run(args: argparse.Namespace) -> None:
         plan_settings,
     )
     reader = library.reader_level(path, reader_parts)
-    plan_arms = {plan.section.id: PlanArm(plan, reader, passes, brief) for plan in plans}
+    plan_arms = {
+        plan.section.id: PlanArm(plan, reader, passes, brief, cost_limit) for plan in plans
+    }
 
     def publish(records: list[dict]) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
@@ -732,6 +740,12 @@ def add_parser(sub) -> None:
         "for a book's first sections",
     )
     p.add_argument("--limit", type=int, help="Only rewrite this many not-yet-done sections")
+    p.add_argument(
+        "--section-cost",
+        type=float,
+        help="US dollars: once a section has cost this much no further pass starts and the "
+        "text it has is the retelling (default planned.SECTION_COST_LIMIT)",
+    )
     _plan_arguments(p)
     p.add_argument(
         "--passes",

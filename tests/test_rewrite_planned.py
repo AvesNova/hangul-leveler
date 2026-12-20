@@ -94,7 +94,7 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=()):
+def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=(), **arm):
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
@@ -112,7 +112,7 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=()):
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
-    planned = PlanArm(plan, "the reader", passes, brief)
+    planned = PlanArm(plan, "the reader", passes, brief, **arm)
     result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), planned, ())
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
@@ -177,6 +177,15 @@ def test_an_ease_is_sent_only_the_words_to_tell_without(tmp_path):
     assert ease.endswith(EASE_TASK)
     assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
     assert result.final.paragraphs == [EASED]
+
+
+def test_no_pass_starts_once_the_section_has_cost_its_limit_and_the_text_it_has_stands(tmp_path):
+    result, sent = _rewrite(tmp_path, passes=("draft", "ease", "ease"), cost_limit=0.0)
+    assert [attempt.kind for attempt in result.attempts] == ["draft"] and len(sent) == 1
+    assert result.final.paragraphs == [DRAFT]
+    (stop,) = [choice for choice in result.plan["choices"] if choice["kind"] != "facts_asked_again"]
+    assert stop["kind"] == "stopped_at_cost_limit" and stop["before_pass"] == "ease"
+    assert stop["limit_usd"] == 0.0
 
 
 def test_an_ease_that_gained_nothing_is_not_followed_by_another(tmp_path):

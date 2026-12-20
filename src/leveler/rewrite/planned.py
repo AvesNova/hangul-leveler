@@ -36,6 +36,13 @@ WORDS_LISTED = 40  # per kind of point in an ease request
 LESS_KNOWN_TAP = 0.15
 
 
+# No pass of a section starts once the section has cost this much, in US dollars, its facts and
+# quiz included: the text that stands then is the retelling. 30 sections of the recipe of
+# 2026-12-20 cost 0.07 to 0.16 and one pass at most about 0.03, so the limit is not met while
+# the recipe behaves, and a section ends at most one pass above it.
+SECTION_COST_LIMIT = 0.30
+
+
 @dataclass(frozen=True)
 class PlanArm:
     plan: SectionPlan
@@ -44,6 +51,7 @@ class PlanArm:
     # retelling.DEFAULT_PASSES
     passes: tuple[str, ...]
     brief: tuple[str, ...] = ()  # changes to the instructions, by name (prompts.BRIEF_PARTS)
+    cost_limit: float = SECTION_COST_LIMIT  # US dollars; no pass starts at or above it
 
 
 def plan_system(reader: str, budget: Budget, brief: tuple[str, ...] = ()) -> str:

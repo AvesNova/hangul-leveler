@@ -157,6 +157,7 @@ def rewrite_section(
     """The section retold (retelling.py): the rewriter follows the section's vocabulary plan
     through the arm's passes. `units_before`: the content units within one section's length
     before the section (`SectionScorer.units_before`)."""
+    spent_before = calls.budget.spent
     facts_written = checkable_facts(calls, section, write_facts(calls, section))
     facts = [g.question for g in facts_written if g.correct]
     questions, quiz_names = write_quiz(calls, section)
@@ -198,6 +199,7 @@ def rewrite_section(
         planned,
         units_before,
         rewriter_call,
+        spent_before,
     )
     telling = retell(shop)
     result.attempts, result.chosen = telling.attempts, telling.standing
