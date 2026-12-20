@@ -545,7 +545,7 @@ words the reader probably does not know).
   part: the system prompt and the book with its names (identical for every section of a
   chapter; cached for an hour, since a section takes several minutes), then the section block
   (context, source, difficulty; cached for five minutes, its calls start a minute or two
-  apart), then the attempt's request (uncached). The draft and the repairs use one reply schema,
+  apart), then the attempt's request (uncached). The draft and the later passes use one reply schema,
   because a structured-output schema is part of the cached prefix: in run-01 and run-02 the draft
   was plain text and the repairs JSON, so the first repair never read the draft's cache entry.
 
@@ -634,7 +634,7 @@ A hybrid of open guidance and specific rules, each where it works best:
 | Fact writer | source section | — | Sonnet 5.5, medium effort |
 | Quiz writer | source section | fact checks | Sonnet 5.5, high effort |
 | Quiz filters | quiz, names masked (closed book); quiz and source (open book) | — | Haiku 5.5 |
-| Rewriter | context, source, hardest words; at repair its rewrite and the check results (lost facts included) | quiz | Opus 5.5, high effort, adaptive thinking; compared with cheaper models later (§7) |
+| Rewriter | context, source, hardest words; at `ease` and `fix` its rewrite and the check results (lost facts included) | quiz | Opus 5.5, high effort, adaptive thinking; compared with cheaper models later (§7) |
 | Editor | source, the chosen attempt | quiz, fact checks, scores and targets | Opus 5.5, high effort, adaptive thinking |
 | Code checks | rewrite, learner model | — | no model |
 | Checker | rewrite (or source, to vet the fact checks) and the fact checks | quiz | Haiku 5.5 |

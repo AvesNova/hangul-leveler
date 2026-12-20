@@ -3,7 +3,7 @@
 Roles (docs/SPEC.md, Rewriter): the fact writer and the quiz writer read the source section
 (the quiz writer also evens out the options of questions whose answer stands out by length);
 the quiz filters answer the quiz without the text (closed book) and with the source (open
-book); the rewriter writes the section and repairs it; the checker answers the fact checks
+book); the rewriter writes the section and mends it; the checker answers the fact checks
 from the rewrite alone; the final answerer answers the quiz from the final rewrite.
 
 Prompt order serves caching (loop.py): the system prompt is fixed per role for a run, and in
@@ -170,18 +170,6 @@ from 1, each with its complete text (no title, numbering or comments in the text
 `kept_words` lists each word from the reader's unknown words that you left in (dictionary \
 form as listed) with the reason; `note` says in a sentence or two what was hardest to tell \
 simply."""
-
-PLAN_REPAIR_TASK = """\
-An automatic check of your retelling found the points above. Fix them by changing only the \
-paragraphs that need it; leave the others as they are, and keep everything else the retelling \
-must do. A word the reader does not know is removed by telling its sentence another way or \
-with a plainer word, not by describing it; a missing or wrong fact is fixed by telling it as \
-the source does. No English in the text.
-
-Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
-its complete new text; `kept_words` lists every word from the reader's unknown words that is \
-in the retelling after your changes, with the reason; `note` says in a sentence what you \
-changed."""
 
 PLAN_CHANGES_SCHEMA = {
     "type": "object",
@@ -485,7 +473,6 @@ PROMPT_VERSION = hashlib.sha256(
             KNOWN_WORDS,
             PLAN_REWRITER_SYSTEM,
             PLAN_DRAFT_FORMAT,
-            PLAN_REPAIR_TASK,
             EASE_TASK,
             FIX_TASK,
             GUESSABLE_KEEPS,

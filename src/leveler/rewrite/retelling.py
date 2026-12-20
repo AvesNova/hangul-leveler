@@ -5,8 +5,6 @@ something, and leaves the telling with a new standing text or as it was. A recip
 in order, each named:
 
   draft      the whole section retold once
-  repair     the paragraphs the check faults, rewritten: too hard, a lost fact and a missing
-             keep word in one request
   ease       one job, the difficulty: the hard words outside the keep list and the less-known
              words of hard stretches, told another way (planned.ease_points). Not made when
              the last pass was an `ease` that gained less than `EASE_STALL`; one whose text
@@ -24,12 +22,10 @@ in order, each named:
 To try an idea, write its pass and add it to `PASSES`; a run's recipe is recorded in its
 config (`--passes`).
 
-Which text stands: a `repair` stands when it lost no fact the first attempt had (the latest
-such one; a repair that lost one is still what the next repair starts from). `natural` puts
-back a paragraph that lost a fact, so its result always stands and it and `repair` can be
-alternated: one pass lowers the difficulty, the next mends the prose within the margin.
-An `ease` that lowered the rate and a `fix` always stand: a fact an `ease` lost is the next
-`fix`'s job, so no gain in difficulty is thrown away for it.
+Which text stands: `natural` puts back a paragraph that lost a fact, so its result always
+stands and it and `ease` can be alternated: one pass lowers the difficulty, the next mends the
+prose within the margin. An `ease` that lowered the rate and a `fix` always stand: a fact an
+`ease` lost is the next `fix`'s job, so no gain in difficulty is thrown away for it.
 """
 
 from __future__ import annotations
@@ -50,7 +46,6 @@ from .planned import (
     ease_points,
     ease_report,
     fix_report,
-    plan_check_report,
 )
 from .prompts import (
     EASE_TASK,
@@ -59,7 +54,6 @@ from .prompts import (
     NATURAL_SCHEMA,
     NATURAL_SYSTEM,
     PLAN_DRAFT_FORMAT,
-    PLAN_REPAIR_TASK,
     numbered,
 )
 from .questions import Graded, Question, check_facts
@@ -75,8 +69,7 @@ from .sections import Section
 # notes/recipe-redesign-2026-12-20): 3.48 and 3.51 expected taps per 100 eojeol, against 3.49
 # and 4.53 with three and one `ease` (the harder section's eases were still gaining about one
 # tap per 100 when they ran out), and 4.57 and 5.89 for the recipe before both (draft, repair,
-# repair, natural, repair, natural); same cost. `repair` stays while the experiments that
-# started from it are being compared.
+# repair, natural, repair, natural; the `repair` pass is deleted); same cost.
 DEFAULT_PASSES = (
     "draft",
     *("ease", "ease", "ease", "ease", "ease", "fix"),
@@ -162,9 +155,6 @@ class Telling:
         self.last_ease_gain = None
         return len(self.attempts) - 1
 
-    def needs_repair(self) -> bool:
-        return self.checks[self.working].needs_repair(self.attempts[self.working].failed_facts)
-
     def kept_words_standing(self) -> list[dict]:
         """The rewriter's latest list of kept words at or before the standing attempt."""
         earlier = [index for index in self.kept_words if index <= self.standing]
@@ -182,26 +172,6 @@ def _whole_text(shop: Workshop, telling: Telling, request: str, kind: str) -> in
 
 def draft(shop: Workshop, telling: Telling) -> None:
     telling.standing = telling.working = _whole_text(shop, telling, PLAN_DRAFT_FORMAT, "draft")
-
-
-def repair(shop: Workshop, telling: Telling) -> None:
-    if not telling.needs_repair():
-        return
-    before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    report = plan_check_report(check, shop.source, shop.aimed, before.facts)
-    reply = shop.rewriter(
-        f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
-        + f"<check_results>\n{report}\n</check_results>\n\n"
-        + PLAN_REPAIR_TASK
-    )
-    paragraphs = apply_changes(before.paragraphs, reply["changes"])
-    index = telling.add(shop, shop.attempt(paragraphs, "repair", reply["note"]))
-    telling.kept_words[index] = reply.get("kept_words", [])
-    telling.working = index
-    # the repairs answer the plan's check, which the budget's ranking does not see: the
-    # latest one stands that lost no fact the first attempt had
-    if telling.attempts[index].failed_facts <= telling.attempts[0].failed_facts:
-        telling.standing = index
 
 
 def ease(shop: Workshop, telling: Telling) -> None:
@@ -355,7 +325,6 @@ def _natural_choice(costs: list[float], missing: list[int]) -> int:
 PASSES: dict[str, Callable[[Workshop, Telling], None]] = {
     "natural": natural,
     "draft": draft,
-    "repair": repair,
     "ease": ease,
     "fix": fix,
 }

@@ -74,7 +74,7 @@ class Band:
 
 @dataclass(frozen=True)
 class Budget:
-    """`target` is what the rewriter is told; `accept` is looser and hidden from it: repairs
+    """`target` is what the rewriter is told; `accept` is looser and hidden from it: the passes
     stop once a section is inside it, so the rewriter aims at the target without being sent
     back for small misses."""
 
@@ -86,7 +86,7 @@ class Budget:
     rewriter_aim: float = 0.85
 
     def for_rewriter(self) -> Budget:
-        """The budget the rewriter writes and repairs against: every band and cap scaled by
+        """The budget the rewriter writes and eases against: every band and cap scaled by
         `rewriter_aim`."""
         return replace(
             self,

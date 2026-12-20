@@ -88,8 +88,8 @@ BUDGET = Budget(target=BAND, accept=BAND, rewriter_aim=1.0)
 
 
 def _arm(section: Section) -> PlanArm:
-    """A plan with no words to keep or replace, retold by a draft and a repair."""
-    return PlanArm(SectionPlan(section, 0.0, 0.0, ()), "the reader", ("draft", "repair"))
+    """A plan with no words to keep or replace, retold by a draft and a fix."""
+    return PlanArm(SectionPlan(section, 0.0, 0.0, ()), "the reader", ("draft", "fix"))
 
 
 def test_paragraph_parsing_and_changes():
@@ -111,24 +111,22 @@ def _rewriter_requests(calls):
     return [(*call, params) for call, params in zip(provider.calls, provider.params, strict=True)]
 
 
-def test_a_repair_shares_the_drafts_cached_prefix_through_the_section_source(tmp_path):
+def test_a_fix_shares_the_drafts_cached_prefix_through_the_section_source(tmp_path):
     calls = _calls(tmp_path)
     section = Section(0, "장", 1, 1, SOURCE)
     rewrite_section(calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ())
-    (draft_system, draft, draft_params), (repair_system, repair, repair_params) = (
-        _rewriter_requests(calls)
-    )
+    (draft_system, draft, draft_params), (fix_system, fix, fix_params) = _rewriter_requests(calls)
     # Same system prompt, same reply schema (it is part of the prefix), same cache lifetime ...
-    assert draft_system == repair_system
-    assert draft_params == repair_params and draft_params["system_cache_ttl"] == "1h"
+    assert draft_system == fix_system
+    assert draft_params == fix_params and draft_params["system_cache_ttl"] == "1h"
     # ... and the same blocks, byte for byte, up to the end of the section's source.
     book, source = draft[0]["content"][:2]
-    assert repair[0]["content"][:2] == [book, source]
+    assert fix[0]["content"][:2] == [book, source]
     assert book["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert source["cache_control"] == {"type": "ephemeral"}
     assert "<source_section>" in source["text"] and "<source_section>" not in book["text"]
     assert "cache_control" not in draft[0]["content"][2]
-    assert draft[0]["content"][2] != repair[0]["content"][2]
+    assert draft[0]["content"][2] != fix[0]["content"][2]
 
 
 def test_two_sections_of_a_chapter_share_the_cached_book_prefix(tmp_path):

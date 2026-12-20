@@ -17,7 +17,7 @@ from .roles import Calls
 
 @dataclass
 class Attempt:
-    kind: str  # draft | repair | natural
+    kind: str  # draft | ease | fix | natural
     paragraphs: list[str]  # with support marks
     difficulty: Difficulty
     problems: list[Problem]
@@ -104,7 +104,7 @@ def all_paragraphs(changes: list[dict]) -> list[str]:
 
 
 def failed_fact_lines(facts: list[Graded]) -> list[str]:
-    """The facts a reader of the rewrite got wrong, as the rewriter sees them in a repair
+    """The facts a reader of the rewrite got wrong, as the rewriter sees them in a fix
     request (none failed: no lines)."""
     failed = [graded for graded in facts if not graded.correct]
     if not failed:

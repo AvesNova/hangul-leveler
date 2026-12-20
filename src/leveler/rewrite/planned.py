@@ -8,8 +8,6 @@ the section's vocabulary plan (plan.py).
   ease, fix    (retelling.py; the default recipe, retelling.DEFAULT_PASSES) one job each:
                `ease` is sent only the words to tell without (`ease_points`), `fix` only what
                is wrong (lost facts, missing keep words)
-  the repair   the recipe before: both jobs in one request, listing the missing keep words,
-               when the rate is over the hardest words outside the keep list, and any lost fact
   the record   per planned word what happened to it and why, for the learner model later: a
                word left in because the rewriter found no other way is on the page for another
                reason than one the plan introduced
@@ -32,7 +30,7 @@ from .prompts import GUESSABLE_KEEPS, PLAN_REWRITER_SYSTEM, TRANSLATED_SOURCE
 from .questions import Graded
 
 HARD_TAP = 0.3  # a word outside the keep list counts as hard from this tap chance
-WORDS_LISTED = 40  # per kind of point in a repair request
+WORDS_LISTED = 40  # per kind of point in an ease request
 # In a crowded place every word outside the keep list is listed from this tap chance; so is
 # every such word of the section once it is over the target with no hard word left.
 LESS_KNOWN_TAP = 0.15
@@ -97,9 +95,6 @@ class PlanCheck:
     over: bool  # the rate is above what is accepted
     keep: frozenset[str] = frozenset()  # the lemmas of the plan's keep words
 
-    def needs_repair(self, failed_facts: int) -> bool:
-        return bool(self.dropped or self.over or failed_facts)
-
 
 def check_plan(
     scorer: SectionScorer,
@@ -133,21 +128,6 @@ def check_plan(
     )
 
 
-def _listed(words: list[WordTap]) -> str:
-    shown = ", ".join(f"{w.surface} (paragraph {w.paragraph + 1})" for w in words[:WORDS_LISTED])
-    more = len(words) - WORDS_LISTED
-    return shown + (f", and {more} more" if more > 0 else "")
-
-
-def difficulty_line(check: PlanCheck, budget: Budget) -> str:
-    difficulty = check.difficulty
-    return (
-        f"Difficulty: {difficulty.expected_taps:.1f} expected taps in {difficulty.eojeol} "
-        f"eojeol, {difficulty.rate:.2f} per 100; the target is {budget.target.low:g}-"
-        f"{budget.target.high:g}."
-    )
-
-
 def dropped_line(check: PlanCheck, source: Difficulty) -> str:
     """The keep words missing from the rewrite, with the source paragraph each is used in."""
     first_paragraph: dict[str, int] = {}
@@ -161,22 +141,6 @@ def dropped_line(check: PlanCheck, source: Difficulty) -> str:
         "Words of the keep list missing from your rewrite; bring each back as the source "
         f"uses it: {dropped}"
     )
-
-
-def plan_check_report(
-    check: PlanCheck, source: Difficulty, budget: Budget, facts: list[Graded]
-) -> str:
-    """The check's points, as the rewriter sees them in a repair request."""
-    lines = [difficulty_line(check, budget)]
-    if check.dropped:
-        lines.append(dropped_line(check, source))
-    if check.over:
-        lines.append(
-            "Too hard overall: the retelling has too many words this reader does not know. "
-            "Tell these moments without them, starting with the first listed (the costliest): "
-            f"{_listed(check.hard)}"
-        )
-    return "\n".join(lines + failed_fact_lines(facts))
 
 
 def ease_points(

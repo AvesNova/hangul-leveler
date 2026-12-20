@@ -31,7 +31,7 @@ SOURCE = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 LATER = " ".join(["자주 쉬운 쉬운 쉬운 쉬운"] * 4)
 # the draft drops the keep word and brings in two uses of an unknown word: over the budget
 DRAFT = "쉬운 쉬운 낯선 쉬운 낯선 드문 쉬운 쉬운 쉬운 쉬운"
-REPAIRED = "쉬운 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+EASED = "쉬운 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 # a target of 10 expected taps per 100 eojeol: one tap for a section of ten eojeol
 BUDGET = Budget(target=Band(10.0, 10.0, ()), accept=Band(0.0, 10.0, ()), rewriter_aim=1.0)
 
@@ -82,13 +82,13 @@ def _model(system: str, messages: list[dict]) -> str:
     if "<passage>" in text:
         return json.dumps({"answers": [{"number": 1, "answer": "yes"}]})
     if "<your_rewrite>" in text:
-        change = {"paragraph": 1, "text": REPAIRED}
-        return json.dumps({"changes": [change], "kept_words": [], "note": "repaired"})
+        change = {"paragraph": 1, "text": EASED}
+        return json.dumps({"changes": [change], "kept_words": [], "note": "eased"})
     change = {"paragraph": 1, "text": DRAFT}
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, passes=("draft", "repair", "repair"), brief=()):
+def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=()):
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (SOURCE,))
     chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
@@ -122,26 +122,21 @@ def test_the_rewriter_gets_the_plan_and_no_tap_chances(tmp_path):
     assert "%" not in section_block and "chance of a tap" not in section_block
 
 
-def test_one_repair_for_a_dropped_keep_word_and_a_risky_substitute(tmp_path):
-    result, (_, repair) = _rewrite(tmp_path)
-    request = repair["messages"][0]["content"][2]["text"]
-    assert "Words of the keep list missing from your rewrite" in request and "자주" in request
-    # 낯선 came from the rewriter, not the source: listed like any other word, costliest first
-    assert "Too hard overall" in request and "낯선 (paragraph 1)" in request
-    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair"]
-    assert result.final.paragraphs == [REPAIRED]
+def test_the_record_names_what_became_of_each_planned_word_and_each_attempt(tmp_path):
+    result, _ = _rewrite(tmp_path)
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert result.final.paragraphs == [EASED]
     actions = {word["lemma"]: word["action"] for word in result.plan["words"]}
     assert actions == {"자주": "kept as told", "드문": "replaced"}
-    draft_check, repair_check = result.plan["attempt_checks"]
+    draft_check, eased_check = result.plan["attempt_checks"]
     assert draft_check["dropped"] == ["자주"]
     assert [(word["lemma"], word["new"]) for word in draft_check["hard_words"]] == [
         ("낯선", True),
         ("드문", False),
     ]
-    assert not repair_check["dropped"] and not repair_check["hard_words"]
+    assert not eased_check["dropped"] and not eased_check["hard_words"]
 
 
-EASED = "쉬운 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 MENDED = "자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 
 
@@ -301,16 +296,16 @@ def _naturalising(version: str):
 
 def test_a_paragraph_written_again_for_naturalness_is_taken_when_it_costs_no_more(tmp_path):
     reordered = "자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
-    result, _ = _rewrite(tmp_path, _naturalising(reordered), ("draft", "repair", "natural"))
-    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair", "natural"]
+    result, _ = _rewrite(tmp_path, _naturalising(reordered), ("draft", "ease", "natural"))
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "natural"]
     assert result.final.paragraphs == [reordered]
 
 
 def test_a_harder_paragraph_written_for_naturalness_is_not_taken(tmp_path):
     harder = "쉬운 자주 낯선 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
-    result, _ = _rewrite(tmp_path, _naturalising(harder), ("draft", "repair", "natural"))
-    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair"]
-    assert result.final.paragraphs == [REPAIRED]
+    result, _ = _rewrite(tmp_path, _naturalising(harder), ("draft", "ease", "natural"))
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert result.final.paragraphs == [EASED]
     assert result.plan["choices"][-1]["paragraphs"][0]["chosen"] == 0
 
 
@@ -326,8 +321,8 @@ def test_without_the_referee_a_harder_paragraph_is_taken_and_the_prompt_says_not
         seen.append((system, content_text(messages[-1]["content"])))
         return json.dumps({"paragraphs": [{"paragraph": 1, "versions": [harder]}], "note": "n"})
 
-    result, _ = _rewrite(tmp_path, model, ("draft", "repair", "natural"), ("no-referee",))
-    assert [attempt.kind for attempt in result.attempts] == ["draft", "repair", "natural"]
+    result, _ = _rewrite(tmp_path, model, ("draft", "ease", "natural"), ("no-referee",))
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "natural"]
     assert result.final.paragraphs == [harder]
     assert result.plan["choices"] == []
     ((system, text),) = seen
@@ -383,7 +378,7 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
     scorer = _scorer()
     sections = [Section(0, "장", 1, 2, (SOURCE,)), Section(0, "장", 2, 2, (SOURCE,))]
     chapters = [Chapter("장", [SOURCE, SOURCE], ()), Chapter("다음", [LATER], ())]
-    # accepted up to 5 expected taps per 100 eojeol: the repaired text alone is over it
+    # accepted up to 5 expected taps per 100 eojeol: the eased text alone is over it
     budget = Budget(target=Band(10.0, 10.0, ()), accept=Band(0.0, 5.0, ()), rewriter_aim=1.0)
     plans = plan_sections(
         scorer,
@@ -399,12 +394,12 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=_model),
     )
-    arms = {plan.section.id: PlanArm(plan, "the reader", ("draft", "repair")) for plan in plans}
+    arms = {plan.section.id: PlanArm(plan, "the reader", ("draft", "ease")) for plan in plans}
     first, second = rewrite_sections(
         sections, scorer, calls, budget, "책", lambda chapter: (), arms, None,
         lambda records: None, lambda message: None,
     )  # fmt: skip
-    assert second["paragraphs"] == [REPAIRED]
+    assert second["paragraphs"] == [EASED]
     units_before = scorer.units_before([first["paragraphs"]])
     assert first["plan"]["units_before"] == 0
     assert second["plan"]["units_before"] == len(units_before)
@@ -412,9 +407,9 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
     checks = second["plan"]["attempt_checks"]
     assert [check["rate"] for check in checks] == [a["rate"] for a in second["attempts"]]
     # the first section's 자주 is in the text before it: its repeat costs half
-    after_first = scorer.difficulty([REPAIRED], units_before)
+    after_first = scorer.difficulty([EASED], units_before)
     assert second["plan"]["final_check"]["rate"] == round(after_first.rate, 3)
-    assert after_first.rate < 5.0 < scorer.difficulty([REPAIRED], ()).rate
+    assert after_first.rate < 5.0 < scorer.difficulty([EASED], ()).rate
     assert second["accepted"] and second["attempts"][second["chosen"]]["problems"] == []
 
 
