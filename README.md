@@ -389,6 +389,7 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   time limit) and calls directly (full price) only while fewer than 2 written sections follow
   the section last shown; a batch waiting then is cancelled (not billed if it had not started)
   and called directly. `next --direct` always calls directly. Other commands call directly.
+  One `next` at a time writes a book's reading run; a second one stops with an error.
   Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them.
 - **Output:** a run is a directory `rewrites/<book>/<timestamp>/` in the private repository, with
   every call (messages, reply, usage, cost) and one record per finished section. `run --run-dir`

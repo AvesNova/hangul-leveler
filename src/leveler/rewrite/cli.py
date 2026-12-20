@@ -425,11 +425,14 @@ def _next(args: argparse.Namespace) -> None:
     """Retell the next section of the book's reading run, or, with `--until-ahead`, section after
     section while fewer than that many written sections follow the reader. Every model call is
     made in a batch (half price) unless the reader is near the end of the written sections
-    (`ahead.DIRECT_WITHIN_SECTIONS`) or `--direct`."""
+    (`ahead.DIRECT_WITHIN_SECTIONS`) or `--direct`. One process at a time writes a book's
+    reading run (`ahead.only_writer_of`)."""
     from leveler.books.rewritten import rewritten_slug
 
     from .ahead import (
+        READING_RUN,
         last_shown_chapter,
+        only_writer_of,
         reader_is_near_the_end,
         sections_ahead_of_reader,
         written_sections,
@@ -459,11 +462,13 @@ def _next(args: argparse.Namespace) -> None:
             if not _next_section(args):
                 return
 
-    if args.direct:
-        write_sections()
-    else:
-        with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
+    run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
+    with only_writer_of(run_dir):
+        if args.direct:
             write_sections()
+        else:
+            with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
+                write_sections()
 
 
 def _next_section(args: argparse.Namespace) -> bool:

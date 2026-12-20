@@ -12,6 +12,7 @@ from leveler.rewrite import cli, roles
 from leveler.rewrite.ahead import (
     DIRECT_WITHIN_SECTIONS,
     last_shown_chapter,
+    only_writer_of,
     reader_is_near_the_end,
     sections_ahead_of_reader,
     written_sections,
@@ -162,3 +163,14 @@ def test_the_steps_of_next_get_their_providers_from_provider_for(tmp_path, monke
         calls._provider(roles.REWRITER)
         roles.provider_for(roles.AMBIGUITY_DEFAULT)
     assert [options["direct_needed"]() for options in seen] == [False, False]
+
+
+def test_a_second_writer_of_the_same_run_is_refused_and_another_run_is_not(tmp_path):
+    with only_writer_of(tmp_path / "reading"):
+        with pytest.raises(SystemExit, match="another `rewrite next` is writing"):
+            with only_writer_of(tmp_path / "reading"):
+                pass
+        with only_writer_of(tmp_path / "other"):
+            pass
+    with only_writer_of(tmp_path / "reading"):  # free again once the first has ended
+        pass

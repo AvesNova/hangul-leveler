@@ -9,8 +9,12 @@ about to run out of written sections.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
-from collections.abc import Callable, Collection
+import tempfile
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from leveler.books.rewritten import REWRITE_FILE
@@ -64,6 +68,23 @@ def reader_is_near_the_end(events_path: Path, books_dir: Path, rewritten_book: s
         last_shown_chapter(events_path, rewritten_book), written_sections(books_dir, rewritten_book)
     )
     return ahead < DIRECT_WITHIN_SECTIONS
+
+
+@contextmanager
+def only_writer_of(run_dir: Path) -> Iterator[None]:
+    """Hold the reading run at `run_dir` for one process: a second `rewrite next` on the same
+    run stops with an error instead of writing the same section twice. A writer runs for hours
+    when it fills the buffer in batches, so the server may be restarted (and start another)
+    while one is still at work. The lock is the operating system's (`flock` on a file in the
+    temporary directory, named by the run's path) and ends with the process, however it ends."""
+    name = hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16]
+    path = Path(tempfile.gettempdir()) / f"leveler-rewrite-next-{name}.lock"
+    with path.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another `rewrite next` is writing {run_dir}") from None
+        yield
 
 
 def chapter_to_write(
