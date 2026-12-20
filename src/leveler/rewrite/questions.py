@@ -1,8 +1,8 @@
 """Fact checks and the held-out quiz of a section: writing, filtering and answering them.
 
-Fact checks (yes/no or A-D) are written from the source and answered by the checker from the
-rewrite alone; a wrong or not_stated answer is a lost fact, sent back to the rewriter. A fact
-check the checker gets wrong on the *source* is dropped first: the question or the checker is
+Fact checks (yes/no or A-D, in Korean) are written from the source and answered by the checker
+from the rewrite alone; a wrong or not_stated answer is a lost fact, sent back to the rewriter. A
+fact check the checker gets wrong on the *source* is dropped first: the question or the checker is
 at fault there, not the rewrite.
 
 The quiz (A-E) is held out: the rewriter never sees it. A question is kept only if a model

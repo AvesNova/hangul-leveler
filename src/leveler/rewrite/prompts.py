@@ -291,10 +291,11 @@ fact), so that answering "yes" by default does not pass.
 - choice: four options A to D, exactly one correct, the others plausible for someone who \
 misread the text.
 
-Write the questions in simple English, with Korean names as written in the text. Each must be \
-answerable from the section alone, not from general knowledge, with one clear answer. \
-`paragraphs` lists the numbers of the source paragraphs that state the fact. `options` is \
-empty for yes_no."""
+Write the questions and options in plain Korean. Copy every name and every term of the \
+story's world exactly as the text writes it. Ask about one fact per question: never join two \
+claims with "and". Each must be answerable from the section alone, not from general \
+knowledge, with one clear answer. `paragraphs` lists the numbers of the source paragraphs that \
+state the fact. `options` is empty for yes_no."""
 
 FACTS_SCHEMA = {
     "type": "object",
