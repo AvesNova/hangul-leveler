@@ -201,9 +201,9 @@ Every command takes `--json`. `FILE` may be
 
 ## How a text is scored
 
-The scorer decides whether a rewrite is accepted and may become an RL reward,
-so every rule below is written to close a way of getting high coverage without
-a good rewrite. Each rule is documented again where it lives.
+The scorer places a rewrite at a level (below, at, above or far above the learner's) and may
+become an RL reward, so every rule below is written to close a way of getting high coverage
+without a good rewrite. Each rule is documented again where it lives.
 
 1. **Clean up** (`text/names.py`). The text is NFC-normalised (decomposed Hangul
    would otherwise analyse as unknown proper nouns) and zero-width characters

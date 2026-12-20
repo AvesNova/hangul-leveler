@@ -112,7 +112,8 @@ def write_sections(private: Path, sections: int) -> None:
         {
             "id": f"ch00-s{number:02d}-x",
             "title": f"장 ({number + 1}/{sections})",
-            "accepted": True,
+            "level": "at level",
+            "lost_facts": 0,
             "quiz": [question],
             "paragraphs": ["민지가 학교에 갔다."] * (2 if number == 1 else 1),
         }
@@ -2232,7 +2233,7 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     write_active_run(source, ["민지"])
     text = "민지가 학교에서 친구를 만났다. 친구가 가운(gown)을 입고 책을 읽었다."
     plan = {"words": [{"lemma": "친구", "group": "kept"}, {"lemma": "책", "group": "replace"}]}
-    record = {"accepted": True, "quiz": []}
+    record = {"level": "at level", "lost_facts": 0, "quiz": []}
     records = [
         {**record, "id": "ch00-s00-x", "title": "장 (1/2)", "paragraphs": [text], "plan": plan},
         {**record, "id": "ch00-s01-x", "title": "장 (2/2)", "paragraphs": ["나무가 있다."]},

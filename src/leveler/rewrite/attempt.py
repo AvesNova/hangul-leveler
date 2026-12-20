@@ -32,15 +32,11 @@ class Attempt:
     def failed_details(self) -> int:
         return sum(not g.correct and not g.question.counts_against_text for g in self.facts)
 
-    @property
-    def accepted(self) -> bool:
-        return not self.problems and not self.failed_facts
-
     def summary(self, budget: Budget, source: Difficulty) -> dict:
         d = self.difficulty
         return {
             "kind": self.kind,
-            "accepted": self.accepted,
+            "level": d.level(budget),
             "eojeol": d.eojeol,
             "length_ratio": round(d.eojeol / max(source.eojeol, 1), 3),
             "cues": [w.surface for w in d.supported(CUE)],

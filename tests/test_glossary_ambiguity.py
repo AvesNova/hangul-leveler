@@ -518,8 +518,8 @@ def rewritten(tmp_path):
     store.write_terms(terms)
     set_active(glossary_dir(source), store.run_id)
     records = [
-        {"id": f"ch0{chapter}-s00-x", "title": "장", "accepted": True, "quiz": [],
-         "paragraphs": [SKY]}
+        {"id": f"ch0{chapter}-s00-x", "title": "장", "level": "at level",
+         "lost_facts": 0, "quiz": [], "paragraphs": [SKY]}
         for chapter in (0, 1)
     ]  # fmt: skip
     return write_book(tmp_path / "books", "story", tmp_path / "run", records)

@@ -334,7 +334,8 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     record = {
         "id": "ch00-s01-x",
         "title": "장 (1/1)",
-        "accepted": True,
+        "level": "at level",
+        "lost_facts": 0,
         "quiz": [question, {**question, "answer": "A"}],
         "paragraphs": ["민지가 가운(gown)을 입고 학교에 갔다."],
     }
@@ -593,7 +594,8 @@ def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
         return {
             "id": f"ch{chapter:02d}-s{number:02d}-x",
             "title": f"장 ({number}/2)",
-            "accepted": True,
+            "level": "at level",
+            "lost_facts": 0,
             "quiz": [],
             "paragraphs": ["민지가 학교에 갔다."],
         }

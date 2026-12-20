@@ -483,11 +483,20 @@ appearance in the section) are measured at three levels (`rewrite/difficulty.py`
 | Clause | at most 1.2 in any 8 consecutive eojeol | no clusters of unknown words |
 | English glosses | none: any inline English gloss is a problem to repair (dropped 2026-12-13) | the first reading of a section with glosses: the eye jumps ahead to the English, the easiest part to read, and several glossed "one-off" words came back later in the text; 4 of the 10 glossed words were tapped anyway. A tap does the same job and is evidence |
 
-These are the **target**, what the rewriter is told. Repairs stop once a section is inside a
-looser **acceptance** band that the rewriter is not told: 2–5.5 per 100, at most 4.5 in any 50
-eojeol, at most 1.6 in any 8. Early on there is little evidence for the exact numbers, so small
-misses are not worth paying to repair; the bands tighten once the owner's taps on rewrites
-show where they should be. Windows slide across paragraph breaks. No teach words in V0. Unedited
+These are the **target**, what the rewriter is told. The passes steer by a looser **acceptance**
+band that the rewriter is not told: 2–5.5 per 100, at most 4.5 in any 50 eojeol, at most 3.0 in
+any 8 (a few hard words in a row are fine for the reader; on existing texts nothing failed 3.0
+in 8 eojeol that did not already fail the 50-eojeol cap). Early on there is little evidence for
+the exact numbers, so small misses are not worth paying to repair; the bands tighten once the
+owner's taps on rewrites show where they should be.
+
+A section is published whatever its difficulty. Its record says where the difficulty lies, one
+of four **levels** judged on the full budget: *far above level* (over 7.0 per 100, or any 50
+eojeol over 9.0 expected taps); else *above level* (over 5.5 per 100, or any window over an
+acceptance cap); else *below level* (under 2.0 per 100); else *at level*. Inline glosses are not
+part of the level. Each attempt records its level, and the section record and `rewrite.json` carry
+the final text's level and its `lost_facts` (story and character facts still lost at the end).
+Windows slide across paragraph breaks. No teach words in V0. Unedited
 Dallergut sections score about 17–24 expected taps per 100 eojeol. The number of plain hard
 words and Korean cues is logged per section, so separate budgets per kind can
 be set later from data.
@@ -532,7 +541,7 @@ rewritten book (`books/<slug>-rewrite/`). A word's repeat count is its lemma's u
 section's length (750 eojeol, `SECTION_LENGTH_EOJEOL`) of text before it, read or not, section
 and chapter breaks ignored: a section is scored after that much of the sections before it,
 written or planned (`learner/repeat_curve.py`, docs/learner_model_design.md section 9). The
-plan, the plan's check, each attempt and its acceptance, and the reader's forecast and logged
+plan, the plan's check, each attempt and its level, and the reader's forecast and logged
 baselines all use it. Context given with it: the previous section's
 final rewrite, the first two paragraphs of the next section's source, the book's names and
 invented terms first listed up to this chapter (from the glossary), the whole chapter's source,
@@ -566,8 +575,7 @@ source uses them, outside that budget.
    verdict, `not_judged`) are checked against the retelling, and the section record keeps every
    audited fact with its verdict. Only story and character facts gate: a detail is still answered on
    every attempt and recorded (`failed_details`), but it is not a lost fact, is not asked again,
-   is never sent to `fix`, is not counted by the referee and does not stop a section from being
-   accepted.
+   is never sent to `fix`, is not counted by the referee and does not change a section's level.
 2. **Held-out quiz** (quiz writer, sees the source): twenty A–E questions in English on causes,
    motives, sequence and reveals, and the names as it spelled them. A question whose correct
    option stands out by length (strictly the longest, at least 1.25 times and at least 8
@@ -600,7 +608,7 @@ source uses them, outside that budget.
    passes and instruction switches exist while the recipe experiments of 2026-12-20 are being
    compared (`retelling.PASSES`, `prompts.BRIEF_PARTS`). Every
    attempt is checked by code and its fact checks answered from it alone; the passes aim at
-   85% of every band and cap (`Budget.rewriter_aim`), and the section's acceptance uses the
+   85% of every band and cap (`Budget.rewriter_aim`), and the section's level uses the
    full budget.
    A model answers the quiz from the final text; the owner answers it after reading.
 

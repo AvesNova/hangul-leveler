@@ -228,7 +228,8 @@ def test_published_book_shows_scene_breaks_when_paragraphs_pair_up(tmp_path):
     record = {
         "id": "s",
         "title": "0-1",
-        "accepted": True,
+        "level": "at level",
+        "lost_facts": 0,
         "quiz": [],
         "source": ["가", "나", "다"],
         "scene_breaks": [2],
@@ -239,6 +240,26 @@ def test_published_book_shows_scene_breaks_when_paragraphs_pair_up(tmp_path):
     merged = {**record, "paragraphs": ["하나", "둘셋"]}
     book = write_book(tmp_path, "story", tmp_path / "run", [merged])
     assert "* * *" not in book.read_text()
+
+
+def test_the_rewrite_file_carries_each_sections_level_and_lost_facts(tmp_path):
+    record = {
+        "id": "s",
+        "title": "0-1",
+        "level": "above level",
+        "lost_facts": 2,
+        "quiz": [],
+        "paragraphs": ["하나"],
+    }
+    book = write_book(tmp_path, "story", tmp_path / "run", [record])
+    section = json.loads((book.parent / "rewrite.json").read_text())["sections"][0]
+    assert section == {
+        "id": "s",
+        "title": "0-1",
+        "level": "above level",
+        "lost_facts": 2,
+        "quiz": [],
+    }
 
 
 def test_a_new_run_continues_an_earlier_one(tmp_path):
@@ -411,6 +432,9 @@ def test_flagged_questions_are_repaired_once_before_the_filters(tmp_path):
     assert result.quiz_answers[1].question.options == tuple(EVEN_OPTIONS)
 
     record = json.loads(json.dumps(section_record(result, BUDGET, 0.0)))  # as it reads back
+    assert record["level"] == result.level and record["lost_facts"] == result.final.failed_facts
+    assert "accepted" not in record
+    assert record["attempts"][result.chosen]["level"] == result.level
     assert record["quiz_option_repair"] == {"flagged": [2], "replaced": [2]}
     assert record["quiz_written_before_option_repair"][1]["options"] == LONG_ANSWER_QUIZ["options"]
     assert record["quiz_written"][1]["options"] == EVEN_OPTIONS
@@ -479,7 +503,8 @@ def test_a_record_written_before_the_option_repair_is_still_read(tmp_path):
         "id": sections[0].id,
         "title": "0-1",
         "number": 1,
-        "accepted": True,
+        "level": "at level",
+        "lost_facts": 0,
         "source": list(SOURCE),
         "quiz_written": [
             {**old_question, "closed_book": "A", "open_book": "B", "answer_longest": False}

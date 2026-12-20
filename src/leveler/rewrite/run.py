@@ -9,7 +9,7 @@ rewritten book the reader shows.
                        `quiz_written_before_option_repair`: as the writer first wrote it)
   <private repo>/books/<book>-rewrite/
       book.md          the run's finished sections in book order, one chapter each
-      rewrite.json     source book, run, and each section's id, title and quiz
+      rewrite.json     source book, run, and each section's id, title, level, lost facts and quiz
 
 A rerun with the same run directory skips the sections already in sections.jsonl, so an
 interrupted run resumes. A new run (new prompts or settings) can continue an earlier one: its
@@ -81,7 +81,8 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "quiz_model_answers": [g.answered for g in result.quiz_answers],
         "attempts": [a.summary(budget, result.source) for a in result.attempts],
         "chosen": result.chosen,
-        "accepted": result.accepted,
+        "level": result.level,
+        "lost_facts": result.final.failed_facts,
         "plan": result.plan,
         "marked_paragraphs": result.final.paragraphs,
         "paragraphs": [published(p) for p in result.final.paragraphs],
@@ -132,7 +133,8 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
             {
                 "id": r["id"],
                 "title": r["title"],
-                "accepted": r["accepted"],
+                "level": r["level"],
+                "lost_facts": r["lost_facts"],
                 "quiz": r["quiz"],
             }
             for r in records
@@ -276,7 +278,7 @@ def rewrite_sections(
         previous = tuple(record["paragraphs"])
         final = result.final
         progress(
-            f"  {'accepted' if result.accepted else 'NOT accepted'}: "
+            f"  {result.level}: "
             f"{result.source.rate:.1f} -> {final.difficulty.rate:.2f} taps/100, "
             f"{len(final.problems)} budget problems ({final.kind}), "
             f"{final.failed_facts} lost facts, "

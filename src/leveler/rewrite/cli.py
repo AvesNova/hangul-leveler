@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
@@ -320,7 +321,7 @@ def _run(args: argparse.Namespace) -> None:
     from leveler.books.glossary.calls import Budget as SpendCeiling
     from leveler.books.glossary.calls import CostCeilingReached
 
-    from .difficulty import Budget
+    from .difficulty import ABOVE_LEVEL, AT_LEVEL, BELOW_LEVEL, FAR_ABOVE_LEVEL, Budget
     from .library import Library
     from .plan import BookWords, plan_sections
     from .planned import SECTION_COST_LIMIT, PlanArm
@@ -408,9 +409,14 @@ def _run(args: argparse.Namespace) -> None:
         )
     except CostCeilingReached as error:
         raise SystemExit(f"stopped: {error}") from None
-    accepted = sum(record["accepted"] for record in records)
+    levels = Counter(record["level"] for record in records)
+    counts = ", ".join(
+        f"{levels[level]} {level}"
+        for level in (BELOW_LEVEL, AT_LEVEL, ABOVE_LEVEL, FAR_ABOVE_LEVEL)
+        if levels[level]
+    )
     print(
-        f"{len(records)}/{len(sections)} sections done, {accepted} accepted; "
+        f"{len(records)}/{len(sections)} sections done: {counts}; "
         f"spent ${calls.budget.spent:.2f} in this invocation"
     )
 

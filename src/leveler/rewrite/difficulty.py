@@ -22,6 +22,10 @@ The budget (docs/SPEC.md, Rewriter, Budgets) has three levels:
   clause    any 8 consecutive eojeol: at most 1.2 expected taps (no clusters of unknown words)
   glosses   none: an inline English gloss (marks.py) is a problem
 
+A finished section is placed in one of four levels (`Difficulty.level`): below, at, above or
+far above the learner's level. It is published whatever its level; the level is a record of
+where its difficulty lies.
+
 Windows slide across paragraph breaks, so a dense spot is caught wherever it falls. All numbers
 are starting values, to be tuned against the owner's taps.
 """
@@ -72,26 +76,41 @@ class Band:
     caps: tuple[WindowCap, ...]  # wide (paragraph) first, then narrow (clause)
 
 
+BELOW_LEVEL = "below level"
+AT_LEVEL = "at level"
+ABOVE_LEVEL = "above level"
+FAR_ABOVE_LEVEL = "far above level"
+
+
 @dataclass(frozen=True)
 class Budget:
-    """`target` is what the rewriter is told; `accept` is looser and hidden from it: the passes
-    stop once a section is inside it, so the rewriter aims at the target without being sent
-    back for small misses."""
+    """`target` is what the rewriter is told; `accept` is looser and hidden from it. The passes
+    steer by `accept`, not `target`, when they pick what to ease (an ease lists words only for a
+    rate over `accept.high` or a stretch over its widest cap, planned.ease_points), so the
+    rewriter aims at the target without being sent back for small misses. The section's level
+    (`Difficulty.level`) is judged against `accept`, and `far_rate` and `far_stretch` mark the
+    level far above it."""
 
     target: Band = Band(2.5, 4.5, (WindowCap(50, 3.5), WindowCap(8, 1.2)))
-    accept: Band = Band(2.0, 5.5, (WindowCap(50, 4.5), WindowCap(8, 1.6)))
+    accept: Band = Band(2.0, 5.5, (WindowCap(50, 4.5), WindowCap(8, 3.0)))
+    far_rate: float = 7.0  # a section rate over this is far above level
+    far_stretch: WindowCap = WindowCap(50, 9.0)  # any window over its taps is far above level
     # Set for the former editor's pass, which made a section harder (it brought back the
     # source's wording): the rewriter aims at this fraction of every band and cap, and only
-    # the section's acceptance is judged against the full bands.
+    # the section's level is judged against the full budget.
     rewriter_aim: float = 0.85
 
     def for_rewriter(self) -> Budget:
-        """The budget the rewriter writes and eases against: every band and cap scaled by
-        `rewriter_aim`."""
+        """The budget the rewriter writes and eases against: every band, cap and far mark
+        scaled by `rewriter_aim`."""
         return replace(
             self,
             target=_scaled(self.target, self.rewriter_aim),
             accept=_scaled(self.accept, self.rewriter_aim),
+            far_rate=round(self.far_rate * self.rewriter_aim, 2),
+            far_stretch=WindowCap(
+                self.far_stretch.eojeol, round(self.far_stretch.taps * self.rewriter_aim, 2)
+            ),
             rewriter_aim=1.0,
         )
 
@@ -188,6 +207,21 @@ class Difficulty:
                 )
             )
         return spots
+
+    def level(self, budget: Budget) -> str:
+        """Where the section's difficulty lies: far above level (the section rate over
+        `far_rate` or a `far_stretch` window over its taps), above level (the rate over
+        `accept.high` or a window over an `accept` cap), below level (the rate under
+        `accept.low`), else at level. Inline glosses are not part of it."""
+        far = budget.far_stretch
+        if self.rate > budget.far_rate or self.window_max(far.eojeol) > far.taps + 1e-9:
+            return FAR_ABOVE_LEVEL
+        accept = budget.accept
+        if self.rate > accept.high or any(self.dense_spots(cap) for cap in accept.caps):
+            return ABOVE_LEVEL
+        if self.rate < accept.low:
+            return BELOW_LEVEL
+        return AT_LEVEL
 
     def problems(self, budget: Budget) -> list[Problem]:
         """What falls outside the acceptance band; messages state the target."""

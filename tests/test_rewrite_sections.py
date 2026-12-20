@@ -2,9 +2,20 @@
 
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
-from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
+from leveler.rewrite.difficulty import (
+    ABOVE_LEVEL,
+    AT_LEVEL,
+    BELOW_LEVEL,
+    FAR_ABOVE_LEVEL,
+    Band,
+    Budget,
+    Difficulty,
+    SectionScorer,
+    WindowCap,
+)
 from leveler.rewrite.sections import (
     SectionSizes,
     book_chapters,
@@ -224,3 +235,66 @@ def test_the_rewriter_aims_below_the_budget_to_leave_room_for_the_edit():
     assert (aimed.target.low, aimed.target.high) == (2.55, 5.1)
     assert [cap.taps for cap in aimed.accept.caps] == [5.1, 1.7]
     assert aimed.rewriter_aim == 1.0
+
+
+def _level_of(taps: list[float]) -> str:
+    """The level of a section of one paragraph with these expected taps per eojeol."""
+    difficulty = Difficulty(["글"], [0], np.array(taps), [])
+    return difficulty.level(Budget())
+
+
+def _flat(rate: float, eojeol: int = 200) -> list[float]:
+    return [rate / 100] * eojeol
+
+
+@pytest.mark.parametrize(
+    ("rate", "level"),
+    [
+        (1.99, BELOW_LEVEL),
+        (2.01, AT_LEVEL),
+        (5.49, AT_LEVEL),
+        (5.51, ABOVE_LEVEL),
+        (6.99, ABOVE_LEVEL),
+        (7.01, FAR_ABOVE_LEVEL),
+    ],
+)
+def test_a_section_rate_gives_its_level_at_each_boundary(rate, level):
+    assert _level_of(_flat(rate)) == level
+
+
+def test_a_stretch_over_a_cap_makes_a_section_above_level_and_far_over_it_far_above_level():
+    def with_stretch(total: float, eojeol: int) -> list[float]:
+        taps = _flat(3.0, 400)
+        taps[100 : 100 + eojeol] = [total / eojeol] * eojeol
+        return taps
+
+    assert _level_of(with_stretch(4.4, 50)) == AT_LEVEL
+    assert _level_of(with_stretch(4.6, 50)) == ABOVE_LEVEL
+    assert _level_of(with_stretch(8.9, 50)) == ABOVE_LEVEL
+    assert _level_of(with_stretch(9.1, 50)) == FAR_ABOVE_LEVEL
+
+
+def test_a_few_hard_words_in_a_row_are_at_level_unless_the_wider_stretch_is_over_its_cap():
+    def with_clause(total: float) -> list[float]:
+        taps = _flat(3.0, 400)
+        taps[100:108] = [total / 8] * 8
+        return taps
+
+    # 3.0 in 8 eojeol is allowed; 3.1 in 8 is over its cap, with the 50-eojeol window inside 4.5
+    assert _level_of(with_clause(2.9)) == AT_LEVEL
+    clause = Difficulty(["글"], [0], np.array(with_clause(3.1)), [])
+    assert clause.window_max(50) < 4.5 and clause.window_max(8) > 3.0
+    assert clause.level(Budget()) == ABOVE_LEVEL
+
+
+def test_inline_glosses_are_not_part_of_the_level():
+    from leveler.rewrite.difficulty import WordTap
+
+    words = [WordTap(0, 0, "단어", "단어", 0.03, 0.03, "gloss")]
+    difficulty = Difficulty(["글"], [0], np.array(_flat(3.0)), words)
+    assert difficulty.gloss_problems() and difficulty.level(Budget()) == AT_LEVEL
+
+
+def test_the_far_marks_are_scaled_for_the_rewriter_with_the_rest_of_the_budget():
+    aimed = Budget().for_rewriter()
+    assert aimed.far_rate == 5.95 and aimed.far_stretch == WindowCap(50, 7.65)

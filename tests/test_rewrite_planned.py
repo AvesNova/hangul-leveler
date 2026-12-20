@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 from leveler.books.glossary.calls import Budget as SpendCeiling
-from leveler.rewrite.difficulty import Band, Budget, SectionScorer
+from leveler.rewrite.difficulty import AT_LEVEL, Band, Budget, SectionScorer
 from leveler.rewrite.level import reader_level
 from leveler.rewrite.loop import Context, rewrite_section
 from leveler.rewrite.plan import BookWords, PlanSettings, plan_sections
@@ -257,10 +257,10 @@ def test_a_fact_wrong_once_and_right_when_asked_again_is_not_sent_for_a_fix(tmp_
             ],
         }
     ]
-    assert result.final.failed_facts == 0 and result.accepted
+    assert result.final.failed_facts == 0 and result.level == AT_LEVEL
 
 
-def test_a_failed_detail_is_neither_asked_again_nor_mended_nor_blocks_acceptance(tmp_path):
+def test_a_failed_detail_is_neither_asked_again_nor_mended_nor_changes_the_level(tmp_path):
     def fact_answers(text: str) -> str:
         return "yes" if SOURCE in text else "no"
 
@@ -270,7 +270,7 @@ def test_a_failed_detail_is_neither_asked_again_nor_mended_nor_blocks_acceptance
     assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
     assert not [c for c in result.plan["choices"] if c["kind"] == "facts_asked_again"]
     final = result.final
-    assert final.failed_facts == 0 and final.failed_details == 1 and result.accepted
+    assert final.failed_facts == 0 and final.failed_details == 1 and result.level == AT_LEVEL
     summary = final.summary(BUDGET, result.source)
     assert summary["failed_details"] == 1 and summary["fact_answers"] == ["no"]
 
@@ -287,7 +287,7 @@ def test_a_fact_wrong_twice_is_mended_by_a_fix_that_is_sent_only_what_is_wrong(t
     assert "Is it easy?" in fix and "keep list missing" not in fix and "낯선" not in fix
     assert fix.endswith(FIX_TASK)
     assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "fix"]
-    assert result.final.paragraphs == [MENDED] and result.accepted
+    assert result.final.paragraphs == [MENDED] and result.level == AT_LEVEL
 
 
 def test_a_hard_word_a_fix_brought_in_is_not_sent_to_the_next_ease(tmp_path):
@@ -314,7 +314,7 @@ def test_a_fix_that_changes_nothing_leaves_the_text_and_is_recorded(tmp_path):
     assert len(calls) == 3
     assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
     assert result.plan["choices"][-1] == {"kind": "fix", "changed": False, "note": "one job"}
-    assert result.final.failed_facts == 1 and not result.accepted
+    assert result.final.failed_facts == 1 and result.level == AT_LEVEL
 
 
 def test_a_fix_brings_back_a_missing_keep_word(tmp_path):
@@ -429,7 +429,7 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
     scorer = _scorer()
     sections = [Section(0, "장", 1, 2, (SOURCE,)), Section(0, "장", 2, 2, (SOURCE,))]
     chapters = [Chapter("장", [SOURCE, SOURCE], ()), Chapter("다음", [LATER], ())]
-    # accepted up to 5 expected taps per 100 eojeol: the eased text alone is over it
+    # at level up to 5 expected taps per 100 eojeol: the eased text alone is over it
     budget = Budget(target=Band(10.0, 10.0, ()), accept=Band(0.0, 5.0, ()), rewriter_aim=1.0)
     plans = plan_sections(
         scorer,
@@ -461,7 +461,11 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
     after_first = scorer.difficulty([EASED], units_before)
     assert second["plan"]["final_check"]["rate"] == round(after_first.rate, 3)
     assert after_first.rate < 5.0 < scorer.difficulty([EASED], ()).rate
-    assert second["accepted"] and second["attempts"][second["chosen"]]["problems"] == []
+    assert (
+        second["level"] == AT_LEVEL
+        and second["lost_facts"] == 0
+        and second["attempts"][second["chosen"]]["problems"] == []
+    )
 
 
 def test_an_ease_lists_the_words_of_a_hard_stretch_and_not_of_a_small_place():

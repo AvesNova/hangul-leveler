@@ -9,8 +9,8 @@
   3. the quiz is answered from the final text by a model
 
 The passes work against `budget.for_rewriter()`, a little below the budget, because the later
-passes tend to make the text harder; the section's acceptance uses the full budget. Every score
-of the section (the source's, the plan's check, each attempt's, acceptance) is taken after
+passes tend to make the text harder; the section's level uses the full budget. Every score
+of the section (the source's, the plan's check, each attempt's, its level) is taken after
 one section's length of the text before it (`units_before`, `SectionScorer.units_before`),
 as the reader scores it.
 
@@ -142,7 +142,7 @@ class SectionResult:
     attempts: list[Attempt] = field(default_factory=list)
     chosen: int = 0
     quiz_answers: list[Graded] = field(default_factory=list)
-    accepted: bool = False  # the final text, on the full budget, with no lost fact
+    level: str = ""  # where the final text's difficulty lies on the full budget (difficulty.py)
     plan: dict = field(default_factory=dict)  # the retelling's record (planned.plan_record)
 
     @property
@@ -230,7 +230,7 @@ def rewrite_section(
     ]
     result.plan["choices"] = telling.choices
     final = result.final
-    result.accepted = not final.failed_facts and not final.difficulty.problems(budget)
+    result.level = final.difficulty.level(budget)
     result.quiz_answers = final_answers(
         calls, section.id, quiz, [published(p) for p in final.paragraphs]
     )
