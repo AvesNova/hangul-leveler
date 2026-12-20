@@ -184,7 +184,7 @@ def plan_check_report(
 
 
 def ease_points(
-    check: PlanCheck, budget: Budget, needed: Collection[str] = (), small_places: bool = True
+    check: PlanCheck, budget: Budget, needed: Collection[str] = ()
 ) -> dict[int, list[WordTap]]:
     """The words an `ease` pass should tell without, per paragraph of the retelling (from 0),
     in reading order; all are outside the keep list, and none is among `needed` (lemmas a
@@ -192,20 +192,24 @@ def ease_points(
 
     Over the target (`budget.target.high`): the first use of every hard word (`HARD_TAP`),
     costliest first, at most `WORDS_LISTED`; with no hard word left, of every less-known word
-    (`LESS_KNOWN_TAP`). At any rate: the less-known words of each place over a window cap that
-    is accepted (`budget.accept.caps`); without `small_places` only of the widest cap, the
-    stretches of several sentences. A place whose words are all keep words adds nothing: no
-    word of it may go."""
+    (`LESS_KNOWN_TAP`). At any rate: the less-known words of each stretch over the widest
+    window cap that is accepted (`budget.accept.caps[0]`, 50 eojeol: several sentences). A
+    stretch whose words are all keep words adds nothing: no word of it may go.
+
+    The places over the narrow cap (8 eojeol: two or three hard words in one clause) are not
+    listed. At the target rate random order of a section's words gives about one of them, and
+    listing them removed none: 7 in six texts with and without, the same rate, and no
+    preference of the model judges (private repo, notes/recipe-redesign-2026-12-20)."""
     difficulty = check.difficulty
     listed: list[WordTap] = []
     if difficulty.rate > budget.target.high:
         hard = [word for word in check.hard if word.lemma not in needed]
         listed += (hard or _first_uses(check, LESS_KNOWN_TAP))[:WORDS_LISTED]
-    for cap in budget.accept.caps if small_places else budget.accept.caps[:1]:
-        for spot in difficulty.dense_spots(cap):
+    for widest in budget.accept.caps[:1]:  # a budget without window caps has no stretch
+        for stretch in difficulty.dense_spots(widest):
             listed += [
                 word
-                for word in spot.words
+                for word in stretch.words
                 if word.lemma not in check.keep and word.model_tap >= LESS_KNOWN_TAP
             ]
     points: dict[int, list[WordTap]] = {}

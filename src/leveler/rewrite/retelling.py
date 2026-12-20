@@ -8,7 +8,7 @@ in order, each named:
   repair     the paragraphs the check faults, rewritten: too hard, a lost fact and a missing
              keep word in one request
   ease       one job, the difficulty: the hard words outside the keep list and the less-known
-             words of crowded places, told another way (planned.ease_points). Not made when
+             words of hard stretches, told another way (planned.ease_points). Not made when
              the last pass was an `ease` that gained less than `EASE_STALL`; one whose text
              came out harder is recorded as an attempt and does not stand
   best-draft `DRAFTS` drafts, each a conversation of its own; the one with the fewest lost
@@ -225,7 +225,7 @@ def best_draft(shop: Workshop, telling: Telling) -> None:
 
 def redraft(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    points = ease_points(check, shop.aimed, telling.needed, not shop.has("stretches-only"))
+    points = ease_points(check, shop.aimed, telling.needed)
     if not points:
         return
     request = (
@@ -259,7 +259,7 @@ def repair(shop: Workshop, telling: Telling) -> None:
 
 def ease(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    points = ease_points(check, shop.aimed, telling.needed, not shop.has("stretches-only"))
+    points = ease_points(check, shop.aimed, telling.needed)
     stalled = telling.last_ease_gain is not None and telling.last_ease_gain < EASE_STALL
     if not points or stalled:
         return

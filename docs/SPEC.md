@@ -577,7 +577,7 @@ words the reader probably does not know).
    `natural`, `fix` (`retelling.DEFAULT_PASSES`, `--passes` to change). `draft` retells the whole section from
    the vocabulary plan. `ease` has one job, the difficulty: it is sent only the words to tell
    without (the hard words outside the keep list when the section is over its target, and the
-   less-known words of every place over a window cap), and is skipped when there are none or
+   less-known words of every stretch over the 50-eojeol cap), and is skipped when there are none or
    the `ease` before it gained almost nothing. `fix` has one job, what is wrong: the facts a
    reader got wrong twice (the checker is asked the failed ones again) and the keep words that
    went missing. `natural` writes every paragraph again as Korean

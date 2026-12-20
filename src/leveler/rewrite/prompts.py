@@ -503,9 +503,6 @@ ANSWERS_SCHEMA = {
 #   avoid-list         a request after the draft lists the unknown words that earlier versions
 #                      of the section brought in, as words not to use
 #   avoid-list-book    every rewriter request lists those of the sections written before
-#   stretches-only     an `ease` is sent the words of the stretches over the 50-eojeol cap
-#                      only, not of the places over the 8-eojeol cap (two or three hard words
-#                      in one clause, which random placement gives about once a section)
 BRIEF_PARTS = (
     "translated-source",
     "no-referee",
@@ -513,7 +510,6 @@ BRIEF_PARTS = (
     "guessable-keeps",
     "avoid-list",
     "avoid-list-book",
-    "stretches-only",
 )
 
 

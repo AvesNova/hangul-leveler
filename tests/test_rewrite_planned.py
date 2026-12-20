@@ -510,7 +510,7 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
     assert second["accepted"] and second["attempts"][second["chosen"]]["problems"] == []
 
 
-def test_an_ease_can_be_sent_the_stretches_only():
+def test_an_ease_lists_the_words_of_a_hard_stretch_and_not_of_a_small_place():
     from types import SimpleNamespace
 
     import numpy as np
@@ -527,7 +527,4 @@ def test_an_ease_can_be_sent_the_stretches_only():
     check = SimpleNamespace(
         difficulty=Difficulty(["글"], [0], taps, words), hard=words, keep=frozenset()
     )
-    everything = ease_points(check, Budget())
-    assert [word.eojeol for word in everything[0]] == places
-    stretches = ease_points(check, Budget(), small_places=False)
-    assert [word.eojeol for word in stretches[0]] == places[2:]
+    assert [word.eojeol for word in ease_points(check, Budget())[0]] == places[2:]
