@@ -697,8 +697,8 @@ def add_parser(sub) -> None:
     _plan_arguments(p)
     p.add_argument(
         "--passes",
-        help="The retelling's passes in order, comma separated (draft, repair, natural; "
-        "default draft,repair,repair,natural,repair,natural)",
+        help="The retelling's passes in order, comma separated (draft, repair, ease, fix, "
+        "natural; default draft,repair,repair,natural,repair,natural)",
     )
     p.add_argument(
         "--reader",

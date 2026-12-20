@@ -7,6 +7,9 @@ the section's vocabulary plan (plan.py).
                that went missing, and the section's rate against the budget
   the repair   (two by default, retelling.DEFAULT_PASSES) listing the missing keep words, when the
                rate is over the hardest words outside the keep list, and any lost fact
+  ease, fix    (retelling.py) the repair's two jobs as passes of their own: `ease` is sent
+               only the words to tell without (`ease_points`), `fix` only what is wrong (lost
+               facts, missing keep words)
   the record   per planned word what happened to it and why, for the learner model later: a
                word left in because the rewriter found no other way is on the page for another
                reason than one the plan introduced
@@ -30,6 +33,9 @@ from .questions import Graded
 
 HARD_TAP = 0.3  # a word outside the keep list counts as hard from this tap chance
 WORDS_LISTED = 40  # per kind of point in a repair request
+# In a crowded place every word outside the keep list is listed from this tap chance; so is
+# every such word of the section once it is over the target with no hard word left.
+LESS_KNOWN_TAP = 0.15
 
 
 @dataclass(frozen=True)
@@ -85,6 +91,7 @@ class PlanCheck:
     hard: list[WordTap]
     new_hard: list[str]  # the lemmas among them that are not in the source section
     over: bool  # the rate is above what is accepted
+    keep: frozenset[str] = frozenset()  # the lemmas of the plan's keep words
 
     def needs_repair(self, failed_facts: int) -> bool:
         return bool(self.dropped or self.over or failed_facts)
@@ -118,6 +125,7 @@ def check_plan(
         hard,
         [w.lemma for w in hard if w.lemma not in in_source],
         difficulty.rate > budget.accept.high,
+        frozenset(keep),
     )
 
 
@@ -165,6 +173,62 @@ def plan_check_report(
             f"{_listed(check.hard)}"
         )
     return "\n".join(lines + failed_fact_lines(facts))
+
+
+def ease_points(check: PlanCheck, budget: Budget) -> dict[int, list[WordTap]]:
+    """The words an `ease` pass should tell without, per paragraph of the retelling (from 0),
+    in reading order; all are outside the keep list.
+
+    Over the target (`budget.target.high`): the first use of every hard word (`HARD_TAP`),
+    costliest first, at most `WORDS_LISTED`; with no hard word left, of every less-known word
+    (`LESS_KNOWN_TAP`). At any rate: the less-known words of each place over a window cap that
+    is accepted (`budget.accept.caps`). A place whose words are all keep words adds nothing:
+    no word of it may go."""
+    difficulty = check.difficulty
+    listed: list[WordTap] = []
+    if difficulty.rate > budget.target.high:
+        listed += (check.hard or _first_uses(check, LESS_KNOWN_TAP))[:WORDS_LISTED]
+    for cap in budget.accept.caps:
+        for spot in difficulty.dense_spots(cap):
+            listed += [
+                word
+                for word in spot.words
+                if word.lemma not in check.keep and word.model_tap >= LESS_KNOWN_TAP
+            ]
+    points: dict[int, list[WordTap]] = {}
+    for word in sorted(set(listed), key=lambda word: word.eojeol):
+        points.setdefault(word.paragraph, []).append(word)
+    return points
+
+
+def _first_uses(check: PlanCheck, least_tap: float) -> list[WordTap]:
+    """First use of each word outside the keep list with a tap chance of `least_tap` or more,
+    costliest (over all its uses) first."""
+    first: dict[str, WordTap] = {}
+    costs: dict[str, float] = {}
+    for word in check.difficulty.words:
+        first.setdefault(word.lemma, word)
+        costs[word.lemma] = costs.get(word.lemma, 0.0) + word.tap
+    chosen = [w for w in first.values() if w.lemma not in check.keep and w.model_tap >= least_tap]
+    return sorted(chosen, key=lambda word: -costs[word.lemma])
+
+
+def ease_report(points: dict[int, list[WordTap]]) -> str:
+    """The points as the rewriter sees them in an `ease` request: nothing but the words, by
+    paragraph of the retelling."""
+    return "\n".join(
+        f"[{paragraph + 1}] " + ", ".join(dict.fromkeys(word.surface for word in words))
+        for paragraph, words in points.items()
+    )
+
+
+def fix_report(check: PlanCheck, source: Difficulty, facts: list[Graded]) -> str:
+    """What is wrong with a retelling, as the rewriter sees it in a `fix` request: the lost
+    facts (`facts`: those a reader got wrong) and the keep words that went missing."""
+    lines = failed_fact_lines(facts)
+    if check.dropped:
+        lines.append(dropped_line(check, source))
+    return "\n".join(lines)
 
 
 def plan_record(

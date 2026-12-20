@@ -11,7 +11,9 @@ from leveler.rewrite.plan import BookWords, PlanSettings, plan_sections
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
+    EASE_TASK,
     FACTS_SYSTEM,
+    FIX_TASK,
     NATURAL_SYSTEM,
     PLAN_REWRITER_SYSTEM,
     QUIZ_SYSTEM,
@@ -137,6 +139,113 @@ def test_one_repair_for_a_dropped_keep_word_and_a_risky_substitute(tmp_path):
         ("드문", False),
     ]
     assert not repair_check["dropped"] and not repair_check["hard_words"]
+
+
+EASED = "쉬운 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+MENDED = "자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+
+
+def _one_job_model(eased: str = EASED, mended: str = MENDED, fact_answers=lambda text: "yes"):
+    """A model that answers an `ease` request with `eased` and a `fix` request with `mended`
+    (None: no change), and the fact check of a passage with `fact_answers(the request)`."""
+
+    def model(system: str, messages: list[dict]) -> str:
+        text = content_text(messages[-1]["content"])
+        if "<passage>" in text:
+            return json.dumps({"answers": [{"number": 1, "answer": fact_answers(text)}]})
+        for task, reply in ((EASE_TASK, eased), (FIX_TASK, mended)):
+            if text.endswith(task):
+                changes = [] if reply is None else [{"paragraph": 1, "text": reply}]
+                return json.dumps({"changes": changes, "kept_words": [], "note": "one job"})
+        return _model(system, messages)
+
+    return model
+
+
+def _requests(rewriter_calls: list[dict]) -> list[str]:
+    return [call["messages"][0]["content"][2]["text"] for call in rewriter_calls]
+
+
+def test_an_ease_is_sent_only_the_words_to_tell_without(tmp_path):
+    result, calls = _rewrite(tmp_path, _one_job_model(), ("draft", "ease", "ease"))
+    _, ease = _requests(calls)  # the eased text is under the target: no second ease
+    words = ease.split("<words_to_tell_without>\n")[1].split("\n</words_to_tell_without>")[0]
+    # the hard words outside the keep list, in reading order, each once
+    assert words == "[1] 낯선, 드문"
+    assert "keep list missing" not in ease and "Facts of the source" not in ease
+    assert ease.endswith(EASE_TASK)
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert result.final.paragraphs == [EASED]
+
+
+def test_an_ease_that_gained_nothing_is_not_followed_by_another(tmp_path):
+    result, calls = _rewrite(tmp_path, _one_job_model(eased=None), ("draft", "ease", "ease"))
+    assert len(calls) == 2
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert result.final.paragraphs == [DRAFT]
+
+
+def test_a_fact_wrong_once_and_right_when_asked_again_is_not_sent_for_a_fix(tmp_path):
+    asked = []
+
+    def fact_answers(text: str) -> str:
+        asked.append(text)
+        # the eased text's first asking is wrong, its second right (asking 1 is the source,
+        # asking 2 the draft)
+        return "no" if len(asked) == 3 else "yes"
+
+    result, calls = _rewrite(
+        tmp_path, _one_job_model(fact_answers=fact_answers), ("draft", "ease", "fix")
+    )
+    assert len(calls) == 2 and len(asked) == 4
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert result.plan["choices"] == [
+        {
+            "kind": "facts_asked_again",
+            "attempt": 1,
+            "facts": [
+                {"question": "Is it easy?", "correct": "yes", "first": "no", "second": "yes"}
+            ],
+        }
+    ]
+    assert result.final.failed_facts == 0 and result.accepted
+
+
+def test_a_fact_wrong_twice_is_mended_by_a_fix_that_is_sent_only_what_is_wrong(tmp_path):
+    def fact_answers(text: str) -> str:
+        return "yes" if SOURCE in text or "[1] 자주" in text else "no"
+
+    result, calls = _rewrite(
+        tmp_path, _one_job_model(fact_answers=fact_answers), ("draft", "ease", "fix")
+    )
+    _, _, fix = _requests(calls)
+    assert "Facts of the source that a reader of your rewrite got wrong" in fix
+    assert "Is it easy?" in fix and "keep list missing" not in fix and "낯선" not in fix
+    assert fix.endswith(FIX_TASK)
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "fix"]
+    assert result.final.paragraphs == [MENDED] and result.accepted
+
+
+def test_a_fix_that_changes_nothing_leaves_the_text_and_is_recorded(tmp_path):
+    def fact_answers(text: str) -> str:
+        return "yes" if SOURCE in text else "no"
+
+    result, calls = _rewrite(
+        tmp_path, _one_job_model(mended=None, fact_answers=fact_answers), ("draft", "ease", "fix")
+    )
+    assert len(calls) == 3
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert result.plan["choices"][-1] == {"kind": "fix", "changed": False, "note": "one job"}
+    assert result.final.failed_facts == 1 and not result.accepted
+
+
+def test_a_fix_brings_back_a_missing_keep_word(tmp_path):
+    result, calls = _rewrite(tmp_path, _one_job_model(), ("draft", "fix"))
+    _, fix = _requests(calls)
+    assert "Words of the keep list missing from your rewrite" in fix and "자주" in fix
+    assert "Facts of the source" not in fix
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "fix"]
+    assert result.plan["final_check"]["dropped"] == []
 
 
 def _naturalising(version: str):

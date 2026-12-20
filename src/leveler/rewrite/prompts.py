@@ -191,6 +191,34 @@ PLAN_CHANGES_SCHEMA = {
     "additionalProperties": False,
 }
 
+# --- the one-job passes (retelling.py: ease, fix) --------------------------------------------
+
+EASE_TASK = """\
+One job now: make your retelling easier to read. A program that models what this reader \
+knows found the words above in it, listed by paragraph: words the reader does not know, and \
+less-known words that stand too close together. Tell each of those moments without the \
+listed word: with an everyday word the reader knows, or by telling the sentence another way. \
+Do not describe the word, and do not put another uncommon word in its place.
+
+Change only the paragraphs listed, and nothing else in them: every fact, who says what, each \
+speaker's speech level, the names and the words to keep stay exactly as they are. A paragraph \
+stays one paragraph. No English in the text.
+
+Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
+its complete new text; `kept_words` is an empty list; `note` says in a sentence what you \
+changed."""
+
+FIX_TASK = """\
+One job now: mend the points above, which an automatic check of your retelling found. For \
+each one, read the source paragraphs it names and the same moment in your retelling. If your \
+retelling already tells it as the source does, change nothing for that point. If it does \
+not, change the fewest sentences that mend it, telling it as the source does in words the \
+reader knows. Change nothing else. No English in the text.
+
+Reply in JSON: `changes` lists each paragraph you change by its number in <your_rewrite>, with \
+its complete new text (none, if every point was already right); `kept_words` is an empty \
+list; `note` says in a sentence what you changed, or why nothing needed changing."""
+
 # --- the naturalness pass (retelling.py) and its code referee (referee.py) ---------------
 
 NATURAL_SCHEMA = {
@@ -437,6 +465,8 @@ PROMPT_VERSION = hashlib.sha256(
             PLAN_REWRITER_SYSTEM,
             PLAN_DRAFT_FORMAT,
             PLAN_REPAIR_TASK,
+            EASE_TASK,
+            FIX_TASK,
             PLAN_CHANGES_SCHEMA,
             TRANSLATED_SOURCE,
             NATURAL_SCHEMA,

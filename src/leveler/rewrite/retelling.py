@@ -5,7 +5,14 @@ something, and leaves the telling with a new standing text or as it was. A recip
 in order, each named:
 
   draft      the whole section retold once
-  repair     the paragraphs the check faults, rewritten
+  repair     the paragraphs the check faults, rewritten: too hard, a lost fact and a missing
+             keep word in one request
+  ease       one job, the difficulty: the hard words outside the keep list and the less-known
+             words of crowded places, told another way (planned.ease_points). Not made when
+             the last pass was an `ease` that gained less than `EASE_STALL`
+  fix        one job, what is wrong: the facts a reader got wrong twice (the checker is asked
+             the failed ones again; a fact right the second time counts as kept) and the
+             keep words that went missing. The rewriter may answer that nothing needs changing
   natural    every paragraph written again as Korean prose by a model (the editor's role)
              that sees the retelling only: not the source, not the reader's level. A new
              paragraph is taken when it costs the reader no more than `NATURAL_MARGIN`
@@ -18,6 +25,8 @@ Which text stands: a `repair` stands when it lost no fact the first attempt had 
 such one; a repair that lost one is still what the next repair starts from). `natural` puts
 back a paragraph that lost a fact, so its result always stands and it and `repair` can be
 alternated: one pass lowers the difficulty, the next mends the prose within the margin.
+An `ease` or a `fix` always stands: a fact an `ease` lost is the next `fix`'s job, so no
+gain in difficulty is thrown away for it.
 """
 
 from __future__ import annotations
@@ -29,9 +38,20 @@ from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt
 from .difficulty import Budget, Difficulty, SectionScorer
+from .marks import published
 from .plan import INTRODUCED, KEPT
-from .planned import PlanArm, PlanCheck, check_plan, plan_check_report
+from .planned import (
+    PlanArm,
+    PlanCheck,
+    check_plan,
+    ease_points,
+    ease_report,
+    fix_report,
+    plan_check_report,
+)
 from .prompts import (
+    EASE_TASK,
+    FIX_TASK,
     NATURAL_REFEREE,
     NATURAL_SCHEMA,
     NATURAL_SYSTEM,
@@ -39,7 +59,7 @@ from .prompts import (
     PLAN_REPAIR_TASK,
     numbered,
 )
-from .questions import Question
+from .questions import Graded, Question, check_facts
 from .referee import KEEP_MISSING_COST, ScoredVersions, lost_since, scored_versions, versions_in
 from .roles import EDITOR, Calls
 from .sections import Section
@@ -53,6 +73,10 @@ DEFAULT_PASSES = ("draft", "repair", "repair", "natural", "repair", "natural")
 # Expected taps a paragraph written again for naturalness may cost above the one it replaces
 # (a guess: 40 paragraphs at the whole margin are 2 taps, 0.4 per 100 eojeol of a section).
 NATURAL_MARGIN = 0.05
+# An `ease` that lowered the rate by less than this (expected taps per 100 eojeol) is not
+# followed by another. A guess: a Haiku rewriter's repairs stopped gaining after the third
+# (series of 2026-12-15), and 0.15 is about one expected tap in a section of 800 eojeol.
+EASE_STALL = 0.15
 
 
 @dataclass
@@ -156,6 +180,90 @@ def repair(shop: Workshop, telling: Telling) -> None:
         telling.standing = index
 
 
+def ease(shop: Workshop, telling: Telling) -> None:
+    before, check = telling.attempts[telling.working], telling.checks[telling.working]
+    points = ease_points(check, shop.aimed)
+    if not points or _ease_stalled(telling):
+        return
+    reply = shop.rewriter(
+        f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
+        + f"<words_to_tell_without>\n{ease_report(points)}\n</words_to_tell_without>\n\n"
+        + EASE_TASK
+    )
+    paragraphs = apply_changes(before.paragraphs, reply["changes"])
+    index = telling.add(shop, shop.attempt(paragraphs, "ease", reply["note"]))
+    telling.standing = telling.working = index
+
+
+def _ease_stalled(telling: Telling) -> bool:
+    """The text the next pass starts from is an `ease` that gained less than `EASE_STALL`."""
+    last = telling.working
+    if last == 0 or telling.attempts[last].kind != "ease":
+        return False
+    gained = telling.attempts[last - 1].difficulty.rate - telling.attempts[last].difficulty.rate
+    return gained < EASE_STALL
+
+
+def fix(shop: Workshop, telling: Telling) -> None:
+    before, check = telling.attempts[telling.working], telling.checks[telling.working]
+    wrong = _wrong_twice(shop, telling, telling.working)
+    if not wrong and not check.dropped:
+        return
+    reply = shop.rewriter(
+        f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
+        + f"<check_results>\n{fix_report(check, shop.source, wrong)}\n</check_results>\n\n"
+        + FIX_TASK
+    )
+    paragraphs = apply_changes(before.paragraphs, reply["changes"])
+    if paragraphs == before.paragraphs:
+        telling.choices.append({"kind": "fix", "changed": False, "note": reply["note"]})
+        return
+    index = telling.add(shop, shop.attempt(paragraphs, "fix", reply["note"]))
+    telling.standing = telling.working = index
+    # the mended text's own check is one asking too: a fact it fails is asked again, so that
+    # the text is not left faulted on one answer
+    _wrong_twice(shop, telling, index)
+
+
+def _wrong_twice(shop: Workshop, telling: Telling, index: int) -> list[Graded]:
+    """The facts a reader of attempt `index` got wrong in its check and again when the checker
+    is asked those facts alone. A fact right the second time becomes right in the attempt
+    (both answers are recorded in the telling's choices).
+
+    Assumption that could be wrong: a wrong answer followed by a right one is the checker's
+    slip, not the text's fault. If the checker misses a real fault with chance m on each
+    asking, a real fault is now caught with chance (1 - m)^2 where it was 1 - m."""
+    attempt = telling.attempts[index]
+    failed = [number for number, graded in enumerate(attempt.facts) if not graded.correct]
+    if not failed:
+        return []
+    again = check_facts(
+        shop.calls,
+        shop.section.id,
+        [attempt.facts[number].question for number in failed],
+        [published(paragraph) for paragraph in attempt.paragraphs],
+    )
+    telling.choices.append(
+        {
+            "kind": "facts_asked_again",
+            "attempt": index,
+            "facts": [
+                {
+                    "question": second.question.question,
+                    "correct": second.question.answer,
+                    "first": attempt.facts[number].answered,
+                    "second": second.answered,
+                }
+                for number, second in zip(failed, again, strict=True)
+            ],
+        }
+    )
+    for number, second in zip(failed, again, strict=True):
+        if second.correct:
+            attempt.facts[number] = second
+    return [second for second in again if not second.correct]
+
+
 def natural(shop: Workshop, telling: Telling) -> None:
     before = telling.attempts[telling.standing]
     paragraphs = before.paragraphs
@@ -224,6 +332,8 @@ PASSES: dict[str, Callable[[Workshop, Telling], None]] = {
     "natural": natural,
     "draft": draft,
     "repair": repair,
+    "ease": ease,
+    "fix": fix,
 }
 
 
