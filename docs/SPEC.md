@@ -595,12 +595,12 @@ source uses them, outside that budget.
    a misclick can be changed, "Later" postpones it); answers are graded on the server and
    logged in `reader/section_quizzes.jsonl` in the private repo.
 3. **Retelling** (`rewrite/retelling.py`, `rewrite/planned.py`): a sequence of passes over the
-   section, by default `draft`, up to five `ease`, `fix`, `natural`, up to two `ease`, `fix`,
+   section, by default `draft`, up to ten `ease`, `fix`, `natural`, up to two `ease`, `fix`,
    `natural`, `fix` (`retelling.DEFAULT_PASSES`, `--passes` to change). `draft` retells the whole section from
    the vocabulary plan. `ease` has one job, the difficulty: it is sent only the words to tell
    without (the hard words outside the keep list when the section is over its target, and the
-   less-known words of every stretch over the 50-eojeol cap), and is skipped when there are none or
-   the `ease` before it gained almost nothing. `fix` has one job, what is wrong: the facts a
+   less-known words of every stretch over the 50-eojeol cap), and is skipped when there are none;
+   an `ease` whose text came out harder does not stand, and the next starts from the text before it. `fix` has one job, what is wrong: the facts a
    reader got wrong twice (the checker is asked the failed ones again) and the keep words that
    went missing. `natural` writes every paragraph again as Korean
    prose (the editor's role, without the source or the reader's level) and takes a new

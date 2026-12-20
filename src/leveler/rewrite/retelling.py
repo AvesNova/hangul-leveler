@@ -7,8 +7,8 @@ in order, each named:
   draft      the whole section retold once
   ease       one job, the difficulty: the hard words outside the keep list and the less-known
              words of hard stretches, told another way (planned.ease_points). Not made when
-             the last pass was an `ease` that gained less than `EASE_STALL`; one whose text
-             came out harder is recorded as an attempt and does not stand
+             there is no such word; one whose text came out harder is recorded as an
+             attempt and does not stand
   fix        one job, what is wrong: the facts a reader got wrong twice (the checker is asked
              the failed ones again; a fact right the second time counts as kept) and the
              keep words that went missing. The rewriter may answer that nothing needs
@@ -64,28 +64,24 @@ from .referee import KEEP_MISSING_COST, ScoredVersions, lost_since, scored_versi
 from .roles import EDITOR, Calls
 from .sections import Section
 
-# The recipe since 2026-12-20: a draft, up to five `ease` passes, a `fix`, the naturalness
-# pass, then up to two more `ease` and a `fix` for what that pass left, the naturalness pass
-# again and a last `fix`. An `ease` is skipped when it has no word to list or the one before
-# it gained almost nothing (EASE_STALL), so the passes above three cost nothing where three
-# are enough. On two unread sections, three runs each, with a Haiku rewriter (private repo,
-# notes/recipe-redesign-2026-12-20): 3.48 and 3.51 expected taps per 100 eojeol, against 3.49
-# and 4.53 with three and one `ease` (the harder section's eases were still gaining about one
-# tap per 100 when they ran out), and 4.57 and 5.89 for the recipe before both (draft, repair,
-# repair, natural, repair, natural; the `repair` pass is deleted); same cost.
+# The recipe since 2026-12-20: a draft, up to ten `ease` passes, a `fix`, the naturalness pass,
+# then up to two more `ease` and a `fix` for what that pass left, the naturalness pass again and
+# a last `fix`. An `ease` is skipped when it has no word to list, so the passes cost nothing
+# once the text is at its aim. Why ten: after five eases a Haiku rewriter's rate on one section
+# was anywhere from 3.5 to 5.6 expected taps per 100 eojeol (15 runs); the eases after the fifth
+# took the slow runs (4.5 to 5.6) to 3.4 to 4.0, where the quick ones already were. Fewer
+# sections ended with a 50-eojeol stretch over its cap (1 of 9 against 4 of 6), for about $0.03
+# more where the extra eases ran (private repo, notes/recipe-redesign-2026-12-20).
 DEFAULT_PASSES = (
     "draft",
-    *("ease", "ease", "ease", "ease", "ease", "fix"),
+    *("ease",) * 10,
+    "fix",
     *("natural", "ease", "ease", "fix"),
     *("natural", "fix"),
 )
 # Expected taps a paragraph written again for naturalness may cost above the one it replaces
 # (a guess: 40 paragraphs at the whole margin are 2 taps, 0.4 per 100 eojeol of a section).
 NATURAL_MARGIN = 0.05
-# An `ease` that lowered the rate by less than this (expected taps per 100 eojeol) is not
-# followed by another. A guess: a Haiku rewriter's repairs stopped gaining after the third
-# (series of 2026-12-15), and 0.15 is about one expected tap in a section of 800 eojeol.
-EASE_STALL = 0.15
 
 
 @dataclass
@@ -147,8 +143,6 @@ class Telling:
     # the rewriter's own list of unknown words it left in, by the attempt it came with
     kept_words: dict[int, list[dict]] = field(default_factory=dict)
     choices: list[dict] = field(default_factory=list)  # every choice of the code referee
-    # by how much the last attempt lowered the rate, when it was an `ease`; else None
-    last_ease_gain: float | None = None
     # the hard words a `fix` brought in to mend a fact (lemmas): no `ease` asks for them to
     # go again, or the two passes would undo each other's work
     needed: set[str] = field(default_factory=set)
@@ -156,7 +150,6 @@ class Telling:
     def add(self, shop: Workshop, attempt: Attempt) -> int:
         self.attempts.append(attempt)
         self.checks.append(shop.check(attempt.paragraphs))
-        self.last_ease_gain = None
         return len(self.attempts) - 1
 
     def kept_words_standing(self) -> list[dict]:
@@ -181,8 +174,7 @@ def draft(shop: Workshop, telling: Telling) -> None:
 def ease(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
     points = ease_points(check, shop.aimed, telling.needed)
-    stalled = telling.last_ease_gain is not None and telling.last_ease_gain < EASE_STALL
-    if not points or stalled:
+    if not points:
         return
     reply = shop.rewriter(
         f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"
@@ -191,12 +183,10 @@ def ease(shop: Workshop, telling: Telling) -> None:
     )
     paragraphs = apply_changes(before.paragraphs, reply["changes"])
     index = telling.add(shop, shop.attempt(paragraphs, "ease", reply["note"]))
-    gain = before.difficulty.rate - telling.attempts[index].difficulty.rate
-    if gain < 0:
-        # a text that came out harder does not stand: the next pass starts from the one
-        # before it, and another `ease` may be tried (one run in 36 of 2026-12-20 did this)
+    if telling.attempts[index].difficulty.rate > before.difficulty.rate:
+        # a text that came out harder does not stand: the next `ease` starts again from the
+        # one before it (in 20 of 28 such second tries of 2026-12-20 it then came out easier)
         return
-    telling.last_ease_gain = gain
     telling.standing = telling.working = index
 
 

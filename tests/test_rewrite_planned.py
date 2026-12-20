@@ -209,10 +209,10 @@ def test_no_pass_starts_once_the_section_has_cost_its_limit_and_the_text_it_has_
     assert stop["limit_usd"] == 0.0
 
 
-def test_an_ease_that_gained_nothing_is_not_followed_by_another(tmp_path):
+def test_an_ease_that_gained_nothing_is_followed_by_another(tmp_path):
     result, calls = _rewrite(tmp_path, _one_job_model(eased=None), ("draft", "ease", "ease"))
-    assert len(calls) == 2
-    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert len(calls) == 3
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "ease"]
     assert result.final.paragraphs == [DRAFT]
 
 
