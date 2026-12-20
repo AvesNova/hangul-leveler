@@ -201,12 +201,12 @@ def _plan_arguments(p: argparse.ArgumentParser) -> None:
         "--near-eojeol",
         type=int,
         help="How far ahead in the book an appearance counts in full towards keeping a word "
-        "(default 20000)",
+        "(default 1500)",
     )
     p.add_argument(
         "--far-weight",
         type=float,
-        help="What an appearance further ahead than that counts (default 0.2)",
+        help="What an appearance further ahead than that counts (default 0)",
     )
     p.add_argument(
         "--keep-words",
@@ -218,7 +218,7 @@ def _plan_arguments(p: argparse.ArgumentParser) -> None:
         "--kept-must-recur",
         action=argparse.BooleanOptionalAction,
         help="Keep a word introduced earlier only in sections where it still recurs enough "
-        "to be introduced",
+        "to be introduced (default); with --no-kept-must-recur it is kept for good",
     )
 
 

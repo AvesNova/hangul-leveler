@@ -6,7 +6,8 @@ dictionary word (lemma) of a section falls into one group:
 
   free        the reader very likely knows it (first-meeting tap chance below `free_tap`);
               never mentioned to the rewriter
-  kept        introduced by the plan of an earlier section; it stays in the text
+  kept        introduced by the plan of an earlier section and still recurring enough to
+              be introduced (`kept_must_recur`); it stays in the text
   introduced  new in this section and worth meeting: it recurs soon or often in the book.
               Chosen greedily by keep value per expected tap (the usual rule for a knapsack:
               most value per unit of budget first) until the introduction budget is spent
@@ -56,8 +57,15 @@ REPLACE = "replace"
 class PlanSettings:
     free_tap: float = 0.30  # below this first-meeting tap chance a word is free
     introduction_share: float = 0.6  # of the budget left after free and kept words
-    near_eojeol: int = 20_000  # "soon": about the next 25 sections
-    far_weight: float = 0.2  # an appearance later than that counts this much
+    # "soon": about the next two sections. With `far_weight` 0 and `kept_must_recur` this is
+    # the keep rule since 2026-12-20: a word is introduced, and stays kept, only while it
+    # comes up `least_keep_value` times in the section and the 1,500 eojeol after it. Before
+    # (20,000 eojeol, far weight 0.2, kept for good) the kept words alone cost more than the
+    # budget in 3 of 15 planned sections; on the section where they cost most the retelling
+    # came out at 4.32 expected taps per 100 eojeol against 5.44 (three runs each, private
+    # repo, notes/recipe-redesign-2026-12-20).
+    near_eojeol: int = 1500
+    far_weight: float = 0.0  # an appearance later than that counts this much
     least_keep_value: float = 3.0  # a word must recur at least this much to be introduced
     most_new_words: int | None = None  # at most this many introduced per section; None: no cap
     # True: the words that recur most are introduced first, whatever they cost; False: the
@@ -68,7 +76,7 @@ class PlanSettings:
     keep_words: bool = True
     # True: a word introduced earlier is kept in a section only while it still passes the
     # test a new word must pass (`least_keep_value`); otherwise it is to be replaced there
-    kept_must_recur: bool = False
+    kept_must_recur: bool = True
 
 
 @dataclass(frozen=True)

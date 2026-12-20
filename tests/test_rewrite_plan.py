@@ -168,6 +168,7 @@ def test_a_kept_word_that_must_recur_is_replaced_where_it_no_longer_does():
         far_weight=0.5,
         least_keep_value=3.2,
         free_tap=0.2,
+        kept_must_recur=False,
     )
     first, second = _plans(settings)
     assert _groups(first)["자주"] == INTRODUCED and _groups(second)["자주"] == KEPT
