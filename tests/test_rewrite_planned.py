@@ -508,3 +508,26 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
     assert second["plan"]["final_check"]["rate"] == round(after_first.rate, 3)
     assert after_first.rate < 5.0 < scorer.difficulty([REPAIRED], ()).rate
     assert second["accepted"] and second["attempts"][second["chosen"]]["problems"] == []
+
+
+def test_an_ease_can_be_sent_the_stretches_only():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from leveler.rewrite.difficulty import Difficulty, WordTap
+    from leveler.rewrite.planned import ease_points
+
+    # 300 eojeol at 2.4 expected taps per 100 (under the target): two hard words side by side
+    # (1.8 in 8 eojeol, over 1.6) and six within 50 eojeol (5.4, over 4.5)
+    places = [0, 1, 100, 108, 116, 124, 132, 140]
+    taps = np.zeros(300)
+    taps[places] = 0.9
+    words = [WordTap(0, place, f"낱말{place}", f"낱말{place}", 0.9, 0.9) for place in places]
+    check = SimpleNamespace(
+        difficulty=Difficulty(["글"], [0], taps, words), hard=words, keep=frozenset()
+    )
+    everything = ease_points(check, Budget())
+    assert [word.eojeol for word in everything[0]] == places
+    stretches = ease_points(check, Budget(), small_places=False)
+    assert [word.eojeol for word in stretches[0]] == places[2:]

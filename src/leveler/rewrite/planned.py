@@ -184,7 +184,7 @@ def plan_check_report(
 
 
 def ease_points(
-    check: PlanCheck, budget: Budget, needed: Collection[str] = ()
+    check: PlanCheck, budget: Budget, needed: Collection[str] = (), small_places: bool = True
 ) -> dict[int, list[WordTap]]:
     """The words an `ease` pass should tell without, per paragraph of the retelling (from 0),
     in reading order; all are outside the keep list, and none is among `needed` (lemmas a
@@ -193,14 +193,15 @@ def ease_points(
     Over the target (`budget.target.high`): the first use of every hard word (`HARD_TAP`),
     costliest first, at most `WORDS_LISTED`; with no hard word left, of every less-known word
     (`LESS_KNOWN_TAP`). At any rate: the less-known words of each place over a window cap that
-    is accepted (`budget.accept.caps`). A place whose words are all keep words adds nothing:
-    no word of it may go."""
+    is accepted (`budget.accept.caps`); without `small_places` only of the widest cap, the
+    stretches of several sentences. A place whose words are all keep words adds nothing: no
+    word of it may go."""
     difficulty = check.difficulty
     listed: list[WordTap] = []
     if difficulty.rate > budget.target.high:
         hard = [word for word in check.hard if word.lemma not in needed]
         listed += (hard or _first_uses(check, LESS_KNOWN_TAP))[:WORDS_LISTED]
-    for cap in budget.accept.caps:
+    for cap in budget.accept.caps if small_places else budget.accept.caps[:1]:
         for spot in difficulty.dense_spots(cap):
             listed += [
                 word

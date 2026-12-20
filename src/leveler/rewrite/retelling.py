@@ -225,7 +225,7 @@ def best_draft(shop: Workshop, telling: Telling) -> None:
 
 def redraft(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    points = ease_points(check, shop.aimed, telling.needed)
+    points = ease_points(check, shop.aimed, telling.needed, not shop.has("stretches-only"))
     if not points:
         return
     request = (
@@ -259,7 +259,7 @@ def repair(shop: Workshop, telling: Telling) -> None:
 
 def ease(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
-    points = ease_points(check, shop.aimed, telling.needed)
+    points = ease_points(check, shop.aimed, telling.needed, not shop.has("stretches-only"))
     stalled = telling.last_ease_gain is not None and telling.last_ease_gain < EASE_STALL
     if not points or stalled:
         return
