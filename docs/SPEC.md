@@ -139,11 +139,11 @@ reader; a separate `books/` package is part of the target structure.
   the outcome names encode which question was asked, and `reveal_protocol` distinguishes
   `conditioned` from `recoded` outcomes. On four buttons it is the second tap, `unknown` /
   `known`, or null, and there is no `reveal_protocol`. A made-up word keeps the path it drew but has
-  no self-grade (the quiz just moves on; no quiz type shows the "made-up word" card at
-  present).
+  no self-grade: the quiz just moves on and never says the word was made up.
 - **The screen timeline.** Every answer carries a required `screen_times`:
   `{session_started_at, time_zone, screens: [{screen, shown_at, answered_at, duration_ms,
-  choice}]}`, one entry per screen shown (including the reveal and the made-up card), in order.
+  choice}]}`, one entry per screen shown, in order (old records can hold a `made_up` screen with a null
+  `choice`: a card "that was a made-up word", no longer shown).
   Timestamps are ISO 8601 with milliseconds and the phone's local UTC offset
   (`2026-12-03T09:14:05.123+09:00`) so the local time of day can be analysed; `duration_ms` comes
   from the phone's monotonic clock (`performance.now()`), so a clock change cannot corrupt it.
@@ -370,8 +370,7 @@ later models can learn timing and forgetting.
   rule can be designed from data.
 - **Quiz types are settings** (`learner/quiz_types.py`, one `QuizType` per purpose): how words
   are drawn (a design from `quiz_design.py` with parameters), the follow-up paths with their
-  probabilities (which may depend on the word's θ), whether a made-up word gets
-  the "made-up word" card (`show_made_up_card`: neither at present), whether the flag button is
+  probabilities (which may depend on the word's θ), whether the flag button is
   offered (`offers_flag`: validation only), whether the learn-later star is offered
   (`offers_learn_later`: both), whether answered words stay in the pool (`pool_includes_answered`: general), and the length presets (20 / 40 / 80, or any number;
   Start with no number typed uses the default, 40). Changing a quiz (the general quiz asking the self-test more often) is a change to its entry there. The session builder draws each word (its
@@ -414,10 +413,9 @@ later models can learn timing and forgetting.
   glossed pool, the expected words per 50 in bands 1–1k / 1k–5k / 5k–20k / 20k–50k / 50k–100k
   are about 7.6 / 16.6 / 14.5 / 5.9 / 5.4.
 - **Screens and paths** (one component each): `answer` (the four buttons), `reveal` (the
-  meaning and the second tap), `made_up`.
+  meaning and the second tap).
   none: answer.
-  self-test: answer, reveal. A made-up word: the answer, then the made-up card if the
-  type shows it, on any path.
+  self-test: answer, reveal. A made-up word: the answer only, on any path.
 - **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item
   for fixing a misclick: its first tap can be changed to any of the four and, if it had a
   reveal, its second tap to either of the two (each

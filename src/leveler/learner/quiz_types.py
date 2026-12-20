@@ -36,7 +36,6 @@ from leveler.learner.validation_draw import FocusBand, MixtureShares
 # Screens a phone shows for one word, in order (one component each).
 SCREEN_ANSWER = "answer"  # the word and the four answers: the first tap
 SCREEN_REVEAL = "reveal"  # the meaning and unknown / known: the second tap
-SCREEN_MADE_UP = "made_up"
 # The screens of an item, by whether it has a reveal. The reader's word block shows the same.
 SCREENS_WITH_REVEAL = (SCREEN_ANSWER, SCREEN_REVEAL)
 SCREENS_WITHOUT_REVEAL = (SCREEN_ANSWER,)
@@ -77,7 +76,6 @@ class QuizType:
     title: str
     draw: Draw
     follow_ups: tuple[PathChance, ...]
-    show_made_up_card: bool = False  # tell the learner "that was a made-up word" after the answer
     offers_flag: bool = False  # a flag button on every screen: "this item seems odd"
     offers_learn_later: bool = False  # a star button on every screen: "learn this word later"
     made_up_share: float = 0.06  # chance that a slot is a made-up word (lowered from 0.17: at equal
@@ -103,9 +101,9 @@ class QuizType:
 
     def screens(self, path: str, is_real_word: bool) -> tuple[str, ...]:
         """The screens shown for a word that drew `path`."""
-        if not is_real_word:
-            return (SCREEN_ANSWER, SCREEN_MADE_UP) if self.show_made_up_card else (SCREEN_ANSWER,)
-        return SCREENS_WITH_REVEAL if path == PATH_SELF_TEST else SCREENS_WITHOUT_REVEAL
+        if is_real_word and path == PATH_SELF_TEST:
+            return SCREENS_WITH_REVEAL
+        return SCREENS_WITHOUT_REVEAL  # a made-up word has no meaning to show
 
 
 QUIZ_TYPES = {

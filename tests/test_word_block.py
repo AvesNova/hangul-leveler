@@ -2176,7 +2176,7 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     assert not [name for name in gone if name in quiz]
     screens = client.get("/static/quiz_screens.js").text
     assert "export const SECOND_TAP_GUARD_MS = 250;" in screens
-    assert "SCREENS = { answer, reveal, made_up: madeUp }" in screens
+    assert "SCREENS = { answer, reveal };" in screens
     for name in ("show_answer", "recall", "selfGrade", "self_grade:", '"know"'):
         assert name not in screens
 

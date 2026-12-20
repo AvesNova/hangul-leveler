@@ -179,8 +179,8 @@ def _made_up_item(
 ) -> PlannedItem:
     """Draw a made-up word uniformly from those left, and remove it from the list.
 
-    It draws a follow-up path like any word (theta = 0) but gets no follow-up screens, only
-    the "that was a made-up word" card when the quiz type shows it.
+    It draws a follow-up path like any word (theta = 0) but gets no follow-up screen: it has
+    no meaning to show, and the quiz never says which words were made up.
     """
     remaining = len(made_up)
     chosen = made_up.pop(int(generator.integers(remaining)))

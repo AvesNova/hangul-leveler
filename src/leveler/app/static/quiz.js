@@ -2,9 +2,7 @@
 // posts what the learner did. No model or scoring logic lives here.
 "use strict";
 
-import {
-  CHOICE_OF, INPUT_SCREENS, SCREENS, clearItem, editPrevious, newResponses,
-} from "./quiz_screens.js";
+import { CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses } from "./quiz_screens.js";
 import { Timeline, localIsoNow } from "./quiz_timeline.js";
 import { confirmed, postJson, sleep, storage, submit } from "./quiz_queue.js";
 
@@ -116,16 +114,6 @@ function submitItem() {
   deferred = [];
 }
 
-// Ending early on the made-up card: the item was answered, so it is recorded too. One left on
-// its reveal is not: its second tap was never given.
-function submitIfAnswered() {
-  if (!item || submitted) return;
-  const remaining = item.follow_up.screens.slice(screenIndex);
-  if (remaining.some((name) => INPUT_SCREENS.includes(name))) return;
-  timeline.answer(null);
-  submitItem();
-}
-
 // ---- back: fix a misclick on the previous item -------------------------------------------
 
 // Sends a correction, flag or star; before the item's answer has gone out it waits for it.
@@ -220,7 +208,8 @@ async function showBackupStatus() {
   }
 }
 
-element("finish-early").addEventListener("click", () => { submitIfAnswered(); finish(); });
+// An item left on one of its screens is not recorded: a tap it asks for was never given.
+element("finish-early").addEventListener("click", finish);
 const saved = storage.read(SESSION_KEY, null);
 if (saved && saved.plan.purpose === purpose && saved.plan.items[0]?.follow_up) {
   state = { previous: null, flags: {}, stars: {}, counter: 0, startedAt: localIsoNow(), ...saved };

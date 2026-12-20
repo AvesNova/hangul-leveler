@@ -22,12 +22,13 @@ def check_local_time(time: str) -> None:
 class ScreenTime:
     """One screen of an item.
 
-    screen       the screen type (quiz_types.SCREEN_*), including the reveal and the made-up card
+    screen       the screen type (quiz_types.SCREEN_*; old records also hold "made_up", a card
+                 that is no longer shown)
     shown_at     when it appeared
     answered_at  when it was answered or left (the tap that ended it)
     duration_ms  time on the screen, from the monotonic clock
     choice       what was pressed: the answer button or the self-grade button;
-                 None on a screen that asks nothing
+                 None on a screen that asked nothing (old records only)
     """
 
     screen: str

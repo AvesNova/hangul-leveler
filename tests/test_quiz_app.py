@@ -455,7 +455,7 @@ def test_corrections_and_flags_are_written_and_read_back(client, settings):
         },
         {
             "word": first["word"],
-            "screen": "made_up",
+            "screen": "reveal",
             "flagged": True,
             "note": "odd",
             "number": 4,

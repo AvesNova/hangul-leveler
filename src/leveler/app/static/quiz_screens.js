@@ -1,4 +1,4 @@
-// One component per screen of an item (answer, reveal, made_up), plus the edit view of the
+// One component per screen of an item (answer, reveal), plus the edit view of the
 // previous item. Each shows itself and calls `done()` when it is finished; none knows what
 // comes next or anything about the model: the server lists an item's screens in order.
 // Every item is the same on the quiz page and in the reader's word block: screen 1 is the
@@ -68,14 +68,6 @@ function showMeaning(item) {
   element("meaning").hidden = false;
 }
 
-function madeUp(item, responses, done) {
-  element("prompt").textContent = "Not a real Korean word.";
-  element("meaning").textContent = "That was a made-up word.";
-  element("meaning").hidden = false;
-  showZones("next");
-  onTap(element("next"), done);
-}
-
 // The previous item again, to fix a misclick: both of its taps can be changed, each to any
 // of its buttons (the second only if the item had a reveal). `changed(field, old, new)` is
 // called for each change; `done` leaves the view.
@@ -107,12 +99,10 @@ export function editPrevious(item, responses, changed, done) {
   onTap(element("next"), done);
 }
 
-export const SCREENS = { answer, reveal, made_up: madeUp };
-// What was pressed on each screen, for the item's timeline (null: the screen asks nothing).
+// Every screen asks the learner something: the answer is sent once the last one is done.
+export const SCREENS = { answer, reveal };
+// What was pressed on each screen, for the item's timeline.
 export const CHOICE_OF = {
   answer: (responses) => responses.answer,
   reveal: (responses) => responses.self_grade,
-  made_up: () => null,
 };
-// Screens that ask the learner something: the answer is sent once the last of them is done.
-export const INPUT_SCREENS = ["answer", "reveal"];
