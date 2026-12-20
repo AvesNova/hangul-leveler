@@ -425,13 +425,21 @@ def _next(args: argparse.Namespace) -> None:
     fewer than N written sections follow the reader. One section per process, so that every
     section is written by the code on disk when it starts. Every model call is made in a batch
     (half price) unless the reader is near the end of the written sections
-    (`ahead.DIRECT_WITHIN_SECTIONS`) or `--direct`. One process at a time writes a book's
-    reading run (`ahead.only_writer_of`)."""
+    (`ahead.DIRECT_WITHIN_SECTIONS`) or `--direct`.
+
+    Two locks (ahead.py): one process at a time writes a book's reading run (`only_writer_of`),
+    from the retelling to the published section; the lock is released as soon as the section is
+    published, and the process goes on to write its meanings (ambiguity answers, word and grammar
+    meanings) under the meanings lock, which it takes before releasing the first, so that the
+    next writer, started meanwhile, finds the meanings of the section taken care of."""
+    from contextlib import ExitStack
+
     from leveler.books.rewritten import rewritten_slug
 
     from .ahead import (
         READING_RUN,
         last_shown_chapter,
+        meanings_lock,
         only_writer_of,
         reader_is_near_the_end,
         sections_ahead_of_reader,
@@ -447,22 +455,40 @@ def _next(args: argparse.Namespace) -> None:
     book = rewritten_slug(args.book)
     books_dir = library.reader.books_dir
 
-    def write_section() -> None:
+    def write_section() -> int | None:
         if args.until_ahead is not None:
             shown = last_shown_chapter(events_path, book)
             if sections_ahead_of_reader(shown, written_sections(books_dir, book)) >= (
                 args.until_ahead
             ):
+                return None
+        return _next_section(args)
+
+    def write_and_finish() -> None:
+        with ExitStack() as meanings:
+            with only_writer_of(run_dir):
+                published = write_section()
+                holds_meanings = published is not None and meanings.enter_context(
+                    meanings_lock(run_dir)
+                )
+            # the writer lock is free: the next writer may start while the meanings are written
+            if published is None:
                 return
-        _next_section(args)
+            if not holds_meanings:
+                print(
+                    f"another process is writing meanings: those of section {published} are "
+                    "left to the next writer",
+                    file=sys.stderr,
+                )
+                return
+            _write_meanings(args, [published])
 
     run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
-    with only_writer_of(run_dir):
-        if args.direct:
-            write_section()
-        else:
-            with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
-                write_section()
+    if args.direct:
+        write_and_finish()
+    else:
+        with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
+            write_and_finish()
 
 
 def _run_step(args: argparse.Namespace, *arguments: str) -> None:
@@ -565,16 +591,16 @@ def _prepare_after(
         print(f"preparing {name} failed: {error!r}", file=sys.stderr)
 
 
-def _next_section(args: argparse.Namespace) -> bool:
-    """Retell the next section of the book's reading run and publish it with its meanings:
-    the steps `breaks`, `run`, `ambiguity` and `meanings`, each as its own command would run
-    it. While it is retold, a thread prepares the section after it (`_prepare_after`); the
-    thread is joined before this returns. Returns False when every section was already
-    written."""
-    from leveler.books.glossary.rewrite_view import source_run_id
+def _next_section(args: argparse.Namespace) -> int | None:
+    """Retell the next section of the book's reading run and publish it: the steps `breaks` and
+    `run`, each as its own command would run it. Beside them two threads work, both joined before
+    this returns: one prepares the section after this one (`_prepare_after`), one writes the
+    meanings still missing of earlier published sections when no other process is writing meanings
+    (`_catch_up_meanings`). Returns the published section's number in the rewritten book (its
+    chapter index, from 0), None when every section was already written."""
     from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
 
-    from .ahead import READING_RUN, chapter_to_write
+    from .ahead import READING_RUN
     from .library import Library
     from .run import SECTIONS_FILE, read_records
     from .together import Pending
@@ -591,6 +617,21 @@ def _next_section(args: argparse.Namespace) -> bool:
         finished = read_records(earlier / SECTIONS_FILE)
         continue_from = ["--continue-from", str(earlier)]
     sizes = _section_sizes(args)
+    catching_up = Pending(lambda: _catch_up_meanings(args, library, run_dir))
+    try:
+        return _write_next_section(
+            args, library, run_dir, path, chapters, finished, sizes, continue_from
+        )
+    finally:
+        catching_up.wait()
+
+
+def _write_next_section(args, library, run_dir, path, chapters, finished, sizes, continue_from):
+    """The steps of `_next_section` while its catch-up thread works."""
+    from .ahead import chapter_to_write
+    from .run import SECTIONS_FILE, read_records
+    from .together import Pending
+
     finished_chapters = {record["chapter"] for record in finished.values()}
     chapter = chapter_to_write(
         finished_chapters,
@@ -600,7 +641,7 @@ def _next_section(args: argparse.Namespace) -> bool:
     )
     if chapter is None:
         print(f"{args.book}: every section is written")
-        return False
+        return None
 
     _run_step(args, "breaks", args.book, "--chapter", str(chapter), "--max-cost", "0.5")
     section = next(
@@ -631,20 +672,74 @@ def _next_section(args: argparse.Namespace) -> bool:
     written = len(read_records(run_dir / SECTIONS_FILE))
     if written == len(finished):
         raise SystemExit("no section was finished")
-    # names or words in the new section, before its meanings are written for the words (a
+    return written - 1
+
+
+# The most chapters a catch-up writes meanings for in one process: its cost is bounded by this
+# and the steps' ceilings; a longer backlog is worked off by the next writers.
+CATCH_UP_CHAPTERS = 3
+
+
+def _write_meanings(args: argparse.Namespace, chapters: list[int]) -> None:
+    """The ambiguity answers and the word and grammar meanings of published sections
+    `chapters` (their chapter indices in the rewritten book), each step as its own command
+    would run it. Asking the ambiguity pass again about a section it answered asks nothing
+    (it asks only the batches without a record), so this is safe to repeat. Under the meanings
+    lock (`ahead.meanings_lock`)."""
+    from leveler.books.glossary.rewrite_view import source_run_id
+    from leveler.books.rewritten import rewritten_slug
+
+    from .library import Library
+
+    slug = rewritten_slug(args.book)
+    # names or words in the new sections, before their meanings are written for the words (a
     # source book without a glossary run has no terms to ask about)
-    if source_run_id(library.book_path(rewritten_slug(args.book))) is not None:
+    if source_run_id(Library(library_settings(args)).book_path(slug)) is not None:
         _run_step(
             args,
-            *("ambiguity", rewritten_slug(args.book), "--chapter", str(written - 1)),
+            *("ambiguity", slug, *(a for c in chapters for a in ("--chapter", str(c)))),
             *("--max-cost", "0.1"),
         )
-    _run_step(
-        args,
-        *("meanings", rewritten_slug(args.book), "--chapter", str(written - 1)),
-        *("--kind", "words", "--kind", "grammar", "--max-cost", "0.5"),
-    )
-    return True
+    for chapter in chapters:
+        _run_step(
+            args,
+            *("meanings", slug, "--chapter", str(chapter)),
+            *("--kind", "words", "--kind", "grammar", "--max-cost", "0.5"),
+        )
+
+
+def _catch_up_meanings(args: argparse.Namespace, library, run_dir: Path) -> None:
+    """Write the meanings of earlier published sections that have none (the process that should
+    have written them failed or was stopped), when no other process is writing meanings: the
+    meanings lock is taken for the work, or the work is left to its holder. An error is written
+    to stderr and does not stop the section being retold."""
+    from leveler.books.rewritten import MEANINGS_DIR, REWRITE_FILE, meanings_file, rewritten_slug
+
+    from .ahead import meanings_lock
+    from .meanings import GRAMMAR, WORDS
+
+    try:
+        with meanings_lock(run_dir) as held:
+            if not held:
+                return
+            book_dir = library.reader.books_dir / rewritten_slug(args.book)
+            info = book_dir / REWRITE_FILE
+            if not info.is_file():
+                return
+            count = len(json.loads(info.read_text(encoding="utf-8"))["sections"])
+            missing = [
+                chapter
+                for chapter in range(count)
+                if not all(
+                    meanings_file(book_dir / MEANINGS_DIR, chapter, kind).is_file()
+                    for kind in (WORDS, GRAMMAR)
+                )
+            ]
+            if missing:
+                print(f"writing the missing meanings of sections {missing}", file=sys.stderr)
+                _write_meanings(args, missing[:CATCH_UP_CHAPTERS])
+    except (Exception, SystemExit) as error:
+        print(f"catching up the meanings failed: {error!r}", file=sys.stderr)
 
 
 def _ambiguity(args: argparse.Namespace) -> None:

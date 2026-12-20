@@ -385,7 +385,7 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   `OPENAI_API_KEY`; `fake` is for tests.
 - **Write-ahead and batch calls:** the server (`leveler app --write-ahead USD`) keeps the book 7
   written sections ahead of the reader: at start-up (for the book last shown), at every page shown
-  and then every 60 seconds it starts `rewrite next BOOK --until-ahead 7` when fewer than 7
+  and then every 15 seconds it starts `rewrite next BOOK --until-ahead 7` when fewer than 7
   written sections follow the reader, no writer is at work and the section count has grown since
   its last start. Each process writes one section, costing at most `--max-cost`, and exits, so
   every section is written by the code on disk when it starts. The writer is started through an
@@ -396,7 +396,13 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   time limit) and calls directly (full price) only while fewer than 2 written sections follow
   the section last shown; a batch waiting then is cancelled (not billed if it had not started)
   and called directly. `next --direct` always calls directly. Other commands call directly.
-  One `next` at a time writes a book's reading run; a second one stops with an error.
+  One `next` at a time writes a book's reading run (the run's lock); a second one stops with an
+  error. The lock is released as soon as the section is published: the process then writes that
+  section's ambiguity answers and meanings under a second lock (the meanings lock) while the
+  next writer, started by the server's check, already works. A published section left without
+  meanings (a process that failed or was stopped) gets them from the next writer, in a thread
+  beside its retelling, when no other process holds the meanings lock (at most 3 sections per
+  process).
   While it retells a section, the same process prepares the next one (facts and quiz, from the
   source alone) and stores it in the run's `prepared/` directory; the next writer starts at its
   draft.

@@ -12,13 +12,22 @@ stop or restart of the server (which ends every descendant of the server) leaves
 section it is paid to write, alone. The server keeps no process handle: whether a writer is at
 work is whether some process holds the reading run's lock (`ahead.a_writer_is_at_work`). A
 writer exits after one section, so each section is written by the code on disk when it starts,
-and the periodic check starts the next writer within a minute if the buffer is still short.
+and the periodic check starts the next writer within 15 seconds of the writer lock's release if
+the buffer is still short. The lock is released as soon as the section is published; the process
+goes on to write that section's meanings under a second lock (`ahead.meanings_lock`) while the
+next writer already works, and a section left without meanings gets them from the next writer.
 
 Spending ceiling: one process writes at most one section, costing at most
-`write_ahead_max_cost`; a process starts only when fewer than `SECTIONS_AHEAD` written sections
-follow the reader, no writer holds the lock, and the book's section count has grown since the
-last start by this server (a run that ends without publishing a section is not started again for
-the same count until the server restarts: a fault must not spend money again and again).
+`write_ahead_max_cost`, and prepares the section after it under a second ceiling of the same
+size (a preparation has cost a few cents; what it cost counts against the cost limit of the
+section it is for). The smaller steps of a process have fixed ceilings (rewrite/cli.py): $0.50
+for a chapter's break ratings (this section's chapter and, at a chapter's end, the next one's),
+$0.10 for the ambiguity answers and $0.50 for the meanings of a section, for the section written
+and for at most 3 earlier sections left without meanings. A process starts only when fewer than
+`SECTIONS_AHEAD` written sections follow the reader, no writer holds the lock, and the book's
+section count has grown since the last start by this server (a run that ends without publishing
+a section is not started again for the same count until the server restarts: a fault must not
+spend money again and again).
 A process runs with the server's inputs and environment (the model key must be in it).
 """
 
@@ -40,7 +49,7 @@ from leveler.rewrite.ahead import READING_RUN, a_writer_is_at_work
 SECTIONS_AHEAD = max(LaneSettings().lead_sections) + 1
 
 # How often the server looks again whether the next writer should start.
-WRITE_AHEAD_CHECK_SECONDS = 60
+WRITE_AHEAD_CHECK_SECONDS = 15  # cheap: in-memory state and one lock tried
 
 Start = Callable[[list[str], Path], None]
 

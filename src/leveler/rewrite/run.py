@@ -126,7 +126,7 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
     chapters = [
         f"# {record['title']}\n\n" + "\n\n".join(_with_scene_breaks(record)) for record in records
     ]
-    (directory / "book.md").write_text("\n\n".join(chapters) + "\n", encoding="utf-8")
+    _write_whole(directory / "book.md", "\n\n".join(chapters) + "\n")
     info = {
         "source_book": source_slug,
         "run": str(run_dir),
@@ -141,10 +141,16 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
             for r in records
         ],
     }
-    (directory / REWRITE_FILE).write_text(
-        json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    _write_whole(directory / REWRITE_FILE, json.dumps(info, ensure_ascii=False, indent=2) + "\n")
     return directory / "book.md"
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """Write `text` so that a process reading `path` meanwhile (the meanings of an earlier
+    section, written beside the retelling) sees the old file or the new one, never half."""
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
 
 
 def _with_scene_breaks(record: dict) -> list[str]:

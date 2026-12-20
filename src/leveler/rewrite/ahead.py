@@ -6,6 +6,10 @@ starts that command, one process per section, when fewer than a buffer of writte
 follow the page shown and no process holds the run's lock (`a_writer_is_at_work`;
 app/write_ahead.py). Its calls go through the Message Batches API unless the reader is
 about to run out of written sections.
+
+Two locks guard a run (`only_writer_of`, `meanings_lock`): the writer lock covers a section's
+retelling up to its publication, the meanings lock the ambiguity answers and meanings written
+after it, so the next writer starts while those are being written.
 """
 
 from __future__ import annotations

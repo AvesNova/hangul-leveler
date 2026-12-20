@@ -94,9 +94,11 @@ def test_next_writes_one_section_per_call_and_none_when_the_buffer_is_full(tmp_p
     def write_one(args):
         publish(tmp_path, len(written) + 2)
         written.append(args.max_cost)
-        return True
+        return len(written)
 
+    meanings = []
     monkeypatch.setattr(cli, "_next_section", write_one)
+    monkeypatch.setattr(cli, "_write_meanings", lambda args, chapters: meanings.append(chapters))
     for expected in (1, 2, 3):  # sections 1-3 after the reader on section 0: one per call
         args = next_arguments(tmp_path, "--until-ahead", "3")
         args.handler(args)
@@ -108,6 +110,7 @@ def test_next_writes_one_section_per_call_and_none_when_the_buffer_is_full(tmp_p
     args = next_arguments(tmp_path)  # without the option: one section
     args.handler(args)
     assert len(written) == 4
+    assert meanings == [[1], [2], [3], [4]]  # each published section's own, after its writer
 
 
 def test_next_rejects_an_empty_buffer_size(tmp_path):
@@ -129,7 +132,7 @@ def test_next_makes_its_providers_call_in_batches_unless_told_to_call_directly(
 
     def make_a_provider(args):
         roles.provider_for(roles.RoleSettings(provider="fake"))
-        return False
+        return None
 
     monkeypatch.setattr(cli, "_next_section", make_a_provider)
     for extra in ((), ("--direct",)):

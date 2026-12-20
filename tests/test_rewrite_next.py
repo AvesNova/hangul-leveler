@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from leveler.books.glossary import rewrite_view
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.rewritten import REWRITE_FILE
-from leveler.rewrite import cli, roles
+from leveler.rewrite import ahead, cli, roles
 from leveler.rewrite import library as library_module
 from leveler.rewrite.breaks import has_ratings, save_ratings
 from leveler.rewrite.plan import SectionPlan
@@ -48,7 +49,10 @@ class Setup:
         self.steps: list[str] = []
         self.model_calls: list[tuple[str, str]] = []
         self.model = _model
-        self.meanings_gate = None
+        # (step, chapters) of every ambiguity and meanings step; `on_meanings` is called with
+        # each before it writes anything
+        self.meanings_steps: list[tuple[str, list[int]]] = []
+        self.on_meanings = lambda step, chapters: None
         path = self.repo / "books" / BOOK / "book.md"
         books_dir = self.repo / "books"
 
@@ -70,6 +74,7 @@ class Setup:
             lambda name, model, **options: FakeProvider(model, fn=self._reply),
         )
         monkeypatch.setattr(cli, "_run_step", self._step)
+        monkeypatch.setattr(rewrite_view, "source_run_id", lambda book_path: "source-run")
 
     def _reply(self, system: str, messages: list[dict]) -> str:
         text = content_text(messages[-1]["content"])
@@ -137,7 +142,14 @@ class Setup:
         )
 
     def _write_meanings(self, args, arguments) -> None:
-        pass  # part 2
+        chapters = [int(arguments[i + 1]) for i, a in enumerate(arguments) if a == "--chapter"]
+        self.meanings_steps.append((arguments[0], chapters))
+        self.on_meanings(arguments[0], chapters)
+        if arguments[0] == "meanings":
+            directory = self.repo / "books" / f"{BOOK}-rewrite" / "meanings"
+            directory.mkdir(exist_ok=True)
+            for kind in ("words", "grammar"):
+                (directory / f"{chapters[0]:02d}.{kind}.json").write_text("{}")
 
     def sections(self, finished: dict | None = None, sizes: str = SIZES) -> list:
         """The book's sections planned around `finished` records (all chapters)."""
@@ -152,10 +164,22 @@ class Setup:
         ]
         return cli._plan_sections(path, chapters, chosen, finished or {}, cli._section_sizes(args))
 
-    def next(self, *extra: str, sizes: str = SIZES) -> bool:
+    def next(self, *extra: str, sizes: str = SIZES) -> int | None:
+        """`_next_section`: the steps up to the published section."""
         args = self.arguments(*extra)
         args.section_sizes = sizes
         return cli._next_section(args)
+
+    def command(self, *extra: str) -> None:
+        """`leveler rewrite next` itself: the locks, the published section's meanings."""
+        args = self.arguments(*extra)
+        args.handler(args)
+
+    def meanings_chapters(self) -> list[int]:
+        return sorted(
+            int(p.name[:2])
+            for p in (self.repo / "books" / f"{BOOK}-rewrite").glob("meanings/*.words.json")
+        )
 
     def records(self) -> dict[str, dict]:
         return read_records(self.run_dir / SECTIONS_FILE)
@@ -214,7 +238,7 @@ def test_the_next_section_is_prepared_while_this_one_is_retold(setup):
         return model(system, messages)
 
     setup.model = held
-    assert setup.next()
+    assert setup.next() == 0
     first, following = setup.sections()[:2]
     assert list(setup.records()) == [first.id]
     assert setup.prepared() == [f"{following.id}.json"]
@@ -303,7 +327,7 @@ def test_a_failing_preparation_leaves_the_section_and_its_book_as_without_it(
         return model(system, messages)
 
     setup.model = refusing
-    assert setup.next()
+    assert setup.next() == 0
     following = setup.sections()[1]
     assert f"preparing {following.id} failed" in capsys.readouterr().err
     assert setup.prepared() == []
@@ -342,5 +366,103 @@ def test_nothing_is_prepared_at_the_end_of_the_book(setup):
     files = setup.prepared()
     assert len(files) == 2  # the second section and the next chapter's, nothing after the last
     setup.model_calls.clear()
-    assert not setup.next()  # every section is written
+    assert setup.next() is None  # every section is written
     assert setup.model_calls == [] and setup.prepared() == files
+
+
+# --- the next writer starts while the meanings are written --------------------------------------
+
+
+def test_the_writer_lock_is_free_while_the_meanings_are_written(setup):
+    seen = []
+
+    def check(step, chapters):
+        seen.append(
+            (
+                ahead.a_writer_is_at_work(setup.run_dir),
+                ahead.meanings_are_being_written(setup.run_dir),
+            )
+        )
+
+    setup.on_meanings = check
+    setup.command()
+    assert setup.steps[-2:] == ["ambiguity", "meanings"]
+    assert seen == [(False, True), (False, True)]
+    assert not ahead.meanings_are_being_written(setup.run_dir)  # released at the end
+    assert setup.meanings_steps == [("ambiguity", [0]), ("meanings", [0])]
+    assert setup.meanings_chapters() == [0]
+
+
+def test_a_second_writer_started_meanwhile_writes_the_next_section_not_the_first_ones_meanings(
+    setup,
+):
+    def second_writer(step, chapters):
+        if step == "ambiguity" and chapters == [0]:
+            setup.command()  # the server starts it as soon as the writer lock is free
+
+    setup.on_meanings = second_writer
+    setup.command()
+    assert len(setup.records()) == 2
+    # the nested writer found the meanings lock held: it left its own section's meanings to the
+    # next writer and wrote nothing of the first one's, which the first process wrote once
+    assert setup.meanings_steps == [("ambiguity", [0]), ("meanings", [0])]
+    assert setup.meanings_chapters() == [0]
+    setup.command()  # the next writer writes the second section's missing meanings
+    assert setup.meanings_chapters() == [0, 1, 2]
+    assert ("meanings", [1]) in setup.meanings_steps
+
+
+def test_an_error_in_the_meanings_fails_the_process_after_the_section_was_published(setup):
+    def fail(step, chapters):
+        raise RuntimeError("the meanings reply was refused")
+
+    setup.on_meanings = fail
+    with pytest.raises(RuntimeError, match="refused"):
+        setup.command()
+    assert len(setup.records()) == 1
+    book = json.loads((setup.repo / "books/story-rewrite" / REWRITE_FILE).read_text())
+    assert [s["id"] for s in book["sections"]] == list(setup.records())
+    assert not ahead.meanings_are_being_written(setup.run_dir)  # both locks ended with it
+    assert not ahead.a_writer_is_at_work(setup.run_dir)
+
+
+def test_a_section_left_without_meanings_gets_them_from_the_next_writer(setup):
+    setup.on_meanings = lambda step, chapters: (_ for _ in ()).throw(RuntimeError("stopped"))
+    with pytest.raises(RuntimeError):
+        setup.command()
+    assert setup.meanings_chapters() == []
+    setup.meanings_steps.clear()
+    setup.on_meanings = lambda step, chapters: None
+    setup.command()
+    assert setup.meanings_chapters() == [0, 1]
+    # the catch-up for section 0 (its ambiguity pass in one step for the chapters it covers),
+    # then the new section's own
+    assert setup.meanings_steps == [
+        ("ambiguity", [0]),
+        ("meanings", [0]),
+        ("ambiguity", [1]),
+        ("meanings", [1]),
+    ]
+
+
+def test_with_the_meanings_lock_held_elsewhere_nothing_is_caught_up_or_written(setup, capsys):
+    setup.on_meanings = lambda step, chapters: (_ for _ in ()).throw(RuntimeError("stopped"))
+    with pytest.raises(RuntimeError):
+        setup.command()
+    setup.on_meanings = lambda step, chapters: None
+    with ahead.meanings_lock(setup.run_dir) as held:
+        assert held
+        setup.command()
+    assert len(setup.records()) == 2  # the section was written all the same
+    assert setup.meanings_chapters() == []
+    assert "left to the next writer" in capsys.readouterr().err
+
+
+def test_the_meanings_steps_are_made_in_batches_unless_told_to_call_directly(setup):
+    seen = []
+    setup.on_meanings = lambda step, chapters: seen.append(roles._direct_needed)
+    setup.command()
+    setup.command("--direct")
+    assert seen[0] is not None and seen[1] is not None  # inside `calling_in_batches`
+    assert seen[2] is None and seen[3] is None
+    assert roles._direct_needed is None  # outside the command: direct again

@@ -706,7 +706,9 @@ annotator. Roles are changed per run with `--role rewriter.model=...`.
   Every call logs settings, prompt hash, tokens, cache reads/writes, cost and whether a Message
   Batches call served it (half price). The write-ahead (`rewrite next --until-ahead`, one section per
   process, started detached from the server) uses batches for every call and calls directly only
-  when fewer than 2 written sections follow the reader.
+  when fewer than 2 written sections follow the reader. The process releases the run's lock when
+  the section is published and writes its meanings under a second lock, so the next writer starts
+  meanwhile.
 - **Cache annotations by source span and context.** Include the input revision, lexicon
   revision and model/prompt version. Reuse stable prompt prefixes when supported. Use inexpensive
   models for annotations and checks, and compare higher-cost rewriting only where it improves
