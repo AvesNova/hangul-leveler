@@ -625,11 +625,8 @@ def _meanings(args: argparse.Namespace) -> None:
     from .meanings import (
         DEFAULT_GLOSSER,
         GLOSSER,
-        GRAMMAR,
-        WORDS,
         save_meanings,
-        write_grammar,
-        write_meanings,
+        write_both,
     )
     from .roles import Calls, roles_with
 
@@ -642,14 +639,14 @@ def _meanings(args: argparse.Namespace) -> None:
     out = args.out or path.parent / "meanings"
     calls = Calls(roles, out / "calls", SpendCeiling(args.max_cost))
     (out / "calls").mkdir(parents=True, exist_ok=True)
-    writers = {WORDS: write_meanings, GRAMMAR: write_grammar}
-    for kind in args.kind:
-        meanings = writers[kind](
-            calls,
-            chapter["layout"].paragraph_texts,
-            chapter["units"],
-            f"{args.book}/{args.chapter}/{kind}",
-        )
+    results = write_both(
+        calls,
+        chapter["layout"].paragraph_texts,
+        chapter["units"],
+        f"{args.book}/{args.chapter}",
+        args.kind,
+    )
+    for kind, meanings in results.items():
         saved = save_meanings(
             out, args.chapter, kind, chapter["version"], roles[GLOSSER].model, meanings
         )

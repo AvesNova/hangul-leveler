@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 
 from leveler.books.glossary.calls import CUT_OFF_REASONS, Budget, call_with_retries
 
@@ -120,7 +121,8 @@ class ReplyCutOff(RuntimeError):
 
 
 class Calls:
-    """Makes and logs the calls of one run."""
+    """Makes and logs the calls of one run. Safe to use from several threads at once (calls that
+    do not depend on each other are made together, see `together.py`)."""
 
     def __init__(
         self,
@@ -134,18 +136,21 @@ class Calls:
         self.budget = budget
         self.provider_factory = provider_factory or provider_for
         self.providers: dict[str, Provider] = {}
+        self._lock = Lock()  # guards the provider cache, the prompt files and the log
 
     def _provider(self, role: str) -> Provider:
-        if role not in self.providers:
-            self.providers[role] = self.provider_factory(self.roles[role])
-        return self.providers[role]
+        with self._lock:
+            if role not in self.providers:
+                self.providers[role] = self.provider_factory(self.roles[role])
+            return self.providers[role]
 
     def _save_prompt(self, system: str) -> str:
         digest = hashlib.sha256(system.encode()).hexdigest()[:12]
         path = self.directory / "prompts" / f"{digest}.txt"
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(system, encoding="utf-8")
+        with self._lock:
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(system, encoding="utf-8")
         return digest
 
     def text(
@@ -190,7 +195,7 @@ class Calls:
             "network_errors": result.network_errors,
             "request_id": completion.request_id,
         }
-        with open(self.directory / "calls.jsonl", "a", encoding="utf-8") as file:
+        with self._lock, open(self.directory / "calls.jsonl", "a", encoding="utf-8") as file:
             file.write(json.dumps(record, ensure_ascii=False) + "\n")
         if completion.stop_reason in CUT_OFF_REASONS:
             raise ReplyCutOff(f"{role} reply for {section} stopped at the output limit")

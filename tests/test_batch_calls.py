@@ -189,3 +189,34 @@ def test_other_providers_refuse_batch_calls():
         ),
         Completion,
     )
+
+
+def test_calls_from_worker_threads_go_through_batches_unless_a_direct_call_is_needed(monkeypatch):
+    """`calling_in_batches` is a process-wide switch: providers made in worker threads read it,
+    and the direct-needed callable is asked per call."""
+    from leveler.rewrite import roles
+    from leveler.rewrite.roles import RoleSettings, calling_in_batches, provider_for
+    from leveler.rewrite.together import run_together
+
+    def three_calls(direct):
+        client = FakeClient(["ended"], [succeeded()] * 3)
+        monkeypatch.setattr(
+            roles,
+            "make_provider",
+            lambda name, model, **options: AnthropicProvider(
+                model,
+                client=client,
+                sleep=lambda seconds: None,
+                **{"direct_needed": options["direct_needed"]},
+            ),
+        )
+        with calling_in_batches(lambda: direct):
+            completions = run_together(
+                [lambda: ask(provider_for(RoleSettings())) for _ in range(3)]
+            )
+        return client, completions
+
+    client, completions = three_calls(direct=False)
+    assert len(client.created) == 3 and not client.streams and all(c.batch for c in completions)
+    client, completions = three_calls(direct=True)
+    assert len(client.streams) == 3 and not client.created and not any(c.batch for c in completions)

@@ -7,11 +7,14 @@ Two separate calls per chapter, so word meanings and grammar explanations can ch
 - grammar: every particle, ending and other grammar unit, its job here; a construction spread
   over several units is explained once, on its first unit.
 
-The model gets the passage twice: as plain text (cached, the same for every batch), to read it
+The model gets the passage twice: as plain text (the same for every batch), to read it
 the way it reads any prose, and as numbered units grouped by sentence (dictionary form and form
 as written), to know exactly which units to explain. Our analysis numbers the units, so every
 answer lines up with a word id of the reader by construction. Units are asked in batches that
-end on a sentence boundary; a unit a reply skips is asked again once.
+end on a sentence boundary; a unit a reply skips is asked again once. The calls of a round do not
+depend on each other and go out together (so do the words and grammar calls of a chapter,
+`write_both`); replies are merged in batch order, so the result does not depend on which arrives
+first.
 
 The result is stored per chapter as `meanings/<chapter>.<kind>.json` next to the book, keyed by
 the reader's word ids and the chapter version they belong to.
@@ -29,6 +32,7 @@ from leveler.books.rewritten import meanings_file
 from leveler.text import tags
 
 from .roles import Calls, RoleSettings
+from .together import run_together
 
 GLOSSER = "glosser"
 DEFAULT_GLOSSER = RoleSettings(model="claude-haiku-5-5", max_tokens=32000)
@@ -199,25 +203,38 @@ def batches(items: list[Item], size: int = BATCH_UNITS) -> list[list[Item]]:
     return result
 
 
+def _replies(
+    calls: Calls,
+    system: str,
+    schema: dict,
+    paragraphs: list[str],
+    chunks: list[list[Item]],
+    label: str,
+) -> list[dict]:
+    """The reply to every chunk, in chunk order, all asked at once. The passage is sent without
+    a `cache_control` marker: with every chunk in flight together no call can read another's
+    cache, so the marker would only add the cache-write surcharge."""
+    passage = {"type": "text", "text": passage_text(paragraphs)}
+
+    def ask(chunk: list[Item]) -> dict:
+        content = [passage, {"type": "text", "text": units_text(paragraphs, chunk)}]
+        return calls.json(GLOSSER, system, [{"role": "user", "content": content}], label, schema)
+
+    return run_together([lambda chunk=chunk: ask(chunk) for chunk in chunks])
+
+
 def write_meanings(calls: Calls, paragraphs: list[str], units: dict, label: str) -> dict[str, dict]:
     """word id -> {lemma, surface, meaning} for every content word, asked in batches with the
-    whole passage cached in front; one retry for the units the replies skipped. A unit still
-    without a meaning is left out."""
+    whole passage in front, the batches of a round at once; one retry round for the units the
+    replies skipped. A unit still without a meaning is left out."""
     items = numbered_items(paragraphs, units, WORDS)
-    passage = {
-        "type": "text",
-        "text": passage_text(paragraphs),
-        "cache_control": {"type": "ephemeral"},
-    }
     meanings: dict[int, str] = {}
     pending = items
     for _ in range(2):
-        for batch in batches(pending):
-            content = [passage, {"type": "text", "text": units_text(paragraphs, batch)}]
-            reply = calls.json(
-                GLOSSER, WORDS_SYSTEM, [{"role": "user", "content": content}], label, SCHEMA
-            )
-            numbers = {item.number for item in batch}
+        chunks = batches(pending)
+        replies = _replies(calls, WORDS_SYSTEM, SCHEMA, paragraphs, chunks, label)
+        for chunk, reply in zip(chunks, replies, strict=True):
+            numbers = {item.number for item in chunk}
             for entry in reply["meanings"]:
                 if entry["number"] in numbers and entry["meaning"].strip():
                     meanings.setdefault(entry["number"], entry["meaning"].strip())
@@ -239,27 +256,16 @@ def write_grammar(calls: Calls, paragraphs: list[str], units: dict, label: str) 
     """grammar word id -> {lemma, surface, form, meaning, group} for every grammar unit: `group`
     lists the word ids of its construction in reading order (just its own for a piece on its
     own), and every piece of a construction carries the construction's form and meaning. Asked
-    in batches like the words; one retry for grammar pieces no entry covered."""
+    in batches like the words; one retry round for grammar pieces no entry covered."""
     items = numbered_items(paragraphs, units, GRAMMAR)
     by_number = {item.number: item for item in items}
-    passage = {
-        "type": "text",
-        "text": passage_text(paragraphs),
-        "cache_control": {"type": "ephemeral"},
-    }
     found: dict[int, dict] = {}
     pending = [item for item in items if item.grammar]
     for _ in range(2):
-        for batch in batches(_with_sentences(items, pending)):
-            content = [passage, {"type": "text", "text": units_text(paragraphs, batch)}]
-            reply = calls.json(
-                GLOSSER,
-                GRAMMAR_SYSTEM,
-                [{"role": "user", "content": content}],
-                label,
-                GRAMMAR_SCHEMA,
-            )
-            numbers = {item.number for item in batch}
+        chunks = batches(_with_sentences(items, pending))
+        replies = _replies(calls, GRAMMAR_SYSTEM, GRAMMAR_SCHEMA, paragraphs, chunks, label)
+        for chunk, reply in zip(chunks, replies, strict=True):
+            numbers = {item.number for item in chunk}
             for entry in reply["explanations"]:
                 pieces = sorted({n for n in entry["numbers"] if n in numbers})
                 fresh = [n for n in pieces if by_number[n].grammar and n not in found]
@@ -280,6 +286,22 @@ def write_grammar(calls: Calls, paragraphs: list[str], units: dict, label: str) 
         for item in items
         if item.number in found
     }
+
+
+def write_both(
+    calls: Calls, paragraphs: list[str], units: dict, label: str, kinds: list[str]
+) -> dict[str, dict[str, dict]]:
+    """kind -> meanings for each of `kinds`, the kinds written at the same time (the words'
+    calls and the grammar's use only the passage and their own units, never each other's
+    replies)."""
+    writers = {WORDS: write_meanings, GRAMMAR: write_grammar}
+    results = run_together(
+        [
+            lambda kind=kind: writers[kind](calls, paragraphs, units, f"{label}/{kind}")
+            for kind in kinds
+        ]
+    )
+    return dict(zip(kinds, results, strict=True))
 
 
 def _with_sentences(items: list[Item], pending: list[Item]) -> list[Item]:

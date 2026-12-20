@@ -1,21 +1,28 @@
 """Meanings in context: numbering by sentence, lining replies up with word ids, one retry."""
 
 import json
+import threading
 from types import SimpleNamespace
 
+import pytest
+
 from leveler.books.glossary.calls import Budget as SpendCeiling
+from leveler.rewrite import meanings as meanings_module
 from leveler.rewrite.meanings import (
     DEFAULT_GLOSSER,
     GLOSSER,
+    GRAMMAR_SYSTEM,
     WORDS,
+    WORDS_SYSTEM,
     batches,
     numbered_items,
     passage_text,
     units_text,
+    write_both,
     write_grammar,
     write_meanings,
 )
-from leveler.rewrite.providers import FakeProvider, content_text
+from leveler.rewrite.providers import FakeProvider, ProviderError, content_text
 from leveler.rewrite.roles import Calls
 from leveler.text import tags
 
@@ -142,3 +149,124 @@ def test_the_commands_with_one_role_take_its_settings_like_the_loop():
         assert (roles[role].provider, roles[role].model) == ("openrouter", "some/model")
     with pytest.raises(SystemExit, match="unknown role"):
         roles_with(_role_overrides(["rewriter.model=m"]), {GLOSSER: DEFAULT_GLOSSER})
+
+
+# --- calls that do not depend on each other go out together ------------------------------------
+
+WAIT_SECONDS = 5  # a failing test fails on an assertion after this long, it does not hang
+
+
+def fake_calls(tmp_path, model):
+    return Calls(
+        {GLOSSER: DEFAULT_GLOSSER},
+        tmp_path,
+        SpendCeiling(None),
+        provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
+    )
+
+
+def numbers_asked(messages):
+    text = content_text(messages[-1]["content"])
+    return [int(line.split(".")[0]) for line in text.splitlines() if line.startswith("  ")]
+
+
+def two_word_chunks(monkeypatch):
+    """Chunks of the five words: [1, 2, 3] and [4, 5]."""
+    monkeypatch.setattr(meanings_module, "batches", lambda items: batches(items, size=2))
+
+
+def test_the_chunks_of_a_round_are_asked_at_once_and_merged_in_chunk_order(monkeypatch, tmp_path):
+    """The first chunk's reply is held until the second chunk's reply has been given: a serial
+    order would time out; the result is what the serial order gave."""
+    two_word_chunks(monkeypatch)
+    second_answered = threading.Event()
+
+    def model(system, messages):
+        numbers = numbers_asked(messages)
+        if numbers[0] == 1:
+            assert second_answered.wait(WAIT_SECONDS), "the second chunk was not asked meanwhile"
+        reply = json.dumps({"meanings": [{"number": n, "meaning": f"m{n}"} for n in numbers]})
+        if numbers[0] == 4:
+            second_answered.set()
+        return reply
+
+    meanings = write_meanings(fake_calls(tmp_path, model), PARAGRAPHS, UNITS, "test")
+    assert {word_id: entry["meaning"] for word_id, entry in meanings.items()} == {
+        "0:0": "m1",
+        "0:4": "m2",
+        "0:8": "m3",
+        "0:13": "m4",
+        "0:17": "m5",
+    }
+
+
+def test_the_retry_round_asks_its_chunks_at_once_too(monkeypatch, tmp_path):
+    two_word_chunks(monkeypatch)
+    rounds = []
+    started = threading.Barrier(2, timeout=WAIT_SECONDS)
+
+    def model(system, messages):
+        numbers = numbers_asked(messages)
+        rounds.append(numbers)
+        if len(rounds) <= 2:  # round one: answer only the first unit of each chunk
+            answered = numbers[:1]
+        else:
+            started.wait()  # both retry chunks must be in flight together
+            answered = numbers
+        return json.dumps({"meanings": [{"number": n, "meaning": f"m{n}"} for n in answered]})
+
+    meanings = write_meanings(fake_calls(tmp_path, model), PARAGRAPHS, UNITS, "test")
+    assert sorted(entry["meaning"] for entry in meanings.values()) == [f"m{n}" for n in range(1, 6)]
+    assert sorted(rounds[2:]) == [[2, 3], [5]]  # the retry asks the skipped units 2, 3 and 5
+
+
+def test_the_passage_is_not_marked_for_caching(monkeypatch, tmp_path):
+    two_word_chunks(monkeypatch)
+    seen = []
+
+    def model(system, messages):
+        seen.append(messages)
+        return json.dumps({"meanings": []})
+
+    write_meanings(fake_calls(tmp_path, model), PARAGRAPHS, UNITS, "test")
+    assert seen and all("cache_control" not in json.dumps(messages) for messages in seen)
+
+
+def test_words_and_grammar_are_written_at_the_same_time(tmp_path):
+    """The words call is held until the grammar call has started and the other way round."""
+    words_started, grammar_started = threading.Event(), threading.Event()
+
+    def model(system, messages):
+        if system == WORDS_SYSTEM:
+            words_started.set()
+            assert grammar_started.wait(WAIT_SECONDS), "grammar was not asked meanwhile"
+            numbers = numbers_asked(messages)
+            return json.dumps({"meanings": [{"number": n, "meaning": f"m{n}"} for n in numbers]})
+        assert system == GRAMMAR_SYSTEM
+        grammar_started.set()
+        assert words_started.wait(WAIT_SECONDS), "words were not asked meanwhile"
+        explanations = [{"numbers": [2], "form": "이/가", "meaning": "subject"}]
+        return json.dumps({"explanations": explanations})
+
+    results = write_both(
+        fake_calls(tmp_path, model), PARAGRAPHS, UNITS, "test", ["grammar", "words"]
+    )
+    assert list(results) == ["grammar", "words"]
+    assert set(results["grammar"]) == {"0:2"} and results["grammar"]["0:2"]["meaning"] == "subject"
+    assert len(results["words"]) == 5
+
+
+def test_an_error_in_one_chunk_reaches_the_caller_after_the_others_finished(monkeypatch, tmp_path):
+    two_word_chunks(monkeypatch)
+    finished = []
+
+    def model(system, messages):
+        numbers = numbers_asked(messages)
+        if numbers[0] == 1:
+            raise ProviderError("refused", retryable=False)
+        finished.append(numbers)
+        return json.dumps({"meanings": []})
+
+    with pytest.raises(ProviderError, match="refused"):
+        write_meanings(fake_calls(tmp_path, model), PARAGRAPHS, UNITS, "test")
+    assert finished == [[4, 5]]
