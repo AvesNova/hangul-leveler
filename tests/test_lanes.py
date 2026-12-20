@@ -16,6 +16,7 @@ from leveler.lanes.block import (
     card_timing,
     cards_left,
     draw_next_item,
+    new_card_has_started,
     recall_at,
 )
 from leveler.lanes.memory import CardMemory, card_grade, fuzz_delta, fuzzed_interval, review
@@ -140,18 +141,19 @@ def test_quotas_are_even_and_fall_back_on_the_buckets_that_have_spare_words():
     assert sum(bucket_quotas(dict.fromkeys(BUCKETS, 2), 12).values()) == 8
 
 
-def test_a_section_gets_twenty_words_four_a_lane_balanced_over_the_buckets():
+def test_a_section_gets_thirty_words_six_a_lane_balanced_over_the_buckets():
     draw = draw_section(candidates(60, "in"), candidates(400, "out"), SETTINGS, seed=7)
     assert draw.band == (0.10, 0.70) and len(draw.bands_tried) == 1
-    assert Counter(word.lane for word in draw.words) == dict.fromkeys("ABCDE", 4)
-    assert len({word.candidate.word for word in draw.words}) == 20
+    assert Counter(word.lane for word in draw.words) == dict.fromkeys("ABCDE", 6)
+    assert len({word.candidate.word for word in draw.words}) == 30
     for word in draw.words:
         in_text = word.candidate.word.startswith("in")
         assert word.lane in (IN_TEXT_LANES if in_text else OUT_OF_TEXT_LANES)
         assert word.bucket == draw.thresholds.bucket(word.candidate)
-    # every lane holds one word of each bucket
+    # six words do not split evenly over four buckets: every lane holds one or two of each
     for lane in "ABCDE":
-        assert sorted(w.bucket for w in draw.words if w.lane == lane) == sorted(BUCKETS)
+        counts = Counter(w.bucket for w in draw.words if w.lane == lane)
+        assert set(counts) == set(BUCKETS) and set(counts.values()) <= {1, 2}
 
 
 def test_every_draw_is_logged_with_the_probability_it_had_and_can_be_drawn_again():
@@ -161,8 +163,9 @@ def test_every_draw_is_logged_with_the_probability_it_had_and_can_be_drawn_again
         assert 0 < word.selection_probability <= 1
         lanes = IN_TEXT_LANES if word.pool == "in_text" else OUT_OF_TEXT_LANES
         assert word.lane_probabilities == dict.fromkeys(lanes, 1 / len(lanes))
-        assert (word.timing is not None) == (word.lane in "BC")
-        assert word.timing_probability == (0.5 if word.lane in "BC" else None)
+        assert (word.first_card is not None) == (word.lane in "BC")
+        assert (word.first_card_probability is not None) == (word.lane in "BC")
+        assert (word.lead_sections is not None) == (word.first_card == "lead")
         assert 1.0 <= word.probe_delay_days <= 7.0
     assert draw.seed == "11"
     assert draw_section(candidates(60, "in"), candidates(400, "out"), SETTINGS, seed=11) == draw
@@ -171,26 +174,30 @@ def test_every_draw_is_logged_with_the_probability_it_had_and_can_be_drawn_again
 
 
 def test_draws_follow_their_stated_probabilities_over_many_seeds():
-    lanes, timings, delays = Counter(), Counter(), []
+    lanes, first_cards, delays = Counter(), Counter(), []
     picked = Counter()
     runs = 600
     for seed in range(runs):
-        draw = draw_section(candidates(24, "in"), candidates(40, "out"), SETTINGS, seed)
+        draw = draw_section(candidates(24, "in"), candidates(40, "out"), SETTINGS, seed, 6)
         for word in draw.words:
             if word.candidate.word == "in5":
                 picked["in5"] += 1
                 lanes[word.lane] += 1
-            if word.timing:
-                timings[word.timing] += 1
+            if word.first_card:
+                first_cards[word.first_card, word.lead_sections] += 1
             delays.append(math.log(word.probe_delay_days))
     # the chance of being tracked is the logged one: the bucket's quota over its size
     pool = draw.in_text_pool
     in5 = next(candidate for candidate in pool if candidate.word == "in5")
     bucket_size = sum(draw.thresholds.bucket(c) == draw.thresholds.bucket(in5) for c in pool)
-    assert picked["in5"] / runs == pytest.approx(3 / bucket_size, abs=0.07)
+    quota = next(w.bucket_quota for w in draw.words if w.bucket == draw.thresholds.bucket(in5))
+    assert picked["in5"] / runs == pytest.approx(quota / bucket_size, abs=0.07)
     for lane in IN_TEXT_LANES:
         assert lanes[lane] / picked["in5"] == pytest.approx(1 / 3, abs=0.09)
-    assert timings["pre_teach"] / sum(timings.values()) == pytest.approx(0.5, abs=0.03)
+    total = sum(first_cards.values())
+    assert first_cards["after", None] / total == pytest.approx(0.2, abs=0.03)
+    for lead in SETTINGS.lead_sections:
+        assert first_cards["lead", lead] / total == pytest.approx(0.8 / 4, abs=0.03)
     # log-uniform between 1 and 7 days: the mean of the logarithm is half of ln 7
     assert sum(delays) / len(delays) == pytest.approx(math.log(7) / 2, abs=0.03)
 
@@ -202,7 +209,7 @@ def test_the_band_is_widened_and_logged_when_it_holds_too_few_words():
         {"band": [0.10, 0.70], "in_text_candidates": 5},
         {"band": [0.05, 0.85], "in_text_candidates": 25},
     ]
-    assert draw.band == (0.05, 0.85) and len(draw.words) == 20
+    assert draw.band == (0.05, 0.85) and len(draw.words) == 30
     assert all(0.05 <= word.candidate.tap_chance <= 0.85 for word in draw.words)
 
 
@@ -214,15 +221,47 @@ def test_with_too_few_candidates_the_lanes_shrink_together():
     assert nothing.words == [] and nothing.thresholds is None
 
 
-def test_a_section_assigned_late_cannot_be_pre_taught_and_says_so_in_the_probability():
-    draw = draw_section(candidates(60, "in"), candidates(400, "out"), SETTINGS, seed=7, late=True)
-    timed = [word for word in draw.words if word.lane in "BC"]
-    assert {(word.timing, word.timing_probability) for word in timed} == {("after", 1.0)}
+def timed_words(sections_before: int | None, seed: int = 7) -> list:
+    draw = draw_section(
+        candidates(60, "in"), candidates(400, "out"), SETTINGS, seed, sections_before
+    )
+    return [word for word in draw.words if word.lane in "BC"]
+
+
+def test_a_section_already_opened_or_read_gets_the_after_first_card_with_probability_one():
+    timed = timed_words(None)
+    assert {(w.first_card, w.lead_sections, w.first_card_probability) for w in timed} == {
+        ("after", None, 1.0)
+    }
+
+
+@pytest.mark.parametrize("sections_before", [0, 1, 2, 3, 5, 6, 9])
+def test_a_lead_is_drawn_only_among_those_the_distance_allows(sections_before):
+    possible = [lead for lead in SETTINGS.lead_sections if lead <= sections_before]
+    outcomes = {}
+    for seed in range(40):
+        for word in timed_words(sections_before, seed):
+            assert (word.first_card == "lead") == (word.lead_sections is not None)
+            if word.first_card == "lead":
+                assert word.lead_sections in possible
+                expected = (1 - SETTINGS.first_card_after_probability) / len(possible)
+            else:
+                expected = SETTINGS.first_card_after_probability
+            assert word.first_card_probability == pytest.approx(expected)
+            outcomes[word.first_card, word.lead_sections] = word.first_card_probability
+    # every possible outcome came up, and their recorded probabilities sum to one
+    assert set(outcomes) == {("after", None)} | {("lead", lead) for lead in possible}
+    assert sum(outcomes.values()) == pytest.approx(1.0)
+
+
+def test_the_next_section_can_only_be_taught_right_before_it():
+    assert {w.lead_sections for w in timed_words(0) if w.first_card == "lead"} == {0}
+    assert {w.first_card_probability for w in timed_words(0)} == {0.8, 0.2}
 
 
 def test_the_probe_is_drawn_once_at_assignment_and_only_its_time():
     draw = draw_section(candidates(60, "in"), candidates(400, "out"), SETTINGS, seed=21)
-    assert len({word.probe_delay_days for word in draw.words}) == 20  # a delay of its own each
+    assert len({word.probe_delay_days for word in draw.words}) == 30  # a delay of its own each
     # whether a probe has a reveal is no draw any more: the kind of item decides it
     assert not hasattr(draw.words[0], "probe_verified")
     assert not hasattr(SETTINGS, "probe_verified_share") and SETTINGS.extra_reveal_share == 0.30
@@ -333,14 +372,21 @@ def test_reading_time_of_a_section_caps_a_page_left_open():
 # ---- the block's next item ---------------------------------------------------------------
 
 
-def tracked(word: str, lane: str, timing: str | None = None, probe_days: float = 3.0) -> dict:
+def tracked(
+    word: str,
+    lane: str,
+    first_card: str | None = None,
+    probe_days: float = 3.0,
+    lead_sections: int | None = None,
+) -> dict:
     return {
         "word": word,
         "part_of_speech": "NOUN",
         "gloss": f"meaning of {word}",
         "lane": lane,
         "pool": "out_of_text" if lane in "AE" else "in_text",
-        "timing": timing,
+        "first_card": first_card,
+        "lead_sections": lead_sections,
         "probe_due": (START + timedelta(days=probe_days)).isoformat(),
     }
 
@@ -413,10 +459,10 @@ def answer_probe(state: LaneState, word: str) -> None:
     state.apply(probe | {"screens": []})
 
 
-def test_new_cards_start_in_the_block_their_timing_says_and_lanes_d_and_e_have_none():
+def test_new_cards_start_in_the_block_their_first_card_says_and_lanes_d_and_e_have_none():
     words = [
         tracked("a", "A"),
-        tracked("pre", "B", "pre_teach"),
+        tracked("pre", "B", "lead", lead_sections=0),
         tracked("post", "C", "after"),
         tracked("d", "D"),
         tracked("e", "E"),
@@ -426,6 +472,38 @@ def test_new_cards_start_in_the_block_their_timing_says_and_lanes_d_and_e_have_n
     assert showable(state, START) == [("a", ITEM_CARD, "new"), ("pre", ITEM_CARD, "new")]
     block.chapter = 1  # the block after the section that contains the words
     assert [word for word, _, _ in showable(state, START)] == ["a", "pre", "post"]
+
+
+def test_a_new_card_starts_in_the_block_before_the_section_its_lead_names():
+    """Words of section 6 (chapter 6): lane A and lead 0 start in the block after section 5,
+    lead 2 after section 3, lead 6 after section -1 (the experiment's first block, which is
+    the block after the section before the first)."""
+    words = [
+        tracked("a", "A"),
+        tracked("lead0", "B", "lead", lead_sections=0),
+        tracked("lead2", "C", "lead", lead_sections=2),
+        tracked("lead6", "B", "lead", lead_sections=6),
+        tracked("after", "C", "after"),
+    ]
+    state = state_with(words, chapter=6)
+    block = state.blocks["b1"]
+
+    def started(last_section_read: int) -> set[str]:
+        block.chapter = last_section_read  # a section-end block: the section just read
+        return {
+            w
+            for w, tracked_word in state.words.items()
+            if new_card_has_started(tracked_word, block)
+        }
+
+    assert started(-1) == {"lead6"}
+    assert started(2) == {"lead6"}
+    assert started(3) == {"lead6", "lead2"}
+    assert started(4) == {"lead6", "lead2"}
+    assert started(5) == {"lead6", "lead2", "lead0", "a"}
+    assert started(6) == {"lead6", "lead2", "lead0", "a", "after"}
+    block.book = "another"  # a block of another book starts nothing
+    assert started(6) == set()
 
 
 def test_a_probe_item_is_due_from_its_time_on_and_only_words_without_cards_have_one():
@@ -680,7 +758,9 @@ def test_extra_items_have_no_limit_and_only_a_missing_filler_ends_the_wait():
 
 def test_a_word_whose_readings_are_reviews_is_judged_at_its_next_reading():
     """The same memory state in two words; one is read 600 seconds into the next section."""
-    state = state_with([tracked("b", "B", "pre_teach"), tracked("c", "C", "pre_teach")])
+    state = state_with(
+        [tracked("b", "B", "lead", lead_sections=0), tracked("c", "C", "lead", lead_sections=0)]
+    )
     start = {"kind": "block_start", "time": START.isoformat(), "block": "b2", "book": "story"}
     start |= {"chapter": 1, "seed": "5", "expected_return_seconds": 1800.0}
     start |= {"trigger": "section_end"}

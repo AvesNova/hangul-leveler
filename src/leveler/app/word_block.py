@@ -25,7 +25,7 @@ when the item is shown, before any answer:
   probe item   (lanes D and E) never: the first tap alone. It is logged and nothing else.
   extra item   with the chance `LaneSettings.extra_reveal_share`.
 The page learns the word, the screens and the meaning of an item and nothing else: not its
-kind, the lane, the timing arm or the bucket.
+kind, the lane, the lead, the first-card kind or the bucket.
 
 Learner evidence (the observation log the learner model is fitted on), on the four buttons:
   - the first showing of a word's card and every extra item are written as ordinary
@@ -1007,35 +1007,44 @@ class WordBlocks:
     def assign_sections(
         self, book_path: Path, chapter: int, views: list[PageView], now: datetime
     ) -> None:
-        """Assign words for the section after the one just read (it is normally written
-        already), and for the one just read if it has none (the experiment's first block, or
-        a section the reader opened without a block before it). A section the reader has
-        already been shown a page of is late: its words cannot be pre-taught."""
+        """Assign words for every written section from the one just read (if it has none: the
+        experiment's first block, or a section the reader opened without a block before it) up
+        to the longest lead after it, each with the sections the reader still reads before it
+        (`sections_before`). A section at or before `chapter` or one the reader has already
+        been shown a page of has None: no lead is possible. The section right after `chapter`
+        not being written yet is logged as skipped; further ones are left for a later block."""
         book = book_path.parent.name
         written = len(self.reader.chapters(book_path))
         opened = {view.shown.chapter for view in views if view.shown.book == book}
-        for section in (chapter, chapter + 1):
+        last = chapter + 1 + max(self.settings.lead_sections)
+        for section in range(chapter, last + 1):
             if (book, section) in self.state.assigned_sections:
                 continue
             if section >= written:
-                self.skip_assignment(book, section, SKIPPED_NOT_WRITTEN_YET, now)
+                if section <= chapter + 1:
+                    self.skip_assignment(book, section, SKIPPED_NOT_WRITTEN_YET, now)
                 continue
-            self.assign_section(book_path, section, section <= chapter or section in opened, now)
+            late = section <= chapter or section in opened
+            self.assign_section(book_path, section, None if late else section - chapter - 1, now)
 
     def skip_assignment(self, book: str, chapter: int, reason: str, now: datetime) -> None:
         self.write(events.KIND_ASSIGNMENT_SKIPPED, now, book=book, chapter=chapter, reason=reason)
 
-    def assign_section(self, book_path: Path, chapter: int, late: bool, now: datetime) -> None:
+    def assign_section(
+        self, book_path: Path, chapter: int, sections_before: int | None, now: datetime
+    ) -> None:
         book = book_path.parent.name
         # a word that was an extra item is never assigned to a lane
         tracked = set(self.state.words) | self.state.extra_words
-        in_text = self.candidates.in_text(book_path, chapter, tracked)
+        in_text = self.candidates.in_text(book_path, chapter, tracked, sections_before or 0)
         out_of_text = self.candidates.out_of_text(book_path, tracked)
         if in_text is None or out_of_text is None:
             self.skip_assignment(book, chapter, "no_learner_model", now)
             return
         candidates, excluded = in_text
-        draw = draw_section(candidates, out_of_text, self.settings, self.new_seed(), late)
+        draw = draw_section(
+            candidates, out_of_text, self.settings, self.new_seed(), sections_before
+        )
         if not draw.words:
             self.skip_assignment(book, chapter, "no_candidates", now)
             return
@@ -1047,7 +1056,7 @@ class WordBlocks:
             book=book,
             chapter=chapter,
             section=quiz["section"] if quiz else None,
-            late=late,
+            sections_before=sections_before,
             seed=draw.seed,
             settings=self.settings.to_dict(),
             learner_model=learner.fingerprint if learner else None,
@@ -1169,8 +1178,9 @@ def assignment_fields(draw: SectionDraw, excluded: dict[str, int], now: datetime
                 "selection_probability": word.selection_probability,
                 "lane": word.lane,
                 "lane_probabilities": word.lane_probabilities,
-                "timing": word.timing,
-                "timing_probability": word.timing_probability,
+                "first_card": word.first_card,
+                "lead_sections": word.lead_sections,
+                "first_card_probability": word.first_card_probability,
                 "probe_delay_days": word.probe_delay_days,
                 "probe_due": (now + timedelta(days=word.probe_delay_days)).isoformat(),
             }

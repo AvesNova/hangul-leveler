@@ -84,7 +84,8 @@ class TrackedWord:
     pool: str
     book: str
     chapter: int  # the section (the rewritten book's chapter index) it was assigned for
-    timing: str | None
+    first_card: str | None  # `FIRST_CARD_LEAD`, `FIRST_CARD_AFTER` or None (lanes without)
+    lead_sections: int | None  # sections before `chapter` its first card may start
     assigned_at: datetime
     probe_due: datetime
     probe_done: bool = False
@@ -243,7 +244,8 @@ class LaneState:
                 word["pool"],
                 event["book"],
                 event["chapter"],
-                word["timing"],
+                word["first_card"],
+                word["lead_sections"],
                 datetime.fromisoformat(event["time"]),
                 datetime.fromisoformat(word["probe_due"]),
             )

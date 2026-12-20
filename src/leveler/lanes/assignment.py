@@ -15,8 +15,11 @@ order written here, so an assignment can be reproduced from its log line):
    counts allow.
 5. Out-of-text words: the out-of-text candidates in the same band, put in the buckets made by
    the in-text medians, drawn and dealt the same way.
-6. Per word, in dealt order (in-text first): the timing arm (lanes B and C) and the probe
-   delay (log-uniform).
+6. Per word, in dealt order (in-text first): for lanes B and C one uniform number, below
+   `first_card_after_probability` meaning the first card comes after the section (always drawn,
+   even when the section is already opened or read); then, when it comes with a lead, one
+   integer index into the leads that are still possible (those `<= sections_before`); then the
+   probe delay (log-uniform).
 """
 
 from __future__ import annotations
@@ -28,13 +31,13 @@ from dataclasses import dataclass
 import numpy as np
 
 from leveler.lanes.settings import (
+    FIRST_CARD_AFTER,
+    FIRST_CARD_LEAD,
     IN_TEXT_LANES,
     OUT_OF_TEXT_LANES,
     POOL_IN_TEXT,
     POOL_OUT_OF_TEXT,
     TIMED_LANES,
-    TIMING_AFTER,
-    TIMING_PRE_TEACH,
     LaneSettings,
 )
 
@@ -79,8 +82,9 @@ class DrawnWord:
     bucket_quota: int  # words drawn from the bucket
     lane: str
     lane_probabilities: dict[str, float]
-    timing: str | None  # lanes B and C only
-    timing_probability: float | None  # of the arm drawn
+    first_card: str | None  # FIRST_CARD_LEAD or FIRST_CARD_AFTER; lanes B and C only
+    lead_sections: int | None  # sections before the word's section its first card starts
+    first_card_probability: float | None  # of exactly what was drawn
     probe_delay_days: float
 
     @property
@@ -149,11 +153,12 @@ def draw_section(
     out_of_text: Sequence[Candidate],
     settings: LaneSettings,
     seed: int,
-    late: bool = False,
+    sections_before: int | None = 0,
 ) -> SectionDraw:
-    """Draw one section's tracked words (see the module docstring). `late`: the section was
-    already read when it is assigned, so pre-teaching is impossible and every lane B and C
-    word gets the "after" arm with probability 1."""
+    """Draw one section's tracked words (see the module docstring). `sections_before`:
+    the sections the reader still reads before this one (0: it is the next section); None: it
+    was already opened or read, so no lead is possible and every lane B and C word gets the
+    "after" first card with probability 1."""
     generator = np.random.default_rng(seed)
     wanted_in_text = settings.words_per_lane * len(IN_TEXT_LANES)
     bands_tried = []
@@ -193,15 +198,21 @@ def draw_section(
         (POOL_OUT_OF_TEXT, OUT_OF_TEXT_LANES, out_of_text_drawn),
     ):
         for candidate, bucket, bucket_size, bucket_quota, lane in drawn:
-            timing = timing_probability = None
+            first_card = lead_sections = first_card_probability = None
             if lane in TIMED_LANES:
-                pre_teach = float(generator.random()) < settings.pre_teach_probability
-                if late:
-                    timing, timing_probability = TIMING_AFTER, 1.0
-                elif pre_teach:
-                    timing, timing_probability = TIMING_PRE_TEACH, settings.pre_teach_probability
+                after = float(generator.random()) < settings.first_card_after_probability
+                if sections_before is None:
+                    first_card, first_card_probability = FIRST_CARD_AFTER, 1.0
+                elif after:
+                    first_card = FIRST_CARD_AFTER
+                    first_card_probability = settings.first_card_after_probability
                 else:
-                    timing, timing_probability = TIMING_AFTER, 1 - settings.pre_teach_probability
+                    possible = [lead for lead in settings.lead_sections if lead <= sections_before]
+                    lead_sections = possible[int(generator.integers(len(possible)))]
+                    first_card = FIRST_CARD_LEAD
+                    first_card_probability = (1 - settings.first_card_after_probability) / len(
+                        possible
+                    )
             delay = math.exp(float(generator.uniform(math.log(low_days), math.log(high_days))))
             words.append(
                 DrawnWord(
@@ -212,8 +223,9 @@ def draw_section(
                     bucket_quota,
                     lane,
                     dict.fromkeys(lanes, 1 / len(lanes)),
-                    timing,
-                    timing_probability,
+                    first_card,
+                    lead_sections,
+                    first_card_probability,
                     delay,
                 )
             )

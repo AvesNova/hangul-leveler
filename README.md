@@ -92,13 +92,29 @@ the page asks for one item at a time and runs it with the vocabulary quiz's scre
 Everything is logged to `reader/word_lanes.jsonl` in the private repo, from which the server's
 state is rebuilt; a changed answer is a new `answer_correction` line, never an edit.
 
-A section's words are assigned at the block before it, so that some can be taught before they
-are read. When the reader reaches the end of the written text, the next section's assignment is
-skipped (`assignment_skipped`, reason `section_not_written_yet`) and the page says that the next
-section is not written yet, then that it is ready. Going on from there opens a second block for
-the section just read: it assigns the new section's words and shows the cards that fell due in
-the wait. A section the reader had already opened is assigned late (no word of it is
-pre-taught).
+Each section has 6 tracked words per lane (`words_per_lane`). A block after section N assigns the
+words of every written section from N+1 up to N + 1 + the longest lead (7 sections ahead in
+steady state, which is how far ahead the book is kept written: `SECTIONS_AHEAD` in
+`src/leveler/app/write_ahead.py`, derived from the lane settings), so a word's first card can be
+shown well before its section. A lane B or C word's first card comes either after its section
+(first shown in the block after the section is read; chance `first_card_after_probability`, 0.2)
+or with a lead L from `lead_sections` (0, 2, 4, 6): first shown in the block before section T - L
+is read, T being the word's section; L = 0 is the block right before it. The lead is drawn
+uniformly among those the section's distance allows, and the draw and its probability are logged
+(`first_card`, `lead_sections`, `first_card_probability`). A lane A card (its word is not in the
+text) may start in the block before its assigned section. The point is to compare how likely the
+gloss is to be opened at a meeting when the word's card is in different states. So that the
+meeting is the word's section's own, a section assigned with `sections_before` > 0 leaves out
+of its in-text candidates every word that also occurs in the sections read before it
+(`occurs_in_a_section_read_before` in `in_text_excluded`).
+
+When the reader reaches the end of the written text, the next section's assignment is skipped
+(`assignment_skipped`, reason `section_not_written_yet`) and the page says that the next section
+is not written yet, then that it is ready; going on from there opens a second block for the
+section just read: it assigns the new section's words and shows the cards that fell due in the
+wait. Sections further ahead that are not written yet are left for a later block. A section the
+reader had already opened, or the one just read, has `sections_before` null: no lead is possible
+and its lane B and C words get the `after` first card.
 
 Every item, here and in the vocabulary quiz, is the same one or two screens:
 
@@ -110,7 +126,7 @@ Every item, here and in the vocabulary quiz, is the same one or two screens:
   250 ms of the screen are ignored (`SECOND_TAP_GUARD_MS` in `static/quiz_screens.js`).
 
 Whether an item has a reveal is decided by the server before the answer and logged
-(`with_reveal`). The page is told nothing else about an item: never the lane, the timing arm,
+(`with_reveal`). The page is told nothing else about an item: never the lane, the lead,
 or whether it is a card, a probe or an extra item.
 
 - **A card** (lanes A, B and C) always has a reveal, and every finished showing of it is an

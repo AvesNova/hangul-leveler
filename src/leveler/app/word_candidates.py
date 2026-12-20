@@ -25,6 +25,7 @@ from leveler.rewrite.plan import KEEP_GROUPS
 from leveler.rewrite.run import SECTIONS_FILE
 from leveler.text import tags
 
+EXCLUDED_MET_BEFORE_ITS_SECTION = "occurs_in_a_section_read_before"
 MEANINGS_SHOWN = 3  # dictionary meanings joined into the text a card reveals
 
 
@@ -47,10 +48,16 @@ class WordCandidates:
         return min(ranks) if ranks else None
 
     def in_text(
-        self, book_path: Path, chapter: int, tracked: Collection[str]
+        self,
+        book_path: Path,
+        chapter: int,
+        tracked: Collection[str],
+        sections_before: int = 0,
     ) -> tuple[list[Candidate], dict[str, int]] | None:
         """The section's candidates in reading order, and how many content lemmas were left out
-        for each reason. None when there is no learner model or no such section."""
+        for each reason. None when there is no learner model or no such section. Words that
+        also occur in one of the `sections_before` sections read before this one are left out,
+        so that a word's next meeting in the text is in its own section."""
         reader = self.reader
         book = book_path.parent.name
         learner = reader.learner_at_hand()
@@ -72,6 +79,7 @@ class WordCandidates:
             if any(start <= place.start < end for start, end in spans):
                 glossed.add(unit.resolved.lemma)
         plan_groups = section_plan_groups(book_path, chapter)
+        met_before = self.lemmas_of_sections(book_path, chapter - sections_before, chapter)
         candidates = []
         excluded: Counter = Counter()
         seen = set()
@@ -85,6 +93,8 @@ class WordCandidates:
             meanings = reader.meanings(lemma, resolved.pos)
             if lemma in tracked:
                 excluded["already_tracked"] += 1
+            elif lemma in met_before:
+                excluded[EXCLUDED_MET_BEFORE_ITS_SECTION] += 1
             elif lemma in glossed:
                 excluded["shown_with_english_gloss"] += 1
             elif resolved.parts or resolved.entry is None or rank is None:
@@ -103,6 +113,14 @@ class WordCandidates:
                     )
                 )
         return candidates, dict(excluded)
+
+    def lemmas_of_sections(self, book_path: Path, first: int, stop: int) -> set[str]:
+        """Every lemma of the published text of sections `first` up to (not including) `stop`."""
+        chapters = self.reader.chapters(book_path)
+        lemmas: set[str] = set()
+        for title, body in chapters[max(first, 0) : stop]:
+            lemmas.update(self.lemmas_of_chapter(book_path, title, body))
+        return lemmas
 
     def first_occurrences(
         self, book_path: Path, chapter: int, lemmas: Collection[str], start: int = 0

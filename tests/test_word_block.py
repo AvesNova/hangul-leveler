@@ -74,12 +74,14 @@ class FakeCandidates:
         self.ranked = ranked[:2000]
         # lemma -> eojeol position of its first occurrence in the next section, set by tests
         self.first_occurrence_of: dict[str, int] = {}
+        self.sections_before_of: dict[int, int] = {}  # chapter -> what in_text was asked with
 
     def candidate(self, number: int) -> Candidate:
         rank, lemma = self.ranked[number]
         return Candidate(lemma, "NOUN", rank, 0.10 + 0.6 * ((number * 7) % 40) / 39, f"({lemma})")
 
-    def in_text(self, book_path, chapter, tracked):
+    def in_text(self, book_path, chapter, tracked, sections_before=0):
+        self.sections_before_of[chapter] = sections_before
         numbers = range(40 * chapter, 40 * chapter + 40)
         found = [self.candidate(number) for number in numbers]
         return [c for c in found if c.word not in tracked], {"already_tracked": 0}
@@ -258,6 +260,16 @@ def words_of(blocks: WordBlocks, lane: str, chapter: int | None = None) -> list[
     ]
 
 
+def card_started(word, last_section_read: int) -> bool:
+    """Whether the word's first card may be shown in the block after section `last_section_read`
+    (the same rule as `new_card_has_started`, written out from the README)."""
+    if word.lane == "A":
+        return word.chapter - 1 <= last_section_read
+    if word.first_card == "lead":
+        return word.chapter - word.lead_sections - 1 <= last_section_read
+    return word.chapter <= last_section_read
+
+
 # ---- assignment and the flow of a block --------------------------------------------------
 
 
@@ -275,9 +287,13 @@ def test_a_section_written_after_the_block_before_it_gets_a_block_for_its_words(
     step = blocks.start(BOOK, 2)  # the reader goes on
     assert not step.done
     assignment = logged(blocks, "assignment")[-1]
-    # the new section has not been read: its words can be taught before it, as always
-    assert (assignment["chapter"], assignment["late"]) == (3, False)
-    assert {w["timing_probability"] for w in assignment["words"] if w["lane"] in "BC"} == {0.5}
+    # the new section has not been read: its words can be taught right before it
+    assert (assignment["chapter"], assignment["sections_before"]) == (3, 0)
+    assert {w["lead_sections"] for w in assignment["words"] if w["first_card"] == "lead"} == {0}
+    assert {w["first_card_probability"] for w in assignment["words"] if w["lane"] in "BC"} == {
+        0.8,
+        0.2,
+    }
     assert not blocks.state.sections_awaited
     starts = logged(blocks, "block_start")
     assert [(start["chapter"], start["trigger"]) for start in starts][2:] == [
@@ -290,20 +306,23 @@ def test_a_section_written_after_the_block_before_it_gets_a_block_for_its_words(
     assert len(logged(blocks, "block_start")) == 4
 
 
-def test_a_late_section_the_reader_has_already_opened_is_assigned_late(blocks, app):
+def test_a_section_the_reader_has_already_opened_has_no_lead(blocks, app):
     read_to_the_end_of_the_written_text(blocks)
     write_sections(app.state.reader.settings.private_repo, 4)
     read_page(blocks, 3, ["가", "나"], turned=False)  # opened from the list of sections
     assert not blocks.start(BOOK, 2).done
     assignment = logged(blocks, "assignment")[-1]
-    assert (assignment["chapter"], assignment["late"]) == (3, True)
-    assert {w["timing"] for w in assignment["words"] if w["lane"] in "BC"} == {"after"}
+    assert (assignment["chapter"], assignment["sections_before"]) == (3, None)
+    timed = [w for w in assignment["words"] if w["lane"] in "BC"]
+    assert {(w["first_card"], w["lead_sections"], w["first_card_probability"]) for w in timed} == {
+        ("after", None, 1.0)
+    }
 
 
 def test_a_section_whose_words_could_not_be_assigned_is_not_awaited_again(blocks, app):
     read_to_the_end_of_the_written_text(blocks)
     write_sections(app.state.reader.settings.private_repo, 4)
-    blocks.candidates.in_text = lambda book_path, chapter, tracked: ([], {})
+    blocks.candidates.in_text = lambda book_path, chapter, tracked, sections_before=0: ([], {})
     run_block(blocks, blocks.start(BOOK, 2), lambda word: GOOD)
     skipped = logged(blocks, "assignment_skipped")[-1]
     assert (skipped["chapter"], skipped["reason"]) == (3, "no_candidates")
@@ -311,15 +330,20 @@ def test_a_section_whose_words_could_not_be_assigned_is_not_awaited_again(blocks
     assert blocks.start(BOOK, 2).done
 
 
-def test_the_first_block_assigns_the_section_just_read_late_and_the_next_one(blocks):
+def test_the_first_block_assigns_every_written_section_with_the_sections_before_it(blocks):
     step = blocks.start(BOOK, 0)
     assert not step.done
-    first, second = logged(blocks, "assignment")
-    assert (first["chapter"], first["late"]) == (0, True)
-    assert (second["chapter"], second["late"]) == (1, False)
+    first, second, third = logged(blocks, "assignment")
+    assert [(a["chapter"], a["sections_before"]) for a in (first, second, third)] == [
+        (0, None),
+        (1, 0),
+        (2, 1),
+    ]
+    assert blocks.candidates.sections_before_of == {0: 0, 1: 0, 2: 1}
     assert first["section"] == "ch00-s00-x" and first["settings"]["desired_retention"] == 0.80
-    for assignment in (first, second):
-        assert Counter(word["lane"] for word in assignment["words"]) == dict.fromkeys("ABCDE", 4)
+    assert "late" not in first and "timing" not in first["words"][0]
+    for assignment in (first, second, third):
+        assert Counter(word["lane"] for word in assignment["words"]) == dict.fromkeys("ABCDE", 6)
         assert assignment["seed"] and assignment["band"] == [0.10, 0.70]
         assert len(assignment["in_text_pool"]) == 40 and assignment["out_of_text_pool_size"] > 0
         for word in assignment["words"]:
@@ -329,10 +353,21 @@ def test_the_first_block_assigns_the_section_just_read_late_and_the_next_one(blo
             delay = timedelta(days=word["probe_delay_days"])
             assert datetime.fromisoformat(word["probe_due"]) == START + delay
             assert "probe_verified" not in word  # the kind of item decides the reveal
-    assert {w["timing"] for w in first["words"] if w["lane"] in "BC"} == {"after"}
-    assert {w["timing_probability"] for w in first["words"] if w["lane"] in "BC"} == {1.0}
-    assert {w["timing_probability"] for w in second["words"] if w["lane"] in "BC"} == {0.5}
-    assert len(blocks.state.words) == 40  # a word is tracked once
+    assert {
+        (w["first_card"], w["lead_sections"], w["first_card_probability"])
+        for w in first["words"]
+        if w["lane"] in "BC"
+    } == {("after", None, 1.0)}
+    for assignment, leads in ((second, {0}), (third, {0})):  # the leads that fit are 0 only
+        for word in assignment["words"]:
+            if word["lane"] not in "BC":
+                assert word["first_card"] is None and word["lead_sections"] is None
+            elif word["first_card"] == "after":
+                assert (word["lead_sections"], word["first_card_probability"]) == (None, 0.2)
+            else:
+                assert word["lead_sections"] in leads
+                assert word["first_card_probability"] == pytest.approx(0.8 / len(leads))
+    assert len(blocks.state.words) == 90  # a word is tracked once
     start = logged(blocks, "block_start")[0]
     assert "budget_seconds" not in start and "budget_from" not in start
     assert "block_share_of_reading_time" not in start["settings"]
@@ -345,18 +380,33 @@ def test_the_first_block_assigns_the_section_just_read_late_and_the_next_one(blo
     blocks.start(BOOK, 2)
     skipped = logged(blocks, "assignment_skipped")
     assert [(e["chapter"], e["reason"]) for e in skipped] == [(3, "section_not_written_yet")]
-    assert len(blocks.state.words) == 60
+    assert len(blocks.state.words) == 90
+
+
+def test_sections_far_ahead_that_are_not_written_yet_are_left_for_a_later_block(blocks, app):
+    blocks.start(BOOK, 0)  # three sections are written: 0, 1 and 2
+    assert not logged(blocks, "assignment_skipped")  # section 3 is not the next one here
+    write_sections(app.state.reader.settings.private_repo, 12)
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    blocks.now.tick(hours=1)
+    blocks.start(BOOK, 1)
+    # the block after section 1 assigns up to 1 + 1 + 6 = 8, with the sections before them
+    later = [(a["chapter"], a["sections_before"]) for a in logged(blocks, "assignment")][3:]
+    assert later == [(3, 1), (4, 2), (5, 3), (6, 4), (7, 5), (8, 6)]
+    assert not logged(blocks, "assignment_skipped")
+    for assignment in logged(blocks, "assignment")[3:]:
+        for word in assignment["words"]:
+            if word["first_card"] == "lead":
+                assert word["lead_sections"] <= assignment["sections_before"]
 
 
 def test_a_block_shows_new_cards_once_when_known_and_lanes_d_and_e_never(blocks):
     shown = run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     state = blocks.state
-    # lane A of both sections, the read section's B and C, and the next section's pre-taught
+    # the cards whose first block this is: lane A of the next section, the read section's B and
+    # C, and the words with a lead long enough to reach back to here
     expected = {
-        word.word
-        for word in state.words.values()
-        if word.lane == "A"
-        or (word.lane in "BC" and (word.chapter == 0 or word.timing == "pre_teach"))
+        word.word for word in state.words.values() if word.lane in "ABC" and card_started(word, 0)
     }
     assert set(shown) == expected and len(shown) == len(expected)
     assert not {state.words[word].lane for word in shown} & {"D", "E"}
@@ -406,9 +456,7 @@ def test_failed_cards_come_back_spaced_by_two_other_items_until_they_are_set_asi
     # no cap: every card of the block (lane A and the pre-taught words of lanes B and C) came
     # back until its eighth failure made it a leech
     cards = sum(
-        word.lane == "A"
-        or (word.lane in "BC" and (word.chapter == 0 or word.timing == "pre_teach"))
-        for word in blocks.state.words.values()
+        word.lane in "ABC" and card_started(word, 0) for word in blocks.state.words.values()
     )
     assert len(counts) == cards > 12 and set(counts.values()) == {8}
     for index, word in enumerate(shown):  # at least two other items between two showings
@@ -790,7 +838,7 @@ def test_every_due_probe_is_shown_and_no_extra_item_when_no_card_is_waiting(bloc
     assert end["reason"] == "nothing_left" and end["left"]["probes"] == 0
 
 
-def test_a_word_that_was_an_extra_item_is_never_assigned_to_a_lane(blocks):
+def test_a_word_that_was_an_extra_item_is_never_assigned_to_a_lane(blocks, app):
     step, _ = block_with_cards_of(blocks, 1)
     step = give(blocks, step, *AGAIN)
     run_block(blocks, step, lambda word: GOOD, seconds_per_item=20.0)
@@ -805,9 +853,10 @@ def test_a_word_that_was_an_extra_item_is_never_assigned_to_a_lane(blocks):
 
     blocks.candidates.out_of_text = recorded
     blocks.now.tick(minutes=30)
-    blocks.start(BOOK, 1)  # assigns section 2
+    write_sections(app.state.reader.settings.private_repo, 4)
+    blocks.start(BOOK, 1)  # assigns section 3
     assignment = logged(blocks, "assignment")[-1]
-    assert assignment["chapter"] == 2 and asked_with and extras <= asked_with[0]
+    assert assignment["chapter"] == 3 and asked_with and extras <= asked_with[0]
     assert not extras & {word["word"] for word in assignment["words"]}
     assert not extras & set(blocks.state.words)
     assert LaneState.from_log(blocks.log).extra_words == extras  # known after a restart too
@@ -954,20 +1003,17 @@ def test_no_amount_of_time_ends_a_block(blocks):
     shown = []
     while not step.done:
         shown.append(step.item.word)
-        blocks.now.tick(hours=1)  # an hour passes before every answer
-        step = give(blocks, step, *GOOD, milliseconds_per_screen=600_000)  # ten minutes a screen
+        blocks.now.tick(minutes=20)  # twenty minutes pass before every answer
+        step = give(blocks, step, *GOOD, milliseconds_per_screen=300_000)  # five minutes a screen
     state = blocks.state
     new_cards = {
-        word.word
-        for word in state.words.values()
-        if word.lane == "A"
-        or (word.lane in "BC" and (word.chapter == 0 or word.timing == "pre_teach"))
+        word.word for word in state.words.values() if word.lane in "ABC" and card_started(word, 0)
     }
     assert set(shown) == new_cards and len(shown) == len(new_cards) > 10
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "nothing_left" and end["showings"] == len(shown)
-    assert end["elapsed_seconds"] == 3600.0 * len(shown)
-    assert end["seconds_on_screen"] == pytest.approx(1200.0 * len(shown))  # two screens
+    assert end["elapsed_seconds"] == 1200.0 * len(shown)
+    assert end["seconds_on_screen"] == pytest.approx(600.0 * len(shown))  # two screens
     assert end["seconds_on_screen"] > 10 * expected["expected_return_seconds"]
     assert end["left"] == {"probes": 0, "due_cards": 0, "new_cards": 0}
 
@@ -1018,9 +1064,15 @@ def test_a_block_from_the_menu_shows_what_is_due_and_the_section_block_still_com
     after_the_section = {
         word.word
         for word in blocks.state.words.values()
-        if word.lane in "BC" and word.chapter == 1 and word.timing == "after"
+        if word.lane in "BC" and word.chapter == 1 and word.first_card == "after"
     }
     assert due and after_the_section
+    waiting = {  # cards not started in the menu block (the section just read is the first)
+        word.word
+        for word in blocks.state.words.values()
+        if word.lane in "ABC" and word.memory is None and not card_started(word, 0)
+    }
+    assert after_the_section <= waiting <= due
     step = blocks.study_now(BOOK, 1, 3)
     menu_start = logged(blocks, "block_start")[1]
     assert (menu_start["trigger"], menu_start["chapter"]) == ("menu", 1)
@@ -1033,14 +1085,13 @@ def test_a_block_from_the_menu_shows_what_is_due_and_the_section_block_still_com
     assert menu_start["reading_seconds_per_eojeol"] == pytest.approx(20.0)
     assert menu_start["expected_return_seconds"] == pytest.approx(60.0)
     assert menu_start["expected_return_from"] == "pace_in_section_so_far"
-    assert len(logged(blocks, "assignment")) == 2  # a block from the menu assigns no words
+    assert len(logged(blocks, "assignment")) == 3  # a block from the menu assigns no words
     # what is due, by the same rule; the second section's own cards wait for its end, and
     # their probes, though due, wait with them: a word's first showing is its first card
     shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=2.0)
-    assert after_the_section <= due
-    assert set(card_words(blocks, shown)) == due - after_the_section
+    assert set(card_words(blocks, shown)) == due - waiting
     end = logged(blocks, "block_end")[1]
-    assert end["reason"] == "nothing_left" and end["left"]["probes"] == len(after_the_section)
+    assert end["reason"] == "nothing_left" and end["left"]["probes"] == len(waiting)
     menu_items = [e for e in logged(blocks, "item_shown") if e["block"] == menu_start["block"]]
     cards = {e["word"] for e in menu_items if e["item"] == "card"}
     probes = {e["word"] for e in menu_items if e["item"] == "probe"}
@@ -1161,7 +1212,9 @@ def test_lane_c_readings_are_reviews_and_lane_b_never_hears_of_reading(blocks):
     state = blocks.state
     reviewed = words_of(blocks, "C", chapter=0)[0]
     untold = words_of(blocks, "B", chapter=0)[0]
-    waiting = next(w for w in words_of(blocks, "C", chapter=1) if state.words[w].timing == "after")
+    waiting = next(
+        w for w in words_of(blocks, "C", chapter=1) if state.words[w].first_card == "after"
+    )
     before = {word: state.words[word].memory for word in (reviewed, untold)}
     blocks.now.tick(hours=2)
     page_start = blocks.now()
@@ -1251,10 +1304,15 @@ def test_every_word_is_probed_once_a_card_by_a_review_and_a_probe_item_reaches_n
     without_extra_items(blocks)  # tracked words only
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     state = blocks.state
-    first_forty = {word.word: word.memory for word in state.words.values()}
+    # the block after section 1 (`blocks.start(BOOK, 1)` below) starts the cards of these words
+    first_forty = {
+        word.word: word.memory
+        for word in state.words.values()
+        if word.lane in "DE" or card_started(word, 1)
+    }
     cards_before = len(logged(blocks, "card_answer"))
     evidence_before = len(read_log(app.state.settings.observations).observations)
-    blocks.now.tick(days=7, minutes=1)  # every probe of the first forty words is due
+    blocks.now.tick(days=7, minutes=1)  # every probe is due
     step = blocks.start(BOOK, 1)
     policy = first_time_then_good(FAMILIAR)
     while not step.done:
@@ -1271,10 +1329,10 @@ def test_every_word_is_probed_once_a_card_by_a_review_and_a_probe_item_reaches_n
             assert step.item.screens == WITH_REVEAL and step.item.meaning == word.gloss
         blocks.now.tick(seconds=5)
         step = give(blocks, step, *policy(step.item.word))
-    assert all(state.words[word].probe_done for word in first_forty)  # all five lanes
+    assert all(state.words[word].probe_done for word in first_forty)  # every started word
     probes = logged(blocks, "probe_answer")
-    assert len(probes) == 16 and {probe["answer"] for probe in probes} == {"familiar"}
-    assert Counter(probe["lane"] for probe in probes) == dict.fromkeys("DE", 8)
+    assert len(probes) == 36 and {probe["answer"] for probe in probes} == {"familiar"}
+    assert Counter(probe["lane"] for probe in probes) == dict.fromkeys("DE", 18)
     for probe in probes:
         assert (probe["answer_scale"], probe["self_grade"]) == (FOUR_BUTTONS, None)
         assert len(probe["screens"]) == 1 and "verified" not in probe
@@ -1283,8 +1341,11 @@ def test_every_word_is_probed_once_a_card_by_a_review_and_a_probe_item_reaches_n
     # a card-lane word has no probe item: one showing of its card is its probe, a review
     new_cards = logged(blocks, "card_answer")[cards_before:]
     as_probe = [card for card in new_cards if card["probe"]]
-    assert Counter(card["lane"] for card in as_probe) == dict.fromkeys("ABC", 8)
-    assert len({card["word"] for card in as_probe}) == 24  # once each
+    wanted = Counter(
+        state.words[word].lane for word in first_forty if state.words[word].lane in "ABC"
+    )
+    assert Counter(card["lane"] for card in as_probe) == wanted
+    assert len({card["word"] for card in as_probe}) == sum(wanted.values())  # once each
     shown = {event["showing"]: event for event in logged(blocks, "item_shown")}
     for card in as_probe:
         line = shown[card["showing"]]
@@ -1312,7 +1373,7 @@ def test_every_word_is_probed_once_a_card_by_a_review_and_a_probe_item_reaches_n
     # no word is probed again
     blocks.now.tick(days=30)
     run_block(blocks, blocks.start(BOOK, 2), lambda word: GOOD)
-    later = {p["word"] for p in logged(blocks, "probe_answer")[16:]}
+    later = {p["word"] for p in logged(blocks, "probe_answer")[len(probes) :]}
     later |= {
         c["word"]
         for c in logged(blocks, "card_answer")[cards_before + len(new_cards) :]
@@ -1764,7 +1825,7 @@ def test_a_corrected_probe_item_changes_its_logged_tap_and_a_card_probe_its_revi
     without_extra_items(blocks)
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     state = blocks.state
-    blocks.now.tick(days=7, minutes=1)  # every probe of the first forty words is due
+    blocks.now.tick(days=7, minutes=1)  # every probe is due
     step = blocks.start(BOOK, 1)
     policy = first_time_then_good(FAMILIAR)
     corrected = {}  # the kind of item -> a showing of it that was a probe
@@ -1803,7 +1864,7 @@ def test_a_corrected_probe_item_changes_its_logged_tap_and_a_card_probe_its_revi
 # ---- what the page is sent ---------------------------------------------------------------
 
 MARKERS = re.compile(
-    r"lane|bucket|probe|timing|pre.?teach|verif|pool|in.text|out.of.text|"
+    r"lane|bucket|probe|timing|lead|first.card|pre.?teach|verif|pool|in.text|out.of.text|"
     r"card|yardstick|=\"[A-E]\"|\"[A-E]\"",
     re.IGNORECASE,
 )
@@ -1858,7 +1919,7 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
     answers = logged(blocks, "card_answer") + logged(blocks, "probe_answer")
     assert Counter(event["showing"] in items for event in answers)[True] == len(items)
     kinds = Counter(event["item"] for event in shown.values())
-    assert kinds["probe"] == 16 and kinds["card"] > 24
+    assert kinds["probe"] == 36 and kinds["card"] > 24
     # but for the word, its meaning and the opaque id, there are two JSONs: an item with a
     # reveal and one without, whatever the item is (a new card, a card that is a probe, ...)
     bare = Counter()
@@ -1873,7 +1934,6 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
         assert item["follow_up"]["meaning"] == (word.gloss if reveals else None)
     assert len(bare) == 2
     assert {(e["reason"], e["probe"]) for e in shown.values() if e["item"] == "card"} == {
-        ("new", False),
         ("new", True),
         ("probe", True),
     }
@@ -1890,10 +1950,10 @@ def bare_item(item: dict, gloss: str) -> str:
     return text.replace(json.dumps(item["word"], ensure_ascii=False), '"WORD"')
 
 
-# What must never reach the page: the lane, the timing arm, the bucket or the pool of a word,
+# What must never reach the page: the lane, the first-card kind, the bucket or the pool of a word,
 # and what kind of item it is.
 HIDDEN = re.compile(
-    r"lane|bucket|probe|extra|card|timing|pre.?teach|after|verif|pool|in.text|out.of.text|"
+    r"lane|bucket|probe|extra|card|timing|lead|first.card|pre.?teach|after|verif|pool|in.text|out.of.text|"
     r"yardstick|spacer|\"[A-E]\"",
     re.IGNORECASE,
 )
@@ -1957,19 +2017,19 @@ def test_a_card_looks_the_same_whatever_its_lane_its_timing_arm_and_its_showing(
     step = blocks.start(BOOK, 0)
     policy = first_time_then_good(AGAIN)
     shapes = set()  # the bare JSONs sent for cards
-    arms = {True: set(), False: set()}  # a first showing or not -> (lane, timing arm) shown so
+    arms = {True: set(), False: set()}  # a first showing or not -> (lane, first-card kind) shown so
     while not step.done:
         item = step.to_dict()["item"]
         showing = blocks.state.showings[item["showing"]]
         if showing.item == "card":
             word = blocks.state.words[showing.word]
             shapes.add(bare_item(item, word.gloss))
-            arms[word.memory is None].add((word.lane, word.timing))
+            arms[word.memory is None].add((word.lane, word.first_card))
             assert not HIDDEN.search(json.dumps(item, ensure_ascii=False))
         blocks.now.tick(seconds=5)
         step = give(blocks, step, *policy(step.item.word))
     # every lane with cards, pre-taught and not, first showing and later ones: one JSON
-    expected = {("A", None), ("B", "after"), ("C", "after"), ("B", "pre_teach")}
+    expected = {("A", None), ("B", "after"), ("C", "after"), ("B", "lead")}
     assert expected <= arms[True] == arms[False]
     assert len(shapes) == 1
 
@@ -2236,7 +2296,7 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     record = {"level": "at level", "lost_facts": 0, "quiz": []}
     records = [
         {**record, "id": "ch00-s00-x", "title": "장 (1/2)", "paragraphs": [text], "plan": plan},
-        {**record, "id": "ch00-s01-x", "title": "장 (2/2)", "paragraphs": ["나무가 있다."]},
+        {**record, "id": "ch00-s01-x", "title": "장 (2/2)", "paragraphs": ["나무가 학교에 있다."]},
     ]
     run = tmp_path / "run"
     run.mkdir()
@@ -2289,6 +2349,15 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
             assert candidate.tap_chance == pytest.approx(1 - first_baseline[candidate.word])
             compared += 1
     assert compared > len(found)  # more than the first section's
+
+    # a section assigned with a lead leaves out the words of the sections read before it: the
+    # next meeting of a word is then in its own section
+    next_now, _ = candidates.in_text(path, 1, tracked=set(), sections_before=0)
+    next_later, left_out = candidates.in_text(path, 1, tracked=set(), sections_before=1)
+    assert "학교" in {candidate.word for candidate in next_now}
+    assert "학교" not in {candidate.word for candidate in next_later}
+    assert left_out["occurs_in_a_section_read_before"] >= 1
+    assert "occurs_in_a_section_read_before" not in candidates.in_text(path, 1, set())[1]
 
     outside = candidates.out_of_text(path, tracked=set())
     assert [candidate.word for candidate in outside] == ["하늘"]

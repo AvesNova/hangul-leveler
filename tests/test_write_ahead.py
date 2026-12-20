@@ -5,7 +5,8 @@ import json
 import pytest
 
 from leveler.app.settings import AppSettings
-from leveler.app.write_ahead import WriteAhead
+from leveler.app.write_ahead import SECTIONS_AHEAD, WriteAhead
+from leveler.lanes.settings import LaneSettings
 from leveler.rewrite.ahead import chapter_to_write
 from leveler.rewrite.run import start_run
 
@@ -43,7 +44,11 @@ class Process:
         return self.exit_code
 
 
-def test_a_retelling_starts_while_fewer_than_two_written_sections_follow(tmp_path):
+def test_the_book_is_kept_one_section_past_the_longest_lead_ahead():
+    assert SECTIONS_AHEAD == max(LaneSettings().lead_sections) + 1 == 7
+
+
+def test_a_retelling_starts_while_fewer_than_seven_written_sections_follow(tmp_path):
     started = []
 
     def start(command, log):
@@ -54,16 +59,16 @@ def test_a_retelling_starts_while_fewer_than_two_written_sections_follow(tmp_pat
     assert not off.reader_opened("story", 2, 3) and not started  # off unless a cost is set
 
     ahead = WriteAhead(AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0), start)
-    assert not ahead.reader_opened("story", 0, 3)  # two written sections follow it
-    assert ahead.reader_opened("story", 1, 3)  # only one follows
+    assert not ahead.reader_opened("story", 0, 8)  # seven written sections follow it
+    assert ahead.reader_opened("story", 1, 8)  # only six follow
     command, log = started[0]
     assert command[3:6] == ["rewrite", "next", "story"] and "2.0" in command
     assert log == tmp_path / "rewrites" / "story" / "write-ahead.log"
-    assert not ahead.reader_opened("story", 2, 3)  # still running
+    assert not ahead.reader_opened("story", 2, 8)  # still running
     ahead.running["story"].exit_code = 1
-    assert not ahead.reader_opened("story", 2, 3)  # it failed: not again for this section
+    assert not ahead.reader_opened("story", 2, 8)  # it failed: not again for this section
     ahead.running["story"].exit_code = 0
-    assert ahead.reader_opened("story", 2, 4)  # it was published: on to the one after
+    assert ahead.reader_opened("story", 2, 9)  # it was published: on to the one after
     ahead.running["story"].exit_code = 0
-    assert not ahead.reader_opened("story", 2, 5)  # two ahead again
-    assert ahead.reader_opened("story", 3, 5) and len(started) == 3  # the reader moved on
+    assert not ahead.reader_opened("story", 2, 10)  # seven ahead again
+    assert ahead.reader_opened("story", 4, 10) and len(started) == 3  # the reader moved on

@@ -50,7 +50,7 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         "--write-ahead",
         type=float,
         metavar="MAX_COST",
-        help="Keep a rewritten book two sections ahead of the reader (model calls; needs the "
+        help="Keep a rewritten book seven sections ahead of the reader (model calls; needs the "
         "model key in the environment), each section's run stopped at this many US dollars",
     )
     p.add_argument(

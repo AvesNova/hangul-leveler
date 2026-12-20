@@ -83,7 +83,7 @@ from datetime import datetime, timedelta
 import numpy as np
 
 from leveler.lanes.memory import SECONDS_PER_DAY, CardMemory
-from leveler.lanes.settings import CARD_LANES, LANE_A, TIMING_PRE_TEACH, LaneSettings
+from leveler.lanes.settings import CARD_LANES, FIRST_CARD_LEAD, LANE_A, LaneSettings
 from leveler.lanes.state import (
     ITEM_CARD,
     ITEM_EXTRA,
@@ -201,9 +201,15 @@ def probe_waits(word: TrackedWord, now: datetime) -> bool:
 
 
 def new_card_has_started(word: TrackedWord, block: Block) -> bool:
-    """Whether a card never answered may be shown in `block`."""
-    if word.lane == LANE_A or word.timing == TIMING_PRE_TEACH:
-        return True
+    """Whether a card never answered may be shown in `block`: a lane A card from the block
+    before its assigned section on, a card with a lead from the block before section
+    `chapter - lead`, any other from the block after its section."""
+    if word.lane == LANE_A:
+        return word.book == block.book and block.last_section_read >= word.chapter - 1
+    if word.first_card == FIRST_CARD_LEAD:
+        return word.book == block.book and (
+            block.last_section_read >= word.chapter - word.lead_sections - 1
+        )
     return word.book == block.book and word.chapter <= block.last_section_read
 
 

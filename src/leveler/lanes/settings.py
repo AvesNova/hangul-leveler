@@ -1,11 +1,16 @@
 """Names and settings of the five-lane experiment, in one place.
 
-Lanes (4 tracked words each per reading section):
+Lanes (6 tracked words each per reading section):
   A  flashcards, word not in the book's text
   B  flashcards, word in the text; the scheduler is not told about reading
   C  flashcards, word in the text; every reading of the word is a review in the scheduler
   D  word in the text, no flashcards
   E  word not in the text, no flashcards
+
+A word of lane B or C has a first card that comes a random number of sections before the
+word's section (its lead: the block before section T - L is read, T the word's section; lead 0
+is the block right before the section) or in the block after the section (`after`). The
+chance the word's gloss is opened when it is met then depends on the state of its card.
 """
 
 from __future__ import annotations
@@ -16,16 +21,16 @@ LANE_A, LANE_B, LANE_C, LANE_D, LANE_E = "A", "B", "C", "D", "E"
 IN_TEXT_LANES = (LANE_B, LANE_C, LANE_D)
 OUT_OF_TEXT_LANES = (LANE_A, LANE_E)
 CARD_LANES = (LANE_A, LANE_B, LANE_C)
-TIMED_LANES = (LANE_B, LANE_C)  # lanes with a timing arm
+TIMED_LANES = (LANE_B, LANE_C)  # lanes whose first card is timed
 READING_REVIEW_LANE = LANE_C
 
 POOL_IN_TEXT = "in_text"
 POOL_OUT_OF_TEXT = "out_of_text"
 
-# Timing arm of a lane B or C word: its first card comes in the block before the section that
-# contains it is read, or in the block right after that section.
-TIMING_PRE_TEACH = "pre_teach"
-TIMING_AFTER = "after"
+# When the first card of a lane B or C word may be shown: with a lead of some sections before
+# the word's section, or in the block after that section.
+FIRST_CARD_LEAD = "lead"
+FIRST_CARD_AFTER = "after"
 
 # Half an hour: the expected time from a block to the next one when the reading time of the
 # section just read is not known.
@@ -37,7 +42,7 @@ class LaneSettings:
     """Every number of the experiment. The whole record is written into each assignment and
     block start, and `desired_retention` into every scheduling decision."""
 
-    words_per_lane: int = 4
+    words_per_lane: int = 6
     # Forecast tap chance (at assignment; the chance its gloss is opened, by a lookup or a
     # check) a tracked word must lie in; the later bands are tried
     # in turn, and logged, when a band holds too few in-text candidates.
@@ -48,7 +53,10 @@ class LaneSettings:
         (0.0, 1.0),
     )
     desired_retention: float = 0.80  # the same in every lane
-    pre_teach_probability: float = 0.5
+    # The leads (sections before the word's section) a first card may have, drawn uniformly
+    # among those that are still possible when the word is assigned.
+    lead_sections: tuple[int, ...] = (0, 2, 4, 6)
+    first_card_after_probability: float = 0.2  # else the first card has a lead
     probe_delay_days: tuple[float, float] = (1.0, 7.0)  # drawn log-uniformly between these
     extra_reveal_share: float = 0.30  # extra items that have a reveal (the meaning, second tap)
     # Other items that must be shown in a block between two showings of one word.

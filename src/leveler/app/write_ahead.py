@@ -14,10 +14,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from leveler.app.settings import AppSettings
+from leveler.lanes.settings import LaneSettings
 
-# Written sections kept after the one being read. Two, so that the next one is finished, built
-# and on the reader's device well before the current one ends.
-SECTIONS_AHEAD = 2
+# Written sections kept after the one being read: the longest lead of a first card plus the next
+# section, so that every section a block assigns words for (`assign_sections`) is written, and
+# the next one is finished, built and on the reader's device well before the current one ends.
+SECTIONS_AHEAD = max(LaneSettings().lead_sections) + 1
 
 Start = Callable[[list[str], Path], subprocess.Popen]
 
