@@ -59,6 +59,13 @@ def test_home_links_to_results_and_quiz(client):
     assert 'href="/results"' in page and 'href="/quiz"' in page
 
 
+def test_home_says_when_the_write_ahead_has_stopped(client, monkeypatch):
+    assert 'role="alert"' not in client.get("/").text
+    message = "Writing ahead of story has stopped: 4 writers in a row ended"
+    monkeypatch.setattr(client.app.state.write_ahead, "trouble", lambda: [message])
+    assert f'<p class="error" role="alert">{message}</p>' in client.get("/").text
+
+
 def test_home_and_the_reader_menu_share_one_sync_button(client):
     home = client.get("/").text
     assert 'id="sync"' in home and "syncButton(" in home

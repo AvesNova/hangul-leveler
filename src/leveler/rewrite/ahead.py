@@ -154,6 +154,23 @@ def meanings_are_being_written(run_dir: Path) -> bool:
     return _is_held(run_dir, MEANINGS_LOCK)
 
 
+def _nothing_to_write_path(run_dir: Path) -> Path:
+    return _lock_path(run_dir, "nothing-to-write").with_suffix(".txt")
+
+
+def note_nothing_to_write(run_dir: Path, written: int) -> None:
+    """A writer of the run at `run_dir` found nothing to write while the book had `written`
+    sections (the book is finished, or enough sections follow the reader): it ended without a
+    section on purpose. Kept in the temporary directory, like the locks."""
+    _nothing_to_write_path(run_dir).write_text(f"{written}\n", encoding="utf-8")
+
+
+def nothing_to_write(run_dir: Path, written: int) -> bool:
+    """Whether a writer has noted that a book of `written` sections needed no writing."""
+    path = _nothing_to_write_path(run_dir)
+    return path.is_file() and path.read_text(encoding="utf-8").strip() == str(written)
+
+
 def chapter_to_write(
     finished_chapters: Collection[int],
     chapter_count: int,

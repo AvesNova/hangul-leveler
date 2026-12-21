@@ -386,9 +386,9 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
 - **Write-ahead and batch calls:** the server (`leveler app --write-ahead USD`) keeps the book 7
   written sections ahead of the reader: at start-up (for the book last shown), at every page shown
   and then every 15 seconds it starts `rewrite next BOOK --until-ahead 7` when fewer than 7
-  written sections follow the reader, no writer is at work and the section count has grown since
-  its last start. Each process writes one section, costing at most `--max-cost`, and exits, so
-  every section is written by the code on disk when it starts. The writer is started through an
+  written sections follow the reader and no writer is at work. Each process writes one section,
+  costing at most `--max-cost`, and exits, so every section is written by the code on disk when
+  it starts. The writer is started through an
   intermediate process in a new session, so it is not a descendant of the server: stopping or
   restarting the server leaves a writer (and its paid hour of work) alone, and the next server
   waits for it (the run's lock, `flock`). `next` makes every model call through the
@@ -415,7 +415,10 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   waiting for is collected by the next (`src/leveler/rewrite/paid.py`). A reused reply counts
   against the same cost ceilings as the call that paid for it. A network or server outage is
   waited out: a failed call is sent again after 2, 4 ... 256 seconds and then every 5 minutes for
-  6 hours, and a submitted batch is asked about for as long.
+  6 hours, and a submitted batch is asked about for as long. A writer that still ends without
+  its section is started again by the server at most three times, no sooner than 1 minute, 10
+  minutes and 1 hour after the start before; after that the home page and the book's
+  `write-ahead.log` say that the write-ahead has stopped, until the server restarts.
   Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request

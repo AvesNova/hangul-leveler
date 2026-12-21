@@ -9,9 +9,14 @@ import time
 import pytest
 
 from leveler.app.settings import AppSettings
-from leveler.app.write_ahead import SECTIONS_AHEAD, WriteAhead, start_process
+from leveler.app.write_ahead import (
+    RESTART_WAIT_SECONDS,
+    SECTIONS_AHEAD,
+    WriteAhead,
+    start_process,
+)
 from leveler.lanes.settings import LaneSettings
-from leveler.rewrite.ahead import chapter_to_write
+from leveler.rewrite.ahead import chapter_to_write, note_nothing_to_write
 from leveler.rewrite.run import start_run
 
 
@@ -65,7 +70,7 @@ def test_a_writer_starts_while_fewer_than_seven_written_sections_follow(tmp_path
     command, log = started[0]
     assert command[3:6] == ["rewrite", "next", "story"] and "2.0" in command
     assert log == tmp_path / "rewrites" / "story" / "write-ahead.log"
-    assert not ahead.reader_opened("story", 2, 8)  # it ended without a section: not again
+    assert not ahead.reader_opened("story", 2, 8)  # it ended without a section: not at once
     at_work.append(True)
     assert not ahead.reader_opened("story", 2, 9)  # a section came, but a writer is at work
     at_work.clear()
@@ -73,6 +78,48 @@ def test_a_writer_starts_while_fewer_than_seven_written_sections_follow(tmp_path
     assert not ahead.reader_opened("story", 2, 9)  # not twice for the same count
     assert not ahead.reader_opened("story", 2, 10)  # seven ahead again
     assert ahead.reader_opened("story", 4, 10) and len(started) == 3  # the reader moved on
+
+
+def test_a_writer_that_published_nothing_is_started_again_three_times_then_no_more(tmp_path):
+    started, now = [], [1000.0]
+    settings = AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0)
+    ahead = WriteAhead(
+        settings, lambda command, log: started.append(command), lambda run: False, lambda: now[0]
+    )
+    log = tmp_path / "rewrites" / "story" / "write-ahead.log"
+    assert RESTART_WAIT_SECONDS == (60.0, 600.0, 3600.0)
+
+    assert ahead.reader_opened("story", 2, 8)
+    for wait in RESTART_WAIT_SECONDS:  # each start no sooner than its wait after the one before
+        now[0] += wait - 1
+        assert not ahead.reader_opened("story", 2, 8)
+        now[0] += 1
+        assert ahead.reader_opened("story", 2, 8)
+    assert len(started) == 4 and ahead.trouble() == []
+    assert "ended without publishing it: start 4 of 4" in log.read_text()
+
+    now[0] += 10 * 3600  # the fourth ended without the section too: stopped, and said
+    assert not ahead.reader_opened("story", 2, 8)
+    assert not ahead.reader_opened("story", 3, 8)
+    (message,) = ahead.trouble()
+    assert "story has stopped: 4 writers in a row ended without publishing section 9" in message
+    assert log.read_text().count("has stopped") == 1  # written once, not at every check
+
+    assert ahead.reader_opened("story", 3, 9)  # the section came some other way: on again
+    assert len(started) == 5 and ahead.trouble() == []
+
+
+def test_a_writer_that_found_nothing_to_write_is_not_started_again(tmp_path):
+    started, now = [], [0.0]
+    settings = AppSettings(private_repo=tmp_path, write_ahead_max_cost=2.0)
+    ahead = WriteAhead(
+        settings, lambda command, log: started.append(command), lambda run: False, lambda: now[0]
+    )
+    assert ahead.reader_opened("story", 7, 8)
+    note_nothing_to_write(tmp_path / "rewrites" / "story" / "reading", 8)  # the book is finished
+    now[0] += 24 * 3600
+    assert not ahead.reader_opened("story", 7, 8)
+    assert len(started) == 1 and ahead.trouble() == []
 
 
 def test_the_write_ahead_command_writes_until_the_buffer_is_full(tmp_path):

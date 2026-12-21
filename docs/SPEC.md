@@ -710,7 +710,8 @@ annotator. Roles are changed per run with `--role rewriter.model=...`.
   the section is published and writes its meanings under a second lock, so the next writer starts
   meanwhile. The call log is also the memory of what was paid for: a writer started again after a
   crash reuses every reply already given to the same request and collects the batches left
-  waiting, and outages are waited out for up to 6 hours.
+  waiting, outages are waited out for up to 6 hours, and the server starts a writer that ended
+  without its section again at most three times (README, "Write-ahead and batch calls").
 - **Cache annotations by source span and context.** Include the input revision, lexicon
   revision and model/prompt version. Reuse stable prompt prefixes when supported. Use inexpensive
   models for annotations and checks, and compare higher-cost rewriting only where it improves

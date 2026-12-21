@@ -446,6 +446,7 @@ def _next(args: argparse.Namespace) -> None:
         READING_RUN,
         last_shown_chapter,
         meanings_lock,
+        note_nothing_to_write,
         only_writer_of,
         reader_is_near_the_end,
         sections_ahead_of_reader,
@@ -474,6 +475,8 @@ def _next(args: argparse.Namespace) -> None:
         with ExitStack() as meanings:
             with only_writer_of(run_dir):
                 published = write_section()
+                if published is None:  # said before the lock is free, for the server's check
+                    note_nothing_to_write(run_dir, written_sections(books_dir, book))
                 holds_meanings = published is not None and meanings.enter_context(
                     meanings_lock(run_dir)
                 )
