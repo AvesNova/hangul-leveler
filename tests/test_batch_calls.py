@@ -4,8 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from leveler.books.glossary.calls import call_with_retries
 from leveler.rewrite.providers import (
     BATCH_POLL_SECONDS,
+    OUTAGE_WAITS,
     AnthropicProvider,
     Completion,
     ProviderError,
@@ -169,13 +171,78 @@ def test_a_polling_error_is_polled_again_not_submitted_again():
     sleeps = []
     completion = ask(provider(client, lambda: False, sleeps))
     assert len(client.created) == 1 and completion.text == "batch"
-    assert len(client.polls) == 4 and len(sleeps) == 3
+    assert len(client.polls) == 4 and sleeps == [OUTAGE_WAITS[0], BATCH_POLL_SECONDS, 2]
 
 
-def test_a_request_the_api_refuses_while_polling_is_raised():
-    refusal = ValueError("not a network error")
-    client = FakeClient([refusal], [])
-    with pytest.raises(ValueError):
+def test_a_submitted_batch_is_asked_about_for_six_hours_of_outage_then_given_up_for_good():
+    assert OUTAGE_WAITS[:9] == (2, 4, 8, 16, 32, 64, 128, 256, 300)
+    assert set(OUTAGE_WAITS[8:]) == {300} and 6 * 3600 <= sum(OUTAGE_WAITS) < 6 * 3600 + 300
+    client = FakeClient([anthropic.APIConnectionError(request=None)], [])
+    sleeps = []
+    with pytest.raises(ProviderError, match="no answer about a submitted batch") as raised:
+        ask(provider(client, lambda: False, sleeps))
+    assert sleeps == list(OUTAGE_WAITS) and len(client.created) == 1
+    # final: the retry rules must not answer it by paying for the request a second time
+    assert raised.value.retryable is False
+
+
+def overloaded():
+    import httpx
+
+    response = httpx.Response(529, request=httpx.Request("POST", "https://api.example/v1"))
+    return anthropic.APIStatusError("overloaded", response=response, body=None)
+
+
+def test_a_network_or_server_failure_when_a_call_is_sent_is_retryable():
+    import httpx
+
+    failures = [anthropic.APIConnectionError(request=None), httpx.ReadError("cut"), overloaded()]
+    for failure in failures:
+        client = FakeClient(["ended"], [succeeded()])
+
+        def failing(*args, failure=failure, **kwargs):
+            raise failure
+
+        client.messages.batches.create = failing  # a batch's submission
+        client.messages.stream = failing  # a direct call
+        for direct in (False, True):
+            with pytest.raises(ProviderError) as raised:
+                ask(provider(client, lambda direct=direct: direct))
+            assert raised.value.retryable
+            assert raised.value.status == (529 if failure is failures[2] else None)
+
+
+def test_a_failed_submission_is_sent_again_by_the_retry_rules():
+    client = FakeClient(["ended"], [succeeded()])
+    create, failures = client.create, [anthropic.APIConnectionError(request=None)] * 2
+
+    def flaky(requests):
+        if failures:
+            raise failures.pop()
+        return create(requests)
+
+    client.messages.batches.create = flaky
+    sleeps = []
+    result = call_with_retries(
+        provider(client, lambda: False), "SYSTEM", [{"role": "user", "content": "가"}], {},
+        sleeps.append,
+    )  # fmt: skip
+    assert result.completion.text == "batch" and len(client.created) == 1
+    assert sleeps == [2, 4] and len(result.network_errors) == 2
+
+
+def test_a_request_the_api_refuses_when_it_is_sent_is_raised_as_it_is():
+    import httpx
+
+    response = httpx.Response(400, request=httpx.Request("POST", "https://api.example/v1"))
+    refusal = anthropic.BadRequestError("bad request", response=response, body=None)
+    client = FakeClient(["ended"], [succeeded()])
+
+    def refusing(*args, **kwargs):
+        raise refusal
+
+    client.messages.batches.create = refusing
+    with pytest.raises(anthropic.BadRequestError):
         ask(provider(client, lambda: False))
 
 

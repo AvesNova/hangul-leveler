@@ -5,7 +5,7 @@ import json
 import pytest
 
 from glossary_runs import write_active_run
-from leveler.books.glossary.calls import CallFailed, call_with_retries
+from leveler.books.glossary.calls import CallFailed, call_with_retries, waiting_out_outages
 from leveler.books.glossary.cli import DEFAULT_QUANTIZATIONS
 from leveler.books.glossary.prompt import RESPONSE_FORMAT, SYSTEM_PROMPT
 from leveler.books.glossary.report import format_report
@@ -317,6 +317,29 @@ def test_a_429_waits_30_60_120_240_seconds_after_the_network_retries():
     with pytest.raises(CallFailed) as failure:
         call_with_retries(limited(10**6, 503), "s", HELLO, {}, sleeps.append)
     assert sleeps == [2, 4, 8, 16, 32, 64] and failure.value.rate_limit_waits == []
+
+
+def test_a_writer_with_no_time_limit_waits_out_an_outage_of_hours(capsys):
+    from leveler.rewrite.providers import OUTAGE_WAITS
+
+    sleeps: list[float] = []
+    with waiting_out_outages():
+        result = call_with_retries(limited(40, 503), "s", HELLO, {}, sleeps.append)
+    assert result.completion.text == "ok" and sleeps == list(OUTAGE_WAITS[:40])
+    assert sum(sleeps) > 2.5 * 3600  # the outage lasted two and a half hours
+    notes = capsys.readouterr().err
+    assert "HTTP 503: slow down); trying again in 300 s" in notes
+    assert "trying again in 32 s" not in notes  # only waits of a minute or more are reported
+
+    sleeps.clear()  # a 429 is one more reason to wait, on the same schedule; then it fails
+    with waiting_out_outages(), pytest.raises(CallFailed) as failure:
+        call_with_retries(limited(10**6), "s", HELLO, {}, sleeps.append)
+    assert sleeps == list(OUTAGE_WAITS) and failure.value.rate_limit_waits == []
+
+    sleeps.clear()  # outside the block the short rules hold again
+    with pytest.raises(CallFailed):
+        call_with_retries(limited(10**6, 503), "s", HELLO, {}, sleeps.append)
+    assert sleeps == [2, 4, 8, 16, 32, 64]
 
 
 def test_rate_limit_waits_are_recorded_in_the_step_record(book, base):

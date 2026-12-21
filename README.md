@@ -409,6 +409,8 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   A writer stopped at any moment (a crash, a kill, a reboot, a power cut) leaves every file
   usable: files are written whole or appended in one piece (`src/leveler/stored.py`; half a line
   left at the end of a log is set aside in `<log>.incomplete`).
+  A network or server outage is waited out: a failed call is sent again after 2, 4 ... 256
+  seconds and then every 5 minutes for 6 hours, and a submitted batch is asked about for as long.
   Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request

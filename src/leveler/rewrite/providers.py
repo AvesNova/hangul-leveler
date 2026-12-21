@@ -19,8 +19,11 @@ the stop reason, so every attempt can be logged and costed.
                      cost)
   fake               deterministic, for tests and dry runs
 
-Network, rate-limit and server failures of the HTTP providers raise `ProviderError` with
-`retryable=True`; callers decide how to back off.
+Network, rate-limit and server failures of every provider's requests raise `ProviderError`
+with `retryable=True`; callers decide how to back off (`books/glossary/calls.py`). The one
+exception is a request about a batch already submitted (its state, its result): the batch is
+paid for, so the provider itself asks again for up to `OUTAGE_WAIT_SECONDS` and then fails for
+good, so that no caller answers the failure by submitting the same request a second time.
 """
 
 from __future__ import annotations
@@ -127,7 +130,24 @@ class Provider(Protocol):
 
 
 BATCH_POLL_SECONDS = 10
-BATCH_POLL_FAILURES = 30  # consecutive failed requests about a batch before giving up on it
+
+
+def outage_waits(
+    first: float = 2.0, longest: float = 300.0, total: float = 6 * 3600.0
+) -> tuple[float, ...]:
+    """Seconds to wait before each new try while the network or the server is down: `first`,
+    doubling up to `longest`, until the waits add up to at least `total`."""
+    waits: list[float] = []
+    while sum(waits) < total:
+        waits.append(min(first * 2 ** len(waits), longest))
+    return tuple(waits)
+
+
+# How long an outage is waited out where nothing is lost by waiting (a batch already paid for;
+# a writer with no time limit): 2, 4 ... 256 seconds, then every 5 minutes, 6 hours in all.
+OUTAGE_WAITS = outage_waits()
+OUTAGE_WAIT_SECONDS = sum(OUTAGE_WAITS)
+
 _REFUSED_ERROR_TYPES = {
     "invalid_request_error",
     "authentication_error",
@@ -138,10 +158,12 @@ _REFUSED_ERROR_TYPES = {
 
 
 def _transient_sdk_error(error: Exception) -> bool:
-    """A network or server failure of an SDK request: worth asking again."""
+    """A network or server failure of an SDK request: worth asking again. A connection lost in
+    the middle of a streamed reply can surface as the HTTP library's own error."""
     import anthropic
+    import httpx
 
-    if isinstance(error, anthropic.APIConnectionError):
+    if isinstance(error, (anthropic.APIConnectionError, httpx.TransportError)):
         return True
     return isinstance(error, anthropic.APIStatusError) and error.status_code in _RETRYABLE_STATUS
 
@@ -223,17 +245,22 @@ class AnthropicProvider:
         return kwargs
 
     def _complete_directly(self, kwargs: dict) -> Completion:
-        # streaming avoids HTTP timeouts on long thinking + output
-        with self.client.messages.stream(**kwargs) as stream:
-            message = stream.get_final_message()
+        def streamed():
+            # streaming avoids HTTP timeouts on long thinking + output
+            with self.client.messages.stream(**kwargs) as stream:
+                return stream.get_final_message()
+
+        message = _sending(streamed)
         return completion_of(message, getattr(message, "_request_id", None), batch=False)
 
     def _complete_in_batch(self, kwargs: dict) -> Completion:
         while True:
             if self.direct_needed():
                 return self._complete_directly(kwargs)
-            batch_id = self.client.messages.batches.create(
-                requests=[{"custom_id": "call", "params": kwargs}]
+            batch_id = _sending(
+                lambda: self.client.messages.batches.create(
+                    requests=[{"custom_id": "call", "params": kwargs}]
+                )
             ).id
             cancelled = self._wait_for_end(batch_id)
             outcome = self._only_result(batch_id)
@@ -272,18 +299,37 @@ class AnthropicProvider:
         return entries[0].result
 
     def _asking(self, ask: Callable):
-        """`ask()`, asked again after a pause when the network or the server fails (the batch is
-        already paid for, so it is never submitted again for that)."""
-        for failures in range(1, BATCH_POLL_FAILURES + 1):
+        """`ask()` about a submitted batch, asked again after each of `OUTAGE_WAITS` while the
+        network or the server fails. The batch is already paid for, so giving up is final (not
+        retryable): a caller must not answer it by submitting the request again."""
+        for wait in (*OUTAGE_WAITS, None):
             try:
                 return ask()
             except Exception as error:
                 if not _transient_sdk_error(error):
                     raise
-                if failures == BATCH_POLL_FAILURES:
-                    raise ProviderError(f"batch polling failed: {error}", retryable=True) from error
-                self.sleep(BATCH_POLL_SECONDS)
+                if wait is None:
+                    raise ProviderError(
+                        f"no answer about a submitted batch for {OUTAGE_WAIT_SECONDS / 3600:.0f} "
+                        f"hours: {error}",
+                        retryable=False,
+                    ) from error
+                self.sleep(wait)
         raise AssertionError("unreachable")
+
+
+def _sending(send: Callable):
+    """`send()`, a request that starts a call (a direct call, a batch's submission): its network
+    and server failures become retryable `ProviderError`s, with the HTTP status."""
+    try:
+        return send()
+    except Exception as error:
+        if not _transient_sdk_error(error):
+            raise
+        status = getattr(error, "status_code", None)
+        raise ProviderError(
+            f"{type(error).__name__}: {error}", retryable=True, status=status
+        ) from error
 
 
 def completion_of(message, request_id: str | None, batch: bool) -> Completion:

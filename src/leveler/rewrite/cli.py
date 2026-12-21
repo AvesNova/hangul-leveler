@@ -431,9 +431,13 @@ def _next(args: argparse.Namespace) -> None:
     from the retelling to the published section; the lock is released as soon as the section is
     published, and the process goes on to write its meanings (ambiguity answers, word and grammar
     meanings) under the meanings lock, which it takes before releasing the first, so that the
-    next writer, started meanwhile, finds the meanings of the section taken care of."""
+    next writer, started meanwhile, finds the meanings of the section taken care of.
+
+    A network or server outage is waited out (`calls.waiting_out_outages`): the writer has no
+    time limit, and ending would throw away the section's work so far."""
     from contextlib import ExitStack
 
+    from leveler.books.glossary.calls import waiting_out_outages
     from leveler.books.rewritten import rewritten_slug
 
     from .ahead import (
@@ -484,11 +488,12 @@ def _next(args: argparse.Namespace) -> None:
             _write_meanings(args, [published])
 
     run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
-    if args.direct:
-        write_and_finish()
-    else:
-        with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
+    with waiting_out_outages():
+        if args.direct:
             write_and_finish()
+        else:
+            with calling_in_batches(lambda: reader_is_near_the_end(events_path, books_dir, book)):
+                write_and_finish()
 
 
 def _run_step(args: argparse.Namespace, *arguments: str) -> None:
