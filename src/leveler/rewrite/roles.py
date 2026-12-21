@@ -17,6 +17,7 @@ from pathlib import Path
 from threading import Lock
 
 from leveler.books.glossary.calls import CUT_OFF_REASONS, Budget, call_with_retries
+from leveler.stored import append_jsonl, write_whole
 
 from .providers import Completion, Provider, cost_usd, make_provider
 
@@ -116,9 +117,8 @@ def call_params(settings: RoleSettings, schema: dict | None = None) -> dict:
     return params
 
 
-# One lock for every write to a run's `calls.jsonl` and `prompts/`, shared by all `Calls` of the
-# process: the writer of a section and its thread preparing the next section log to the same
-# files, and a long line written in several pieces must not be cut in two by the other's.
+# One lock for every write to a run's `prompts/`, shared by all `Calls` of the process: the
+# writer of a section and its thread preparing the next section log to the same directory.
 _log_lock = Lock()
 
 
@@ -157,7 +157,7 @@ class Calls:
         with _log_lock:
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(system, encoding="utf-8")
+                write_whole(path, system)
         return digest
 
     def text(
@@ -202,8 +202,7 @@ class Calls:
             "network_errors": result.network_errors,
             "request_id": completion.request_id,
         }
-        with _log_lock, open(self.directory / "calls.jsonl", "a", encoding="utf-8") as file:
-            file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        append_jsonl(self.directory / "calls.jsonl", record)
         if completion.stop_reason in CUT_OFF_REASONS:
             raise ReplyCutOff(f"{role} reply for {section} stopped at the output limit")
         return completion

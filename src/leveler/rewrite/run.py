@@ -12,11 +12,12 @@ rewritten book the reader shows.
       rewrite.json     source book, run, and each section's id, title, level, lost facts and quiz
 
 A rerun with the same run directory skips the sections already in sections.jsonl, so an
-interrupted run resumes. A new run (new prompts or settings) can continue an earlier one: its
-finished sections, which the owner may already have read, are copied in unchanged and marked
-with the run they came from. Sections run in book order, because each one is given the previous
-section's final rewrite and is scored after one section's length of the sections before it,
-as written (`SectionScorer.units_before`).
+interrupted run resumes. Every file here is written through `leveler.stored`, so a writer
+stopped at any moment leaves them usable. A new run (new prompts or settings) can continue an
+earlier one: its finished sections, which the owner may already have read, are copied in
+unchanged and marked with the run they came from. Sections run in book order, because each one
+is given the previous section's final rewrite and is scored after one section's length of the
+sections before it, as written (`SectionScorer.units_before`).
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from pathlib import Path
 
 from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
 from leveler.paths import git_commit
+from leveler.stored import append_jsonl, read_jsonl, write_whole
 
 from .difficulty import Budget, SectionScorer
 from .loop import Context, SectionResult, rewrite_section
@@ -108,15 +110,12 @@ def continue_run(run_dir: Path, earlier: Path) -> int:
         json.dumps({**record, "continued_from": str(earlier)}, ensure_ascii=False)
         for record in records.values()
     ]
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    write_whole(target, "\n".join(lines) + "\n")
     return len(lines)
 
 
 def read_records(path: Path) -> dict[str, dict]:
-    if not path.is_file():
-        return {}
-    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-    return {record["id"]: record for record in records}
+    return {record["id"]: record for record in read_jsonl(path)}
 
 
 def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[dict]) -> Path:
@@ -126,7 +125,7 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
     chapters = [
         f"# {record['title']}\n\n" + "\n\n".join(_with_scene_breaks(record)) for record in records
     ]
-    _write_whole(directory / "book.md", "\n\n".join(chapters) + "\n")
+    write_whole(directory / "book.md", "\n\n".join(chapters) + "\n")
     info = {
         "source_book": source_slug,
         "run": str(run_dir),
@@ -141,16 +140,8 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
             for r in records
         ],
     }
-    _write_whole(directory / REWRITE_FILE, json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+    write_whole(directory / REWRITE_FILE, json.dumps(info, ensure_ascii=False, indent=2) + "\n")
     return directory / "book.md"
-
-
-def _write_whole(path: Path, text: str) -> None:
-    """Write `text` so that a process reading `path` meanwhile (the meanings of an earlier
-    section, written beside the retelling) sees the old file or the new one, never half."""
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(text, encoding="utf-8")
-    temporary.replace(path)
 
 
 def _with_scene_breaks(record: dict) -> list[str]:
@@ -191,10 +182,9 @@ def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) ->
             return
         if not settings_may_change:
             raise SystemExit(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
-        with (run_dir / "config-history.jsonl").open("a", encoding="utf-8") as history:
-            history.write(json.dumps(old, ensure_ascii=False) + "\n")
+        append_jsonl(run_dir / "config-history.jsonl", old)
     run_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_whole(path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
 
 
 def run_config(
@@ -294,8 +284,7 @@ def rewrite_sections(
         )
         cost = calls.budget.spent - spent_before + result.prepared_cost
         record = section_record(result, budget, cost)
-        with open(path, "a", encoding="utf-8") as file:
-            file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        append_jsonl(path, record)
         done[section.id] = record
         previous = tuple(record["paragraphs"])
         final = result.final

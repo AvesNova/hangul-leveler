@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Collection
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+from leveler.stored import write_whole
 
 from . import prompts, questions
 from .option_lengths import ANSWER_LENGTH_MARGIN, ANSWER_LENGTH_RATIO
@@ -135,8 +136,8 @@ def preparation_path(directory: Path, section: Section) -> Path:
 def store_preparation(
     directory: Path, section: Section, current: dict, preparation: Preparation
 ) -> Path:
-    """Write the preparation atomically (a temporary file, then a rename), replacing a file of
-    an older fingerprint."""
+    """Write the preparation whole (`stored.write_whole`), replacing a file of an older
+    fingerprint."""
     path = preparation_path(directory, section)
     directory.mkdir(parents=True, exist_ok=True)
     record = {
@@ -145,9 +146,7 @@ def store_preparation(
         "made": datetime.now(UTC).isoformat(timespec="seconds"),
         **preparation.to_json(),
     }
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    write_whole(path, json.dumps(record, ensure_ascii=False, indent=1) + "\n")
     return path
 
 

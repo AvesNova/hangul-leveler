@@ -18,8 +18,9 @@ from pathlib import Path
 from leveler.books.annotation.steps import TITLE_BLOCK, Step, book_steps
 from leveler.books.glossary.decisions import Decisions
 from leveler.books.glossary.reader import GlossaryRun
-from leveler.books.glossary.store import active_run, glossary_dir, read_jsonl
+from leveler.books.glossary.store import active_run, glossary_dir
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source
+from leveler.stored import read_jsonl
 from leveler.text.names import normalise
 
 # One step per chapter: a rewritten section is short, and its step number is its source's.

@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from leveler.books.glossary.terms import Proposal, TermList
+from leveler.stored import append_jsonl, read_jsonl, write_whole
 
 # run.json settings that must match for a run to be resumed
 IDENTITY_KEYS = ("book_sha256", "model", "settings", "prompt_version", "system_prompt_sha256")
@@ -53,19 +54,6 @@ def code_version() -> dict:
         "commit": git("rev-parse", "HEAD") or None,
         "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
     }
-
-
-def read_jsonl(path: Path) -> list[dict]:
-    """The records of an append-only JSON-lines file, in order; none when it does not exist."""
-    if not path.exists():
-        return []
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [json.loads(line) for line in lines if line.strip()]
-
-
-def append_jsonl(path: Path, record: dict) -> None:
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def glossary_dir(book_path: Path) -> Path:
@@ -132,7 +120,7 @@ class RunStore:
         return json.loads(self.run_path.read_text(encoding="utf-8"))
 
     def write_run(self, run: dict) -> None:
-        self._write(self.run_path, json.dumps(run, ensure_ascii=False, indent=1))
+        write_whole(self.run_path, json.dumps(run, ensure_ascii=False, indent=1) + "\n")
 
     def update_run(self, **fields) -> None:
         self.write_run({**self.run(), **fields})
@@ -169,17 +157,12 @@ class RunStore:
         return terms
 
     def write_terms(self, terms: TermList) -> None:
-        self._write(self.terms_path, json.dumps(terms.to_json(), ensure_ascii=False, indent=1))
+        write_whole(
+            self.terms_path, json.dumps(terms.to_json(), ensure_ascii=False, indent=1) + "\n"
+        )
 
     def terms(self) -> TermList:
         return TermList.from_json(json.loads(self.terms_path.read_text(encoding="utf-8")))
-
-    @staticmethod
-    def _write(path: Path, text: str) -> None:
-        """Whole file or nothing: a reader never sees a half-written file."""
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(text + "\n", encoding="utf-8")
-        temporary.replace(path)
 
 
 def identity_differences(stored: dict, current: dict) -> list[str]:
@@ -189,7 +172,7 @@ def identity_differences(stored: dict, current: dict) -> list[str]:
 
 def set_active(directory: Path, run_id: str) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "active").write_text(run_id + "\n", encoding="utf-8")
+    write_whole(directory / "active", run_id + "\n")
 
 
 def active_run(directory: Path) -> str | None:

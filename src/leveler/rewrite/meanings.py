@@ -29,6 +29,7 @@ from pathlib import Path
 
 from leveler.books.annotation.steps import text_sentence_spans
 from leveler.books.rewritten import meanings_file
+from leveler.stored import write_whole
 from leveler.text import tags
 
 from .roles import Calls, RoleSettings
@@ -322,5 +323,5 @@ def save_meanings(
         "prompt_version": PROMPT_VERSION,
         "meanings": meanings,
     }
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    write_whole(path, json.dumps(record, ensure_ascii=False, indent=1) + "\n")
     return path

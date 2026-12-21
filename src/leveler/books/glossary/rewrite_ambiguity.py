@@ -31,9 +31,9 @@ from leveler.books.glossary.rewrite_view import (
     rewrite_sections,
     source_run_id,
 )
-from leveler.books.glossary.store import append_jsonl
 from leveler.books.rewritten import rewrite_source
 from leveler.rewrite.providers import Provider
+from leveler.stored import append_jsonl
 from leveler.text.resolver import Resolver
 
 

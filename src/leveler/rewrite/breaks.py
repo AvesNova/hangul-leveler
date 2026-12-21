@@ -19,6 +19,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from leveler.stored import write_whole
+
 from .roles import Calls, RoleSettings
 
 SEGMENTER = "segmenter"
@@ -114,7 +116,7 @@ def save_ratings(
         "rated": datetime.now(UTC).isoformat(timespec="seconds"),
         "breaks": list(ratings.values()),
     }
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    write_whole(path, json.dumps(record, ensure_ascii=False, indent=1) + "\n")
     return path
 
 
