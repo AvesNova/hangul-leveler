@@ -65,8 +65,10 @@ from specifications the server computes; the JavaScript is vendored in `src/leve
 so no CDN is needed). It listens on 127.0.0.1 only. On the laptop open <http://127.0.0.1:8765>.
 For the phone, put it on your tailnet over HTTPS: run `tailscale serve --bg 8765` once (or start
 the app with `leveler app --tailscale`, which runs it) and open the HTTPS address that command
-prints. Pages: home, the quiz (a `general` and a developer `validation` quiz type, each with
-20 / 40 / 80 words or a number of your choice) and results (estimate with its 90% range, answer
+prints. To have the server started at login and started again whenever it ends, install the
+systemd user unit `tools/hangul-leveler.service` (its first lines say how). Pages: home, the
+quiz (a `general` and a developer `validation` quiz type, each with 20 / 40 / 80 words or a
+number of your choice) and results (estimate with its 90% range, answer
 counts, θ by rank, answers by rank band, out-of-fold calibration; tap near a dot to see its word). Pages
 and charts follow the phone's light or dark setting.
 

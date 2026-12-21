@@ -1,0 +1,28 @@
+# A systemd user unit that keeps the reader server running: it starts when you log in to the
+# desktop and again, 30 seconds later, whenever it ends for any reason. Install:
+#
+#   cp tools/hangul-leveler.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hangul-leveler
+#
+# Edit the two paths below first if the repository is not at
+# ~/avesnova/hangul-leveler/hangul-leveler or the model key does not come from `with-secrets`.
+# `with-secrets` reads the key from the password store, so a start asks for the store's
+# passphrase when it is not unlocked; until it is typed the server is not running.
+# Its output: journalctl --user -u hangul-leveler
+
+[Unit]
+Description=hangul-leveler reader server
+After=graphical-session.target
+
+[Service]
+WorkingDirectory=%h/avesnova/hangul-leveler/hangul-leveler
+ExecStart=%h/.local/bin/with-secrets anthropic -- %h/.local/bin/uv run --extra anthropic leveler app --tailscale --write-ahead 1
+# A stop or restart ends the server only: a writer it started is left to finish its section
+# (src/leveler/app/write_ahead.py).
+KillMode=process
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=graphical-session.target
