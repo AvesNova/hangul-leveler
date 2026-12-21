@@ -22,6 +22,15 @@
     <div id="reading-window" class="reading-window">
       <div id="reading-text" class="reading-text" lang="ko"></div>
     </div>
+    <form id="passage-flag" class="passage-flag" aria-label="Flag a passage" hidden>
+      <p id="passage-flag-text" class="passage-flag-text" lang="ko"></p>
+      <textarea id="passage-flag-note" rows="2" maxlength="2000" aria-label="Note" placeholder="What is odd or wrong here? (optional)"></textarea>
+      <div class="passage-flag-actions">
+        <span class="note">Tap another word to stretch the highlight.</span>
+        <button type="button" id="passage-flag-cancel">Cancel</button>
+        <button type="submit" class="primary">Flag</button>
+      </div>
+    </form>
     <aside id="reading-gloss" class="reading-gloss" aria-label="Word meaning" hidden>
       <div class="reading-gloss-heading">
         <strong id="reading-lemma" lang="ko"></strong>
@@ -81,6 +90,7 @@
       </div>
     </div>
     <p class="reader-version">Version {{ version_line() }}</p>
+    <p class="reader-version">Something odd in the text? Press and hold a word to flag it.</p>
     <button type="button" id="study-now" class="choice study-now" hidden>Study due cards</button>
     <button type="button" id="change-last-answer" class="choice study-now" hidden>Change the last answer</button>
     <button type="button" id="stop-cards" class="choice study-now" hidden>Stop cards, back to reading</button>

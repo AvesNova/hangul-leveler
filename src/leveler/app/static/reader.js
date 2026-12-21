@@ -2,6 +2,7 @@ import { reloadIfOutOfDate } from "/static/app_version.js";
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { leaveSectionQuiz, openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
+import { passageFlags, sendFlags } from "/static/passage_flag.js";
 import { canChangeLastAnswer, changeLastAnswer, leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 import { syncButton } from "/static/sync.js";
@@ -50,6 +51,38 @@ let sending = false;
 let opening = 0;
 let loading = false;
 
+// Flagging a passage as odd or wrong (static/passage_flag.js): a press held on a word opens it.
+const flagPanel = element("passage-flag");
+const flags = passageFlags({
+  panel: flagPanel,
+  shownText: element("passage-flag-text"),
+  note: element("passage-flag-note"),
+  cancelButton: element("passage-flag-cancel"),
+  surface,
+  page: () => ({ groups, book: data.book, chapter: data.chapter, version: data.version }),
+  // The panel stops the reading clock, and a layout that came due under it is done once it closes.
+  changed: () => {
+    syncReadingClock();
+    if (!flags.open() && layoutPending && gloss.hidden) {
+      layoutPending = false;
+      paginate();
+    }
+  },
+  flagged: (first, last) => {
+    state.flagged.push([first, last]);
+    save(storageKey, state);
+    markFlagged(first, last);
+    flashStatus("Flagged");
+  },
+});
+
+// Shows the eojeol `first` to `last` as flagged: a reminder of what was already reported.
+function markFlagged(first, last) {
+  for (let index = first; index <= last && index < groups.length; index++) {
+    groups[index].group.classList.add("flagged");
+  }
+}
+
 async function sendQueued() {
   if (sending || !queue.length) return;
   clearTimeout(retry);
@@ -73,7 +106,8 @@ async function sendQueued() {
 
 // The reading clock that page times are logged in (`elapsed_ms`): the phone's monotonic clock,
 // stopped while the menu, the comprehension quiz or a word block is over the page, so that the
-// time from a page's "shown" to its "advance" is reading time only.
+// time from a page's "shown" to its "advance" is reading time only. The panel that flags a
+// passage stops it too.
 let pausedMs = 0; // the clock's stopped time so far in this visit
 let pausedSince = null; // when the clock stopped, while it is stopped
 const readingClock = () => (pausedSince ?? performance.now()) - pausedMs;
@@ -81,7 +115,7 @@ const readingClock = () => (pausedSince ?? performance.now()) - pausedMs;
 // Stops or restarts the reading clock to match what is over the page now. Called whenever the
 // menu, the quiz or a word block opens or closes.
 function syncReadingClock() {
-  const covered = menu.open || quizOpen() || wordBlockOpen();
+  const covered = menu.open || quizOpen() || wordBlockOpen() || flags.open();
   if (covered && pausedSince === null) pausedSince = performance.now();
   if (!covered && pausedSince !== null) {
     pausedMs += performance.now() - pausedSince;
@@ -193,6 +227,7 @@ function prepareChapter(content) {
       ...previous.marked,
     },
     completed: previous.completed ?? {},
+    flagged: previous.flagged ?? [], // [first, last] eojeol of each passage flagged in this text
   };
   save(storageKey, state);
 
@@ -207,6 +242,7 @@ function prepareChapter(content) {
       if (block.childNodes.length) block.append(" ");
       const group = document.createElement("span");
       group.className = "reading-group";
+      group.dataset.index = groups.length; // its place in `groups`, for a press or tap on it
       group.inert = true;
       const words = [];
       for (const [text, word, english] of pieces) {
@@ -241,6 +277,7 @@ function prepareChapter(content) {
   measureSpace();
   indexGroups();
   for (const unit of groupOf.keys()) showRun(unit);
+  for (const [first, last] of state.flagged) markFlagged(first, last);
 }
 
 // The width of a space in the text's own font, in em, for the highlight of a grammar point
@@ -385,6 +422,10 @@ function paginate() {
     if (data) status.textContent = "Empty chapter";
     return;
   }
+  if (flags.open()) { // laying out again would move the text under the highlight
+    layoutPending = true;
+    return;
+  }
   flow.style.transform = "";
   const left = flow.getBoundingClientRect().left;
   // CSS column dimensions include fractional pixels.
@@ -459,6 +500,7 @@ element("end-of-text-menu").addEventListener("click", () => {
 
 function turn(direction) {
   if (!data || menu.open || loading || endingSection || !endOfText.hidden || quizOpen() || wordBlockOpen()) return;
+  if (flags.open()) return;
   const page = pages[current];
   if (page && direction > 0) {
     const key = `${page.start}:${page.end}`;
@@ -668,6 +710,7 @@ element("check-lookup").addEventListener("click", () => {
 element("close-gloss").addEventListener("click", () => closeGloss(true));
 element("open-reader-menu").addEventListener("click", () => {
   closeGloss();
+  flags.cancel();
   // The word cards are the experiment's, which runs in rewritten books only. While a block is
   // over the page, the menu offers the way back to reading in place of more cards.
   const blockOpen = wordBlockOpen();
@@ -730,6 +773,10 @@ bookSelect.addEventListener("change", () => {
 });
 document.addEventListener("keydown", (event) => {
   if (menu.open) return;
+  if (flags.open()) { // the arrow keys belong to the note being typed
+    if (event.key === "Escape") flags.cancel();
+    return;
+  }
   if (event.key === "Escape") closeGloss(true);
   if (event.key === "ArrowLeft") turn(-1);
   if (event.key === "ArrowRight") turn(1);
@@ -737,13 +784,50 @@ document.addEventListener("keydown", (event) => {
 
 let gesture;
 let suppressClickUntil = 0;
+const HOLD_MS = 500; // a press this long on a word starts a flag
+const HOLD_SLACK_PX = 10; // how far the finger may wander during it
+let hold; // the timer of a press that may become a flag
+let held = false; // this press became a flag: its release is neither a lookup nor a page turn
+// The place in `groups` of the eojeol that `target` is in, if it is in one.
+const groupIndexAt = (target) => {
+  const group = target.closest?.(".reading-group");
+  return group ? Number(group.dataset.index) : undefined;
+};
 surface.addEventListener("pointerdown", (event) => {
   if (!event.isPrimary || event.button !== 0 || gloss.contains(event.target)) return;
   suppressClickUntil = 0;
   gesture = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  held = false;
+  clearTimeout(hold);
+  const index = groupIndexAt(event.target);
+  if (index === undefined || flags.open() || !gloss.hidden) return;
+  hold = setTimeout(() => {
+    held = true;
+    gesture = undefined;
+    flags.start(index);
+    navigator.vibrate?.(10);
+  }, HOLD_MS);
 });
-surface.addEventListener("pointercancel", () => { gesture = undefined; });
+surface.addEventListener("pointermove", (event) => {
+  if (gesture?.id !== event.pointerId) return;
+  const moved = Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y);
+  if (moved > HOLD_SLACK_PX) clearTimeout(hold);
+});
+surface.addEventListener("pointercancel", () => {
+  clearTimeout(hold);
+  gesture = undefined;
+});
+// A held press must not open the phone's own menu for the word under the finger.
+surface.addEventListener("contextmenu", (event) => {
+  if (held || flags.open() || event.pointerType === "touch") event.preventDefault();
+});
 surface.addEventListener("pointerup", (event) => {
+  clearTimeout(hold);
+  if (held) {
+    held = false;
+    suppressClickUntil = performance.now() + 350;
+    return;
+  }
   if (gesture?.id !== event.pointerId) return;
   const x = event.clientX - gesture.x;
   const y = event.clientY - gesture.y;
@@ -755,6 +839,16 @@ surface.addEventListener("pointerup", (event) => {
 surface.addEventListener("click", (event) => {
   if (performance.now() < suppressClickUntil && event.detail) {
     event.stopImmediatePropagation();
+    return;
+  }
+  // While a passage is being flagged, a tap on a word stretches the highlight to it and is
+  // never a lookup; the panel's own buttons work as usual.
+  if (flags.open()) {
+    if (flagPanel.contains(event.target)) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    const index = groupIndexAt(event.target);
+    if (index !== undefined) flags.extend(index);
     return;
   }
   // With a bubble open, a tap anywhere outside it only closes it: it never looks up the word
@@ -805,9 +899,10 @@ readingPreference("reader-gloss", "reader:gloss", "inline", (value) => { flow.da
 document.addEventListener("visibilitychange", () => {
   record(document.hidden ? "hidden" : "visible");
   // Coming back to the reader is a good moment to pick up a server update: nothing is open.
-  if (!document.hidden && !quizOpen() && !wordBlockOpen()) void reloadIfOutOfDate();
+  if (!document.hidden && !quizOpen() && !wordBlockOpen() && !flags.open()) void reloadIfOutOfDate();
 });
 window.addEventListener("online", sendQueued);
+window.addEventListener("online", sendFlags);
 setSize(textSize);
 flow.style.textAlign = alignment;
 new ResizeObserver(paginate).observe(viewport);
@@ -819,6 +914,7 @@ document.fonts.addEventListener("loadingdone", () => {
   else layoutPending = true;
 });
 void sendQueued();
+void sendFlags();
 function openBook(book) {
   const { chapters, resume, first } = library.books[book];
   const last = book === library.legacy ? read("reader:resume", resume ?? first) : resume ?? first;

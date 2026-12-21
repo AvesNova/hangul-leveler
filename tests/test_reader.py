@@ -621,3 +621,67 @@ def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
     # An ordinary book's last chapter is the end of the book.
     assert client.get("/dev/reader/books/story/chapters/2").json()["following"] == "end_of_book"
     assert client.get("/dev/reader/books/story/chapters/0").json()["following"] == "written"
+
+
+def test_flagged_passages_are_logged_once_and_bad_ones_are_set_aside(tmp_path, lexicon_path):
+    private = current_format_repo(tmp_path / "external")
+    app = create_app(
+        AppSettings(
+            lexicon=lexicon_path,
+            private_repo=private,
+            data_dir=tmp_path,
+            observations=tmp_path / "no-observations.jsonl",
+            prepare_plans_on_startup=False,
+        )
+    )
+    client = TestClient(app)
+    flag = {
+        "id": "7f1c5b0e-6f0e-4d0e-9b46-0d7f4f1f2a10",
+        "time": "2026-12-22T01:00:00Z",
+        "book": "story-rewrite",
+        "chapter": 3,
+        "version": "0123456789abcdef",
+        "first_group": 4,
+        "last_group": 6,
+        "text": "의자를 들어 밀었다.",
+        "context": "민지가 의자를 들어 밀었다. 의자가 넘어졌다.",
+        "note": "pushed? the next sentence says it was thrown",
+    }
+    assert client.post("/reader/flags", json={"flags": [flag]}).json() == {
+        "saved": 1,
+        "set_aside": 0,
+    }
+    # sent again after a lost answer: confirmed, logged once
+    other = {**flag, "id": "7f1c5b0e-6f0e-4d0e-9b46-0d7f4f1f2a11", "note": ""}
+    assert client.post("/reader/flags", json={"flags": [flag, other]}).json()["saved"] == 2
+    log = private / "reader" / "passage_flags.jsonl"
+    logged = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [line["note"] for line in logged] == [flag["note"], ""]
+    assert logged[0] == {**flag, "time": "2026-12-22T01:00:00Z"}
+
+    # a flag the log cannot hold is kept beside it with the reason, and the queue moves on
+    bad = [
+        {**flag, "id": "7f1c5b0e-6f0e-4d0e-9b46-0d7f4f1f2a12", "text": "not in the context"},
+        {**flag, "id": "7f1c5b0e-6f0e-4d0e-9b46-0d7f4f1f2a13", "first_group": 7},
+        {**flag, "id": "7f1c5b0e-6f0e-4d0e-9b46-0d7f4f1f2a14", "colour": "red"},
+    ]
+    assert client.post("/reader/flags", json={"flags": bad}).json() == {"saved": 0, "set_aside": 3}
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+    refused = private / "reader" / "refused_passage_flags.jsonl"
+    kept = [json.loads(line) for line in refused.read_text(encoding="utf-8").splitlines()]
+    assert [line["flag"] for line in kept] == bad
+    assert "part of its context" in kept[0]["reason"]
+
+    # the dev view flags apart from real reading; the backup takes both logs
+    assert client.post("/dev/reader/flags", json={"flags": [flag]}).json()["saved"] == 1
+    dev_log = private / "reader" / "dev" / "passage_flags.jsonl"
+    assert len(dev_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert {log, dev_log} <= set(app.state.backup._log_paths)
+
+    page = client.get("/reader").text
+    assert 'id="passage-flag"' in page and 'id="passage-flag-note"' in page
+    script = client.get("/static/passage_flag.js").text
+    assert "export function passageFlags(" in script
+    assert "export async function sendFlags(" in script
+    assert "flags.start(index)" in client.get("/static/reader.js").text
+    assert "postFlags" in client.get("/static/sync.js").text

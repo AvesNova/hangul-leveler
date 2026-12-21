@@ -18,6 +18,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from leveler.app.passage_flags import PassageFlagBatch, PassageFlags
 from leveler.app.section_quiz import (
     LETTERS,
     QuizAnswer,
@@ -768,14 +769,16 @@ def flag_glosses(pieces: list[list], start: int, glosses: list[tuple[int, int]])
 
 
 class ReadingLog:
-    """One append-only reading log (`events.jsonl`), the events it refused, and the section quiz
-    answers, in one directory, with the bookmarks and marks restored from it."""
+    """One append-only reading log (`events.jsonl`), the events it refused, the section quiz
+    answers and the flagged passages, in one directory, with the bookmarks and marks restored
+    from it."""
 
     def __init__(self, directory: Path):
         self.path = directory / "events.jsonl"
         self.refused_path = directory / "refused_events.jsonl"
         self.quizzes = SectionQuizzes(directory / "section_quizzes.jsonl")
         self.ratings = SectionRatings(directory / "section_ratings.jsonl")
+        self.flags = PassageFlags(directory)
         self.lock = Lock()
 
     @cached_property
@@ -1018,6 +1021,12 @@ def start_write_ahead_from_last_shown(reader: Reader, write_ahead) -> bool:
         return False
     last = max(last_views, key=lambda event: event.time)
     return start_write_ahead(reader, write_ahead, last.book, last.chapter)
+
+
+@router.post("/flags")
+def flag_passages(request: Request, batch: PassageFlagBatch):
+    """Log the passages the reader flagged as odd or wrong, with their notes."""
+    return reading_log_of(request).flags.record(batch.flags)
 
 
 @router.post("/events")

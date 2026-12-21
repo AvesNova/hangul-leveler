@@ -1,14 +1,18 @@
 // Sync, on the home page and in the reader's menu: send everything still waiting in this browser
-// (reading events of both reader views, quiz answers), then reload the page: a page names its
-// scripts by the app's version, so the reload brings the newest ones.
+// (reading events and flagged passages of both reader views, quiz answers), then reload the
+// page: a page names its scripts by the app's version, so the reload brings the newest ones.
 "use strict";
 
 import { flush } from "/static/quiz_queue.js";
-import { postEvents } from "/static/reader_events.js";
+import { postEvents, postFlags } from "/static/reader_events.js";
 
+// [the reader view's address, its queue in the browser's storage, what posts it]. Only the
+// events are counted in the message.
 const READER_QUEUES = [
-  ["/reader", "reader:events"],
-  ["/dev/reader", "dev:reader:events"],
+  ["/reader", "reader:events", postEvents],
+  ["/dev/reader", "dev:reader:events", postEvents],
+  ["/reader", "reader:flags", postFlags],
+  ["/dev/reader", "dev:reader:flags", postFlags],
 ];
 
 function read(key) {
@@ -18,12 +22,12 @@ function read(key) {
 async function sendReading() {
   let sent = 0;
   let left = 0;
-  for (const [base, key] of READER_QUEUES) {
+  for (const [base, key, post] of READER_QUEUES) {
     const queue = read(key);
     if (!queue.length) continue;
-    const done = await postEvents(base, queue);
+    const done = await post(base, queue);
     localStorage.setItem(key, JSON.stringify(queue.slice(done)));
-    sent += done;
+    if (post === postEvents) sent += done;
     left += queue.length - done;
   }
   return { sent, left };
