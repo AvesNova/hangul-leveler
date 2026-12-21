@@ -2,7 +2,9 @@
 // posts what the learner did. No model or scoring logic lives here.
 "use strict";
 
-import { CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses } from "./quiz_screens.js";
+import {
+  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, showFlag,
+} from "./quiz_screens.js";
 import { Timeline, localIsoNow } from "./quiz_timeline.js";
 import { confirmed, postJson, sleep, storage, submit } from "./quiz_queue.js";
 
@@ -15,7 +17,6 @@ const SESSION_KEY = "leveler.quiz.session.v3";
 const element = (id) => document.getElementById(id);
 const quiz = element("quiz");
 const purpose = quiz.dataset.purpose;
-const offersFlag = quiz.dataset.flag === "true";
 const offersLearnLater = quiz.dataset.learnLater === "true";
 
 let state = null;
@@ -141,7 +142,7 @@ element("back").addEventListener("click", () => {
   editPrevious(item, previousResponses, recordCorrection, showItem);
 });
 
-// ---- the star ("learn this later") and the flag ("this item seems odd", with a note) ------
+// ---- the star ("learn this later") and the flag (shown by the card) -----------
 
 function renderMarks() {
   const starred = Boolean(state.stars[shownIndex]);
@@ -149,18 +150,12 @@ function renderMarks() {
   element("learn-later").classList.toggle("on", starred);
   element("learn-later").textContent = starred ? "\u2605" : "\u2606";
   element("learn-later").setAttribute("aria-pressed", String(starred));
-  const entry = state.flags[shownIndex];
-  element("flag").hidden = !offersFlag;
-  element("flag").classList.toggle("on", Boolean(entry?.flagged));
-  element("flag").setAttribute("aria-pressed", String(Boolean(entry?.flagged)));
-  element("flag-note").hidden = !entry?.flagged;
-  element("flag-note").value = entry?.note ?? "";
+  showFlag(state.flags[shownIndex], sendFlag);
 }
 
 function sendFlag(flagged, note) {
   state.flags[shownIndex] = { flagged, note };
   record("flag", { screen: screenName, flagged, note });
-  renderMarks();
 }
 
 element("learn-later").addEventListener("click", () => {
@@ -168,13 +163,6 @@ element("learn-later").addEventListener("click", () => {
   state.stars[shownIndex] = wanted;
   record("learn_later", { wanted });
   renderMarks();
-});
-element("flag").addEventListener("click", () => {
-  sendFlag(!state.flags[shownIndex]?.flagged, null);
-});
-element("flag-note").addEventListener("change", () => {
-  const note = element("flag-note").value.trim();
-  if (note) sendFlag(true, note);
 });
 
 // ---- the end: confirm every answer, show the summary, ask for a backup --------------------

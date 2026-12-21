@@ -14,11 +14,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from leveler.app.quiz_routes import ScreenTimesBody
 from leveler.app.reader import PRIVATE
-from leveler.app.word_block import Step, UnknownShowing, WordBlocks
+from leveler.app.word_block import FLAG_NOTE_MAX_LENGTH, Step, UnknownShowing, WordBlocks
 from leveler.learner.reading_events import BookId
 from leveler.learner.screen_times import ScreenTimes
 
@@ -43,6 +43,18 @@ class CorrectionBody(BaseModel):
     showing: str
     field: str
     new: str
+    number: int
+    time: str
+
+
+class FlagBody(BaseModel):
+    """The reader flagged an item as odd (`flagged`) or took the flag back, with an optional
+    note. `number` tells the flags of one item apart (a resent one is taken once); `time` is
+    the phone's local time."""
+
+    showing: str
+    flagged: bool
+    note: str | None = Field(default=None, max_length=FLAG_NOTE_MAX_LENGTH)
     number: int
     time: str
 
@@ -104,6 +116,20 @@ def correct_item(request: Request, body: CorrectionBody):
     Sending the same correction again is harmless."""
     try:
         word_blocks_of(request).correct(body.showing, body.field, body.new, body.number, body.time)
+    except UnknownShowing as error:
+        raise HTTPException(status_code=404, detail="No such item") from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return JSONResponse({"recorded": True}, headers=PRIVATE)
+
+
+@router.post("/word-block/flag")
+def flag_item(request: Request, body: FlagBody):
+    """Record that the reader flagged an item as odd, or took the flag back: on the item on
+    show or the one answered before it. A note for the developers only. Sending the same
+    flag again is harmless."""
+    try:
+        word_blocks_of(request).flag(body.showing, body.flagged, body.note, body.number, body.time)
     except UnknownShowing as error:
         raise HTTPException(status_code=404, detail="No such item") from error
     except ValueError as error:

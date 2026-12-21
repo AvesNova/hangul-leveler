@@ -7,11 +7,14 @@
 // list of screens has a reveal, the meaning with the two second taps; the script knows
 // nothing else about it. "Change the last answer" in the reader's menu shows the item
 // answered before, as Back does on the quiz page; a change made there is posted as a
-// correction. No model or scheduling logic lives here.
+// correction. The card's flag ("this item seems odd") is made on the item on show or on
+// the previous one, and is posted the same way. No model or scheduling logic lives here.
 "use strict";
 
 import { base } from "/static/reader_mode.js";
-import { CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses } from "/static/quiz_screens.js";
+import {
+  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, showFlag,
+} from "/static/quiz_screens.js";
 import { Timeline, localIsoNow } from "/static/quiz_timeline.js";
 import { postJson } from "/static/quiz_queue.js";
 
@@ -33,6 +36,10 @@ let unsent = null; // the finished item's answer, kept until the server has take
 let editing = false; // the previous item is being changed (the Back screen)
 let busy = false; // a request is under way: taps wait for it
 let corrections = []; // changes to the previous item that the server has not taken yet
+let flags = []; // flags the server has not taken yet
+let flagStates = {}; // showing -> {flagged, note}: what the card shows of each item's flag
+let flagNumber = 0;
+let flagsSending = null; // the exchange that is sending the waiting flags
 
 export function wordBlockOpen() {
   return open;
@@ -49,6 +56,8 @@ function close(message) {
   showStatus("");
   item = previous = unsent = null;
   corrections = [];
+  flags = [];
+  flagStates = {};
   const done = finished;
   finished = null;
   done(message, itemShown);
@@ -142,6 +151,7 @@ function showItem() {
   unsent = null;
   editing = false;
   clearItem(item);
+  showItemFlag(item);
   showStatus("");
   element("word-block-session").hidden = false;
   element("word-block").hidden = false;
@@ -187,6 +197,7 @@ async function whileBusy(exchange) {
 }
 
 async function sendAnswer() {
+  await flagsSent();
   await sendCorrections();
   take(await post("answer", unsent));
 }
@@ -210,6 +221,42 @@ async function sendCorrections() {
   }
 }
 
+// ---- the flag of the card ------------------------------------------------------------------
+
+// Shows the flag of `shownItem` on the card; a change is kept and sent with the next exchange,
+// and at once when the server can be reached.
+function showItemFlag(shownItem) {
+  showFlag(flagStates[shownItem.showing], (flagged, note) => {
+    flagStates[shownItem.showing] = { flagged, note };
+    // Date.now() tells the flags of one item apart, also after a reload; never twice the same.
+    flagNumber = Math.max(flagNumber + 1, Date.now());
+    const flag = { showing: shownItem.showing, flagged, note, number: flagNumber };
+    flags.push({ ...flag, time: localIsoNow() });
+    flagsSent();
+  });
+}
+
+// The waiting flags have been tried. A flag is a note: one that could not be sent stays
+// waiting and never holds back an answer or the way out of the block.
+const flagsSent = () => sendFlags().catch(() => {});
+
+// Sends the waiting flags in order. One the server refuses for good (4xx) is dropped; a
+// network or server failure throws and the flag stays waiting. One exchange runs at a time.
+function sendFlags() {
+  flagsSending ??= (async () => {
+    try {
+      while (flags.length) {
+        const response = await postJson(`${base}/word-block/flag`, flags[0]);
+        if (response.status >= 500) throw new Error(`word block flag: ${response.status}`);
+        flags.shift();
+      }
+    } finally {
+      flagsSending = null;
+    }
+  })();
+  return flagsSending;
+}
+
 // Whether the last answer can be changed now: on the first screen of an item with one before it.
 // The reader's menu shows its entry by this when it opens.
 export function canChangeLastAnswer() {
@@ -224,6 +271,7 @@ export function changeLastAnswer() {
   // Continue: the server takes the changes first, since they can change what comes next.
   const leaveEdit = () => whileBusy(async () => { await sendCorrections(); showItem(); });
   editPrevious(previous.item, previous.responses, recordCorrection, leaveEdit);
+  showItemFlag(previous.item);
 }
 
 // ---- later: go on reading; the block ends and what is left stays due ------------------------
@@ -236,6 +284,7 @@ export function leaveWordBlock() {
     // good is let go: the reader is never held in the block.
     if (unsent) await sendAnswer().catch(unlessRefused);
     if (!open) return;
+    await flagsSent();
     await sendCorrections();
     await post("later", { showing: item.showing }).catch(unlessRefused);
     close();

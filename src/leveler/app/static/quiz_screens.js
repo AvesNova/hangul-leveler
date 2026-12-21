@@ -112,6 +112,32 @@ export function editPrevious(item, responses, changed, done) {
   onTap(element("next"), done);
 }
 
+// The flag of the card ("this item seems odd", with an optional note): shows `entry`, the
+// item's flag as the page keeps it ({flagged, note}, or none), and calls `changed(flagged,
+// note)` when the button is tapped (the note is then none) or a note is entered (the item
+// is flagged by it). The page keeps what it is told; this only shows it.
+export function showFlag(entry, changed) {
+  const button = element("flag");
+  const noteField = element("flag-note");
+  const render = (current) => {
+    button.classList.toggle("on", Boolean(current?.flagged));
+    button.setAttribute("aria-pressed", String(Boolean(current?.flagged)));
+    noteField.hidden = !current?.flagged;
+    noteField.value = current?.note ?? "";
+  };
+  const change = (flagged, note) => {
+    render({ flagged, note });
+    changed(flagged, note);
+    entry = { flagged, note };
+  };
+  render(entry);
+  button.onclick = () => change(!entry?.flagged, null);
+  noteField.onchange = () => {
+    const note = noteField.value.trim();
+    if (note) change(true, note);
+  };
+}
+
 // Every screen asks the learner something: the answer is sent once the last one is done.
 export const SCREENS = { answer, reveal };
 // What was pressed on each screen, for the item's timeline.

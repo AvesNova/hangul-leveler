@@ -76,7 +76,6 @@ class QuizType:
     title: str
     draw: Draw
     follow_ups: tuple[PathChance, ...]
-    offers_flag: bool = False  # a flag button on every screen: "this item seems odd"
     offers_learn_later: bool = False  # a star button on every screen: "learn this word later"
     made_up_share: float = 0.06  # chance that a slot is a made-up word (lowered from 0.17: at equal
     # sample size made-up answers added no precision over real ones; 6% keeps the anchor)
@@ -137,7 +136,6 @@ QUIZ_TYPES = {
             ),
         ),
         follow_ups=(PathChance(PATH_SELF_TEST, base=1.0),),
-        offers_flag=True,
         offers_learn_later=True,
     ),
 }

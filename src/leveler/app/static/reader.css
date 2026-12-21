@@ -284,7 +284,7 @@ main:has(.reader) {
   font-size: 0.85rem; line-height: 1.3; text-align: center; }
 .word-block .session { flex: 1 1 auto; min-height: 0; }
 .word-block .stage { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  padding-top: clamp(0.5rem, 6svh, 3rem); }
+  padding-top: max(2.9rem, clamp(0.5rem, 6svh, 3rem)); }
 .word-block .word { font-size: clamp(2rem, 12vw, 3.2rem); }
 .word-block .actions { flex: none; gap: 0.3rem; }
 .word-block .pinned { position: static; padding: 0; }

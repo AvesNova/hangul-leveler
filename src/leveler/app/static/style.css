@@ -67,18 +67,22 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
   color: var(--muted); font-size: 0.9rem; }
 .bar { flex: 1; height: 0.4rem; border-radius: 0.2rem; background: var(--line); }
 .bar > span { display: block; height: 100%; border-radius: 0.2rem; background: var(--accent); }
-/* The star and the flag sit apart at the top right, far from the answer buttons at the bottom,
-   and are different shapes and colours: the star (amber) is "learn this later", the flag (red)
-   is "this item seems odd". */
+/* The star (amber, "learn this later") sits at the top right of the page; the flag (red, "this
+   item seems odd", part of the card) at the top right of the stage: both far from the answer
+   buttons at the bottom, and different shapes and colours. */
 .marks { display: flex; gap: 0.75rem; margin-right: -0.5rem; }
 .mark { background: none; border: 0; color: var(--muted); font-size: 1.4rem; line-height: 1;
   min-width: 2.75rem; min-height: 2.75rem; border-radius: var(--radius); opacity: 0.6; }
 .mark.on { opacity: 1; }
 .flag.on { color: var(--new); }
 .star.on { color: var(--familiar); }
-.flag-note { width: 100%; min-height: 2.25rem; padding: 0 0.6rem; font: inherit; font-size: 0.9rem;
+.flag-row { position: absolute; top: 0; left: 0; right: 0; display: flex;
+  justify-content: flex-end; align-items: center; gap: 0.25rem; }
+.quiz .flag-row { right: -0.5rem; } /* under the star, which .marks moves out as far */
+.flag-note { flex: 1; min-width: 0; min-height: 2.25rem; padding: 0 0.6rem; font: inherit; font-size: 0.9rem;
   border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
-.stage { flex: 1; padding-top: clamp(0.5rem, 4svh, 3rem); text-align: center; }
+.stage { position: relative; flex: 1; padding-top: max(2.9rem, clamp(0.5rem, 4svh, 3rem));
+  text-align: center; }
 .word { font-size: clamp(2.2rem, 13vw, 3.4rem); line-height: 1.25; word-break: keep-all; }
 .prompt { margin: 0.25rem 0 0.5rem; min-height: 1.5rem; color: var(--muted); }
 .revealed { margin: 0.25rem 0 0.5rem; font-size: 1.3rem; font-weight: 600; }

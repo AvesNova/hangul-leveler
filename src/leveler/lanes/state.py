@@ -9,9 +9,11 @@ line that carries the item's taps and, for a card, its grade and the word's memo
 are after the change. Lines are read in the current shape only: a log in an older shape is
 converted once. A line of a kind this module does not know is an error. One kind is a
 record that changes no state (`RECORD_ONLY_KINDS`): a request for the cards due now that had
-nothing to show. A section whose words were not assigned (`assignment_skipped`) changes one
-thing: a section that was not written yet is awaited (`LaneState.sections_awaited`), so that
-its words are assigned once it is.
+nothing to show. An item flag (`item_flag`: a note for the developers) carries nothing for
+scheduling, cards or evidence; the state only keeps its key so that a resent flag is taken
+once. A section whose words were not assigned (`assignment_skipped`) changes one thing: a
+section that was not written yet is awaited (`LaneState.sections_awaited`), so that its words
+are assigned once it is.
 
 Every line about an item (`item_shown`, the three answer kinds, `answer_correction`) names its
 `answer_scale`. An item of today is on the four buttons (`observations.FOUR_BUTTON_SCALE`):
@@ -52,6 +54,10 @@ KIND_BLOCK_END = "block_end"
 # The reader asked for the cards due now (from the menu) and there was nothing to show: a
 # record, no block.
 KIND_STUDY_NOW_NOTHING_DUE = "study_now_nothing_due"
+# The reader flagged an item as odd, or took the flag back, with an optional note: a note for
+# the developers that never reaches scheduling, card state or the learner's evidence. The state
+# keeps only the keys of the flags taken (`LaneState.flag_keys`), to take a resent one once.
+KIND_ITEM_FLAG = "item_flag"
 # Kinds written as a record only: they change no state.
 RECORD_ONLY_KINDS = frozenset({KIND_STUDY_NOW_NOTHING_DUE})
 # Why a section's assignment was skipped: the reader reached the end of the written text
@@ -206,6 +212,7 @@ class LaneState:
         # The words that were extra items: never drawn again, never assigned to a lane.
         self.extra_words: set[str] = set()
         self.reading_reviews: set[str] = set()  # ids of the reading reviews already logged
+        self.flag_keys: set[str] = set()  # the item flags already logged (nothing else reads them)
 
     @classmethod
     def from_log(cls, path: Path) -> LaneState:
@@ -334,6 +341,9 @@ class LaneState:
         if event["item"] == ITEM_CARD:
             showing.grade = Grade[event["grade"]]
             self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
+
+    def _apply_item_flag(self, event: dict) -> None:
+        self.flag_keys.add(event["flag"])
 
     def _apply_card_set_aside(self, event: dict) -> None:
         self.blocks[event["block"]].set_aside.add(event["word"])

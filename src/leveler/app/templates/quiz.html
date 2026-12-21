@@ -3,7 +3,6 @@
 {% block scripts %}<script type="module" src="{{ asset_url('quiz.js') }}"></script>{% endblock %}
 {% block content %}
 <div id="quiz" class="quiz" data-purpose="{{ quiz_type.purpose }}"
-  data-flag="{{ 'true' if quiz_type.offers_flag else 'false' }}"
   data-learn-later="{{ 'true' if quiz_type.offers_learn_later else 'false' }}">
   <section id="start">
     <h1>{{ quiz_type.title }}</h1>
@@ -40,11 +39,7 @@
       <span class="marks">
         <button type="button" id="learn-later" class="mark star" aria-pressed="false" hidden
           aria-label="Learn this word later" title="Learn this word later">&#9734;</button>
-        <button type="button" id="flag" class="mark flag" aria-pressed="false" hidden
-          aria-label="This item seems odd" title="This item seems odd">&#9873;</button>
       </span></div>
-    <input id="flag-note" class="flag-note" type="text" maxlength="200" enterkeyhint="done"
-      placeholder="Note (optional)" hidden>
     {% include "item_screens.html" %}
   </section>
 

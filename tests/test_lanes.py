@@ -1004,6 +1004,16 @@ def test_a_line_of_an_unknown_kind_is_an_error_and_record_only_kinds_change_noth
         state.apply({"id": "x", "kind": "first_answer", "time": START.isoformat()})
 
 
+def test_an_item_flag_line_is_taken_and_changes_nothing_but_its_own_key():
+    state = state_with([tracked("a", "A")])
+    showing = show(state, "a")
+    before = (dict(state.blocks), dict(state.showings), dict(state.words))
+    line = {"id": "f", "kind": "item_flag", "time": START.isoformat(), "showing": showing}
+    state.apply(line | {"flag": f"{showing}-flag-1", "flagged": True, "note": "odd"})
+    assert (dict(state.blocks), dict(state.showings), dict(state.words)) == before
+    assert state.flag_keys == {f"{showing}-flag-1"}
+
+
 def test_a_correction_line_replaces_the_taps_the_grade_and_the_memory_of_a_card():
     state = state_with([tracked("a", "A"), tracked("e", "E", probe_days=0.0)])
     four = {"answer_scale": FOUR_BUTTON_SCALE}

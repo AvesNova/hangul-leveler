@@ -377,8 +377,7 @@ later models can learn timing and forgetting.
   rule can be designed from data.
 - **Quiz types are settings** (`learner/quiz_types.py`, one `QuizType` per purpose): how words
   are drawn (a design from `quiz_design.py` with parameters), the follow-up paths with their
-  probabilities (which may depend on the word's θ), whether the flag button is
-  offered (`offers_flag`: validation only), whether the learn-later star is offered
+  probabilities (which may depend on the word's θ), whether the learn-later star is offered
   (`offers_learn_later`: both), whether answered words stay in the pool (`pool_includes_answered`: general), and the length presets (20 / 40 / 80, or any number;
   Start with no number typed uses the default, 40). Changing a quiz (the general quiz asking the self-test more often) is a change to its entry there. The session builder draws each word (its
   selection probability is recorded), then its follow-up path (the path probability is recorded)

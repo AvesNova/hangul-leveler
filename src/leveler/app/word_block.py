@@ -10,9 +10,11 @@ are not tracked, whose answers are quiz evidence); `study_now` opens one the rea
 from the menu in the middle of a section (the same rule and items; the next reading is the
 rest of the section, and the block at its end still comes); `answer` records what the reader
 did on an item and returns the next one; `correct` takes a change of mind about the item
-answered last. The page gets each item in the shape of a vocabulary quiz's plan item (the
-word and its list of screens) and runs it with the quiz's screen code. Every decision is made
-here and written to the append-only log `word_lanes.jsonl` next to the reading log.
+answered last; `flag` writes the reader's note that an item seems odd (for the developers: it
+changes no state and reaches no evidence). The page gets each item in the shape of a
+vocabulary quiz's plan item (the word and its list of screens) and runs it with the quiz's
+screen code. Every decision is made here and written to the append-only log `word_lanes.jsonl`
+next to the reading log.
 
 Every item is the app's one item, the same as on the vocabulary quiz page: the word with the
 four answers (unknown / familiar / guess / known), and, when the item has a reveal, the
@@ -119,6 +121,9 @@ END_EMPTY = "nothing_left"
 END_CARDS_HELD_BACK = "cards_left_for_after_the_reading"
 END_LEFT = "left_by_reader"
 END_REPLACED = "another_block_started"
+
+
+FLAG_NOTE_MAX_LENGTH = 200  # as in the vocabulary quiz
 
 
 class UnknownShowing(Exception):
@@ -408,6 +413,36 @@ class WordBlocks:
             )
             if showing.item == ITEM_CARD:
                 self.set_aside_if_leech(showing, block, self.now())
+
+    def flag(
+        self, showing_id: str, flagged: bool, note: str | None, number: int, flagged_at: str
+    ) -> None:
+        """The reader flagged the item (`flagged`) or took the flag back, with an optional
+        `note`, on the item on show or the one answered before it. It is a note for the
+        developers: nothing else changes. `number` tells the flags of one item apart, so
+        one that is sent again is logged once; `flagged_at` is the phone's local time.
+        Raises ValueError for a note that is too long or a time that is not local."""
+        with self.lock:
+            showing, block = self.showing(showing_id)
+            if note is not None and len(note) > FLAG_NOTE_MAX_LENGTH:
+                raise ValueError(f"a note has at most {FLAG_NOTE_MAX_LENGTH} characters")
+            check_local_time(flagged_at)
+            key = f"{showing.id}-flag-{number}"
+            if key in self.state.flag_keys:
+                return
+            self.write(
+                events.KIND_ITEM_FLAG,
+                self.now(),
+                block=block.id,
+                showing=showing.id,
+                word=showing.word,
+                item=showing.item,
+                flag=key,
+                number=number,
+                flagged_at=flagged_at,
+                flagged=flagged,
+                note=note,
+            )
 
     def leave(self, showing_id: str) -> Step:
         """The reader chose to go on reading: the block ends, what is left stays due."""

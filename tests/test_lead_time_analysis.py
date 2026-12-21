@@ -389,6 +389,19 @@ def test_a_look_uses_exactly_its_first_sections_and_reruns_are_not_new_looks():
     json.dumps(at_17)
 
 
+def test_flag_events_are_in_the_log_and_change_nothing_in_the_look():
+    lane_events, reading = made_up_experiment(17, 0.15)
+    flag = {"kind": "item_flag", "block": "b", "showing": "s", "flag": "s-flag-1", "flagged": True}
+    flags = [{"id": f"flag{i}", "time": lane_events[i]["time"], **flag} for i in range(0, 30, 3)]
+    flagged_log = sorted([*lane_events, *flags], key=lambda e: e["time"])
+    plain = lead_time_look(lane_events, lambda: first_meetings_from_reading(reading))
+    with_flags = lead_time_look(flagged_log, lambda: first_meetings_from_reading(reading))
+    assert with_flags["health"]["events_by_kind"]["item_flag"] == len(flags)
+    del with_flags["health"]["events_by_kind"]["item_flag"]
+    with_flags["health"]["events"] -= len(flags)
+    assert with_flags == plain
+
+
 def test_the_whole_pipeline_reads_a_made_up_log_with_a_known_effect():
     lane_events, reading = made_up_experiment(30, 0.3, seed=7)
     report = lead_time_look(lane_events, lambda: first_meetings_from_reading(reading))

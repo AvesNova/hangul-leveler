@@ -23,6 +23,7 @@ from leveler.app.word_block import Step, WordBlocks
 from leveler.books.blocks import page_group_count
 from leveler.lanes.assignment import Candidate
 from leveler.lanes.block import block_generator, draw_next_item, recall_at
+from leveler.lanes.lead_time_analysis import check_log
 from leveler.lanes.memory import fuzz_delta, review
 from leveler.lanes.settings import LaneSettings
 from leveler.lanes.state import Block, LaneState, read_events
@@ -2118,6 +2119,107 @@ def test_the_page_posts_a_correction_of_the_item_answered_last(blocks, app):
     assert len(logged(blocks, "answer_correction")) == 1
 
 
+def flag_body(item: dict, number: int, **changes) -> dict:
+    body = {"showing": item["showing"], "flagged": True, "note": None, "number": number}
+    return body | {"time": CORRECTED_AT} | changes
+
+
+def test_the_page_flags_an_item_on_show_and_the_one_before_and_a_flag_is_a_note_only(blocks, app):
+    client = TestClient(app)
+    first = client.get(f"/reader/books/{BOOK}/chapters/0/word-block").json()["item"]
+    memories = {word: tracked.memory for word, tracked in blocks.state.words.items()}
+    observations = app.state.settings.observations
+    response = client.post("/reader/word-block/flag", json=flag_body(first, 1))
+    assert response.status_code == 200 and response.json() == {"recorded": True}
+    assert response.headers["cache-control"] == "no-store"
+    client.post("/reader/word-block/flag", json=flag_body(first, 1))  # sent twice: logged once
+    (line,) = logged(blocks, "item_flag")
+    assert (line["showing"], line["word"], line["flagged"], line["note"]) == (
+        first["showing"],
+        first["word"],
+        True,
+        None,
+    )
+    assert (line["number"], line["flagged_at"], line["flag"]) == (
+        1,
+        CORRECTED_AT,
+        f"{first['showing']}-flag-1",
+    )
+    # a note, then the flag taken back: each is a line of its own
+    client.post("/reader/word-block/flag", json=flag_body(first, 2, note="two meanings"))
+    client.post("/reader/word-block/flag", json=flag_body(first, 3, flagged=False))
+    lines = logged(blocks, "item_flag")
+    assert [(e["flagged"], e["note"]) for e in lines] == [
+        (True, None),
+        (True, "two meanings"),
+        (False, None),
+    ]
+    # nothing but the log changed: no card, no schedule, no evidence from the flags
+    assert {w: t.memory for w, t in blocks.state.words.items()} == memories
+    assert not observations.exists()
+    # the item before the one on show can be flagged too
+    second = client.post("/reader/word-block/answer", json=posted_answer(first, *GOOD))
+    assert second.json()["previous"]["item"]["showing"] == first["showing"]
+    assert client.post("/reader/word-block/flag", json=flag_body(first, 4)).status_code == 200
+    assert len(logged(blocks, "item_flag")) == 4
+
+
+def test_a_flag_is_refused_when_it_cannot_be_taken(blocks, app):
+    client = TestClient(app)
+    item = client.get(f"/reader/books/{BOOK}/chapters/0/word-block").json()["item"]
+    long_note = flag_body(item, 1, note="x" * 201)
+    assert client.post("/reader/word-block/flag", json=long_note).status_code == 422
+    kept = client.post("/reader/word-block/flag", json=flag_body(item, 1, note="x" * 200))
+    assert kept.status_code == 200
+    assert (
+        client.post("/reader/word-block/flag", json=flag_body(item, 2, time="today")).status_code
+        == 422
+    )
+    unzoned = flag_body(item, 2, time="2026-12-17T18:00:09")
+    assert client.post("/reader/word-block/flag", json=unzoned).status_code == 422
+    assert (
+        client.post("/reader/word-block/flag", json=flag_body(item, 2, flagged="x")).status_code
+        == 422
+    )
+    assert client.post("/reader/word-block/flag", json={}).status_code == 422
+    unknown = {**flag_body(item, 3), "showing": "0" * 32}
+    assert client.post("/reader/word-block/flag", json=unknown).status_code == 404
+    assert len(logged(blocks, "item_flag")) == 1
+
+
+def test_a_log_with_flags_loads_again_and_flags_change_no_state(blocks, app):
+    client = TestClient(app)
+    first = client.get(f"/reader/books/{BOOK}/chapters/0/word-block").json()["item"]
+    client.post("/reader/word-block/flag", json=flag_body(first, 1, note="odd"))
+    reply = client.post("/reader/word-block/answer", json=posted_answer(first, *GOOD)).json()
+    client.post("/reader/word-block/flag", json=flag_body(reply["item"], 1))
+    client.post("/reader/word-block/flag", json=flag_body(first, 2, flagged=False))
+    rebuilt = LaneState.from_log(blocks.log)
+    assert comparable(rebuilt) == comparable(blocks.state)
+    assert rebuilt.flag_keys == blocks.state.flag_keys and len(rebuilt.flag_keys) == 3
+    # a rebuilt server takes a flag sent again as taken
+    blocks.loaded = rebuilt
+    client.post("/reader/word-block/flag", json=flag_body(first, 2, flagged=False))
+    assert len(logged(blocks, "item_flag")) == 3
+    # the lead-time look's reader of the log takes the file too
+    check_log(read_events(blocks.log))
+
+
+def test_the_flag_is_part_of_the_card_on_every_page_that_shows_it(app):
+    client = TestClient(app)
+    for page in ("/quiz", "/quiz/validation", "/reader", "/dev/reader"):
+        html = client.get(page).text
+        stage = html[html.index('<div class="stage">') :]
+        assert stage.index('id="flag"') < stage.index('id="answer-row"'), page
+        assert stage.index('id="flag-note"') < stage.index('id="answer-row"'), page
+        assert "data-flag" not in html and "offers_flag" not in html
+    screens = client.get("/static/quiz_screens.js").text
+    assert "export function showFlag(entry, changed)" in screens
+    assert 'element("flag")' not in client.get("/static/quiz.js").text
+    for script in ("word_block.js", "quiz.js"):
+        assert "showFlag" in client.get(f"/static/{script}").text
+
+
 def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     client = TestClient(app)
 
@@ -2149,7 +2251,16 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
             '<button type="button" id="change-last-answer" class="choice study-now" hidden>' in menu
         )
         assert 'id="back"' not in html
-    for element_id in ("word", "prompt", "meaning", "answer-row", "second-row", "next"):
+    for element_id in (
+        "word",
+        "prompt",
+        "meaning",
+        "flag",
+        "flag-note",
+        "answer-row",
+        "second-row",
+        "next",
+    ):
         assert f'id="{element_id}"' in quiz  # what static/quiz_screens.js drives
     # screen 1: the four answers, left to right; screen 2: the two second taps on the same
     # columns, in the same place (both rows and Next are in the one pinned block, shown one at

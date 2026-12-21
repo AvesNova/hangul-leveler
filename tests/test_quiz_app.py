@@ -155,9 +155,6 @@ def test_general_made_up_words_have_no_card(client):
     for _ in range(5):
         made_up += [i for i in start(client, "general", 80)["items"] if not i["is_real_word"]]
     assert made_up and all(i["follow_up"]["screens"] == ["answer"] for i in made_up)
-    assert not QUIZ_TYPES["general"].offers_flag and QUIZ_TYPES["validation"].offers_flag
-    assert 'data-flag="true"' in client.get("/quiz/validation").text
-    assert 'data-flag="false"' in client.get("/quiz").text
 
 
 @pytest.mark.parametrize("purpose", ["general", "validation"])
@@ -551,10 +548,10 @@ def star_record(word, wanted, number):
 
 
 @pytest.mark.parametrize("purpose", ["general", "validation"])
-def test_both_quiz_pages_offer_the_star_and_only_validation_the_flag(client, purpose):
+def test_both_quiz_pages_offer_the_star_and_the_flag(client, purpose):
     page = client.get("/quiz" if purpose == "general" else "/quiz/validation").text
     assert 'data-learn-later="true"' in page and 'id="learn-later"' in page
-    assert f'data-flag="{"true" if purpose == "validation" else "false"}"' in page
+    assert 'id="flag"' in page and 'id="flag-note"' in page and "data-flag" not in page
 
 
 def test_stars_are_written_read_back_and_listed_in_the_summary(client, settings):

@@ -94,7 +94,8 @@ five-lane experiment, which measures how reading and flashcards affect each othe
 assigned to lanes at random (`src/leveler/lanes/assignment.py`), cards are scheduled with FSRS-7
 (`src/leveler/lanes/memory.py`), and the server picks every item (`src/leveler/app/word_block.py`):
 the page asks for one item at a time and runs it with the vocabulary quiz's screen code
-(`static/quiz_screens.js`, markup in `templates/item_screens.html`), Back button included.
+(`static/quiz_screens.js`, markup in `templates/item_screens.html`), Back button and the item
+flag (`item_flag` lines, notes for the developers only) included.
 Everything is logged to `reader/word_lanes.jsonl` in the private repo, from which the server's
 state is rebuilt; a changed answer is a new `answer_correction` line, never an edit.
 
