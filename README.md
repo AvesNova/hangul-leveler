@@ -70,7 +70,9 @@ systemd user unit `tools/hangul-leveler.service` (its first lines say how). Page
 quiz (a `general` and a developer `validation` quiz type, each with 20 / 40 / 80 words or a
 number of your choice) and results (estimate with its 90% range, answer
 counts, θ by rank, answers by rank band, out-of-fold calibration; tap near a dot to see its word). Pages
-and charts follow the phone's light or dark setting.
+and charts follow the phone's light or dark setting. "Screen rotation" on the home page and in
+the reader's menu keeps this app upright while the phone's other apps still turn; browsers allow
+that in the installed app only, and the setting says so where it is refused.
 
 What a quiz asks is set in `src/leveler/learner/quiz_types.py` (draw, follow-up paths and their
 probabilities, whether the multiple choice offers "I don't know"). The server plans a session once
