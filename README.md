@@ -406,11 +406,16 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   While it retells a section, the same process prepares the next one (facts and quiz, from the
   source alone) and stores it in the run's `prepared/` directory; the next writer starts at its
   draft.
-  A writer stopped at any moment (a crash, a kill, a reboot, a power cut) leaves every file
-  usable: files are written whole or appended in one piece (`src/leveler/stored.py`; half a line
-  left at the end of a log is set aside in `<log>.incomplete`).
-  A network or server outage is waited out: a failed call is sent again after 2, 4 ... 256
-  seconds and then every 5 minutes for 6 hours, and a submitted batch is asked about for as long.
+  A writer can be stopped at any moment (a crash, a kill, a reboot, a power cut) and costs nothing
+  twice. Files are written whole or appended in one piece (`src/leveler/stored.py`; half a line
+  left at the end of a log is set aside in `<log>.incomplete`). Every call's record in
+  `calls.jsonl` carries a digest of its request, and a writer started again answers the same
+  request from the log instead of the model, so it goes on from the call the other one stopped
+  at; each batch submitted is noted in `batches.jsonl`, and a batch a stopped writer was still
+  waiting for is collected by the next (`src/leveler/rewrite/paid.py`). A reused reply counts
+  against the same cost ceilings as the call that paid for it. A network or server outage is
+  waited out: a failed call is sent again after 2, 4 ... 256 seconds and then every 5 minutes for
+  6 hours, and a submitted batch is asked about for as long.
   Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request

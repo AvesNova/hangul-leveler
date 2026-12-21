@@ -103,7 +103,7 @@ def _breaks(args: argparse.Namespace) -> None:
             f"[{index}] {title}: {len(ratings)} of {len(paragraphs) - 1} breaks rated, "
             f"strengths 0-3: {counts} -> {saved}"
         )
-    print(f"spent ${calls.budget.spent:.3f}")
+    print(f"spent ${calls.budget.spent:.3f}{calls.reuse_note()}")
 
 
 # --- sections ----------------------------------------------------------------
@@ -416,7 +416,7 @@ def _run(args: argparse.Namespace) -> None:
     )
     print(
         f"{len(records)}/{len(sections)} sections done: {counts}; "
-        f"spent ${calls.budget.spent:.2f} in this invocation"
+        f"spent ${calls.budget.spent:.2f} in this invocation{calls.reuse_note()}"
     )
 
 
@@ -433,8 +433,10 @@ def _next(args: argparse.Namespace) -> None:
     meanings) under the meanings lock, which it takes before releasing the first, so that the
     next writer, started meanwhile, finds the meanings of the section taken care of.
 
-    A network or server outage is waited out (`calls.waiting_out_outages`): the writer has no
-    time limit, and ending would throw away the section's work so far."""
+    Made to be stopped at any moment and started again: a network or server outage is waited
+    out (`calls.waiting_out_outages`), and a process started after one that was stopped reuses
+    every reply that one was given and collects the batches it left (`roles.reusing_paid_work`),
+    so it goes on from where the other stopped and pays for nothing twice."""
     from contextlib import ExitStack
 
     from leveler.books.glossary.calls import waiting_out_outages
@@ -450,7 +452,7 @@ def _next(args: argparse.Namespace) -> None:
         written_sections,
     )
     from .library import Library
-    from .roles import calling_in_batches
+    from .roles import calling_in_batches, reusing_paid_work
 
     if args.until_ahead is not None and args.until_ahead < 1:
         raise SystemExit("--until-ahead must be at least 1")
@@ -488,7 +490,7 @@ def _next(args: argparse.Namespace) -> None:
             _write_meanings(args, [published])
 
     run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
-    with waiting_out_outages():
+    with waiting_out_outages(), reusing_paid_work():
         if args.direct:
             write_and_finish()
         else:
@@ -590,7 +592,10 @@ def _prepare_after(
         calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
         preparation = prepare_section(calls, following, context)
         store_preparation(directory, following, current, preparation)
-        print(f"prepared {following.id}: ${preparation.cost_usd:.3f}", file=sys.stderr)
+        print(
+            f"prepared {following.id}: ${preparation.cost_usd:.3f}{calls.reuse_note()}",
+            file=sys.stderr,
+        )
     except (Exception, SystemExit) as error:
         name = f"the section after {section.id}" if following is None else following.id
         print(f"preparing {name} failed: {error!r}", file=sys.stderr)
@@ -863,7 +868,7 @@ def _meanings(args: argparse.Namespace) -> None:
             out, args.chapter, kind, chapter["version"], roles[GLOSSER].model, meanings
         )
         print(f"{kind}: {len(meanings)} meanings -> {saved}")
-    print(f"spent ${calls.budget.spent:.3f}")
+    print(f"spent ${calls.budget.spent:.3f}{calls.reuse_note()}")
 
 
 # --- parser ------------------------------------------------------------------

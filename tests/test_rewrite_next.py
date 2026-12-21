@@ -3,6 +3,7 @@
 import argparse
 import json
 import threading
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -344,6 +345,37 @@ def roles_provider_error():
     from leveler.rewrite.providers import ProviderError
 
     return ProviderError("refused", retryable=False)
+
+
+def test_a_writer_stopped_midway_and_started_again_pays_for_nothing_twice(
+    setup, tmp_path, monkeypatch
+):
+    with monkeypatch.context() as context:
+        whole = Setup(tmp_path / "whole", context)  # the same section written in one go
+        whole.command()
+    model = setup.model
+    stopped = []
+
+    def stopping(system, messages):
+        text = content_text(messages[-1]["content"])
+        if _is_draft_of("문단0")(system, text) and not stopped:
+            stopped.append((system, text))  # asked for, never answered
+            raise RuntimeError("the process was stopped")
+        return model(system, messages)
+
+    setup.model = stopping
+    with pytest.raises(RuntimeError, match="stopped"):
+        setup.command()
+    assert len(stopped) == 1 and setup.records() == {}
+    assert len(setup.model_calls) > 1  # the section's facts and quiz, the next one's preparation
+
+    setup.command()  # started again: every reply of the first process is reused
+    # the two processes together asked exactly what one uninterrupted writer asks
+    assert Counter(setup.model_calls) - Counter(stopped) == Counter(whole.model_calls)
+    (record,) = setup.records().values()
+    (expected,) = whole.records().values()
+    _same_record(record, expected)  # the same section, and its cost counts the reused replies
+    assert setup.meanings_chapters() == [0]
 
 
 def test_the_first_section_of_the_next_chapter_is_prepared_with_its_breaks(setup):

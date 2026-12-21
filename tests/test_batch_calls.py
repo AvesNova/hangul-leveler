@@ -9,6 +9,7 @@ from leveler.rewrite.providers import (
     BATCH_POLL_SECONDS,
     OUTAGE_WAITS,
     AnthropicProvider,
+    BatchSlot,
     Completion,
     ProviderError,
     cost_usd,
@@ -243,6 +244,83 @@ def test_a_request_the_api_refuses_when_it_is_sent_is_raised_as_it_is():
 
     client.messages.batches.create = refusing
     with pytest.raises(anthropic.BadRequestError):
+        ask(provider(client, lambda: False))
+
+
+class NotedSlot(BatchSlot):
+    """A slot that lists what it was told."""
+
+    def __init__(self, batch_id=None):
+        self.batch_id = batch_id
+        self.told = []
+
+    def submitted(self, batch_id):
+        self.told.append(("submitted", batch_id))
+
+    def ended(self, batch_id, how):
+        self.told.append(("ended", batch_id, how.split(":")[0]))
+
+
+def ask_with(p, slot):
+    return p.complete("SYSTEM", [{"role": "user", "content": "가"}], batch_slot=slot)
+
+
+def test_a_call_notes_its_batch_in_its_slot_and_how_a_batch_without_a_reply_ended():
+    client = FakeClient(["ended"], [succeeded()])
+    slot = NotedSlot()
+    ask_with(provider(client, lambda: False), slot)
+    # a batch with a reply is ended by whoever stores the reply, once it is stored
+    assert slot.told == [("submitted", "batch_1")]
+    assert "batch_slot" not in client.created[0][0]["params"]
+
+    client = FakeClient(["ended"], [SimpleNamespace(type="expired"), succeeded()])
+    slot = NotedSlot()
+    ask_with(provider(client, lambda: False), slot)
+    assert slot.told == [
+        ("submitted", "batch_1"),
+        ("ended", "batch_1", "expired"),
+        ("submitted", "batch_2"),
+    ]
+
+    client = FakeClient(["in_progress", "ended"], [SimpleNamespace(type="canceled")])
+    needed = iter([False, True])
+    slot = NotedSlot()
+    assert ask_with(provider(client, lambda: next(needed)), slot).text == "direct"
+    assert slot.told == [("submitted", "batch_1"), ("ended", "batch_1", "canceled")]
+
+
+def test_a_batch_left_in_the_slot_by_a_stopped_process_is_collected_not_submitted_again():
+    client = FakeClient(["in_progress", "ended"], [succeeded()])
+    slot = NotedSlot("batch_1")
+    completion = ask_with(provider(client, lambda: False), slot)
+    assert completion.text == "batch" and completion.request_id == "batch_1"
+    assert not client.created and client.polls == ["batch_1", "batch_1"] and slot.told == []
+
+
+def test_a_left_batch_that_cannot_be_collected_is_ended_and_the_request_made_anew():
+    def gone(poll):
+        if client.polls[-1] == "batch_9":
+            raise ValueError("no such batch")
+
+    client = FakeClient(["ended"], [succeeded()], on_poll=gone)
+    slot = NotedSlot("batch_9")
+    completion = ask_with(provider(client, lambda: False), slot)
+    assert completion.request_id == "batch_1" and len(client.created) == 1
+    assert slot.told == [("ended", "batch_9", "not collected"), ("submitted", "batch_1")]
+
+
+def test_a_left_batch_stays_in_its_slot_while_the_network_is_down():
+    client = FakeClient([anthropic.APIConnectionError(request=None)], [])
+    slot = NotedSlot("batch_1")
+    with pytest.raises(ProviderError):
+        ask_with(provider(client, lambda: False), slot)
+    assert slot.told == [] and not client.created
+
+
+def test_a_request_the_api_refuses_while_polling_is_raised():
+    refusal = ValueError("not a network error")
+    client = FakeClient([refusal], [])
+    with pytest.raises(ValueError):
         ask(provider(client, lambda: False))
 
 

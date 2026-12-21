@@ -295,7 +295,7 @@ def rewrite_sections(
             f"{final.failed_facts} lost facts, "
             f"attempt {result.chosen + 1} of {len(result.attempts)}, "
             f"quiz {sum(g.correct for g in result.quiz_answers)}/{len(result.quiz_answers)}, "
-            f"${record['cost_usd']:.2f} (run ${calls.budget.spent:.2f})"
+            f"${record['cost_usd']:.2f} (run ${calls.budget.spent:.2f}){calls.reuse_note()}"
         )
         on_finished(_finished(sections, done))
     return _finished(sections, done)

@@ -9,7 +9,9 @@ the stop reason, so every attempt can be logged and costed.
   anthropic          official SDK (`uv sync --extra anthropic`); key from
                      ANTHROPIC_API_KEY (or any credential the SDK resolves). Given a
                      `direct_needed` callable it calls through the Message Batches API at half
-                     price and calls directly only while that callable says so.
+                     price and calls directly only while that callable says so. A batch
+                     submitted by a process that was stopped is collected by the next one
+                     (`BatchSlot`).
   openai-compatible  POST {base_url}/chat/completions with urllib; for Ollama,
                      LM Studio, llama.cpp server, vLLM ... Optional key from
                      OPENAI_API_KEY
@@ -168,6 +170,21 @@ def _transient_sdk_error(error: Exception) -> bool:
     return isinstance(error, anthropic.APIStatusError) and error.status_code in _RETRYABLE_STATUS
 
 
+class BatchSlot:
+    """Where one call keeps the batch it is waiting for, so that a process started after this
+    one was stopped collects the batch instead of paying for the request again. This one keeps
+    nothing; `rewrite/paid.py` has the one that writes to the run's directory."""
+
+    batch_id: str | None = None  # a batch submitted earlier for this very request, not yet used
+
+    def submitted(self, batch_id: str) -> None:
+        """A batch was submitted for the call."""
+
+    def ended(self, batch_id: str, how: str) -> None:
+        """The batch will not be asked about again: its reply is safely stored (said by the
+        caller that stores replies), or it ended without one."""
+
+
 class AnthropicProvider:
     """Messages API via the `anthropic` SDK (2.x).
 
@@ -186,7 +203,8 @@ class AnthropicProvider:
     callable says a direct call is needed. It is asked before the call and at every poll; when it
     turns true the batch is cancelled and, unless it had already been processed, the call is
     made directly. A request cancelled before it started is not billed. `sleep` waits between
-    polls.
+    polls. A call may be given a `batch_slot` (`BatchSlot`): a batch it holds is waited for
+    first, and a batch submitted is noted in it.
     """
 
     name = "anthropic"
@@ -219,7 +237,7 @@ class AnthropicProvider:
         kwargs = self.request(system, messages, **params)
         if self.direct_needed is None:
             return self._complete_directly(kwargs)
-        return self._complete_in_batch(kwargs)
+        return self._complete_in_batch(kwargs, params.get("batch_slot") or BatchSlot())
 
     def request(self, system: str, messages: list[dict], **params) -> dict:
         """The keyword arguments of one Messages request."""
@@ -253,19 +271,34 @@ class AnthropicProvider:
         message = _sending(streamed)
         return completion_of(message, getattr(message, "_request_id", None), batch=False)
 
-    def _complete_in_batch(self, kwargs: dict) -> Completion:
+    def _complete_in_batch(self, kwargs: dict, slot: BatchSlot) -> Completion:
+        batch_id = slot.batch_id  # submitted by a process that was stopped while it waited
         while True:
-            if self.direct_needed():
-                return self._complete_directly(kwargs)
-            batch_id = _sending(
-                lambda: self.client.messages.batches.create(
-                    requests=[{"custom_id": "call", "params": kwargs}]
-                )
-            ).id
-            cancelled = self._wait_for_end(batch_id)
-            outcome = self._only_result(batch_id)
+            if batch_id is None:
+                if self.direct_needed():
+                    return self._complete_directly(kwargs)
+                batch_id = _sending(
+                    lambda: self.client.messages.batches.create(
+                        requests=[{"custom_id": "call", "params": kwargs}]
+                    )
+                ).id
+                slot.submitted(batch_id)
+                cancelled = self._wait_for_end(batch_id)
+                outcome = self._only_result(batch_id)
+            else:
+                try:
+                    cancelled = self._wait_for_end(batch_id)
+                    outcome = self._only_result(batch_id)
+                except ProviderError:
+                    raise  # the network: the batch stays in the slot for the next try
+                except Exception as error:
+                    # the earlier process's batch cannot be collected: the request is made anew
+                    slot.ended(batch_id, f"not collected: {error!r}"[:300])
+                    batch_id = None
+                    continue
             if outcome.type == "succeeded":
                 return completion_of(outcome.message, batch_id, batch=True)
+            slot.ended(batch_id, outcome.type)
             if cancelled:
                 return self._complete_directly(kwargs)
             if outcome.type == "errored":
@@ -276,7 +309,7 @@ class AnthropicProvider:
                 )
             if outcome.type != "expired":  # cancelled by someone else
                 raise ProviderError(f"batch {batch_id} ended as {outcome.type}", retryable=True)
-            # expired unprocessed after a day: the same request again
+            batch_id = None  # expired unprocessed after a day: the same request again
 
     def _wait_for_end(self, batch_id: str) -> bool:
         """Poll until the batch has ended; cancel it as soon as a direct call is needed.

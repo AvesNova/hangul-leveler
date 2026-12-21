@@ -3,6 +3,9 @@
 Every call is appended to the run's `calls.jsonl` with its full messages, reply, usage and cost
 (system prompts once, in `prompts/<hash>.txt`), so any attempt can be read or re-scored later.
 The retry rules and the cost ceiling are the glossary passes' (`books/glossary/calls.py`).
+Inside `reusing_paid_work()` the log is also the memory of what was paid for: a request already
+answered there is not made again, and a batch submitted by a process that was stopped is
+collected (`paid.py`).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from threading import Lock
 from leveler.books.glossary.calls import CUT_OFF_REASONS, Budget, call_with_retries
 from leveler.stored import append_jsonl, write_whole
 
+from .paid import CALLS_FILE, COLLECTED, PaidWork, request_digest
 from .providers import Completion, Provider, cost_usd, make_provider
 
 REWRITER = "rewriter"
@@ -117,6 +121,38 @@ def call_params(settings: RoleSettings, schema: dict | None = None) -> dict:
     return params
 
 
+# While `reusing_paid_work` is active: the paid work of each directory calls are logged to, one
+# `PaidWork` per directory for the whole process, so that it is read before any `Calls` of the
+# process has logged there (the writer of a section and its thread preparing the next section
+# log to the same directory). Module-level for the same reason as `_direct_needed`.
+_paid_work: dict[Path, PaidWork] | None = None
+_paid_work_lock = Lock()
+
+
+@contextmanager
+def reusing_paid_work() -> Iterator[None]:
+    """`Calls` made inside the block answer a request from its directory's call log when the
+    same request was answered there before this process started, and collect the batches an
+    earlier process submitted and never read (`paid.py`). For work that is started again after
+    a crash; a command run on purpose to get new answers must stay outside."""
+    global _paid_work
+    previous, _paid_work = _paid_work, {}
+    try:
+        yield
+    finally:
+        _paid_work = previous
+
+
+def _paid_work_of(directory: Path) -> PaidWork | None:
+    if _paid_work is None:
+        return None
+    with _paid_work_lock:
+        key = directory.resolve()
+        if key not in _paid_work:
+            _paid_work[key] = PaidWork(directory)
+        return _paid_work[key]
+
+
 # One lock for every write to a run's `prompts/`, shared by all `Calls` of the process: the
 # writer of a section and its thread preparing the next section log to the same directory.
 _log_lock = Lock()
@@ -129,7 +165,12 @@ class ReplyCutOff(RuntimeError):
 class Calls:
     """Makes and logs the calls of one run. Safe to use from several threads at once (calls that
     do not depend on each other are made together, see `together.py`), and several `Calls` may
-    log to one directory."""
+    log to one directory.
+
+    A reply reused from the log (`reusing_paid_work`) is charged to `budget` like a call: it was
+    paid for by the process that made it, and it counts against the same ceilings, so a section
+    started again cannot spend its limit once per start. It is not logged a second time;
+    `reused` counts such replies and `reused_cost` their cost."""
 
     def __init__(
         self,
@@ -143,7 +184,10 @@ class Calls:
         self.budget = budget
         self.provider_factory = provider_factory or provider_for
         self.providers: dict[str, Provider] = {}
-        self._lock = Lock()  # guards the provider cache
+        self._lock = Lock()  # guards the provider cache and the reuse counts
+        self.paid = _paid_work_of(directory)
+        self.reused = 0
+        self.reused_cost = 0.0
 
     def _provider(self, role: str) -> Provider:
         with self._lock:
@@ -160,6 +204,28 @@ class Calls:
                 write_whole(path, system)
         return digest
 
+    def _reused(self, stored: dict) -> Completion:
+        """The completion of a stored call record, charged and counted."""
+        self.budget.charge(stored["cost_usd"])
+        with self._lock:
+            self.reused += 1
+            self.reused_cost += stored["cost_usd"]
+        return Completion(
+            text=stored["reply"],
+            model=stored["model"],
+            stop_reason=stored["stop_reason"],
+            usage=stored["usage"],
+            request_id=stored["request_id"],
+            reasoning=stored["reasoning"],
+            batch=stored["batch"],
+        )
+
+    def reuse_note(self) -> str:
+        """For a progress line: how much came from the log, empty when nothing did."""
+        if not self.reused:
+            return ""
+        return f"; {self.reused} replies paid for earlier were reused (${self.reused_cost:.3f})"
+
     def text(
         self,
         role: str,
@@ -175,6 +241,13 @@ class Calls:
         params = call_params(settings, schema)
         if system_cache_ttl:
             params["system_cache_ttl"] = system_cache_ttl
+        request = request_digest(asdict(settings), system, messages, schema)
+        slot = None
+        if self.paid is not None:
+            stored = self.paid.reply(section, request)
+            if stored is not None:
+                return self._reused(stored)
+            params["batch_slot"] = slot = self.paid.batch_slot(request)
         self.budget.check()
         started = datetime.now(UTC)
         result = call_with_retries(self._provider(role), system, messages, params)
@@ -201,8 +274,11 @@ class Calls:
             "latency_ms": round(result.latency_ms),
             "network_errors": result.network_errors,
             "request_id": completion.request_id,
+            "request": request,
         }
-        append_jsonl(self.directory / "calls.jsonl", record)
+        append_jsonl(self.directory / CALLS_FILE, record)
+        if slot is not None and completion.batch:
+            slot.ended(completion.request_id, COLLECTED)  # only now: the reply is in the log
         if completion.stop_reason in CUT_OFF_REASONS:
             raise ReplyCutOff(f"{role} reply for {section} stopped at the output limit")
         return completion
