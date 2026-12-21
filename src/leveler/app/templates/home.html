@@ -14,18 +14,10 @@
   <button type="button" id="sync" class="button quiet">Sync</button>
   <span id="sync-status" role="status"></span>
 </p>
-<p class="sync">
-  <label for="screen-rotation">Screen rotation</label>
-  <select id="screen-rotation">{% include "screen_rotation_options.html" %}</select>
-  <span id="screen-rotation-status" class="note" role="status"></span>
-</p>
 <p class="note">Version {{ version_line() }}</p>
 <script type="module">
-  import { rotationControl } from "/static/screen_rotation.js";
   import { syncButton } from "/static/sync.js";
   const status = document.getElementById("sync-status");
   syncButton(document.getElementById("sync"), (text) => { status.textContent = text; });
-  const rotationStatus = document.getElementById("screen-rotation-status");
-  rotationControl(document.getElementById("screen-rotation"), (text) => { rotationStatus.textContent = text; });
 </script>
 {% endblock %}

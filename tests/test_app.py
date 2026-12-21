@@ -66,24 +66,6 @@ def test_home_says_when_the_write_ahead_has_stopped(client, monkeypatch):
     assert f'<p class="error" role="alert">{message}</p>' in client.get("/").text
 
 
-def test_every_page_applies_the_screen_rotation_choice_and_two_places_set_it(client):
-    script = client.get("/static/screen_rotation.js").text
-    assert "export function applyRotationChoice(" in script
-    assert "export function rotationControl(" in script
-    assert 'orientation.lock("portrait")' in script
-    options = '<option value="follows-phone">Follows the phone</option>'
-    for path in ("/", "/quiz", "/results", "/reader"):
-        page = client.get(path).text
-        assert "applyRotationChoice();" in page, path
-    assert '"/static/screen_rotation.js": "/static/screen_rotation.js?v=' in client.get("/").text
-    home = client.get("/").text
-    assert 'id="screen-rotation"' in home and options in home and "rotationControl(" in home
-    menu = client.get("/reader").text.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
-    assert 'id="screen-rotation"' in menu and options in menu
-    assert '<option value="upright">Upright only</option>' in menu
-    assert 'rotationControl(element("screen-rotation")' in client.get("/static/reader.js").text
-
-
 def test_home_and_the_reader_menu_share_one_sync_button(client):
     home = client.get("/").text
     assert 'id="sync"' in home and "syncButton(" in home

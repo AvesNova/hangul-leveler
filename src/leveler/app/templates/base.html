@@ -22,10 +22,6 @@
   <script type="importmap">{{ import_map()|safe }}</script>
   <link rel="stylesheet" href="{{ asset_url('style.css') }}">
   <script src="{{ asset_url('htmx.min.js') }}"></script>
-  <script type="module">
-    import { applyRotationChoice } from "/static/screen_rotation.js";
-    void applyRotationChoice(); // the reader's choice between a turning and an upright screen
-  </script>
   {% block scripts %}{% endblock %}
 </head>
 <body>

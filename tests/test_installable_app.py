@@ -27,6 +27,7 @@ def test_manifest_icons_and_home_page_links(tmp_path, lexicon_path):
     assert manifest["name"] == "Hangul Leveler"
     assert manifest["short_name"]
     assert manifest["display"] == "standalone"
+    assert manifest["orientation"] == "portrait"  # the installed app does not turn with the phone
     assert manifest["start_url"] == "/"
     assert manifest["scope"] == "/"
     # both dark: Android paints the installed app's button bar from one of them

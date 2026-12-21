@@ -4,7 +4,6 @@ import { base, stateKey } from "/static/reader_mode.js";
 import { leaveSectionQuiz, openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
 import { canChangeLastAnswer, changeLastAnswer, leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
-import { rotationControl } from "/static/screen_rotation.js";
 import { syncButton } from "/static/sync.js";
 
 const element = (id) => document.getElementById(id);
@@ -802,7 +801,6 @@ readingPreference("reader-spacing", "reader:spacing", "1.65", (value) => {
 });
 readingPreference("reader-font", "reader:font", "serif", (value) => { flow.dataset.font = value; });
 readingPreference("reader-gloss", "reader:gloss", "inline", (value) => { flow.dataset.gloss = value; });
-rotationControl(element("screen-rotation"), (text) => { element("screen-rotation-status").textContent = text; });
 
 document.addEventListener("visibilitychange", () => {
   record(document.hidden ? "hidden" : "visible");

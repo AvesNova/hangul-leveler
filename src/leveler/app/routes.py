@@ -17,6 +17,11 @@ router = APIRouter()
 # colour or the background colour, depending on the Chrome version), never from the page. With
 # the light paper as the theme colour that bar stayed white under a dark page. The status bar
 # at the top follows the pages' theme-color meta tags, which switch with the phone's mode.
+# The installed app stays upright ("orientation"), so that reading lying down does not turn the
+# page while the phone's other apps still turn. It is fixed here and not a setting in the app:
+# Chrome on Android refuses a page's own request to hold the screen (screen.orientation.lock)
+# unless the page is shown full screen, in the installed app too (tried on a phone, 2026-12-22).
+# A change to the manifest reaches an installed app when it is installed again.
 WEB_APP_MANIFEST = {
     "id": "/",
     "name": "Hangul Leveler",
@@ -26,6 +31,7 @@ WEB_APP_MANIFEST = {
     "start_url": "/",
     "scope": "/",
     "display": "standalone",
+    "orientation": "portrait",
     "theme_color": PALETTES["dark"]["paper"],
     "background_color": PALETTES["dark"]["paper"],
     "icons": [
