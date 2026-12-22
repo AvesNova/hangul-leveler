@@ -543,6 +543,27 @@ def test_screen_times_are_stored_and_phone_times_kept_on_flags(client, settings)
     assert log.flags[0].time == LATER
 
 
+def test_opened_dictionary_sections_are_stored_with_the_screen(client, settings):
+    plan = start(client, "validation", 4)
+    answers = answers_for(plan)
+    opened = [
+        {"action": "definitions_opened", "at": LATER},
+        {"action": "examples_opened", "at": LATER},
+    ]
+    first = answers[0]["screen_times"]["screens"][-1]
+    first["actions"] = opened  # the sections were opened on the last screen of the first item
+    assert post_records(client, plan, answers=answers).status_code == 200
+    written = [
+        o
+        for o in read_log(settings.observations).observations
+        if o.id.startswith(plan["session_id"])
+    ]
+    assert [a.action for a in written[0].screen_times.screens[-1].actions] == [
+        "definitions_opened", "examples_opened"
+    ]  # fmt: skip
+    assert all(not s.actions for o in written[1:] for s in o.screen_times.screens)
+
+
 def star_record(word, wanted, number):
     return {"word": word, "wanted": wanted, "number": number, "time": LATER}
 

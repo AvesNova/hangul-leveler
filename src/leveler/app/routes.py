@@ -104,3 +104,13 @@ def backup(request: Request):
 @router.get("/backup/status")
 def backup_status(request: Request):
     return request.app.state.backup.status().to_dict()
+
+
+@router.get("/dictionary")
+def dictionary_of(request: Request, lemma: str):
+    """KRDict's breakdown of `lemma` for the card's Definitions and Examples sections:
+    `{"lemma", "entries": [{"krdict_id", "pos", "homonym", "senses": [{"sense", "equivalent",
+    "definition", "phrases"}]}]}`, `entries` empty for a word KRDict does not have. One path
+    for the quiz pages and both readers."""
+    entries = request.app.state.dictionary.lookup(lemma)
+    return JSONResponse({"lemma": lemma, "entries": entries}, headers={"Cache-Control": "no-store"})

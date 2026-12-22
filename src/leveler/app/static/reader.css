@@ -286,8 +286,8 @@ main:has(.reader) {
 .word-block .stage { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   padding-top: max(2.9rem, clamp(0.5rem, 6svh, 3rem)); }
 .word-block .word { font-size: clamp(2rem, 12vw, 3.2rem); }
-.word-block .actions { flex: none; gap: 0.3rem; }
-.word-block .pinned { position: static; padding: 0; }
+.word-block .actions { position: static; flex: none; gap: 0.3rem; }
+.word-block .pinned { padding: 0; }
 .word-block .choice { min-height: 3rem; }
 
 /* The dev view (/dev/reader): impossible to mistake for real reading. A fixed badge and frame

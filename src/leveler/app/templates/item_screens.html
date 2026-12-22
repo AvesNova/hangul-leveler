@@ -15,6 +15,9 @@
     The flag ("this item seems odd", with an optional note) is part of the card, at the top
     right of the stage, away from the answers: quiz_screens.js `showFlag` drives it, and the
     page that includes the card keeps what it says.
+    Under the meaning, with it, are two sections closed until opened, "Definitions" and
+    "Examples" (KRDict's breakdown of the word, fetched when the first is opened):
+    quiz_screens.js `showDictionary` drives them, and they are never shown with the answers.
     The ways out and back are not here, so that none is a slip of the thumb from an answer:
     the quiz page has Back and Finish early at the top, the reader has them in its menu. -#}
 {%- set recall_labels = {"unknown": "Wrong", "known": "Right"} %}
@@ -33,6 +36,16 @@
   <div id="word" class="word" lang="ko"></div>
   <p id="prompt" class="prompt"></p>
   <p id="meaning" class="revealed" hidden></p>
+  <div id="dictionary" class="dictionary" hidden>
+    <details id="definitions" class="dictionary-section">
+      <summary>Definitions</summary>
+      <div class="dictionary-body"></div>
+    </details>
+    <details id="examples" class="dictionary-section">
+      <summary>Examples</summary>
+      <div class="dictionary-body"></div>
+    </details>
+  </div>
 </div>
 <div class="actions">
   <div class="pinned">

@@ -86,11 +86,12 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .word { font-size: clamp(2.2rem, 13vw, 3.4rem); line-height: 1.25; word-break: keep-all; }
 .prompt { margin: 0.25rem 0 0.5rem; min-height: 1.5rem; color: var(--muted); }
 .revealed { margin: 0.25rem 0 0.5rem; font-size: 1.3rem; font-weight: 600; }
-.actions { display: grid; gap: var(--gap); }
-/* The buttons that answer the current screen stay at the bottom of the viewport, even when the
-   options above them make the page taller than a short screen. */
-.pinned { position: sticky; bottom: 0; display: grid; gap: var(--gap);
-  padding: 0.4rem 0 max(0.2rem, env(safe-area-inset-bottom)); background: var(--paper); }
+/* The buttons that answer the current screen stay at the bottom of the viewport, even when what
+   is above them (an open dictionary section) makes the page taller than the screen: the block
+   sticks within the session, which holds the stage too. */
+.actions { position: sticky; bottom: 0; display: grid; gap: var(--gap); background: var(--paper); }
+.pinned { display: grid; gap: var(--gap);
+  padding: 0.4rem 0 max(0.2rem, env(safe-area-inset-bottom)); }
 /* The way out of a quiz sits at the top right, never a slip of the thumb from an answer. */
 .leave { display: flex; justify-content: space-between; margin: 0 -0.5rem; }
 /* Back is there only after an answer, but its space always is, so nothing below it moves. */
@@ -113,3 +114,13 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .comparison .version { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.25rem 1rem; }
 .comparison .version p { font-size: 1.1rem; line-height: 1.9; }
 #comment { width: 100%; }
+/* The dictionary sections of the card, under the meaning: closed until opened, in the muted
+   style of the page's other quiet controls; a long entry scrolls the stage, not the buttons. */
+.dictionary { margin: 0.5rem 0 0; text-align: left; font-size: 0.95rem; }
+.dictionary-section { border-top: 1px solid var(--line); }
+.dictionary-section summary { color: var(--muted); font-size: 0.9rem; font-weight: 600; }
+.dictionary-body { padding: 0 0 0.5rem; line-height: 1.4; }
+.dictionary-body h4 { margin: 0.5rem 0 0.25rem; color: var(--muted); font-size: 0.85rem; }
+.dictionary-body h5 { margin: 0.5rem 0 0.15rem; font-size: 0.9rem; }
+.dictionary-body p { margin: 0.25rem 0; }
+.dictionary-body ul { margin: 0; padding-left: 1.2rem; }

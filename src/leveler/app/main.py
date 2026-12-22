@@ -21,6 +21,7 @@ from leveler.app.backup_scheduler import BackgroundBackup
 from leveler.app.comparisons import Comparisons
 from leveler.app.comparisons import router as comparisons_router
 from leveler.app.computing import ResultsCache
+from leveler.app.dictionary import Dictionary
 from leveler.app.quiz import QuizService, default_bank_loader
 from leveler.app.quiz_routes import router as quiz_router
 from leveler.app.reader import Reader, start_write_ahead_from_last_shown
@@ -94,6 +95,7 @@ def create_app(
     app.state.settings = settings
     app.state.results = ResultsCache(settings.observations, lambda: compute_results(settings))
     app.state.reader = Reader(settings)
+    app.state.dictionary = Dictionary(settings.private_repo)  # read on the first lookup
     app.state.comparisons = Comparisons(settings.private_repo / "reader")
     app.state.write_ahead = WriteAhead(settings)
     app.state.backup = BackgroundBackup(

@@ -3,7 +3,7 @@
 "use strict";
 
 import {
-  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, showFlag,
+  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, showDictionary, showFlag,
 } from "./quiz_screens.js";
 import { Timeline, localIsoNow } from "./quiz_timeline.js";
 import { confirmed, postJson, sleep, storage, submit } from "./quiz_queue.js";
@@ -82,6 +82,7 @@ function showItem() {
   element("position").textContent = `${state.index + 1} / ${items.length}`;
   element("bar").style.width = `${(100 * state.index) / items.length}%`;
   clearItem(item);
+  showDictionary(item, (action) => timeline.act(action));
   showScreen();
 }
 

@@ -13,7 +13,7 @@
 
 import { base } from "/static/reader_mode.js";
 import {
-  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, showFlag,
+  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, showDictionary, showFlag,
 } from "/static/quiz_screens.js";
 import { Timeline, localIsoNow } from "/static/quiz_timeline.js";
 import { postJson } from "/static/quiz_queue.js";
@@ -151,6 +151,7 @@ function showItem() {
   unsent = null;
   editing = false;
   clearItem(item);
+  showDictionary(item, (action) => timeline.act(action));
   showItemFlag(item);
   showStatus("");
   element("word-block-session").hidden = false;

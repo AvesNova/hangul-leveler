@@ -17,12 +17,18 @@ router = APIRouter()
 QUIZ_PATHS = {PURPOSE_GENERAL: "/quiz", PURPOSE_VALIDATION: "/quiz/validation"}
 
 
+class ScreenActionBody(BaseModel):
+    action: str
+    at: str
+
+
 class ScreenTimeBody(BaseModel):
     screen: str
     shown_at: str
     answered_at: str
     duration_ms: int
     choice: str | None
+    actions: list[ScreenActionBody] = []
 
 
 class ScreenTimesBody(BaseModel):

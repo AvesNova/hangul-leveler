@@ -19,6 +19,7 @@ from leveler.learner.observations import (
     PURPOSE_VALIDATION,
     FollowUp,
     Observation,
+    quiz_window,
     read_observations,
 )
 from leveler.learner.quiz_answers import (
@@ -29,7 +30,7 @@ from leveler.learner.quiz_answers import (
 from leveler.learner.quiz_plan import SessionPlan
 from leveler.learner.quiz_session import QuizBank, build_session
 from leveler.learner.quiz_types import QUIZ_TYPES, PathChance, QuizType
-from leveler.learner.screen_times import ScreenTime, ScreenTimes
+from leveler.learner.screen_times import ScreenAction, ScreenTime, ScreenTimes
 from occasion_simulation import parametric_model
 
 BAND_RANKS = (500, 3000, 12000, 35000, 80000)
@@ -563,6 +564,19 @@ def test_screen_times_are_required_and_must_match_the_plan():
     assert [s.screen for s in record.screen_times.screens] == list(
         plan.items[[i.word for i in plan.items].index(answer.word)].follow_up.screens
     )
+
+
+def test_opened_dictionary_sections_change_nothing_but_the_screen_times():
+    plan, answers = plan_and_answers("validation")
+    answer = next(a for a in answers if len(a.screen_times.screens) > 1)
+    opened = ScreenAction("examples_opened", "2026-12-03T09:14:01.500+09:00")
+    last = replace(answer.screen_times.screens[-1], actions=(opened,))
+    times = replace(answer.screen_times, screens=(*answer.screen_times.screens[:-1], last))
+    (plain,) = observations_from_answers(plan, [answer], NOW)
+    (with_action,) = observations_from_answers(plan, [replace(answer, screen_times=times)], NOW)
+    assert with_action.screen_times.screens[-1].actions == (opened,)
+    assert replace(with_action, screen_times=None) == replace(plain, screen_times=None)
+    assert quiz_window(with_action) == quiz_window(plain)
 
 
 def test_a_timestamp_without_a_utc_offset_is_refused():

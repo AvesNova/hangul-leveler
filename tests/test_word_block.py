@@ -7,7 +7,7 @@ import json
 import re
 import shutil
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from html import unescape
 from pathlib import Path
@@ -31,7 +31,7 @@ from leveler.learner.item_bank import Item
 from leveler.learner.observations import read_log
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.reading_events import ReadingEvent, read_reading_events
-from leveler.learner.screen_times import ScreenTime, ScreenTimes
+from leveler.learner.screen_times import ScreenAction, ScreenTime, ScreenTimes
 from leveler.rewrite.run import write_book
 from leveler.scheduling.fsrs7 import STABILITY_MAX, Grade
 from private_repo import current_format_repo
@@ -126,8 +126,7 @@ def write_sections(private: Path, sections: int) -> None:
     write_book(private / "books", "story", private / "run", records)
 
 
-@pytest.fixture
-def app(tmp_path, lexicon_path):
+def build_app(tmp_path, lexicon_path):
     private = current_format_repo(tmp_path / "external")
     settings = AppSettings(
         lexicon=lexicon_path,
@@ -145,7 +144,11 @@ def app(tmp_path, lexicon_path):
 
 
 @pytest.fixture
-def blocks(app, lexicon) -> WordBlocks:
+def app(tmp_path, lexicon_path):
+    return build_app(tmp_path, lexicon_path)
+
+
+def fake_blocks(app, lexicon) -> WordBlocks:
     """The real reading's word blocks with fake candidates, a clock the test moves, and no
     fuzz (the draw that leaves an interval as it is)."""
     blocks = app.state.word_blocks
@@ -155,6 +158,11 @@ def blocks(app, lexicon) -> WordBlocks:
     seeds = itertools.count(2026)  # the same draws in every run of a test
     blocks.new_seed = lambda: next(seeds)
     return blocks
+
+
+@pytest.fixture
+def blocks(app, lexicon) -> WordBlocks:
+    return fake_blocks(app, lexicon)
 
 
 def logged(blocks: WordBlocks, kind: str) -> list[dict]:
@@ -2220,6 +2228,30 @@ def test_the_flag_is_part_of_the_card_on_every_page_that_shows_it(app):
         assert "showFlag" in client.get(f"/static/{script}").text
 
 
+def test_the_dictionary_sections_are_in_the_card_and_nowhere_else(app):
+    client = TestClient(app)
+    for page in ("/quiz", "/quiz/validation", "/reader", "/dev/reader"):
+        html = client.get(page).text
+        start = html.index('<div class="stage">')
+        end = html.index(">Next</button>", start)
+        card = html[start:end]
+        assert card.index('id="meaning"') < card.index('id="dictionary"'), page
+        assert card.index('id="dictionary"') < card.index('id="answer-row"'), page
+        for section, title in (("definitions", "Definitions"), ("examples", "Examples")):
+            assert f'<details id="{section}"' in card and f"<summary>{title}</summary>" in card
+        assert re.search(r'<div id="dictionary"[^>]* hidden>', card), page  # shut until the meaning
+        assert '<details id="definitions" class="dictionary-section" open' not in card
+        chrome = html[:start] + html[end:]
+        assert 'id="dictionary"' not in chrome and "<details id=" not in chrome, page
+    screens = client.get("/static/quiz_screens.js").text
+    assert "export function showDictionary(item, opened)" in screens
+    for script in ("word_block.js", "quiz.js"):
+        assert (
+            "showDictionary(item, (action) => timeline.act(action))"
+            in client.get(f"/static/{script}").text
+        )
+
+
 def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     client = TestClient(app)
 
@@ -2505,3 +2537,69 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     assert lanes["B"] + lanes["C"] + lanes["D"] == len(first["in_text_pool"]) <= 12
     assert lanes["A"] + lanes["E"] == 1  # the one bank word that is nowhere in the book
     assert first["rewrite_run"] == str(run) and not step.done
+
+
+# ---- the dictionary sections: opening them is recorded and changes nothing else ------------
+
+
+def opened_actions() -> tuple[dict, ...]:
+    return (
+        {"action": "definitions_opened", "at": "2026-12-17T18:00:00.700+09:00"},
+        {"action": "examples_opened", "at": "2026-12-17T18:00:01.100+09:00"},
+    )
+
+
+def with_actions(times: ScreenTimes) -> ScreenTimes:
+    """The timeline with both sections opened on its last screen."""
+    last = replace(times.screens[-1], actions=tuple(ScreenAction(**a) for a in opened_actions()))
+    return replace(times, screens=(*times.screens[:-1], last))
+
+
+def run_one_card(tmp_path, lexicon_path, lexicon, opened: bool):
+    """A fresh app; the first card on show answered Known then Known, with or without the
+    sections opened. Returns the app's next item, its lane state and the answer's log line."""
+    app = build_app(tmp_path, lexicon_path)
+    blocks = fake_blocks(app, lexicon)
+    step = TestClient(app).get(f"/reader/books/{BOOK}/chapters/0/word-block").json()
+    item = step["item"]
+    screens = tuple(item["follow_up"]["screens"])
+    times = screen_times(screens, "known", "known" if len(screens) > 1 else None)
+    body = asdict(with_actions(times) if opened else times)
+    answered = TestClient(app).post(
+        "/reader/word-block/answer",
+        json={"showing": item["showing"], "answer": "known",
+              "self_grade": "known" if len(screens) > 1 else None, "screen_times": body},
+    )  # fmt: skip
+    assert answered.status_code == 200, answered.text
+    line = [e for e in read_events(blocks.log) if e["kind"].endswith("_answer")][-1]
+    return answered.json()["item"], comparable(blocks.state), line
+
+
+def test_opening_a_dictionary_section_is_recorded_and_changes_nothing_else(
+    tmp_path, lexicon_path, lexicon
+):
+    plain = run_one_card(tmp_path / "plain", lexicon_path, lexicon, opened=False)
+    opened = run_one_card(tmp_path / "opened", lexicon_path, lexicon, opened=True)
+    assert plain[0]["word"] == opened[0]["word"]
+    # the same schedule and card state (the ids of blocks and showings are drawn at random)
+    words, assigned, awaited, _, _, reviews = plain[1]
+    assert (words, assigned, awaited, reviews) == (
+        opened[1][0],
+        opened[1][1],
+        opened[1][2],
+        opened[1][5],
+    )
+    for line in (plain[2], opened[2]):
+        assert [s["actions"] for s in line["screens"]][:-1] == [[]] * (len(line["screens"]) - 1)
+    assert opened[2]["screens"][-1]["actions"] == list(opened_actions())
+    assert plain[2]["screens"][-1]["actions"] == []
+    # nothing but the recorded actions differs in what is logged of the answer (ids are random)
+    random_ids = ("id", "showing", "observation", "block")
+    stripped = [
+        {
+            **{key: value for key, value in line.items() if key not in random_ids},
+            "screens": [{**s, "actions": []} for s in line["screens"]],
+        }
+        for line in (plain[2], opened[2])
+    ]
+    assert stripped[0] == stripped[1]

@@ -95,7 +95,9 @@ assigned to lanes at random (`src/leveler/lanes/assignment.py`), cards are sched
 (`src/leveler/lanes/memory.py`), and the server picks every item (`src/leveler/app/word_block.py`):
 the page asks for one item at a time and runs it with the vocabulary quiz's screen code
 (`static/quiz_screens.js`, markup in `templates/item_screens.html`), Back button and the item
-flag (`item_flag` lines, notes for the developers only) included.
+flag (`item_flag` lines, notes for the developers only) included. Under the meaning the card has
+two closed sections, Definitions and Examples (KRDict's senses with English definitions, and its
+short example phrases), to check a word; opening one is only noted in the item's screen timeline.
 Everything is logged to `reader/word_lanes.jsonl` in the private repo, from which the server's
 state is rebuilt; a changed answer is a new `answer_correction` line, never an edit.
 

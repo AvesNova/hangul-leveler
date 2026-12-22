@@ -142,8 +142,11 @@ reader; a separate `books/` package is part of the target structure.
   no self-grade: the quiz just moves on and never says the word was made up.
 - **The screen timeline.** Every answer carries a required `screen_times`:
   `{session_started_at, time_zone, screens: [{screen, shown_at, answered_at, duration_ms,
-  choice}]}`, one entry per screen shown, in order (old records can hold a `made_up` screen with a null
-  `choice`: a card "that was a made-up word", no longer shown).
+  choice, actions}]}`, one entry per screen shown, in order (`actions` lists what else was done
+  on the screen, `[{action: "definitions_opened" | "examples_opened", at}]` with the phone's local
+  time: the learner opened a dictionary section of the card; a noisy note for analysis that feeds
+  no model and no schedule; records without the key have none) (old records can hold a `made_up`
+  screen with a null `choice`: a card "that was a made-up word", no longer shown).
   Timestamps are ISO 8601 with milliseconds and the phone's local UTC offset
   (`2026-12-03T09:14:05.123+09:00`) so the local time of day can be analysed; `duration_ms` comes
   from the phone's monotonic clock (`performance.now()`), so a clock change cannot corrupt it.
@@ -420,7 +423,10 @@ later models can learn timing and forgetting.
   are about 7.6 / 16.6 / 14.5 / 5.9 / 5.4.
 - **Screens and paths** (one component each): `answer` (the four buttons), `reveal` (the
   meaning and the second tap: Unknown one answer wide under Unknown, Known three wide under
-  Familiar, Guess and Known).
+  Familiar, Guess and Known). Under the meaning the card has two sections, closed and never shown
+  on the first screen: "Definitions" (every KRDict entry and sense of the word, with word class,
+  English equivalents and definition) and "Examples" (KRDict's short Korean phrases by sense,
+  at most six each), from `GET /dictionary?lemma=` (`app/dictionary.py`).
   none: answer.
   self-test: answer, reveal. A made-up word: the answer only, on any path.
 - **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item

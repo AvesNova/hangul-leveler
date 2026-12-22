@@ -32,6 +32,7 @@ export function clearItem(item) {
   element("word").textContent = item.word;
   element("prompt").textContent = "";
   element("meaning").hidden = true;
+  hideDictionary();
   element("next").textContent = "Next";
   for (const button of document.querySelectorAll(".selected")) button.classList.remove("selected");
   showZones();
@@ -77,6 +78,7 @@ function reveal(item, responses, done) {
 function showMeaning(item) {
   element("meaning").textContent = item.follow_up.meaning;
   element("meaning").hidden = false;
+  element("dictionary").hidden = false;
 }
 
 // The previous item again, to fix a misclick: both of its taps can be changed, each to any
@@ -85,7 +87,10 @@ function showMeaning(item) {
 export function editPrevious(item, responses, changed, done) {
   clearItem(item);
   const hasReveal = item.follow_up.screens.includes("reveal");
-  if (hasReveal) showMeaning(item);
+  if (hasReveal) {
+    showDictionary(item, null);
+    showMeaning(item);
+  }
   const select = (row, field, attribute) => {
     for (const button of element(row).children) {
       const value = button.dataset[attribute];
@@ -136,6 +141,105 @@ export function showFlag(entry, changed) {
     const note = noteField.value.trim();
     if (note) change(true, note);
   };
+}
+
+// ---- the dictionary sections of the card: KRDict's breakdown of the word -------------------
+
+const SECTIONS = { definitions: "definitions_opened", examples: "examples_opened" };
+let breakdown = null; // {word, request}: the breakdown of the item on show, fetched once
+
+function hideDictionary() {
+  element("dictionary").hidden = true;
+  for (const id of Object.keys(SECTIONS)) {
+    const section = element(id);
+    section.open = false;
+    section.ontoggle = null;
+    const body = section.querySelector(".dictionary-body");
+    body.replaceChildren();
+    delete body.dataset.loaded;
+  }
+  breakdown = null;
+}
+
+function fetchBreakdown(word) {
+  if (breakdown?.word !== word) {
+    const request = fetch(`/dictionary?lemma=${encodeURIComponent(word)}`, { cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error(`dictionary: ${response.status}`);
+        return response.json();
+      });
+    breakdown = { word, request };
+    request.catch(() => { if (breakdown?.request === request) breakdown = null; });
+  }
+  return breakdown.request;
+}
+
+const text = (tag, content, language) => {
+  const node = document.createElement(tag);
+  node.textContent = content;
+  if (language) node.lang = language;
+  return node;
+};
+
+const heading = (entry, entries) => {
+  const node = document.createElement("h4");
+  node.append(text("span", entry.pos, "ko"));
+  if (entries.length > 1 && entry.homonym) node.append(` \u00b7 homonym ${entry.homonym}`);
+  return node;
+};
+
+const renderDefinitions = (entries) => entries.flatMap((entry) => [
+  heading(entry, entries),
+  ...entry.senses.map((sense) => {
+    const node = document.createElement("p");
+    node.append(text("b", sense.equivalent || "(no English equivalent)"));
+    if (sense.definition) node.append(document.createElement("br"), sense.definition);
+    return node;
+  }),
+]);
+
+const renderExamples = (entries) => entries.flatMap((entry) => [
+  heading(entry, entries),
+  ...entry.senses.filter((sense) => sense.phrases.length).flatMap((sense) => {
+    const list = document.createElement("ul");
+    for (const phrase of sense.phrases) list.append(text("li", phrase, "ko"));
+    return [text("h5", sense.equivalent || "(no English equivalent)"), list];
+  }),
+]);
+
+// The two sections of the card ("Definitions", "Examples") for `item`, closed and, until the
+// meaning is shown, hidden: they give the meaning away. The breakdown of the word is fetched
+// when either is first opened and reused for the other. `opened(action)` is told each time
+// one is opened ("definitions_opened" or "examples_opened"); none for the previous item
+// shown again. An item with no meaning screen (a made-up word) has no sections.
+export function showDictionary(item, opened) {
+  hideDictionary();
+  if (!item.follow_up.screens.includes("reveal")) return;
+  const renderers = { definitions: renderDefinitions, examples: renderExamples };
+  for (const [id, action] of Object.entries(SECTIONS)) {
+    const section = element(id);
+    const body = section.querySelector(".dictionary-body");
+    const toggled = async () => {
+      if (!section.open) return;
+      if (opened) opened(action);
+      if (body.dataset.loaded) return;
+      body.replaceChildren(text("p", "Loading\u2026"));
+      // An answer that arrives after the card moved on belongs to an item no longer on show.
+      const stillShown = () => section.ontoggle === toggled;
+      try {
+        const { entries } = await fetchBreakdown(item.word);
+        if (!stillShown()) return;
+        const nodes = renderers[id](entries);
+        body.replaceChildren(...(nodes.length ? nodes : [text("p", id === "examples"
+          ? "No example phrases." : "KRDict has no entry for this word.")]));
+        body.dataset.loaded = "true";
+      } catch {
+        if (!stillShown()) return;
+        body.replaceChildren(text("p", "Could not load the dictionary. Close and open to retry."));
+      }
+    };
+    section.ontoggle = toggled;
+  }
 }
 
 // Every screen asks the learner something: the answer is sent once the last one is done.

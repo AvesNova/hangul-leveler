@@ -1162,7 +1162,10 @@ def screen_time_fields(times: ScreenTimes) -> dict:
     """The log fields for when each screen of an item was shown and tapped, as the phone
     measured it (`learner/screen_times.py`)."""
     return {
-        "screens": [asdict(screen) for screen in times.screens],
+        "screens": [
+            {**asdict(screen), "actions": [asdict(action) for action in screen.actions]}
+            for screen in times.screens
+        ],
         "time_zone": times.time_zone,
         "session_started_at": times.session_started_at,
     }

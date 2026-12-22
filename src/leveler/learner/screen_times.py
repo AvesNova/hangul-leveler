@@ -18,6 +18,29 @@ def check_local_time(time: str) -> None:
         raise ValueError(f"time {time!r} has no UTC offset")
 
 
+ACTION_DEFINITIONS_OPENED = "definitions_opened"
+ACTION_EXAMPLES_OPENED = "examples_opened"
+ACTIONS = (ACTION_DEFINITIONS_OPENED, ACTION_EXAMPLES_OPENED)
+
+
+@dataclass(frozen=True)
+class ScreenAction:
+    """Something the learner did on a screen besides answering it: opened a dictionary section
+    of the card. A noisy observation for later analysis; it feeds no model and no schedule.
+
+    action  one of ACTIONS
+    at      when, as a local ISO time
+    """
+
+    action: str
+    at: str
+
+    def __post_init__(self) -> None:
+        if self.action not in ACTIONS:
+            raise ValueError(f"unknown screen action {self.action!r}")
+        check_local_time(self.at)
+
+
 @dataclass(frozen=True)
 class ScreenTime:
     """One screen of an item.
@@ -29,6 +52,7 @@ class ScreenTime:
     duration_ms  time on the screen, from the monotonic clock
     choice       what was pressed: the answer button or the self-grade button;
                  None on a screen that asked nothing (old records only)
+    actions      what else was done while it was on show, in order (older records have none)
     """
 
     screen: str
@@ -36,12 +60,18 @@ class ScreenTime:
     answered_at: str
     duration_ms: int
     choice: str | None
+    actions: tuple[ScreenAction, ...] = ()
 
     def __post_init__(self) -> None:
         check_local_time(self.shown_at)
         check_local_time(self.answered_at)
         if self.duration_ms < 0:
             raise ValueError("duration_ms must not be negative")
+
+    @classmethod
+    def from_dict(cls, data: dict) -> ScreenTime:
+        actions = tuple(ScreenAction(**action) for action in data.get("actions", ()))
+        return cls(**{**data, "actions": actions})
 
 
 @dataclass(frozen=True)
@@ -63,5 +93,5 @@ class ScreenTimes:
 
     @classmethod
     def from_dict(cls, data: dict) -> ScreenTimes:
-        screens = tuple(ScreenTime(**screen) for screen in data["screens"])
+        screens = tuple(ScreenTime.from_dict(screen) for screen in data["screens"])
         return cls(data["session_started_at"], data["time_zone"], screens)
