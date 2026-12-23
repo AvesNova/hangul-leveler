@@ -543,6 +543,23 @@ def test_screen_times_are_stored_and_phone_times_kept_on_flags(client, settings)
     assert log.flags[0].time == LATER
 
 
+def test_the_time_a_screen_was_hidden_is_stored_with_it(client, settings):
+    plan = start(client, "validation", 4)
+    answers = answers_for(plan)
+    answers[0]["screen_times"]["screens"][0]["hidden_ms"] = 300  # of its 800 ms
+    assert post_records(client, plan, answers=answers).status_code == 200
+    written = [
+        o
+        for o in read_log(settings.observations).observations
+        if o.id.startswith(plan["session_id"])
+    ]
+    first, second = (o.screen_times.screens[0] for o in written[:2])
+    assert (first.hidden_ms, first.visible_ms) == (300, 500)
+    assert (second.hidden_ms, second.visible_ms) == (None, 800)  # a page that sends none
+    script = client.get("/static/quiz_timeline.js").text
+    assert "visibilitychange" in script and "hidden_ms: hidden" in script
+
+
 def test_opened_dictionary_sections_are_stored_with_the_screen(client, settings):
     plan = start(client, "validation", 4)
     answers = answers_for(plan)

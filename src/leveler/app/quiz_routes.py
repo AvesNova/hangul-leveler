@@ -29,6 +29,7 @@ class ScreenTimeBody(BaseModel):
     duration_ms: int
     choice: str | None
     actions: list[ScreenActionBody] = []
+    hidden_ms: int | None = None  # None from a page loaded before the hidden time was measured
 
 
 class ScreenTimesBody(BaseModel):

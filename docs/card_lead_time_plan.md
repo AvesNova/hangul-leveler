@@ -108,7 +108,10 @@ narrower draw), with the owner.
   meeting), the state being its FSRS retrievability and stability. The state depends on the
   reader's own answers, so this curve is observational; the randomized lead is the check on it.
 - The delayed probe (1 to 7 days) by arm.
-- Seconds spent on the word's cards, before the meeting and in all, by arm.
+- Seconds spent on the word's cards, before the meeting and in all, by arm. From 2026-12-24 a
+  card screen's time leaves out the time the page was hidden (`hidden_ms`); earlier answers count
+  it whole, a few of them hours long. The change is by date and not by arm, and was made before
+  any look.
 
 ## Between looks
 

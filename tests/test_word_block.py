@@ -1505,6 +1505,29 @@ def test_a_card_logs_when_each_screen_was_shown_and_tapped(blocks):
     assert card["time_zone"] == "Asia/Seoul" and card["session_started_at"] == SHOWN_AT
 
 
+def test_time_with_the_page_hidden_is_logged_and_not_counted_as_time_on_the_card(blocks):
+    step = blocks.start(BOOK, 0)
+    item = step.item
+    assert item.screens == WITH_REVEAL
+    # the phone was locked for an hour with the word on show; the meaning took 1.5 seconds
+    times = ScreenTimes(
+        SHOWN_AT,
+        "Asia/Seoul",
+        (
+            ScreenTime("answer", SHOWN_AT, ANSWERED_AT, 3_602_000, "known", hidden_ms=3_600_000),
+            ScreenTime("reveal", SHOWN_AT, ANSWERED_AT, 1500, "known", hidden_ms=0),
+        ),
+    )
+    blocks.answer(item.showing, "known", "known", times)
+    (card,) = logged(blocks, "card_answer")
+    assert [screen["hidden_ms"] for screen in card["screens"]] == [3_600_000, 0]
+    assert [screen["duration_ms"] for screen in card["screens"]] == [3_602_000, 1500]
+    (block,) = blocks.state.blocks.values()
+    assert block.seconds_spent() == pytest.approx(3.5)
+    (replayed,) = LaneState.from_log(blocks.log).blocks.values()  # and after a restart
+    assert replayed.seconds_spent() == pytest.approx(3.5)
+
+
 # ---- every showing of a card is a review ---------------------------------------------------
 
 

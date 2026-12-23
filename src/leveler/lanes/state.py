@@ -37,6 +37,7 @@ from pathlib import Path
 
 from leveler.lanes.memory import CardMemory
 from leveler.learner.observations import FOUR_BUTTON_SCALE, THREE_BUTTON_SCALE
+from leveler.learner.screen_times import visible_ms
 from leveler.scheduling.fsrs7 import Grade
 
 KIND_ASSIGNMENT = "assignment"
@@ -137,7 +138,8 @@ class Showing:
     corrections: set[str] = field(default_factory=set)  # the corrections already taken
     # A finished extra item's observation in the learner's log (None: none was written).
     observation: str | None = None
-    seconds_on_screen: float = 0.0  # a finished item's screens, as the page timed them
+    # a finished item's screens with the page visible, as the page timed them
+    seconds_on_screen: float = 0.0
 
 
 @dataclass
@@ -179,7 +181,8 @@ class Block:
 
     def seconds_spent(self) -> float:
         """The time the block's finished items were on screen. Time away from the block (the
-        reader left with Later, or the page was closed) is not counted."""
+        reader left with Later, the page was closed, or it was hidden with an item on show) is
+        not counted."""
         return sum(showing.seconds_on_screen for showing in self.showings)
 
     def finished_cards(self, word: str) -> list[Showing]:
@@ -368,8 +371,16 @@ def answer_scale(event: dict) -> str:
 
 
 def seconds_on_screen(answer_event: dict) -> float:
-    """The summed durations of an answered item's screens."""
-    return sum(screen["duration_ms"] for screen in answer_event["screens"]) / 1000.0
+    """The time an answered item's screens were on show with the page visible, summed. A line
+    from before the hidden time was logged counts its whole durations
+    (`screen_times.visible_ms`)."""
+    return (
+        sum(
+            visible_ms(screen["duration_ms"], screen.get("hidden_ms"))
+            for screen in answer_event["screens"]
+        )
+        / 1000.0
+    )
 
 
 def read_events(path: Path) -> list[dict]:

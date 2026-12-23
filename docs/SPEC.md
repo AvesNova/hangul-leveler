@@ -142,7 +142,7 @@ reader; a separate `books/` package is part of the target structure.
   no self-grade: the quiz just moves on and never says the word was made up.
 - **The screen timeline.** Every answer carries a required `screen_times`:
   `{session_started_at, time_zone, screens: [{screen, shown_at, answered_at, duration_ms,
-  choice, actions}]}`, one entry per screen shown, in order (`actions` lists what else was done
+  hidden_ms, choice, actions}]}`, one entry per screen shown, in order (`actions` lists what else was done
   on the screen, `[{action: "definitions_opened" | "examples_opened", at}]` with the phone's local
   time: the learner opened a dictionary section of the card; a noisy note for analysis that feeds
   no model and no schedule; records without the key have none) (old records can hold a `made_up`
@@ -150,6 +150,11 @@ reader; a separate `books/` package is part of the target structure.
   Timestamps are ISO 8601 with milliseconds and the phone's local UTC offset
   (`2026-12-03T09:14:05.123+09:00`) so the local time of day can be analysed; `duration_ms` comes
   from the phone's monotonic clock (`performance.now()`), so a clock change cannot corrupt it.
+  `hidden_ms` is the part of `duration_ms` the page was hidden (the phone locked, another app or
+  tab in front), on the same clock: time away, which no total of time on items counts
+  (`screen_times.visible_ms`). It is null or absent where it was not measured (records from
+  before 2026-12-24), and those count whole; a screen left on show with the phone awake also
+  counts whole, so totals of screen time still need a robust estimate.
   `choice` is what was pressed (the answer button or the self-grade button; null on a screen that asks nothing); `time_zone` is the phone's zone name.
   The phone sends the answer once the item's last screen is done, and the server checks that the
   timeline lists exactly the item's planned screens. `null` only on lines converted from before

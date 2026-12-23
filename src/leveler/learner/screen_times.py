@@ -3,7 +3,9 @@
 Timestamps are ISO 8601 with milliseconds and the phone's local UTC offset
 (2026-12-03T09:14:05.123+09:00), so the local time of day can be analysed later. `duration_ms` is
 measured on the phone's monotonic clock (performance.now()), so it survives a clock change that
-would make `answered_at - shown_at` wrong.
+would make `answered_at - shown_at` wrong. `hidden_ms` is the part of it the page was hidden
+(the phone locked, another app or tab in front): time away, not time on the item. A screen left
+on show with the phone awake still counts whole; nothing can tell that from thinking.
 """
 
 from __future__ import annotations
@@ -21,6 +23,12 @@ def check_local_time(time: str) -> None:
 ACTION_DEFINITIONS_OPENED = "definitions_opened"
 ACTION_EXAMPLES_OPENED = "examples_opened"
 ACTIONS = (ACTION_DEFINITIONS_OPENED, ACTION_EXAMPLES_OPENED)
+
+
+def visible_ms(duration_ms: int, hidden_ms: int | None) -> int:
+    """A screen's time with the page visible: its duration less the time the page was hidden.
+    Where the hidden time was not measured (None) the whole duration counts, as it always did."""
+    return duration_ms - (hidden_ms or 0)
 
 
 @dataclass(frozen=True)
@@ -49,7 +57,9 @@ class ScreenTime:
                  that is no longer shown)
     shown_at     when it appeared
     answered_at  when it was answered or left (the tap that ended it)
-    duration_ms  time on the screen, from the monotonic clock
+    duration_ms  time from shown to answered, from the monotonic clock
+    hidden_ms    the part of that time the page was hidden, on the same clock; None when it was
+                 not measured (records from before 2026-12-24, and a page loaded before then)
     choice       what was pressed: the answer button or the self-grade button;
                  None on a screen that asked nothing (old records only)
     actions      what else was done while it was on show, in order (older records have none)
@@ -61,12 +71,21 @@ class ScreenTime:
     duration_ms: int
     choice: str | None
     actions: tuple[ScreenAction, ...] = ()
+    hidden_ms: int | None = None
 
     def __post_init__(self) -> None:
         check_local_time(self.shown_at)
         check_local_time(self.answered_at)
         if self.duration_ms < 0:
             raise ValueError("duration_ms must not be negative")
+        if self.hidden_ms is not None and not 0 <= self.hidden_ms <= self.duration_ms:
+            raise ValueError("hidden_ms must lie between 0 and duration_ms")
+
+    @property
+    def visible_ms(self) -> int:
+        """The time the screen was on show with the page visible; the whole duration when the
+        hidden time was not measured."""
+        return visible_ms(self.duration_ms, self.hidden_ms)
 
     @classmethod
     def from_dict(cls, data: dict) -> ScreenTime:
