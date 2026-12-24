@@ -159,6 +159,13 @@ Passage:
 ```
 
 **Validation (code).** The schema fixes the form, so only content is checked:
+- names, invented, titles and aliases (not updates), before the passage check:
+  - a term that ends in digits right after a Hangul syllable (`[가-힣]\d+$`) is dropped and
+    logged ("number stuck on"): a footnote marker glued to a word.
+  - a term that contains `://` or `www.`, or a dotted domain (`\.[A-Za-z]{2,}(/|$)`), is dropped
+    and logged ("web address"). The rule is simple on purpose: it also refuses a term like
+    `Dr.Who`.
+  An alias of a refused term is then dropped by the alias rule below.
 - names, invented, titles and aliases: the term occurs in the passage as a word (section 3.2). Otherwise
   it is dropped and logged ("not in passage").
 - aliases: `of` is on the list or in the same answer.

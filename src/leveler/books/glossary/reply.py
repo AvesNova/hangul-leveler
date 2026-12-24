@@ -33,6 +33,10 @@ _SECTIONS = (
 )
 _HANGUL = re.compile("[가-힣]")
 _LATIN = re.compile("[A-Za-z]")
+# a footnote marker glued to a word: 마법사3
+_NUMBER_STUCK_ON = re.compile(r"[가-힣]\d+$")
+# https://x, www.x, or a dotted domain (example.com, example.com/page)
+_WEB_ADDRESS = re.compile(r"://|www\.|\.[A-Za-z]{2,}(/|$)")
 
 
 class ReplyError(ValueError):
@@ -81,6 +85,9 @@ def new_terms(proposals: list[Proposal]) -> frozenset[str]:
 def check_proposals(proposals: list[Proposal], listed: TermList, found: frozenset[str]) -> Checked:
     """Drop what is not allowed. `found`: the terms of `new_terms` that occur in the passage as
     words (`occurrences.terms_in_step`). Rules:
+    - a new term (not an update) does not end in digits right after a Hangul syllable ("number
+      stuck on": a footnote marker glued to a word) and is not a web address (contains `://` or
+      `www.`, or a dotted domain such as `site.com` or `site.com/page`);
     - a new term occurs in the passage and is not listed yet (nor earlier in this answer);
     - an alias stands for a listed term or one accepted earlier in this answer;
     - an update names a listed term."""
@@ -94,6 +101,10 @@ def check_proposals(proposals: list[Proposal], listed: TermList, found: frozense
         elif proposal.kind == KIND_UPDATE:
             if term not in listed:
                 reason = "update of an unlisted term"
+        elif _NUMBER_STUCK_ON.search(term):
+            reason = "number stuck on"
+        elif _WEB_ADDRESS.search(term):
+            reason = "web address"
         elif term in listed or term in in_answer:
             reason = "already listed"
         elif term not in found:

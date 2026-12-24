@@ -146,6 +146,43 @@ def test_check_alias_of_must_be_listed_or_in_the_same_answer():
     assert checked.problems == ["alias 별명: alias of an unlisted term (아무개)"]
 
 
+def test_check_refuses_a_number_stuck_on_and_a_web_address():
+    refused = ["루미나크3", "벨리니12", "lumina.com", "www.lumina", "https://lumina.example/x"]
+    kept = ["루미나크", "3호실", "벨리니 3", "루미나3크", "Lumina 3", "J.R."]
+    proposals = [Proposal(KIND_NAME, term, "a test term") for term in [*refused, *kept]]
+    checked = check_proposals(proposals, TermList(), frozenset(refused + kept))
+    assert [p.term for p in checked.accepted] == kept
+    assert checked.problems == [
+        "name 루미나크3: number stuck on",
+        "name 벨리니12: number stuck on",
+        "name lumina.com: web address",
+        "name www.lumina: web address",
+        "name https://lumina.example/x: web address",
+    ]
+    # an update of a listed term is never refused for its look, and the check comes before
+    # "not in passage"
+    listed = TermList()
+    listed.fold([Proposal(KIND_NAME, "도윤2", "listed before the rule")], 1, 0)
+    update = Proposal(KIND_UPDATE, "도윤2", "head baker")
+    assert check_proposals([update], listed, frozenset()).accepted == [update]
+    unfound = check_proposals([Proposal(KIND_NAME, "벨리니2", "x")], TermList(), frozenset())
+    assert unfound.problems == ["name 벨리니2: number stuck on"]
+
+
+def test_an_alias_of_a_refused_term_is_refused_by_the_alias_rule():
+    found = frozenset({"루미나크3", "루미나크"})
+    proposals = [
+        Proposal(KIND_NAME, "루미나크3", "glow moth"),
+        Proposal(KIND_ALIAS, "루미나크", alias_of="루미나크3"),
+    ]
+    checked = check_proposals(proposals, TermList(), found)
+    assert checked.accepted == []
+    assert checked.problems == [
+        "name 루미나크3: number stuck on",
+        "alias 루미나크: alias of an unlisted term (루미나크3)",
+    ]
+
+
 def test_check_update_must_be_listed_and_repeats_are_dropped():
     listed = TermList()
     listed.fold([Proposal(KIND_NAME, "도윤", "baker")], 1, 0)
