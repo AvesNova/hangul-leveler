@@ -4,49 +4,59 @@
 The book is a slug in the books directory or the path of any book markdown file; runs are
 stored in `glossary/` next to it.
 
-    leveler books glossary run my-book --model deepseek/deepseek-v4.1-flash --reasoning-effort low
-    leveler books glossary run my-book --model ... --through-chapter 2   # chapters 0 to 2 only
-    leveler books glossary run my-book --model ... --resume RUN_ID       # continue it
-    leveler books glossary ambiguity my-book --model ... --steps 1-4      # the ambiguity pass alone
+    leveler books glossary run my-book                                  # Haiku 5.5, role settings
+    leveler books glossary run my-book --through-chapter 2              # chapters 0 to 2 only
+    leveler books glossary run my-book --resume RUN_ID                  # continue it
+    leveler books glossary run my-book --role terms.provider=openrouter --role terms.model=MODEL
+    leveler books glossary ambiguity my-book --steps 1-4                # the ambiguity pass alone
+    leveler books glossary words my-book --steps 1-4                    # the words pass
+    leveler books glossary report my-book                               # the active run
 
-`run` runs the ambiguity pass after the terms pass (name or word, ㄹ-irregular readings) over
-the steps listed so far, unless `--no-ambiguity`.
-    leveler books glossary words my-book --model ... --steps 1-4          # the words pass
-    leveler books glossary report my-book                                # the active run
+Each pass takes its model from role settings (`terms`, `ambiguity`, `words`; defaults in
+`leveler.rewrite.roles`), changed with `--role ROLE.SETTING=VALUE` (provider, model, effort,
+thinking, max_tokens). `run` accepts `terms.*` and `ambiguity.*`: it runs the ambiguity pass
+after the terms pass (name or word, ㄹ-irregular readings) over the steps listed so far, unless
+`--no-ambiguity`.
 """
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 from pathlib import Path
 
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
-from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_RESPONSE_FORMAT
+from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_SCHEMA
 from leveler.books.glossary.ambiguity_run import (
     AmbiguityRequest,
     run_ambiguity_pass,
     steps_with_terms,
 )
 from leveler.books.glossary.calls import Prices
-from leveler.books.glossary.prompt import RESPONSE_FORMAT
+from leveler.books.glossary.prompt import SCHEMA
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused, RunRequest, run_terms_pass
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set_active
-from leveler.books.glossary.words_prompt import WORDS_RESPONSE_FORMAT
+from leveler.books.glossary.words_prompt import WORDS_SCHEMA
 from leveler.books.glossary.words_run import DEFAULT_CONCURRENCY, WordsRequest, run_words_pass
-from leveler.rewrite.providers import make_provider
+from leveler.rewrite.roles import (
+    AMBIGUITY,
+    AMBIGUITY_DEFAULT,
+    TERMS,
+    TERMS_DEFAULT,
+    WORDS,
+    WORDS_DEFAULT,
+    RoleSettings,
+    call_params,
+    provider_for,
+    role_argument,
+    role_overrides,
+    roles_with,
+)
 
-# Precisions (as hosts state them) the terms pass is routed to; measured in docs/glossary.md
-# section 5. Other OpenRouter callers route to any precision unless told otherwise.
-DEFAULT_QUANTIZATIONS = ["fp8"]
-# A words-pass reply lists a few items per piece: about 1,000 tokens when nothing goes wrong.
-WORDS_MAX_OUTPUT_TOKENS = 4_000
-# An ambiguity batch thinks a little per item (100–200 tokens in the trial): room for a long one.
-AMBIGUITY_MAX_OUTPUT_TOKENS = 16_000
-
-REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
-PROVIDER_CHOICES = ("openrouter", "fake")
-ANY_PRECISION = "any"
+TERMS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 32000 tokens"
+AMBIGUITY_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens"
+WORDS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, no thinking, 4000 tokens"
 
 
 def _book_path(args: argparse.Namespace) -> Path:
@@ -84,48 +94,18 @@ def step_range(text: str) -> tuple[int, int]:
     return bounds
 
 
-def _list(text: str) -> list[str]:
-    return [item for item in text.split(",") if item]
-
-
-def _quantizations(text: str | None) -> list[str]:
-    """The precisions to route to: the default, or those given (`any`: no restriction)."""
-    if text is None:
-        return list(DEFAULT_QUANTIZATIONS)
-    return [] if text == ANY_PRECISION else _list(text)
-
-
 def _run(args: argparse.Namespace) -> None:
-    if args.provider != "fake" and not args.model:
-        raise SystemExit("--model is required")
     book_path = _book_path(args)
-    quantizations = _quantizations(args.quantizations)
-    # reasoning models ignore temperature; without reasoning it is fixed at 0
-    reasoning = args.reasoning_effort not in (None, "none")
-    temperature = None if reasoning else 0.0
-    provider = make_provider(
-        args.provider,
-        args.model,
-        max_tokens=args.max_output_tokens,
-        temperature=temperature,
-        # sent even when "none": without it the model thinks at its default effort
-        effort=args.reasoning_effort,
-        response_format=RESPONSE_FORMAT,
-        ignore=args.ignore,
-        quantizations=quantizations,
-        fake_script=args.fake_script,
+    roles = roles_with(
+        role_overrides(args.role), {TERMS: TERMS_DEFAULT, AMBIGUITY: AMBIGUITY_DEFAULT}
     )
+    settings = roles[TERMS]
+    provider = provider_for(settings)
     request = RunRequest(
         book_path=book_path,
         model=provider.model,
-        settings={
-            "provider": args.provider,
-            "reasoning_effort": args.reasoning_effort,
-            "temperature": temperature,
-            "max_output_tokens": args.max_output_tokens,
-            "quantizations": quantizations,
-            "ignore": args.ignore or [],
-        },
+        settings=asdict(settings),
+        params=call_params(settings, SCHEMA),
         step_characters=args.step_characters,
         prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
         max_cost=args.max_cost,
@@ -139,10 +119,7 @@ def _run(args: argparse.Namespace) -> None:
         outcome = run_terms_pass(request, resolver, provider)
     except ResumeRefused as refused:
         raise SystemExit(str(refused)) from None
-    print(
-        f"run {outcome.run_id}: {outcome.steps_done} steps recorded, "
-        f"{len(outcome.failed_steps)} failed {outcome.failed_steps or ''}".rstrip()
-    )
+    print(f"run {outcome.run_id}: {outcome.steps_done} steps recorded")
     if outcome.stopped:
         raise SystemExit(f"stopped: {outcome.stopped}")
     if args.ambiguity:
@@ -151,38 +128,18 @@ def _run(args: argparse.Namespace) -> None:
         steps = steps_with_terms(store)
         left = None if args.max_cost is None else args.max_cost - outcome.spent
         if steps is not None:
-            _run_ambiguity(args, book_path, outcome.run_id, steps, left, resolver)
+            _run_ambiguity(args, book_path, outcome.run_id, steps, left, resolver, roles[AMBIGUITY])
 
 
 def _words(args: argparse.Namespace) -> None:
-    if args.provider != "fake" and not args.model:
-        raise SystemExit("--model is required")
-    quantizations = _quantizations(args.quantizations)
-    reasoning = args.reasoning_effort != "none"
-    temperature = None if reasoning else 0.0
-    provider = make_provider(
-        args.provider,
-        args.model,
-        max_tokens=args.max_output_tokens,
-        temperature=temperature,
-        # sent even when "none": without it the model thinks at its default effort
-        effort=args.reasoning_effort,
-        response_format=WORDS_RESPONSE_FORMAT,
-        ignore=args.ignore,
-        quantizations=quantizations,
-        fake_script=args.fake_script,
-    )
+    roles = roles_with(role_overrides(args.role), {WORDS: WORDS_DEFAULT})
+    settings = roles[WORDS]
+    provider = provider_for(settings)
     request = WordsRequest(
         book_path=_book_path(args),
         model=provider.model,
-        settings={
-            "provider": args.provider,
-            "reasoning_effort": args.reasoning_effort,
-            "temperature": temperature,
-            "max_output_tokens": args.max_output_tokens,
-            "quantizations": quantizations,
-            "ignore": args.ignore or [],
-        },
+        settings=asdict(settings),
+        params=call_params(settings, WORDS_SCHEMA),
         concurrency=args.concurrency,
         prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
         max_cost=args.max_cost,
@@ -202,7 +159,10 @@ def _words(args: argparse.Namespace) -> None:
 
 
 def _ambiguity(args: argparse.Namespace) -> None:
-    _run_ambiguity(args, _book_path(args), args.run, args.steps, args.max_cost, _resolver(args))
+    settings = roles_with(role_overrides(args.role), {AMBIGUITY: AMBIGUITY_DEFAULT})[AMBIGUITY]
+    _run_ambiguity(
+        args, _book_path(args), args.run, args.steps, args.max_cost, _resolver(args), settings
+    )
 
 
 def _run_ambiguity(
@@ -212,37 +172,15 @@ def _run_ambiguity(
     steps: tuple[int, int] | None,
     max_cost: float | None,
     resolver,
+    settings: RoleSettings,
 ) -> None:
-    """The ambiguity pass over `steps` of run `run`, with the provider options of `args` (of
-    `ambiguity`, or of `run` that chains it: its own reasoning effort and output limit)."""
-    if args.provider != "fake" and not args.model:
-        raise SystemExit("--model is required")
-    quantizations = _quantizations(args.quantizations)
-    effort = args.ambiguity_reasoning_effort
-    max_output_tokens = args.ambiguity_max_output_tokens
-    temperature = None if effort != "none" else 0.0
-    provider = make_provider(
-        args.provider,
-        args.model,
-        max_tokens=max_output_tokens,
-        temperature=temperature,
-        effort=effort,
-        response_format=AMBIGUITY_RESPONSE_FORMAT,
-        ignore=args.ignore,
-        quantizations=quantizations,
-        fake_script=args.fake_script,
-    )
+    """The ambiguity pass over `steps` of run `run`, with the model of `settings`."""
+    provider = provider_for(settings)
     request = AmbiguityRequest(
         book_path=book_path,
         model=provider.model,
-        settings={
-            "provider": args.provider,
-            "reasoning_effort": effort,
-            "temperature": temperature,
-            "max_output_tokens": max_output_tokens,
-            "quantizations": quantizations,
-            "ignore": args.ignore or [],
-        },
+        settings=asdict(settings),
+        params=call_params(settings, AMBIGUITY_SCHEMA),
         concurrency=args.concurrency,
         prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
         max_cost=max_cost,
@@ -287,16 +225,6 @@ def _book_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
 
 
-def _ambiguity_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--ambiguity-reasoning-effort", choices=REASONING_EFFORTS, default="low")
-    parser.add_argument(
-        "--ambiguity-max-output-tokens",
-        type=int,
-        default=AMBIGUITY_MAX_OUTPUT_TOKENS,
-        help="Reply plus reasoning, per ambiguity batch",
-    )
-
-
 def add_parser(books_sub) -> None:
     from leveler.books.cli import _report_options
 
@@ -307,16 +235,7 @@ def add_parser(books_sub) -> None:
 
     p = sub.add_parser("run", help="Run the terms pass over a book, or continue a run")
     _book_options(p)
-    p.add_argument("--provider", choices=PROVIDER_CHOICES, default="openrouter")
-    p.add_argument("--model", help="A pinned model id (e.g. an OpenRouter id with a snapshot)")
-    p.add_argument("--reasoning-effort", choices=REASONING_EFFORTS)
-    p.add_argument("--max-output-tokens", type=int, default=16_000, help="Reply plus reasoning")
-    p.add_argument(
-        "--quantizations",
-        help=f"Hosts' stated precisions to use, comma-separated, or {ANY_PRECISION!r} "
-        f"(default: {','.join(DEFAULT_QUANTIZATIONS)})",
-    )
-    p.add_argument("--ignore", type=_list, help="OpenRouter hosts to avoid, comma-separated")
+    role_argument(p, "terms", TERMS_DEFAULT_TEXT)  # and ambiguity.SETTING, for the chained pass
     p.add_argument("--step-characters", type=int, default=DEFAULT_STEP_CHARACTERS)
     p.add_argument("--steps", type=step_range, help="Only these steps, e.g. 1-4")
     p.add_argument(
@@ -333,7 +252,6 @@ def add_parser(books_sub) -> None:
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
     p.add_argument(
         "--ambiguity",
         action=argparse.BooleanOptionalAction,
@@ -342,7 +260,6 @@ def add_parser(books_sub) -> None:
         "--max-cost",
     )
     p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
-    _ambiguity_options(p)
     _report_options(p)
     p.set_defaults(handler=_run)
 
@@ -352,49 +269,24 @@ def add_parser(books_sub) -> None:
     )
     _book_options(p)
     p.add_argument("--run", help="Run id whose terms to use (default: the active run)")
-    p.add_argument("--provider", choices=PROVIDER_CHOICES, default="openrouter")
-    p.add_argument("--model", help="A pinned model id (e.g. an OpenRouter id with a snapshot)")
-    _ambiguity_options(p)
-    p.add_argument(
-        "--quantizations",
-        help=f"Hosts' stated precisions to use, comma-separated, or {ANY_PRECISION!r} "
-        f"(default: {','.join(DEFAULT_QUANTIZATIONS)})",
-    )
-    p.add_argument("--ignore", type=_list, help="OpenRouter hosts to avoid, comma-separated")
+    role_argument(p, "ambiguity", AMBIGUITY_DEFAULT_TEXT)
     p.add_argument("--steps", type=step_range, help="Only the items of these steps, e.g. 1-4")
     p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
     _report_options(p)
     p.set_defaults(handler=_ambiguity)
 
     p = sub.add_parser("words", help="Run the words pass (reader-view corrections) on a run")
     _book_options(p)
     p.add_argument("--run", help="Run id whose terms to use (default: the active run)")
-    p.add_argument("--provider", choices=PROVIDER_CHOICES, default="openrouter")
-    p.add_argument("--model", help="A pinned model id (e.g. an OpenRouter id with a snapshot)")
-    p.add_argument("--reasoning-effort", choices=REASONING_EFFORTS, default="none")
-    p.add_argument(
-        "--max-output-tokens",
-        type=int,
-        default=WORDS_MAX_OUTPUT_TOKENS,
-        help="Reply plus reasoning (small: the pass runs without reasoning, so a runaway reply "
-        "fails cheaply)",
-    )
-    p.add_argument(
-        "--quantizations",
-        help=f"Hosts' stated precisions to use, comma-separated, or {ANY_PRECISION!r} "
-        f"(default: {','.join(DEFAULT_QUANTIZATIONS)})",
-    )
-    p.add_argument("--ignore", type=_list, help="OpenRouter hosts to avoid, comma-separated")
+    role_argument(p, "words", WORDS_DEFAULT_TEXT)
     p.add_argument("--steps", type=step_range, help="Only the pieces of these steps, e.g. 1-4")
     p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    p.add_argument("--fake-script", help="fake provider: a JSON list of replies")
     _report_options(p)
     p.set_defaults(handler=_words)
 

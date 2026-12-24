@@ -18,7 +18,6 @@ from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set
 from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Proposal, TermList
 from leveler.books.glossary.words_prompt import (
     WORDS_PROMPT_VERSION,
-    WORDS_RESPONSE_FORMAT,
     WORDS_SCHEMA,
     WORDS_SYSTEM_PROMPT,
     reader_line,
@@ -31,6 +30,7 @@ from leveler.books.glossary.words_reply import (
 from leveler.books.glossary.words_run import WordsRequest, piece_sentences, run_words_pass
 from leveler.cli import main
 from leveler.learner.reading_pages import page_snapshot
+from leveler.rewrite import roles
 from leveler.rewrite.providers import Completion, FakeProvider
 from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
@@ -98,7 +98,7 @@ def lemmas(units):
 def test_words_prompt_is_fixed_and_the_schema_is_strict():
     assert WORDS_PROMPT_VERSION == "glossary-v0-words-3"
     assert WORDS_SYSTEM_PROMPT.startswith("You are checking the reader view of a Korean novel")
-    assert WORDS_RESPONSE_FORMAT["json_schema"]["strict"] is True
+    assert WORDS_SCHEMA["additionalProperties"] is False
     words = WORDS_SCHEMA["properties"]["words"]["items"]
     assert words["required"] == ["sentence", "word", "problem", "lemma", "spelling", "gloss"]
     assert words["properties"]["problem"]["enum"] == [
@@ -407,14 +407,15 @@ def test_cost_ceiling_stops_the_pass(book, base):
     assert outcome.stopped and outcome.pieces_done == 1
 
 
-def test_cli_words_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps(['{"words": []}']), encoding="utf-8")
+def test_cli_words_with_the_fake_provider(book, lexicon_path, tmp_path, capsys, monkeypatch):
+    provider = FakeProvider("fake/model", script=['{"words": []}'])
+    monkeypatch.setattr(roles, "make_provider", lambda name, model, **options: provider)
     main(
-        ["books", "glossary", "words", str(book), "--provider", "fake", "--fake-script",
-         str(script), "--steps", "1-2", "--concurrency", "2", "--lexicon", str(lexicon_path),
-         "--data-dir", str(tmp_path)]
+        ["books", "glossary", "words", str(book), "--steps", "1-2", "--concurrency", "2",
+         "--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
     )  # fmt: skip
+    assert provider.params[0]["max_tokens"] == 4000 and "thinking" not in provider.params[0]
+    assert provider.params[0]["schema"] == WORDS_SCHEMA
     assert "pieces recorded, 0 failed" in capsys.readouterr().out
     main(["books", "glossary", "report", str(book)])
     assert "Words pass of run" in capsys.readouterr().out

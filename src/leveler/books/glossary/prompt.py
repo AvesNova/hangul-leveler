@@ -5,7 +5,6 @@ change it only together with `PROMPT_VERSION`."""
 from __future__ import annotations
 
 from leveler.books.glossary.terms import KIND_ALIAS, KIND_INVENTED, KIND_TITLE, TermList
-from leveler.rewrite.providers import json_schema_format
 
 PROMPT_VERSION = "glossary-v0-terms-3"
 
@@ -84,8 +83,6 @@ SCHEMA = {
         "updates": _array(["term", "description"]),
     },
 }
-
-RESPONSE_FORMAT = json_schema_format("terms", SCHEMA)
 
 
 def list_so_far(terms: TermList) -> str:

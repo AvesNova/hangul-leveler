@@ -60,7 +60,8 @@ NAME, CONTENT = "name", ""
 class WordsRequest:
     book_path: Path
     model: str
-    settings: dict = field(default_factory=dict)  # sent with every call; part of the identity
+    settings: dict = field(default_factory=dict)  # the role settings; part of the identity
+    params: dict = field(default_factory=dict)  # per-call settings of the provider
     piece_characters: int = PIECE_CHARACTERS
     concurrency: int = DEFAULT_CONCURRENCY
     prices: Prices = field(default_factory=Prices)
@@ -136,9 +137,11 @@ def run_piece(
     sleep: Callable[[float], None],
     is_word: Callable[[str], bool],
     decided: frozenset[tuple[str, str]],
+    params: dict | None = None,
 ) -> dict:
     """The record of one piece: its attempts and, when one succeeded, what was accepted and
-    dropped (`decided`: the written words the ambiguity pass decided, left alone). Raises
+    dropped (`decided`: the written words the ambiguity pass decided, left alone; `params`: the
+    per-call settings of the provider). Raises
     CostCeilingReached before the first call when the ceiling could be passed."""
     budget.check()
     user = piece.message
@@ -153,6 +156,7 @@ def run_piece(
             prices,
             sleep,
             parse_words_reply,
+            params,
         )
         attempts.append(attempt)
         if attempt["status"] == "ok":
@@ -235,6 +239,7 @@ def run_words_pass(
                 sleep,
                 base.lexicon.is_word,
                 ambiguity.decided_words,
+                request.params,
             ): piece
             for piece in pieces
         }

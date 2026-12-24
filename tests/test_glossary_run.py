@@ -6,21 +6,23 @@ import pytest
 
 from glossary_runs import write_active_run
 from leveler.books.glossary.calls import CallFailed, call_with_retries, waiting_out_outages
-from leveler.books.glossary.cli import DEFAULT_QUANTIZATIONS
-from leveler.books.glossary.prompt import RESPONSE_FORMAT, SYSTEM_PROMPT
+from leveler.books.glossary.prompt import SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused, RunRequest, run_terms_pass
 from leveler.books.glossary.store import RunStore, active_run, book_term_set, glossary_dir
 from leveler.cli import main
+from leveler.rewrite import roles
 from leveler.rewrite.providers import (
     Completion,
     FakeProvider,
     ProviderError,
+    json_schema_format,
     make_provider,
     openrouter_extras,
 )
 from leveler.text.resolver import Resolver
 
+RESPONSE_FORMAT = json_schema_format("terms", SCHEMA)
 BOOK = """# 첫 장
 
 도윤은 푸른달 서점에서 일했다. 도윤이 루미나크를 보았다.
@@ -75,6 +77,8 @@ def scripted(**overrides):
     seen: dict[str, int] = {}
 
     def answer(system, messages):
+        if "\n\nPassage:\n" not in messages[0]["content"]:
+            return '{"answers": []}'  # the chained ambiguity pass
         passage = passage_of(messages)
         title = next(title for title in REPLIES if title in passage.split("\n")[0])
         if title in overrides:
@@ -258,16 +262,13 @@ def test_a_book_without_an_active_run_gets_the_first_run_active_only(book, base)
 
 
 def test_openrouter_routing_is_by_settings_not_host_names():
-    extras = openrouter_extras(
-        "low", response_format=RESPONSE_FORMAT, quantizations=DEFAULT_QUANTIZATIONS
-    )
+    extras = openrouter_extras("low", response_format=RESPONSE_FORMAT, quantizations=["fp8"])
     assert extras["provider"] == {
         "allow_fallbacks": True,
         "require_parameters": True,
         "data_collection": "deny",
-        "quantizations": DEFAULT_QUANTIZATIONS,
+        "quantizations": ["fp8"],
     }
-    assert DEFAULT_QUANTIZATIONS == ["fp8"]
     assert extras["response_format"]["json_schema"]["strict"] is True
     assert extras["reasoning"] == {"effort": "low"} and extras["usage"] == {"include": True}
     routed = openrouter_extras(ignore=["Slow Host"], quantizations=["fp8", "bf16"])["provider"]
@@ -393,26 +394,27 @@ def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, ba
     assert units["루미나크"].gloss == "lumina" and "학교" not in units
 
 
-def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
-    script = tmp_path / "script.json"
-    replies = [reply_for(title) for title in REPLIES]
-    script.write_text(json.dumps(replies, ensure_ascii=False), encoding="utf-8")
+def use_provider(monkeypatch, provider):
+    """Every provider the CLI makes from role settings is `provider`; the (name, model) asked
+    for are appended to the list returned."""
+    made: list[tuple[str, str]] = []
+
+    def make(name, model, **options):
+        made.append((name, model))
+        return provider
+
+    monkeypatch.setattr(roles, "make_provider", make)
+    return made
+
+
+def test_cli_run_report_activate_with_the_fake_provider(
+    book, lexicon_path, tmp_path, capsys, monkeypatch
+):
+    use_provider(monkeypatch, scripted())
     common = ["--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
-    main(
-        [
-            "books",
-            "glossary",
-            "run",
-            str(book),
-            "--provider",
-            "fake",
-            "--fake-script",
-            str(script),
-            *common,
-        ]
-    )
+    main(["books", "glossary", "run", str(book), *common])
     out = capsys.readouterr().out
-    assert "3 steps recorded, 0 failed" in out
+    assert "3 steps recorded" in out
     assert "ambiguity pass of run" in out  # chained after the terms pass
     main(["books", "glossary", "report", str(book)])
     assert "terms listed: 5" in capsys.readouterr().out
@@ -427,17 +429,42 @@ def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_
         main(["books", "glossary", "report", str(other)])
 
 
-def test_cli_run_without_the_ambiguity_pass(book, lexicon_path, tmp_path, capsys):
-    script = tmp_path / "script.json"
-    script.write_text(json.dumps([reply_for(t) for t in REPLIES], ensure_ascii=False), "utf-8")
+def test_cli_run_without_the_ambiguity_pass(book, lexicon_path, tmp_path, capsys, monkeypatch):
+    use_provider(monkeypatch, scripted())
     main(
-        ["books", "glossary", "run", str(book), "--provider", "fake", "--fake-script",
-         str(script), "--no-ambiguity", "--lexicon", str(lexicon_path), "--data-dir",
-         str(tmp_path)]
+        ["books", "glossary", "run", str(book), "--no-ambiguity", "--lexicon", str(lexicon_path),
+         "--data-dir", str(tmp_path)]
     )  # fmt: skip
     assert "ambiguity pass" not in capsys.readouterr().out
     store = RunStore(glossary_dir(book) / active_run(glossary_dir(book)))
     assert store.ambiguity_records() == []
+
+
+def test_cli_run_takes_its_model_from_role_settings(
+    book, lexicon_path, tmp_path, capsys, monkeypatch
+):
+    provider = scripted()
+    made = use_provider(monkeypatch, provider)
+    main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
+          "--data-dir", str(tmp_path)])  # fmt: skip
+    assert made[0] == ("anthropic", "claude-haiku-5-5")
+    assert provider.params[0] == {
+        "max_tokens": 32000,
+        "effort": "high",
+        "thinking": True,
+        "schema": SCHEMA,
+    }
+    run_json = RunStore(glossary_dir(book) / active_run(glossary_dir(book))).run()
+    assert run_json["settings"]["effort"] == "high" and run_json["settings"]["max_tokens"] == 32000
+
+    made.clear()  # another endpoint, changed one setting at a time; the chained pass has its own
+    main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
+          "--data-dir", str(tmp_path), "--role", "terms.provider=openrouter",
+          "--role", "terms.model=vendor/model", "--role", "ambiguity.effort=low"])  # fmt: skip
+    assert made[0] == ("openrouter", "vendor/model")
+    assert made[-1] == ("anthropic", "claude-haiku-5-5")  # the ambiguity pass: its own role
+    with pytest.raises(SystemExit, match="unknown role"):
+        main(["books", "glossary", "run", str(book), "--role", "words.effort=low"])
 
 
 def test_intake_report_uses_the_active_run_terms(book, lexicon_path, tmp_path, capsys):

@@ -171,26 +171,24 @@ Passage:
 - A reply that is cut off, fails to parse or errors is retried once. Then the step is marked
   failed and the run goes on.
 
-**Hosts and rate limits.** In the trial, two of three runs were refused with 429 ("rate-limited
-upstream") by the only host they could use; one step failed after 16 minutes of waiting. That
-host was the cheapest one, serving the model at fp4: with fallbacks off and no host named,
-OpenRouter sends every call to its top-ranked host. A hand-picked host list would go stale (hosts
-drop models, models are replaced), so hosts are chosen by settings and checked by measurement:
-- **Routing by settings, not names:** `require_parameters` (only hosts that enforce the schema
-  and the reasoning setting), `data_collection: "deny"`, `quantizations` set to the precisions
-  measured to be good enough (section 5), and `allow_fallbacks: true`, so OpenRouter moves to
-  another eligible host when one refuses or is overloaded, instead of waiting for it. Hosts that
-  fail the fixed test go in `provider.ignore`. Precision labels are self-reported, and some
-  hosts (the model maker's own API among them) report "unknown", which this filter excludes.
-- **Backoff only when every host refuses:** the existing network retries (2 to 64 seconds),
+**Hosting and rate limits.** The passes run from role settings (`terms`, `ambiguity` and `words`,
+`RoleSettings` in `rewrite/roles.py`, changed with `--role ROLE.SETTING=VALUE` like the rewrite
+loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at high
+effort with a 32,000-token limit, the words pass does not think (4,000 tokens), and
+`ambiguity` is as in section 3.3. Haiku on the terms pass is not yet measured against the fixed
+test below; the effort and the limit are room, not a result. Another endpoint is
+`--role terms.provider=openrouter --role terms.model=MODEL` (`run` takes `terms.*` and
+`ambiguity.*`, `ambiguity` takes `ambiguity.*`, `words` takes `words.*`). The routing options
+the commands once had for OpenRouter (a precision filter, hosts to avoid) are gone: on OpenRouter
+a call now goes to any eligible host. What section 5 measured about hosts and precisions
+(fp4 against fp8) is history of the first trial. What stays:
+- **Backoff only when the provider refuses:** the existing network retries (2 to 64 seconds),
   then 30, 60, 120 and 240 seconds before the step is failed.
-- **A fixed test, rerun on any change** (model, host settings, prompt) and monthly: the pilot's
-  first four steps, scored against the reference terms (a few cents a run). A host that scores
-  clearly worse is ignored; a new model is adopted only if it scores as well.
-- **Monitoring on every run:** per call, the host and its stated precision, thinking tokens,
-  retries, and terms per 1,000 characters, so drift shows in the run report.
-- **A second model as fallback** when the first is unavailable everywhere (for example Claude
-  Haiku through Anthropic directly), adopted only after it passes the fixed test.
+- **A fixed test, rerun on any change** (model, settings, prompt) and monthly: the pilot's
+  first four steps, scored against the reference terms (a few cents a run). A new model is
+  adopted only if it scores as well.
+- **Monitoring on every run:** per call, the host, thinking tokens, retries, and terms per 1,000
+  characters, so drift shows in the run report.
 
 **Order and buffering.** Steps never cross a chapter boundary, so a chapter's terms are complete
 once its last step is done. Production runs the terms pass chapter by chapter from the start of
@@ -241,7 +239,8 @@ chapter. The rest of the book follows in the background. In development a whole 
 ### 3.3 Ambiguity pass
 
 `leveler books glossary run` runs it after the terms pass, over the steps listed so far
-(`--no-ambiguity` to skip; `--max-cost` covers both passes). On its own:
+(`--no-ambiguity` to skip; `--max-cost` covers both passes; `--role ambiguity.SETTING=VALUE`
+on `run` changes the chained pass's model). On its own:
 `leveler books glossary ambiguity BOOK [--run R] [--steps 1-4] [--concurrency 8] ...`, code in
 `ambiguity.py` (flags and items), `ambiguity_prompt.py` (system prompt, version
 `glossary-v0-ambiguity`, strict schema, user message), `ambiguity_reply.py` (parse and answer
@@ -286,7 +285,7 @@ resume). Each item is `Item I1. Choices: A = ...; B = ...`, the `(context)` line
 line with the marked word, and the `(context)` line after. The system prompt tells the model to
 judge only the marked word and to answer `A`, `B` or `neither` (then with a dictionary form in
 `lemma`). The reply is constrained JSON, `{"answers": [{"item", "choice", "lemma"}]}`. Defaults:
-low reasoning, fp8 routing, 16,000 output tokens (`--ambiguity-reasoning-effort low`). A thread pool
+the `ambiguity` role's defaults (below, `--role ambiguity.SETTING=VALUE`). A thread pool
 (`--concurrency`, default 8), any order, resumable (a batch with a record is skipped), every
 request and reply stored whole in the run's `ambiguity.jsonl` with the fields of the other
 passes' records. One retry for a cut-off, unparseable or failed reply; then the batch is marked
@@ -320,8 +319,7 @@ thinking at high effort, 16,000 output tokens, cost from the Anthropic price tab
 schema goes to any provider (`output_config.format` on Anthropic, `response_format` on
 OpenRouter and other OpenAI-compatible servers), so
 `--role ambiguity.provider=openrouter --role ambiguity.model=MODEL` switches endpoint without
-code changes; OpenRouter then routes to any precision (the fp8 routing of the glossary command
-is not a role setting). Every record of the rewritten book's `glossary/ambiguity.jsonl` carries
+code changes. Every record of the rewritten book's `glossary/ambiguity.jsonl` carries
 the role settings used.
 
 The default's effort is measured (2026-12-19, the 278 flagged items of the 17 published rewrite
@@ -371,8 +369,8 @@ was a homograph, and the labels are one annotator's.
   piece with a record is skipped), every request and reply stored whole in the run's
   `words.jsonl` with the terms pass's record fields (`system`, `request`, `reply`, usage, cost,
   host, finish reason). A piece is read with the run's terms as of its step and the ambiguity
-  pass's decisions. Reasoning is off (`--reasoning-effort none`, sent explicitly, temperature 0,
-  output capped at 4,000 tokens). Constrained JSON, fp8 routing as the terms pass. One retry for
+  pass's decisions. Its model is the `words` role (default Haiku 5.5, no thinking, output capped at 4,000
+  tokens; `--role words.SETTING=VALUE`). Constrained JSON as the terms pass. One retry for
   a cut-off, unparseable or failed reply; then the piece is marked failed.
 - **Request:** each sentence numbered (S1 ...), followed by its reader line: the shown forms of
   its content words joined by " · ", names and invented terms as 「term」. The system prompt is
@@ -461,8 +459,9 @@ was a homograph, and the labels are one annotator's.
 
   Coverage is the same within run-to-run noise. fp8 costs about 2.8 times as much (higher prices
   and more tokens), about 10¢ for a novel, still far inside the budget, and with several eligible
-  hosts it was never rate-limited. The default is fp8. Allowing fp4 as well would be cheaper, but
-  routing then prefers the cheapest host, which is the one that rate-limited.
+  hosts it was never rate-limited. That trial's default was fp8; the commands no longer
+  route by precision (section 3.1), and the terms pass now defaults to Claude Haiku 5.5, not yet
+  measured against the fixed test.
 - **Reasoning off against low reasoning on whole pieces.** The first 4 steps of the pilot novel,
   the 17 pieces without a homograph, 3 runs each (DeepSeek V4.1 Flash, fp8):
 

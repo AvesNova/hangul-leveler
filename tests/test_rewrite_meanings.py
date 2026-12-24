@@ -129,8 +129,7 @@ def test_the_commands_with_one_role_take_its_settings_like_the_loop():
 
     from leveler.cli import build_parser
     from leveler.rewrite.breaks import DEFAULT_SEGMENTER, SEGMENTER
-    from leveler.rewrite.cli import _role_overrides
-    from leveler.rewrite.roles import roles_with
+    from leveler.rewrite.roles import role_overrides, roles_with
 
     parser = build_parser()
     endpoint = ["--role", "{0}.provider=openrouter", "--role", "{0}.model=some/model"]
@@ -144,11 +143,11 @@ def test_the_commands_with_one_role_take_its_settings_like_the_loop():
         role_arguments = [argument.format(role) for argument in endpoint]
         args = parser.parse_args(["rewrite", *command, "--max-cost", "1", *role_arguments])
         roles = roles_with(
-            _role_overrides(args.role), *([defaults[role]] if role in defaults else [])
+            role_overrides(args.role), *([defaults[role]] if role in defaults else [])
         )
         assert (roles[role].provider, roles[role].model) == ("openrouter", "some/model")
     with pytest.raises(SystemExit, match="unknown role"):
-        roles_with(_role_overrides(["rewriter.model=m"]), {GLOSSER: DEFAULT_GLOSSER})
+        roles_with(role_overrides(["rewriter.model=m"]), {GLOSSER: DEFAULT_GLOSSER})
 
 
 # --- calls that do not depend on each other go out together ------------------------------------

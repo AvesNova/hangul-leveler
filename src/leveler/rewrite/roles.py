@@ -10,6 +10,7 @@ collected (`paid.py`).
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from collections.abc import Callable, Iterator
@@ -33,7 +34,10 @@ QUIZ_WRITER = "quiz_writer"
 QUIZ_FILTER = "quiz_filter"
 CHECKER = "checker"
 ANSWERER = "answerer"
-AMBIGUITY = "ambiguity"  # the rewrite's ambiguity pass; not a role of the loop (see below)
+# The glossary passes are not roles of the loop either (see below).
+AMBIGUITY = "ambiguity"  # the ambiguity pass, of a source book and of a rewritten book
+TERMS = "terms"
+WORDS = "words"
 
 
 @dataclass(frozen=True)
@@ -66,6 +70,44 @@ DEFAULT_ROLES = {
 # measured: at low effort this model rarely thinks and errs on about 9 flagged items in 100
 # (docs/glossary.md 3.3).
 AMBIGUITY_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
+# The terms pass (`books/glossary/run.py`), kept out of DEFAULT_ROLES for the same reason. Not
+# measured for this pass as yet; room so that a long think is not cut off.
+TERMS_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=32_000)
+# The words pass runs without thinking; a small limit makes a runaway reply fail cheaply.
+WORDS_DEFAULT = RoleSettings(max_tokens=4_000)
+
+
+ROLE_SETTINGS = ("provider", "model", "effort", "thinking", "max_tokens")
+
+
+def role_overrides(items: list[str]) -> dict[str, dict]:
+    """`role.setting=value` items, e.g. rewriter.model=claude-sonnet-5-5, checker.effort=low."""
+    overrides: dict[str, dict] = {}
+    for item in items:
+        key, _, value = item.partition("=")
+        role, _, setting = key.partition(".")
+        if not value or setting not in ROLE_SETTINGS:
+            raise SystemExit(f"--role {item!r}: expected role.setting=value")
+        parsed: object = value
+        if setting == "thinking":
+            parsed = value.lower() in ("1", "true", "yes", "on")
+        elif setting == "max_tokens":
+            parsed = int(value)
+        overrides.setdefault(role, {})[setting] = parsed
+    return overrides
+
+
+def role_argument(parser: argparse.ArgumentParser, role: str, default: str) -> None:
+    """The model settings of a command with one role, changed one setting at a time."""
+    parser.add_argument(
+        "--role",
+        action="append",
+        default=[],
+        metavar=f"{role}.SETTING=VALUE",
+        help=f"Change the model settings ({', '.join(ROLE_SETTINGS)}); "
+        f"default: {default}, e.g. "
+        f"--role {role}.provider=openrouter --role {role}.model=MODEL",
+    )
 
 
 def roles_with(

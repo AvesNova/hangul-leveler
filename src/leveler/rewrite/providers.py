@@ -647,11 +647,7 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
             name="openrouter",
         )
     if name == "fake":
-        script = None
-        if path := opts.get("fake_script"):
-            with open(path, encoding="utf-8") as f:
-                script = json.load(f)
-        return FakeProvider(model or ("script" if script else "echo"), script=script)
+        return FakeProvider(model or "echo")
     raise SystemExit(f"unknown provider {name!r}")
 
 

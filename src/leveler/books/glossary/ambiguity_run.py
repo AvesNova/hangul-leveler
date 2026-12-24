@@ -52,7 +52,8 @@ DEFAULT_CONCURRENCY = 8
 class AmbiguityRequest:
     book_path: Path
     model: str
-    settings: dict = field(default_factory=dict)  # sent with every call; part of the identity
+    settings: dict = field(default_factory=dict)  # the role settings; part of the identity
+    params: dict = field(default_factory=dict)  # per-call settings of the provider
     concurrency: int = DEFAULT_CONCURRENCY
     prices: Prices = field(default_factory=Prices)
     max_cost: float | None = None
@@ -205,7 +206,14 @@ def run_ambiguity_pass(
     with ThreadPoolExecutor(max_workers=max(request.concurrency, 1)) as pool:
         futures = [
             pool.submit(
-                run_batch, batch, provider, budget, request.prices, sleep, base.lexicon.is_word
+                run_batch,
+                batch,
+                provider,
+                budget,
+                request.prices,
+                sleep,
+                base.lexicon.is_word,
+                request.params,
             )
             for batch in batches
         ]

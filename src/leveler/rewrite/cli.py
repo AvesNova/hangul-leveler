@@ -12,7 +12,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
-from .roles import DEFAULT_ROLES
+from .roles import DEFAULT_ROLES, role_argument, role_overrides
 
 
 def _base():
@@ -89,7 +89,7 @@ def _breaks(args: argparse.Namespace) -> None:
     path, chapters, chosen = _chosen_chapters(args, library)
     directory = path.parent / "breaks"
     directory.mkdir(parents=True, exist_ok=True)
-    roles = roles_with(_role_overrides(args.role), {SEGMENTER: DEFAULT_SEGMENTER})
+    roles = roles_with(role_overrides(args.role), {SEGMENTER: DEFAULT_SEGMENTER})
     calls = Calls(roles, directory, SpendCeiling(args.max_cost))
     for index in chosen:
         title, paragraphs = chapters[index].title, chapters[index].paragraphs
@@ -271,23 +271,6 @@ def _pairs(args: argparse.Namespace) -> None:
 # --- run ---------------------------------------------------------------------
 
 
-def _role_overrides(items: list[str]) -> dict[str, dict]:
-    """`role.setting=value` items, e.g. rewriter.model=claude-sonnet-5-5, checker.effort=low."""
-    overrides: dict[str, dict] = {}
-    for item in items:
-        key, _, value = item.partition("=")
-        role, _, setting = key.partition(".")
-        if not value or setting not in ("provider", "model", "effort", "thinking", "max_tokens"):
-            raise SystemExit(f"--role {item!r}: expected role.setting=value")
-        parsed: object = value
-        if setting == "thinking":
-            parsed = value.lower() in ("1", "true", "yes", "on")
-        elif setting == "max_tokens":
-            parsed = int(value)
-        overrides.setdefault(role, {})[setting] = parsed
-    return overrides
-
-
 def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """The retelling's passes, the parts of the reader's level and the changes to the
     instructions, as asked for or the defaults, checked."""
@@ -335,7 +318,7 @@ def _run(args: argparse.Namespace) -> None:
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     sizes = _section_sizes(args)
-    roles = roles_with(_role_overrides(args.role))
+    roles = roles_with(role_overrides(args.role))
     budget = Budget()
     scorer = library.scorer(path)
     run_dir = args.run_dir or (
@@ -816,7 +799,7 @@ def _mend_quotes(args: argparse.Namespace) -> None:
         f"{shown} and may hold the one after; {len(candidates)} sections may change"
     )
     calls = Calls(
-        roles_with(_role_overrides(args.role)),
+        roles_with(role_overrides(args.role)),
         run_dir / MEND_DIRECTORY,
         SpendCeiling(args.max_cost),
     )
@@ -864,7 +847,7 @@ def _ambiguity(args: argparse.Namespace) -> None:
     source, run_id = rewrite_source(path), source_run_id(path)
     if source is None or run_id is None:
         raise SystemExit(f"{args.book} is not a rewritten book whose source has a glossary run")
-    roles = roles_with(_role_overrides(args.role), {AMBIGUITY: AMBIGUITY_DEFAULT})
+    roles = roles_with(role_overrides(args.role), {AMBIGUITY: AMBIGUITY_DEFAULT})
     settings = roles[AMBIGUITY]
     provider = provider_for(settings)
     sections = None
@@ -904,7 +887,7 @@ def _quiz_filter(args: argparse.Namespace) -> None:
         raise SystemExit(f"{args.run_dir} has no finished sections")
     out = args.run_dir / "quiz-filter-recheck"
     out.mkdir(exist_ok=True)
-    calls = Calls(roles_with(_role_overrides(args.role)), out, SpendCeiling(args.max_cost))
+    calls = Calls(roles_with(role_overrides(args.role)), out, SpendCeiling(args.max_cost))
     for record in records.values():
         if args.section and record["id"] not in args.section:
             continue
@@ -944,7 +927,7 @@ def _meanings(args: argparse.Namespace) -> None:
     chapter = library.reader.rendered_chapter(args.book, args.chapter)
     if chapter is None:
         raise SystemExit(f"{args.book} has no chapter {args.chapter}")
-    roles = roles_with(_role_overrides(args.role), {GLOSSER: DEFAULT_GLOSSER})
+    roles = roles_with(role_overrides(args.role), {GLOSSER: DEFAULT_GLOSSER})
     out = args.out or path.parent / "meanings"
     calls = Calls(roles, out / "calls", SpendCeiling(args.max_cost))
     (out / "calls").mkdir(parents=True, exist_ok=True)
@@ -979,18 +962,6 @@ def add_parser(sub) -> None:
         p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
         model_arguments(p)
         p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
-
-    def role_argument(p: argparse.ArgumentParser, role: str, default: str) -> None:
-        """The model settings of a command with one role, changed one setting at a time."""
-        p.add_argument(
-            "--role",
-            action="append",
-            default=[],
-            metavar=f"{role}.SETTING=VALUE",
-            help="Change the model settings (provider, model, effort, thinking, max_tokens); "
-            f"default: {default}, e.g. "
-            f"--role {role}.provider=openrouter --role {role}.model=MODEL",
-        )
 
     p = rewrite_sub.add_parser(
         "breaks", help="Rate every paragraph break as a stopping point (model calls)"

@@ -4,8 +4,6 @@ change it only together with `WORDS_PROMPT_VERSION`."""
 
 from __future__ import annotations
 
-from leveler.rewrite.providers import json_schema_format
-
 WORDS_PROMPT_VERSION = "glossary-v0-words-3"
 
 PROBLEMS = ("wrong_reading", "typo", "slang", "dialect", "missed_name")
@@ -94,8 +92,6 @@ WORDS_SCHEMA = {
         )
     },
 }
-
-WORDS_RESPONSE_FORMAT = json_schema_format("words", WORDS_SCHEMA)
 
 
 def reader_line(forms: list[tuple[str, str]]) -> str:

@@ -14,7 +14,6 @@ from leveler.books.glossary.occurrences import (
 )
 from leveler.books.glossary.prompt import (
     PROMPT_VERSION,
-    RESPONSE_FORMAT,
     SCHEMA,
     SYSTEM_PROMPT,
     user_message,
@@ -58,8 +57,7 @@ def test_system_prompt_is_fixed_and_the_schema_is_strict():
     assert PROMPT_VERSION == "glossary-v0-terms-3"
     assert SYSTEM_PROMPT.startswith("You are reading a Korean novel in order")
     assert SCHEMA["required"] == ["names", "invented", "titles", "aliases", "updates"]
-    assert RESPONSE_FORMAT["json_schema"]["strict"] is True
-    assert RESPONSE_FORMAT["type"] == "json_schema"
+    assert SCHEMA["additionalProperties"] is False
 
 
 def test_user_message_lists_terms_in_one_neutral_form():

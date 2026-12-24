@@ -21,7 +21,6 @@ from leveler.books.glossary.ambiguity import (
 )
 from leveler.books.glossary.ambiguity_prompt import (
     AMBIGUITY_PROMPT_VERSION,
-    AMBIGUITY_RESPONSE_FORMAT,
     AMBIGUITY_SCHEMA,
     SYSTEM_PROMPT,
     user_message,
@@ -48,6 +47,7 @@ from leveler.books.glossary.store import RunStore, glossary_dir, set_active
 from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
 from leveler.books.glossary.words_run import WordsRequest, run_words_pass
 from leveler.cli import main
+from leveler.rewrite import roles
 from leveler.rewrite.providers import (
     AnthropicProvider,
     Completion,
@@ -228,7 +228,7 @@ def test_user_message_numbers_the_items_with_their_context(base):
 def test_prompt_is_fixed_and_the_schema_is_strict():
     assert AMBIGUITY_PROMPT_VERSION == "glossary-v0-ambiguity"
     assert SYSTEM_PROMPT.startswith("You resolve ambiguous words in Korean text")
-    assert AMBIGUITY_RESPONSE_FORMAT["json_schema"]["strict"] is True
+    assert AMBIGUITY_SCHEMA["additionalProperties"] is False
     answer = AMBIGUITY_SCHEMA["properties"]["answers"]["items"]
     assert answer["required"] == ["item", "choice", "lemma"]
     assert answer["properties"]["choice"]["enum"] == ["A", "B", "neither"]
@@ -479,22 +479,27 @@ def test_the_words_pass_continues_as_ambiguity_answers_arrive_and_the_report_nam
 # --- the CLI -------------------------------------------------------------------------------
 
 
-def test_cli_ambiguity_then_report_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
+def test_cli_ambiguity_then_report_with_the_fake_provider(
+    book, lexicon_path, tmp_path, capsys, monkeypatch
+):
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
     store.write_terms(term_list(("친구", "a pal")))  # 친구 is also a word: a homograph item
-    script = tmp_path / "script.json"
     reply = '{"answers": [{"item": "I1", "choice": "B", "lemma": ""}]}'
-    script.write_text(json.dumps([reply]), encoding="utf-8")
+    provider = FakeProvider("fake/model", script=[reply])
+    monkeypatch.setattr(roles, "make_provider", lambda name, model, **options: provider)
     main(
-        ["books", "glossary", "ambiguity", str(book), "--provider", "fake", "--fake-script",
-         str(script), "--steps", "1-2", "--concurrency", "2", "--lexicon", str(lexicon_path),
+        ["books", "glossary", "ambiguity", str(book), "--steps", "1-2", "--concurrency", "2",
+         "--role", "ambiguity.effort=low", "--lexicon", str(lexicon_path),
          "--data-dir", str(tmp_path)]
     )  # fmt: skip
     assert "batches recorded, 0 failed" in capsys.readouterr().out
     main(["books", "glossary", "report", str(book)])
     out = capsys.readouterr().out
     assert "Ambiguity pass of run" in out and "term word x" in out
-    assert store.run()["ambiguity"]["settings"]["reasoning_effort"] == "low"
+    assert store.run()["ambiguity"]["settings"]["effort"] == "low"
+    assert (
+        provider.params[0]["effort"] == "low" and provider.params[0]["schema"] == AMBIGUITY_SCHEMA
+    )
 
 
 # --- rewritten books -----------------------------------------------------------------------

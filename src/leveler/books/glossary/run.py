@@ -52,7 +52,8 @@ class ResumeRefused(RuntimeError):
 class RunRequest:
     book_path: Path
     model: str
-    settings: dict = field(default_factory=dict)  # sent with every call; part of the identity
+    settings: dict = field(default_factory=dict)  # the role settings; part of the identity
+    params: dict = field(default_factory=dict)  # per-call settings of the provider
     step_characters: int = DEFAULT_STEP_CHARACTERS
     prices: Prices = field(default_factory=Prices)  # for calls with no billed cost
     max_cost: float | None = None
@@ -107,10 +108,11 @@ def run_step(
     budget: Budget,
     prices: Prices,
     sleep: Callable[[float], None],
+    params: dict | None = None,
 ) -> dict:
     """The record of one step: its attempts and, when one succeeded, what was accepted and
-    dropped. Raises CostCeilingReached before the first call when the ceiling could be passed
-    (the retry of a step may pass it by one call)."""
+    dropped. `params` are the per-call settings of the provider. Raises CostCeilingReached before
+    the first call when the ceiling could be passed (a retry may pass it by one call)."""
     budget.check()
     user = user_message(terms, step.text)
     attempts: list[dict] = []
@@ -124,6 +126,7 @@ def run_step(
             prices,
             sleep,
             parse_reply,
+            params,
         )
         attempts.append(attempt)
         if attempt["status"] == "ok":
@@ -211,7 +214,9 @@ def run_terms_pass(
         if step.number in done:
             continue
         try:
-            record = run_step(step, terms, base, provider, budget, request.prices, sleep)
+            record = run_step(
+                step, terms, base, provider, budget, request.prices, sleep, request.params
+            )
         except CostCeilingReached as stop:
             outcome.stopped = str(stop)
             break

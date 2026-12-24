@@ -7,7 +7,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from leveler.books.glossary.ambiguity import AmbiguityItem
-from leveler.rewrite.providers import json_schema_format
 
 AMBIGUITY_PROMPT_VERSION = "glossary-v0-ambiguity"
 
@@ -47,8 +46,6 @@ AMBIGUITY_SCHEMA = {
         }
     },
 }
-
-AMBIGUITY_RESPONSE_FORMAT = json_schema_format("ambiguity", AMBIGUITY_SCHEMA)
 
 
 def item_label(number: int) -> str:
