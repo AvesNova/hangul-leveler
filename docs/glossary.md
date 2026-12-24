@@ -193,10 +193,10 @@ Passage:
 
 **Hosting and rate limits.** The passes run from role settings (`terms`, `ambiguity` and `words`,
 `RoleSettings` in `rewrite/roles.py`, changed with `--role ROLE.SETTING=VALUE` like the rewrite
-loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at high
-effort with a 32,000-token limit, the words pass does not think (4,000 tokens), and
-`ambiguity` is as in section 3.3. Haiku on the terms pass is not yet measured against the fixed
-test below; the effort and the limit are room, not a result. Another endpoint is
+loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at
+extra-high effort (`xhigh`, measured on the fixed test, section 5) with a 32,000-token limit, the
+words pass does not think (4,000 tokens, not yet measured with this model), and `ambiguity` is as
+in section 3.3. Another endpoint is
 `--role terms.provider=openrouter --role terms.model=MODEL` (`run` takes `terms.*` and
 `ambiguity.*`, `ambiguity` takes `ambiguity.*`, `words` takes `words.*`). The routing options
 the commands once had for OpenRouter (a precision filter, hosts to avoid) are gone: on OpenRouter
@@ -512,8 +512,25 @@ was a homograph, and the labels are one annotator's.
   Coverage is the same within run-to-run noise. fp8 costs about 2.8 times as much (higher prices
   and more tokens), about 10¢ for a novel, still far inside the budget, and with several eligible
   hosts it was never rate-limited. That trial's default was fp8; the commands no longer
-  route by precision (section 3.1), and the terms pass now defaults to Claude Haiku 5.5, not yet
-  measured against the fixed test.
+  route by precision (section 3.1).
+- **Claude Haiku 5.5 on the fixed test (2026-12-25).** The pilot's first four steps through the
+  Anthropic API, thinking on, constrained JSON, against the three stored DeepSeek V4.1 Flash runs
+  of the same steps (low reasoning, fp8). The reference here is every term of the glossary-4
+  runs, 370 occurrences; 28 of them (two fragments of split names) are listed by no run and are
+  left out, which leaves 342. Missed occurrences of the 342:
+
+  | Setting | Runs | Missed occurrences | Terms listed | Output tokens per 4 steps | Cost per 4 steps |
+  |---|---|---|---|---|---|
+  | DeepSeek, low reasoning | 3 | 6, 5, 0 | 41, 52, 55 | 30,000–59,000 | 1.3–3.3¢ |
+  | Haiku, medium effort | 2 | 10, 9 | 39, 35 | 5,300–6,700 | 0.6¢ |
+  | Haiku, high effort | 3 | 6, 7, 7 | 36, 36, 39 | 11,600–12,400 | 0.9¢ |
+  | **Haiku, extra-high effort (the default)** | 2 | 4, 5 | 44, 43 | 23,600–24,600 | 1.5¢ |
+
+  Every miss at high and extra-high effort is a term that occurs once in the four steps; at medium
+  one run missed a term with four occurrences. The misses fall as the effort rises, and at
+  extra-high effort Haiku is inside the range of the DeepSeek runs, at about the same cost. No
+  call was cut off (limit 32,000 tokens). Two or three runs a setting is little: the order of
+  the three efforts is the finding, not the single counts.
 - **Reasoning off against low reasoning on whole pieces.** The first 4 steps of the pilot novel,
   the 17 pieces without a homograph, 3 runs each (DeepSeek V4.1 Flash, fp8):
 

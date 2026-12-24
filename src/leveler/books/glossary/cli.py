@@ -55,7 +55,7 @@ from leveler.rewrite.roles import (
     roles_with,
 )
 
-TERMS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 32000 tokens"
+TERMS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, xhigh effort, 32000 tokens"
 AMBIGUITY_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens"
 WORDS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, no thinking, 4000 tokens"
 

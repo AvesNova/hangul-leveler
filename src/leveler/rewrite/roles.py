@@ -70,9 +70,12 @@ DEFAULT_ROLES = {
 # measured: at low effort this model rarely thinks and errs on about 9 flagged items in 100
 # (docs/glossary.md 3.3).
 AMBIGUITY_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
-# The terms pass (`books/glossary/run.py`), kept out of DEFAULT_ROLES for the same reason. Not
-# measured for this pass as yet; room so that a long think is not cut off.
-TERMS_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=32_000)
+# The terms pass (`books/glossary/run.py`), kept out of DEFAULT_ROLES for the same reason. The
+# effort is measured on the fixed test (docs/glossary.md section 5): this model misses fewer
+# rare terms the harder it thinks, and at extra-high effort it matches the model the pass was
+# developed with. The limit is room so that a long think is not cut off (a step used about
+# 6,000 output tokens in the test).
+TERMS_DEFAULT = RoleSettings(effort="xhigh", thinking=True, max_tokens=32_000)
 # The words pass runs without thinking; a small limit makes a runaway reply fail cheaply.
 WORDS_DEFAULT = RoleSettings(max_tokens=4_000)
 

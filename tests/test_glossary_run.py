@@ -703,12 +703,12 @@ def test_cli_run_takes_its_model_from_role_settings(
     assert made[0] == ("anthropic", "claude-haiku-5-5")
     assert provider.params[0] == {
         "max_tokens": 32000,
-        "effort": "high",
+        "effort": "xhigh",
         "thinking": True,
         "schema": SCHEMA,
     }
     run_json = RunStore(glossary_dir(book) / active_run(glossary_dir(book))).run()
-    assert run_json["settings"]["effort"] == "high" and run_json["settings"]["max_tokens"] == 32000
+    assert run_json["settings"]["effort"] == "xhigh" and run_json["settings"]["max_tokens"] == 32000
 
     made.clear()  # another endpoint, changed one setting at a time; the chained pass has its own
     main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
