@@ -34,9 +34,10 @@ from leveler.books.glossary.ambiguity_run import (
     steps_with_terms,
 )
 from leveler.books.glossary.calls import Prices
+from leveler.books.glossary.listing import list_book_terms
 from leveler.books.glossary.prompt import SCHEMA
 from leveler.books.glossary.report import format_report
-from leveler.books.glossary.run import ResumeRefused, RunRequest, StepFailed, run_terms_pass
+from leveler.books.glossary.run import ResumeRefused, RunRequest, StepFailed
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set_active
 from leveler.books.glossary.words_prompt import WORDS_SCHEMA
 from leveler.books.glossary.words_run import DEFAULT_CONCURRENCY, WordsRequest, run_words_pass
@@ -113,23 +114,23 @@ def _run(args: argparse.Namespace) -> None:
         steps=args.steps,
         through_chapter=args.through_chapter,
         resume=args.resume,
-        activate=args.activate,
     )
     resolver = _resolver(args)
     try:
-        outcome = run_terms_pass(request, resolver, provider)
+        listing = list_book_terms(request, resolver, provider, activate=args.activate)
     except (ResumeRefused, StepFailed, RunNotAccepted) as refused:
         raise SystemExit(str(refused)) from None
+    outcome = listing.terms
     print(f"run {outcome.run_id}: {outcome.steps_done} steps recorded")
     if outcome.stopped:
         raise SystemExit(f"stopped: {outcome.stopped}")
-    if outcome.acceptance is None:
+    if listing.acceptance is None:
         print("not judged or activated: the run does not cover the whole book yet")
         if args.activate:
             raise SystemExit("--activate: only a run of the whole book can become active")
     else:
-        print(acceptance_line(outcome.acceptance))
-        print("now the book's active run" if outcome.activated else "not the book's active run")
+        print(acceptance_line(listing.acceptance))
+        print("now the book's active run" if listing.activated else "not the book's active run")
     if args.ambiguity:
         # the name-or-word questions of the steps listed so far, as part of every run
         store = RunStore(glossary_dir(book_path) / outcome.run_id)

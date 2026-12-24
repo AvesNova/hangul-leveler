@@ -14,6 +14,7 @@ from leveler.books.glossary.acceptance import (
     unexplained_uses,
 )
 from leveler.books.glossary.calls import CallFailed, Prices, call_with_retries, waiting_out_outages
+from leveler.books.glossary.listing import list_book_terms
 from leveler.books.glossary.prompt import SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import (
@@ -126,12 +127,18 @@ def request(book, **kwargs) -> RunRequest:
     return RunRequest(book_path=book, model="fake/model", **kwargs)
 
 
-def run(book, base, provider, sleep=None, **kwargs):
+def run(book, base, provider, sleep=None, activate=False, **kwargs):
+    """The whole making of a list (`list_book_terms`): its outcome, the run's store, the sleeps."""
     sleeps: list[float] = []
-    outcome = run_terms_pass(
-        request(book, **kwargs), base, provider, sleep or sleeps.append, lambda message: None
+    outcome = list_book_terms(
+        request(book, **kwargs),
+        base,
+        provider,
+        activate=activate,
+        sleep=sleep or sleeps.append,
+        progress=lambda message: None,
     )
-    return outcome, RunStore(glossary_dir(book) / outcome.run_id), sleeps
+    return outcome, RunStore(glossary_dir(book) / outcome.terms.run_id), sleeps
 
 
 # --- the run -----------------------------------------------------------------------------
@@ -140,7 +147,7 @@ def run(book, base, provider, sleep=None, **kwargs):
 def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
     provider = scripted()
     outcome, store, _ = run(book, base, provider)
-    assert (outcome.steps_done, outcome.stopped) == (3, None)
+    assert (outcome.terms.steps_done, outcome.terms.stopped) == (3, None)
 
     terms = store.terms()
     assert [t.term for t in terms] == ["도윤", "푸른달 서점", "루미나크", "벨리니", "푸른달"]
@@ -174,7 +181,7 @@ def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
         assert key in attempt
     assert third["listed_before"] == 5
 
-    assert active_run(glossary_dir(book)) == outcome.run_id
+    assert active_run(glossary_dir(book)) == outcome.terms.run_id
     assert book_term_set(book, never) == set(t.term for t in terms)
     report = format_report(store)
     assert (
@@ -194,19 +201,19 @@ def only_run(book, other: str | None = None) -> RunStore:
 def test_cut_off_and_unparseable_replies_are_retried_once(book, base):
     cut = Completion(reply_for("첫 장"), "m", stop_reason="length")
     outcome, store, _ = run(book, base, scripted(**{"첫 장": [cut, reply_for("첫 장")]}))
-    assert outcome.steps_done == 3 and len(store.records()[0]["attempts"]) == 2
+    assert outcome.terms.steps_done == 3 and len(store.records()[0]["attempts"]) == 2
     assert [a["kind"] for a in store.records()[0]["attempts"]] == ["first", "retry"]
     assert "parts" not in store.records()[0]
 
     # the first step is a title and one block: it cannot be cut, so two failures stop the run
     with pytest.raises(StepFailed, match="step 1 .*failed: .*one block"):
         run(book, base, scripted(**{"첫 장": [cut, "not json"]}))
-    store = only_run(book, outcome.run_id)
+    store = only_run(book, outcome.terms.run_id)
     (first,) = store.records()  # the later steps were not asked
     assert [a["status"] for a in first["attempts"]] == ["cut_off", "parse_error"]
     assert first["accepted"] == [] and first["status"] == "failed" and "failure" in first
     assert "step 1" in store.run()["stopped"]
-    assert active_run(glossary_dir(book)) == outcome.run_id  # the failed run is not activated
+    assert active_run(glossary_dir(book)) == outcome.terms.run_id  # the failed run is not activated
 
 
 def test_a_step_that_errors_stops_the_run(book, base):
@@ -229,14 +236,14 @@ def test_a_request_the_api_refuses_stops_the_run(book, base):
 
 def test_resume_continues_at_the_first_step_without_a_record(book, base):
     outcome, store, _ = run(book, base, scripted(), through_chapter=0)
-    assert outcome.steps_done == 1 and len(store.records()) == 1
+    assert outcome.terms.steps_done == 1 and len(store.records()) == 1
     provider = scripted()
-    resumed, store, _ = run(book, base, provider, resume=outcome.run_id)
-    assert resumed.run_id == outcome.run_id and resumed.steps_done == 2
+    resumed, store, _ = run(book, base, provider, resume=outcome.terms.run_id)
+    assert resumed.terms.run_id == outcome.terms.run_id and resumed.terms.steps_done == 2
     assert len(provider.calls) == 2 and [r["step"] for r in store.records()] == [1, 2, 3]
     assert "도윤 (name)" in provider.calls[0][1][0]["content"]  # the list carried over
-    again, _, _ = run(book, base, scripted(), resume=outcome.run_id)
-    assert again.steps_done == 0
+    again, _, _ = run(book, base, scripted(), resume=outcome.terms.run_id)
+    assert again.terms.steps_done == 0
 
 
 def test_step_range_and_chapter_limits(book, base):
@@ -250,11 +257,11 @@ def test_resume_is_refused_for_other_settings_or_book_text(book, base):
     outcome, _, _ = run(book, base, scripted(), through_chapter=0)
     with pytest.raises(ResumeRefused, match="model"):
         run_terms_pass(
-            RunRequest(book, "other/model", resume=outcome.run_id), base, scripted(), print
+            RunRequest(book, "other/model", resume=outcome.terms.run_id), base, scripted(), print
         )
     book.write_text(BOOK + "\n끝.\n", encoding="utf-8")
     with pytest.raises(ResumeRefused, match="book_sha256"):
-        run(book, base, scripted(), resume=outcome.run_id)
+        run(book, base, scripted(), resume=outcome.terms.run_id)
     with pytest.raises(ResumeRefused, match="no run"):
         run(book, base, scripted(), resume="nonexistent")
 
@@ -264,10 +271,10 @@ def test_cost_ceiling_stops_before_the_call_that_could_pass_it(book, base):
         return Completion(reply_for(passage_of(messages)), "m", "stop", {"cost_usd": 0.01})
 
     outcome, store, _ = run(book, base, FakeProvider(fn=costly), max_cost=0.015)
-    assert outcome.steps_done == 1 and "ceiling" in outcome.stopped
-    assert store.run()["stopped"] == outcome.stopped
-    resumed, _, _ = run(book, base, FakeProvider(fn=costly), resume=outcome.run_id)
-    assert resumed.steps_done == 2 and resumed.stopped is None
+    assert outcome.terms.steps_done == 1 and "ceiling" in outcome.terms.stopped
+    assert store.run()["stopped"] == outcome.terms.stopped
+    resumed, _, _ = run(book, base, FakeProvider(fn=costly), resume=outcome.terms.run_id)
+    assert resumed.terms.steps_done == 2 and resumed.terms.stopped is None
     assert "cost: $0.0300 (3 of 3 calls billed)" in format_report(store)
 
 
@@ -275,9 +282,9 @@ def test_a_book_without_an_active_run_gets_the_first_accepted_run_active_only(bo
     first, store, _ = run(book, base, scripted())
     second, _, _ = run(book, base, scripted())
     assert first.activated and not second.activated
-    assert active_run(glossary_dir(book)) == first.run_id
+    assert active_run(glossary_dir(book)) == first.terms.run_id
     third, _, _ = run(book, base, scripted(), activate=True)
-    assert active_run(glossary_dir(book)) == third.run_id != second.run_id
+    assert active_run(glossary_dir(book)) == third.terms.run_id != second.terms.run_id
     acceptance = store.run()["acceptance"]
     assert acceptance == first.acceptance and acceptance["passed"]
     assert (acceptance["steps"], acceptance["steps_done"]) == (3, 3)
@@ -290,9 +297,9 @@ def test_a_run_that_does_not_cover_the_book_is_neither_judged_nor_activated(book
     assert outcome.acceptance is None and not outcome.activated
     assert "acceptance" not in store.run() and active_run(glossary_dir(book)) is None
     assert "acceptance: not judged" in format_report(store)
-    resumed, _, _ = run(book, base, scripted(), resume=outcome.run_id)  # the last chapter
+    resumed, _, _ = run(book, base, scripted(), resume=outcome.terms.run_id)  # the last chapter
     assert resumed.acceptance["passed"] and resumed.activated
-    assert active_run(glossary_dir(book)) == outcome.run_id
+    assert active_run(glossary_dir(book)) == outcome.terms.run_id
 
 
 def test_a_list_that_leaves_a_recurring_word_unexplained_is_not_accepted(book, base):
@@ -374,7 +381,7 @@ def test_a_step_that_fails_whole_is_asked_in_halves(long_book, base):
     provider = FakeProvider("fake/model", script=script)
     outcome, store, _ = run(long_book, base, provider)
     first, second = store.records()
-    assert outcome.steps_done == 2 and first["status"] == "ok" and first["parts"] == 2
+    assert outcome.terms.steps_done == 2 and first["status"] == "ok" and first["parts"] == 2
     assert [a["kind"] for a in first["attempts"]] == [
         "first",
         "retry",
@@ -447,7 +454,7 @@ def test_resume_asks_the_failed_step_again_and_goes_on(long_book, base):
     script = [priced(as_json(whole)), priced(as_json(LAST_CHAPTER))]
     provider = FakeProvider("fake/model", script=script)
     outcome, store, _ = run(long_book, base, provider, resume=run_id)
-    assert outcome.steps_done == 2 and len(provider.calls) == 2
+    assert outcome.terms.steps_done == 2 and len(provider.calls) == 2
     assert [(r["step"], r["status"]) for r in store.records()] == [
         (1, "failed"),
         (1, "ok"),
@@ -476,13 +483,17 @@ def test_a_run_that_went_on_past_a_failed_step_cannot_be_continued(book, base):
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8"
     )
     with pytest.raises(ResumeRefused, match="went on past failed step 1.*new run"):
-        run(book, base, scripted(), resume=outcome.run_id)
+        run(book, base, scripted(), resume=outcome.terms.run_id)
 
 
 def test_the_cost_ceiling_applies_before_every_part(long_book, base):
     provider = FakeProvider("fake/model", script=[priced(BAD)])
     outcome, store, _ = run(long_book, base, provider, max_cost=0.025)
-    assert outcome.stopped and "ceiling" in outcome.stopped and outcome.steps_done == 0
+    assert (
+        outcome.terms.stopped
+        and "ceiling" in outcome.terms.stopped
+        and outcome.terms.steps_done == 0
+    )
     (record,) = store.records()  # its paid attempts are kept, and it is asked again
     assert record["status"] == "failed" and len(record["attempts"]) == 2
     assert "cost: $0.0200" in format_report(store)
