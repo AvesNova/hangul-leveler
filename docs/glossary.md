@@ -45,11 +45,12 @@ So:
 | Stage | What | Order |
 |---|---|---|
 | 1. Terms pass (model) | per step: new names and invented terms, with a gloss or a short description, as constrained JSON | in order, with the running list as input |
+| 1b. Recall check (model) | once the terms pass covers the book: a verdict for every written form that recurs and that nothing explains, so a miss of the terms pass is caught | rounds of batches of forms |
 | 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs; join rule | – |
 | 3. Ambiguity pass (model, low reasoning) | for flagged sentences only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | any order, parallel batches |
 | 4. Words pass (model, no reasoning) | reader corrections (wrong readings, typos, slang, dialect, missed names), with the ambiguity decisions already applied | any order, parallel pieces |
 
-The passes run in this order: terms, ambiguity, words.
+The passes run in this order: terms, recall check, ambiguity, words.
 
 Steps are the existing 8,000-character steps (`book_steps`).
 
@@ -219,13 +220,20 @@ and shown in the report. A run is accepted when:
 - recurring words that nothing explains are rare. With the run's whole list as the names, a
   content word that matches no dictionary entry and is Hangul only is unexplained; one written
   the same way 3 times or more in the book is recurring. The uses of recurring unexplained words
-  may not pass 30 per 10,000 content words of the book.
+  may not pass 30 per 10,000 content words of the book;
+- every recurring unexplained word has a verdict of the recall check (below). A word judged a
+  name or an invented word is on the list and no longer unexplained; the words left are those
+  judged to be words or pieces of words, and the limit applies to them. The record in `run.json`
+  holds the number of words per verdict (`verdicts`) and the number without one
+  (`without_verdict`).
 
 Only an accepted run becomes the book's active run: the first accepted run of a book, or any
 run with `--activate`. A run that fails stays on disk, the command exits non-zero, and the
 active run is unchanged. `leveler books glossary activate` judges the run again against the
 present text before it activates it. A run that does not cover the book yet (`--steps`,
-`--through-chapter`, a cost ceiling) is neither judged nor activated.
+`--through-chapter`, a cost ceiling) is neither judged nor activated. `books glossary run` makes
+the whole list in one call (`listing.list_book_terms`): the terms pass, the recall check, then
+acceptance and activation.
 
 The limit of 30 is a tripwire for a list that failed grossly, not a measure of a good one.
 Measured on four novels (2026-12-25), uses of recurring unexplained words per 10,000 content
@@ -247,6 +255,59 @@ limit says "this is far outside anything seen", and no more.
 step is done, and the rewriter needs the terms of a chapter before it starts it. `--steps` and
 `--through-chapter` run a part of the book and `--resume` continues the same run, but a list is
 used (active) only once the whole book is listed and accepted.
+
+#### Recall check
+
+The terms pass reads each passage and the model decides what to notice; whatever it does not
+notice is lost silently, and differs from run to run. The recall check turns that open question
+into a closed one. After the terms pass has covered the whole book, code lists every written form
+that recurs in the book (3 uses or more) and that neither the dictionary nor the term list
+explains: the same forms acceptance counts, with the run's whole list as the names. The model is
+asked only about those forms, each with up to three sentences of the book that hold it, and gives
+each a verdict:
+- `name`: a person, an animal, or a foreign or made-up name of a place, shop, company, brand or
+  group. Added to the list as a name, with a short description.
+- `invented`: a word coined for the story's world. Added to the list as an invented term, with a
+  gloss and a description.
+- `word`: an ordinary word a dictionary could hold, however rare or slangy. Only recorded.
+- `form`: not a word of its own: a conjugated or shortened form, or a piece the program cut
+  wrongly out of a longer word or phrase. Only recorded.
+
+The question set is the same on every run because code computes it; only the narrow answers are
+sampled. The system prompt is in `recall_prompt.py` (`RECALL_PROMPT_VERSION`); the model sees only
+the sentences, and is told to use no knowledge of the book. A form judged a name or an invented
+word goes through the same checks as the terms pass's items (`check_proposals`: already listed,
+number stuck on, web address) and is listed at the step and chapter of its first use, so the list
+a rewriter reads is the same as if the terms pass had found it there.
+
+- **Sizes.** 20 forms a call; 3 example sentences a form (the first, the middle and the last use,
+  repeats dropped) of at most 300 characters, a longer one cut to a window that holds the form,
+  with `…` at a cut end; at most 3 rounds in all, over every call of a run. A round asks about
+  every form without a verdict; adding a name can change how the text around it is read, so the
+  next round recomputes the forms.
+- **Failures.** A batch gets two tries. If both fail it is cut in two and each half is asked with
+  two tries, down to one form; a single form that fails twice stops the check
+  (`RecallFailed`, the command exits non-zero, nothing is activated). A later call asks only the
+  forms without a verdict. The cost ceiling is checked before every call and is shared with the
+  terms pass in `run`.
+- **Records.** `recall.jsonl` in the run's directory: one record per batch asked (the failed whole
+  batch and each half are records of their own), with the forms and their sentences, the verdicts,
+  what was accepted at which step and chapter, what was dropped, and every request and reply
+  whole. `RunStore.replay` folds the accepted items of these records after the step records, so
+  the list is always rebuilt from the records. The report shows the recall check's rounds, forms
+  judged by verdict, terms added, calls and cost apart from the terms pass's.
+- **Commands.** `books glossary run` runs it after the terms pass (role `recall`, default Haiku
+  5.5 at high effort with thinking, 16,000 tokens; not measured for this pass as yet).
+  `books glossary recall BOOK [--run RUN]` runs it alone on a run that covers the book, judges the
+  run and rewrites the report; it does not activate (`activate` does) and exits non-zero when the
+  run is not accepted.
+
+Limits:
+- A form written once or twice is never asked about, so a rare name can still be missed; the
+  terms pass alone stands there.
+- The judgement rests on at most three sentences.
+- `word` and `form` verdicts are recorded but change nothing the reader sees: a name the model
+  calls a `word` stays unlisted, and only the rate limit of acceptance sees it.
 
 ### 3.2 Code
 

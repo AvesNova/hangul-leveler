@@ -4,7 +4,20 @@ import json
 
 import pytest
 
-from glossary_runs import write_active_run
+from glossary_runs import (
+    BOOK,
+    EMPTY,
+    NOTHING,
+    never,
+    only_run,
+    passage_of,
+    reply_for,
+    request,
+    run,
+    scripted,
+    use_provider,
+    write_active_run,
+)
 from leveler.books.annotation.steps import book_steps
 from leveler.books.glossary.acceptance import (
     RECURRING_USES,
@@ -14,7 +27,6 @@ from leveler.books.glossary.acceptance import (
     unexplained_uses,
 )
 from leveler.books.glossary.calls import CallFailed, Prices, call_with_retries, waiting_out_outages
-from leveler.books.glossary.listing import list_book_terms
 from leveler.books.glossary.prompt import SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import (
@@ -27,7 +39,6 @@ from leveler.books.glossary.run import (
 from leveler.books.glossary.store import RunStore, active_run, book_term_set, glossary_dir
 from leveler.books.glossary.terms import TermList
 from leveler.cli import main
-from leveler.rewrite import roles
 from leveler.rewrite.providers import (
     Completion,
     FakeProvider,
@@ -39,75 +50,7 @@ from leveler.rewrite.providers import (
 from leveler.text.resolver import Resolver
 
 RESPONSE_FORMAT = json_schema_format("terms", SCHEMA)
-BOOK = """# 첫 장
-
-도윤은 푸른달 서점에서 일했다. 도윤이 루미나크를 보았다.
-
-# 둘째 장
-
-도윤에게 벨리니가 왔다. 푸른달이 밝았다.
-
-# 셋째 장
-
-루미나크가 날았다. 도윤은 웃었다.
-"""
 HELLO = [{"role": "user", "content": "hi"}]
-EMPTY = {"names": [], "invented": [], "titles": [], "aliases": [], "updates": []}
-# what the scripted model answers, by the chapter title found in the passage
-REPLIES = {
-    "첫 장": {
-        "names": [
-            {"term": "도윤", "description": "young man who runs a bakery"},
-            {"term": "푸른달 서점", "description": "a bookshop"},
-            {"term": "나무", "description": "not in the passage"},
-        ],
-        "invented": [
-            {"term": "루미나크", "gloss": "glow moth", "description": "lights the market"}
-        ],
-    },
-    "둘째 장": {
-        "names": [{"term": "벨리니", "description": "a visitor"}],
-        "aliases": [{"term": "푸른달", "of": "푸른달 서점"}],
-    },
-    "셋째 장": {"updates": [{"term": "도윤", "description": "head baker of the town"}]},
-}
-
-
-def never(text: str) -> tuple[str, ...]:
-    """No word of a title is unmatched: a title gives no names."""
-    return ()
-
-
-def reply_for(passage: str) -> str:
-    title = next(title for title in REPLIES if title in passage.split("\n")[0])
-    return json.dumps({**EMPTY, **REPLIES[title]}, ensure_ascii=False)
-
-
-def passage_of(messages) -> str:
-    return messages[0]["content"].split("\n\nPassage:\n", 1)[1]
-
-
-def scripted(**overrides):
-    """A fake provider answering from REPLIES; `overrides` maps a chapter title to a Completion,
-    an exception or a list of them (used in turn)."""
-    seen: dict[str, int] = {}
-
-    def answer(system, messages):
-        if "\n\nPassage:\n" not in messages[0]["content"]:
-            return '{"answers": []}'  # the chained ambiguity pass
-        passage = passage_of(messages)
-        title = next(title for title in REPLIES if title in passage.split("\n")[0])
-        if title in overrides:
-            options = overrides[title]
-            options = options if isinstance(options, list) else [options]
-            chosen = options[min(seen.get(title, 0), len(options) - 1)]
-            seen[title] = seen.get(title, 0) + 1
-            if isinstance(chosen, Exception):
-                raise chosen
-            return chosen
-        return reply_for(passage)
-
-    return FakeProvider("fake/model", fn=answer)
 
 
 @pytest.fixture(scope="module")
@@ -121,24 +64,6 @@ def book(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_text(BOOK, encoding="utf-8")
     return path
-
-
-def request(book, **kwargs) -> RunRequest:
-    return RunRequest(book_path=book, model="fake/model", **kwargs)
-
-
-def run(book, base, provider, sleep=None, activate=False, **kwargs):
-    """The whole making of a list (`list_book_terms`): its outcome, the run's store, the sleeps."""
-    sleeps: list[float] = []
-    outcome = list_book_terms(
-        request(book, **kwargs),
-        base,
-        provider,
-        activate=activate,
-        sleep=sleep or sleeps.append,
-        progress=lambda message: None,
-    )
-    return outcome, RunStore(glossary_dir(book) / outcome.terms.run_id), sleeps
 
 
 # --- the run -----------------------------------------------------------------------------
@@ -188,14 +113,6 @@ def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
         "terms listed: 5" in report and "failed: 0" in report and "per 1,000 characters" in report
     )
     assert store.report_path.read_text(encoding="utf-8").strip() == report
-
-
-def only_run(book, other: str | None = None) -> RunStore:
-    """The store of the one run made in a book's glossary directory (but for run `other`)."""
-    (directory,) = [
-        path for path in glossary_dir(book).iterdir() if path.is_dir() and path.name != other
-    ]
-    return RunStore(directory)
 
 
 def test_cut_off_and_unparseable_replies_are_retried_once(book, base):
@@ -303,10 +220,10 @@ def test_a_run_that_does_not_cover_the_book_is_neither_judged_nor_activated(book
 
 
 def test_a_list_that_leaves_a_recurring_word_unexplained_is_not_accepted(book, base):
-    """The model lists nothing: 도윤, written four times, matches no dictionary entry."""
-    nothing = FakeProvider("fake/model", fn=lambda system, messages: json.dumps(EMPTY))
+    """The model lists nothing: 도윤, written four times, matches no dictionary entry; the recall
+    check judges it an ordinary word (a wrong verdict) and lists nothing either."""
     with pytest.raises(RunNotAccepted, match="FAILED: .*per 10,000 content words"):
-        run(book, base, nothing)
+        run(book, base, scripted(replies=NOTHING))  # the recall check calls it a word: no help
     store = only_run(book)
     acceptance = store.run()["acceptance"]
     assert not acceptance["passed"] and acceptance["steps_done"] == 3
@@ -649,19 +566,6 @@ def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, ba
     assert glossary.names(base, 2) == {"루미나크", "벨리니", "학교"}
     units = {unit.term: unit for unit in shown_units(first, base, glossary, 1)}
     assert units["루미나크"].gloss == "lumina" and "학교" not in units
-
-
-def use_provider(monkeypatch, provider):
-    """Every provider the CLI makes from role settings is `provider`; the (name, model) asked
-    for are appended to the list returned."""
-    made: list[tuple[str, str]] = []
-
-    def make(name, model, **options):
-        made.append((name, model))
-        return provider
-
-    monkeypatch.setattr(roles, "make_provider", make)
-    return made
 
 
 def test_cli_run_report_activate_with_the_fake_provider(

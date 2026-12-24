@@ -3,6 +3,7 @@
     <glossary dir>/<run id>/run.json     settings, code commit, prices, outcome
     <glossary dir>/<run id>/steps.jsonl  one record per step, append-only: every request and
                                          reply whole, what was accepted and dropped
+    <glossary dir>/<run id>/recall.jsonl  one record per batch of the recall check, append-only
     <glossary dir>/<run id>/ambiguity.jsonl  one record per batch of the ambiguity pass, append-only
     <glossary dir>/<run id>/words.jsonl  one record per piece of the words pass, append-only
     <glossary dir>/<run id>/terms.json   the running list after the last recorded step
@@ -96,6 +97,10 @@ class RunStore:
         return self.directory / "ambiguity.jsonl"
 
     @property
+    def recall_path(self) -> Path:
+        return self.directory / "recall.jsonl"
+
+    @property
     def words_path(self) -> Path:
         return self.directory / "words.jsonl"
 
@@ -145,8 +150,16 @@ class RunStore:
     def append_ambiguity_record(self, record: dict) -> None:
         append_jsonl(self.ambiguity_path, record)
 
+    def recall_records(self) -> list[dict]:
+        """The recall check's records (one per batch asked), in the order they were written."""
+        return read_jsonl(self.recall_path)
+
+    def append_recall_record(self, record: dict) -> None:
+        append_jsonl(self.recall_path, record)
+
     def replay(self) -> TermList:
-        """The running list rebuilt from the accepted items of every record, in step order."""
+        """The running list rebuilt from the accepted items of every step record, in step order,
+        then of every recall record, each item at the step and chapter of its own."""
         terms = TermList()
         for record in self.records():
             terms.fold(
@@ -154,6 +167,9 @@ class RunStore:
                 record["step"],
                 record["chapter"],
             )
+        for record in self.recall_records():
+            for item in record["accepted"]:
+                terms.fold([Proposal.from_json(item["proposal"])], item["step"], item["chapter"])
         return terms
 
     def write_terms(self, terms: TermList) -> None:
@@ -163,6 +179,17 @@ class RunStore:
 
     def terms(self) -> TermList:
         return TermList.from_json(json.loads(self.terms_path.read_text(encoding="utf-8")))
+
+
+def recall_verdicts(store: RunStore) -> dict[str, str]:
+    """Form -> verdict (name, invented, word or form) of every form the recall check judged;
+    a later successful record of a form wins."""
+    return {
+        verdict["form"]: verdict["is"]
+        for record in store.recall_records()
+        if record["status"] == "ok"
+        for verdict in record["verdicts"]
+    }
 
 
 def identity_differences(stored: dict, current: dict) -> list[str]:

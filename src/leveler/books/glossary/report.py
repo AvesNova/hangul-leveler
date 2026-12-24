@@ -7,6 +7,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta, timezone
 
 from leveler.books.glossary.acceptance import acceptance_line
+from leveler.books.glossary.recall_prompt import VERDICTS
 from leveler.books.glossary.store import RunStore
 
 KST = timezone(timedelta(hours=9))
@@ -25,14 +26,53 @@ def _sum(attempts: list[dict], name: str) -> float:
 
 
 def format_report(store: RunStore) -> str:
-    """The terms pass's report, then the ambiguity pass's and the words pass's when the run has
-    them."""
+    """The terms pass's report, then the recall check's, the ambiguity pass's and the words
+    pass's when the run has them."""
     report = _terms_report(store)
+    if store.recall_records():
+        report += "\n\n" + format_recall_report(store)
     if store.ambiguity_records():
         report += "\n\n" + format_ambiguity_report(store)
     if store.word_records():
         report += "\n\n" + format_words_report(store)
     return report
+
+
+def format_recall_report(store: RunStore) -> str:
+    """The recall check: rounds, forms judged by verdict, terms added, and its own cost (apart
+    from the terms pass's)."""
+    run, records = store.run(), store.recall_records()
+    recall = run.get("recall", {})
+    attempts = [attempt for record in records for attempt in record["attempts"]]
+    ok = [record for record in records if record["status"] == "ok"]
+    verdicts = Counter(verdict["is"] for record in ok for verdict in record["verdicts"])
+    added = sum(len(record["accepted"]) for record in ok)
+    billed = sum(attempt.get("cost_source") == "billed" for attempt in attempts)
+    statuses = Counter(attempt["status"] for attempt in attempts)
+    dropped = Counter(
+        problem.split(": ", 1)[1] for record in records for problem in record["problems"]
+    )
+    return "\n".join(
+        [
+            f"Recall check of run {run['run_id']}: started {kst(recall.get('started'))}, "
+            f"updated {kst(recall.get('updated'))}",
+            f"model {recall.get('model')}; settings {recall.get('settings')}; "
+            f"prompt {recall.get('prompt_version')}",
+            f"rounds: {len({record['round'] for record in records})}; batches recorded: "
+            f"{len(records)}; failed: {len(records) - len(ok)}",
+            *([f"stopped early: {recall['stopped']}"] if recall.get("stopped") else []),
+            f"forms judged: {sum(verdicts.values())} ("
+            + ", ".join(f"{kind} x{verdicts[kind]}" for kind in VERDICTS)
+            + f"); terms added: {added}",
+            "dropped items: "
+            + (
+                ", ".join(f"{reason} x{count}" for reason, count in dropped.most_common()) or "none"
+            ),
+            f"cost: ${_sum(attempts, 'cost_usd'):.4f} ({billed} of {len(attempts)} calls billed)",
+            f"calls: {len(attempts)}; cut off {statuses['cut_off']}, "
+            f"unparseable {statuses['parse_error']}, errors {statuses['error']}",
+        ]
+    )
 
 
 def format_ambiguity_report(store: RunStore) -> str:

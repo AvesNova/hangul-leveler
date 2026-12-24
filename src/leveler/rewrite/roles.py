@@ -36,6 +36,7 @@ CHECKER = "checker"
 ANSWERER = "answerer"
 # The glossary passes are not roles of the loop either (see below).
 AMBIGUITY = "ambiguity"  # the ambiguity pass, of a source book and of a rewritten book
+RECALL = "recall"  # the recall check of a book's term list
 TERMS = "terms"
 WORDS = "words"
 
@@ -76,6 +77,9 @@ AMBIGUITY_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000
 # developed with. The limit is room so that a long think is not cut off (a step used about
 # 6,000 output tokens in the test).
 TERMS_DEFAULT = RoleSettings(effort="xhigh", thinking=True, max_tokens=32_000)
+# The recall check (`books/glossary/recall.py`) gives a short structured judgement per form, as
+# the ambiguity pass does; not measured for this pass as yet.
+RECALL_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
 # The words pass runs without thinking; a small limit makes a runaway reply fail cheaply.
 WORDS_DEFAULT = RoleSettings(max_tokens=4_000)
 

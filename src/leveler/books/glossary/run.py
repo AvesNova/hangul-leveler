@@ -160,7 +160,8 @@ def _ask_until_ok(
     return None
 
 
-def _last_reason(attempts: list[dict]) -> str:
+def last_reason(attempts: list[dict]) -> str:
+    """Why the last of `attempts` failed, in a few words."""
     last = attempts[-1]
     return f"{last['status']}: {last.get('problem') or last.get('error') or ''}".rstrip(": ")
 
@@ -215,7 +216,7 @@ def _ask_step(step: Step, terms: TermList, base: Resolver, asking: tuple) -> dic
         return _accepted(step, terms, base, attempt)
     parts = step_pieces(step, -(-step.characters // 2))
     if len(parts) < 2:
-        return {"failure": f"the whole step failed twice ({_last_reason(attempts)}), one block"}
+        return {"failure": f"the whole step failed twice ({last_reason(attempts)}), one block"}
     working = TermList.from_json(terms.to_json())  # the list as the parts before the next left it
     fields: dict = {"status": "ok", "parts": len(parts), "accepted": [], "problems": []}
     warnings: Counter = Counter()
@@ -225,7 +226,7 @@ def _ask_step(step: Step, terms: TermList, base: Resolver, asking: tuple) -> dic
         first_of_part = len(attempts)
         attempt = _ask_until_ok((kind, f"{kind} retry"), user_message(working, part.text), *asking)
         if attempt is None:
-            reason = _last_reason(attempts[first_of_part:])
+            reason = last_reason(attempts[first_of_part:])
             return {"parts": len(parts), "failure": f"{kind} failed twice ({reason})"}
         found = _accepted(part, working, base, attempt)
         working.fold(

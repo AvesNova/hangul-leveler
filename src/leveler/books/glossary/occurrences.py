@@ -59,14 +59,20 @@ def resolver_with_terms(
 _HANGUL_WORD = re.compile(r"[\uac00-\ud7a3]+")
 
 
-def unexplained_word(text: str, resolved: Resolved) -> str | None:
-    """The written form of a unit of `text` when it is a content word that matches no dictionary
-    entry (match "none") and is Hangul only; else None."""
+def unexplained_span(text: str, resolved: Resolved) -> tuple[int, int] | None:
+    """The span in `text` of a unit that is a content word matching no dictionary entry (match
+    "none") and is Hangul only; else None."""
     if resolved.match != "none" or resolved.unit.category != tags.CONTENT:
         return None
     morphs = resolved.unit.morphs
-    surface = text[min(morph.start for morph in morphs) : max(morph.end for morph in morphs)]
-    return surface if _HANGUL_WORD.fullmatch(surface) else None
+    start, end = min(morph.start for morph in morphs), max(morph.end for morph in morphs)
+    return (start, end) if _HANGUL_WORD.fullmatch(text[start:end]) else None
+
+
+def unexplained_word(text: str, resolved: Resolved) -> str | None:
+    """The written form of a unit of `text` when `unexplained_span` finds one; else None."""
+    span = unexplained_span(text, resolved)
+    return text[span[0] : span[1]] if span else None
 
 
 def unmatched_words(resolver: Resolver) -> Callable[[str], frozenset[str]]:
