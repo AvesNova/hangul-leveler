@@ -35,7 +35,7 @@ from leveler.books.glossary.ambiguity_run import (
 from leveler.books.glossary.calls import Prices
 from leveler.books.glossary.prompt import SCHEMA
 from leveler.books.glossary.report import format_report
-from leveler.books.glossary.run import ResumeRefused, RunRequest, run_terms_pass
+from leveler.books.glossary.run import ResumeRefused, RunRequest, StepFailed, run_terms_pass
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set_active
 from leveler.books.glossary.words_prompt import WORDS_SCHEMA
 from leveler.books.glossary.words_run import DEFAULT_CONCURRENCY, WordsRequest, run_words_pass
@@ -117,7 +117,7 @@ def _run(args: argparse.Namespace) -> None:
     resolver = _resolver(args)
     try:
         outcome = run_terms_pass(request, resolver, provider)
-    except ResumeRefused as refused:
+    except (ResumeRefused, StepFailed) as refused:
         raise SystemExit(str(refused)) from None
     print(f"run {outcome.run_id}: {outcome.steps_done} steps recorded")
     if outcome.stopped:

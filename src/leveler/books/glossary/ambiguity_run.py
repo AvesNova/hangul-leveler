@@ -174,8 +174,9 @@ def _identity(request: AmbiguityRequest, markdown: str, step_characters: int) ->
 
 def steps_with_terms(store: RunStore) -> tuple[int, int] | None:
     """The steps the ambiguity pass can ask about after the terms pass: from the first to the
-    last step whose own and earlier steps all have a terms record (None: not even step 1)."""
-    recorded = {record["step"] for record in store.records()}
+    last step whose own and earlier steps all have a successful terms record (None: not even
+    step 1)."""
+    recorded = {record["step"] for record in store.records() if record["status"] == "ok"}
     last = 0
     while last + 1 in recorded:
         last += 1

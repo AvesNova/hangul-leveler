@@ -58,8 +58,9 @@ Steps are the existing 8,000-character steps (`book_steps`).
 In order, one call per step. The input is the running list and the passage. The output is the
 terms that are new or changed in this step, and nothing for unchanged terms.
 
-The model never writes positions or keys. A failed step costs only its own new terms: the next
-step's running list is slightly stale, and occurrences and readings never depend on it.
+The model never writes positions or keys. A step that fails stops the run (below): intake runs
+with nobody watching, so a step is never skipped silently, and every later step's running list
+holds everything before it.
 
 **Output format: constrained JSON.** The reply is a JSON object with decoding constrained to the
 schema below (OpenRouter `response_format` `json_schema` with `strict`, plus `require_parameters`
@@ -168,8 +169,20 @@ Passage:
   names (룰러 of 로드 룰러: a transliteration is read by sounding it out; added 2026-12-13). Names inside a title are
   listed as names.
 - gloss and description: English, within length (kept and counted when over).
-- A reply that is cut off, fails to parse or errors is retried once. Then the step is marked
-  failed and the run goes on.
+- **A failed step is asked in halves, then stops the run.** A reply that is cut off, fails to
+  parse or errors is retried once. If the whole step still fails, it is cut in two (at block
+  boundaries, about half its characters each; a step of one block cannot be cut) and each half is
+  asked in order, again with one retry. The list sent with the second half holds what the first
+  half was accepted. The step's record then holds the halves' items together (`parts`: how many
+  were asked; absent when the step was not cut), and every attempt, whole, with a `kind`
+  (`first`, `retry`, `part 1 of 2`, `part 1 of 2 retry`, ...). If a half fails twice too, the
+  record has status `failed` and nothing accepted (a step is taken whole or not at all), its paid
+  attempts stay in the run, `run.json` says which step failed and why under `stopped`, the report
+  is written, and the command exits non-zero without activating the run or starting the
+  ambiguity pass. `--resume` asks that step again (a step is done only with an `ok` record;
+  the failed record stays, and its cost stays in the totals). A run made before this rule, in
+  which a failed step was followed by later steps, cannot be continued: a new run is needed.
+  The cost ceiling is checked before every half as before every step.
 
 **Hosting and rate limits.** The passes run from role settings (`terms`, `ambiguity` and `words`,
 `RoleSettings` in `rewrite/roles.py`, changed with `--role ROLE.SETTING=VALUE` like the rewrite

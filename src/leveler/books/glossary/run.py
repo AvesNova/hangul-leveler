@@ -2,23 +2,39 @@
 
 For each step in reading order, one call: the running list and the passage go in, the new and
 changed terms come out. A reply that is cut off, does not parse or fails (after the retries of
-`calls.py`) gets one more try; then the step is marked failed and the run goes on, with the
-list as it was. The record of a step holds every request and reply whole.
+`calls.py`) gets one more try. If the whole step still fails, it is cut in two (`step_pieces`, at
+block boundaries, about half its characters each) and each part is asked in order with the same
+two tries; the list sent with a part holds what the parts before it were accepted (a copy: the
+caller's list is not changed). A step that still fails stops the run: its record is written with
+status `failed`, nothing accepted (a step is taken whole or not at all), `failure` saying why,
+and `run_terms_pass` raises `StepFailed`, so intake never goes on with a silent hole. Nothing is
+activated. The record of a step holds every request and reply whole, in `attempts`, whose
+`kind` is `first` and `retry` for the whole step, then `part 1 of 2` and `part 1 of 2 retry`,
+and so on. `parts` is the number of parts asked; the key is absent when the step was not cut.
 
-A run resumes at the first step without a record (a failed step has one). `steps` limits the
-run to a range of steps and `through_chapter` stops it after a chapter, so production can run
-chapter by chapter; the same run continues where it stopped. `max_cost` stops the run before
-the call that could pass it.
+A step counts as done only when it has a record with status `ok`, so `--resume` asks a failed step
+again (its failed record stays in `steps.jsonl`, with its attempts and their cost). A run in
+which a failed step is followed by records of later steps (made before this rule) cannot be
+continued. `steps` limits the run to a range of steps and `through_chapter` stops it after a
+chapter, so production can run chapter by chapter; the same run continues where it stopped.
+`max_cost` stops the run before every call that could pass it; a step stopped in the middle is
+recorded as failed with its paid attempts and asked again on resume.
 """
 
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS, Step, book_steps
+from leveler.books.annotation.steps import (
+    DEFAULT_STEP_CHARACTERS,
+    Step,
+    book_steps,
+    step_pieces,
+)
 from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
 from leveler.books.glossary.occurrences import terms_in_step
@@ -45,7 +61,20 @@ ATTEMPTS_PER_STEP = 2  # the first call and one retry
 
 
 class ResumeRefused(RuntimeError):
-    """The run to continue was made with other settings, prompt or book text."""
+    """The run to continue was made with other settings, prompt or book text, or went on past a
+    failed step."""
+
+
+class StepFailed(RuntimeError):
+    """A step failed whole and in parts; the run is stopped (its record is in `steps.jsonl`)."""
+
+
+class StepStopped(CostCeilingReached):
+    """The cost ceiling was reached in the middle of a step; `record` holds its paid attempts."""
+
+    def __init__(self, message: str, record: dict):
+        super().__init__(message)
+        self.record = record
 
 
 @dataclass
@@ -67,8 +96,7 @@ class RunRequest:
 @dataclass
 class RunOutcome:
     run_id: str
-    steps_done: int = 0  # recorded in this call, failed ones included
-    failed_steps: list[int] = field(default_factory=list)
+    steps_done: int = 0  # recorded in this call
     stopped: str | None = None  # why the run stopped early (cost ceiling)
     spent: float = 0.0  # US dollars, in this call
 
@@ -100,25 +128,21 @@ def claim_pass_identity(store: RunStore, section: str, identity: dict) -> None:
         )
 
 
-def run_step(
-    step: Step,
-    terms: TermList,
-    base: Resolver,
+def _ask_until_ok(
+    kinds: tuple[str, str],
+    user: str,
+    attempts: list[dict],
     provider: Provider,
     budget: Budget,
     prices: Prices,
     sleep: Callable[[float], None],
-    params: dict | None = None,
-) -> dict:
-    """The record of one step: its attempts and, when one succeeded, what was accepted and
-    dropped. `params` are the per-call settings of the provider. Raises CostCeilingReached before
-    the first call when the ceiling could be passed (a retry may pass it by one call)."""
-    budget.check()
-    user = user_message(terms, step.text)
-    attempts: list[dict] = []
+    params: dict | None,
+) -> dict | None:
+    """Up to `ATTEMPTS_PER_STEP` attempts (their `kinds`), appended to `attempts`; the
+    successful one (its parsed proposals under `parsed`), or None when every attempt failed."""
     for number in range(ATTEMPTS_PER_STEP):
         attempt = ask(
-            "first" if number == 0 else "retry",
+            kinds[number],
             SYSTEM_PROMPT,
             user,
             provider,
@@ -130,7 +154,32 @@ def run_step(
         )
         attempts.append(attempt)
         if attempt["status"] == "ok":
-            break
+            return attempt
+    return None
+
+
+def _last_reason(attempts: list[dict]) -> str:
+    last = attempts[-1]
+    return f"{last['status']}: {last.get('problem') or last.get('error') or ''}".rstrip(": ")
+
+
+def run_step(
+    step: Step,
+    terms: TermList,
+    base: Resolver,
+    provider: Provider,
+    budget: Budget,
+    prices: Prices,
+    sleep: Callable[[float], None],
+    params: dict | None = None,
+) -> dict:
+    """The record of one step: its attempts and what was accepted and dropped, or status
+    `failed` with `failure` when the whole step and its halves all failed. `params` are the
+    per-call settings of the provider; `terms` is not changed. Raises CostCeilingReached before
+    the first call when the ceiling could be passed, and StepStopped (with the record) when it
+    could be passed before a later call of the step."""
+    budget.check()
+    attempts: list[dict] = []
     record = {
         "step": step.number,
         "chapter": step.chapter,
@@ -143,17 +192,60 @@ def run_step(
         "problems": [],
         "warnings": {},
     }
-    last = attempts[-1]
-    if last["status"] == "ok":
-        proposals = last.pop("parsed")
-        candidates = new_terms(proposals)
-        found = terms_in_step(step, base, candidates)
-        checked = check_proposals(proposals, terms, found)
-        record.update(status="ok", problems=checked.problems, warnings=checked.warnings)
-        record["accepted"] = [proposal.to_json() for proposal in checked.accepted]
+    asking = (attempts, provider, budget, prices, sleep, params)
+    try:
+        record.update(_ask_step(step, terms, base, asking))
+    except CostCeilingReached as stop:
+        record["failure"] = f"stopped by the cost ceiling: {stop}"
+        for attempt in attempts:
+            attempt.pop("parsed", None)
+        raise StepStopped(str(stop), {**record, "attempts": attempts}) from None
     for attempt in attempts:
         attempt.pop("parsed", None)
     return {**record, "attempts": attempts}
+
+
+def _ask_step(step: Step, terms: TermList, base: Resolver, asking: tuple) -> dict:
+    """The record fields from the whole step's attempts, else from its parts' (see run_step)."""
+    attempts = asking[0]
+    attempt = _ask_until_ok(("first", "retry"), user_message(terms, step.text), *asking)
+    if attempt is not None:
+        return _accepted(step, terms, base, attempt)
+    parts = step_pieces(step, -(-step.characters // 2))
+    if len(parts) < 2:
+        return {"failure": f"the whole step failed twice ({_last_reason(attempts)}), one block"}
+    working = TermList.from_json(terms.to_json())  # the list as the parts before the next left it
+    fields: dict = {"status": "ok", "parts": len(parts), "accepted": [], "problems": []}
+    warnings: Counter = Counter()
+    for index, part in enumerate(parts, start=1):
+        asking[2].check()
+        kind = f"part {index} of {len(parts)}"
+        first_of_part = len(attempts)
+        attempt = _ask_until_ok((kind, f"{kind} retry"), user_message(working, part.text), *asking)
+        if attempt is None:
+            reason = _last_reason(attempts[first_of_part:])
+            return {"parts": len(parts), "failure": f"{kind} failed twice ({reason})"}
+        found = _accepted(part, working, base, attempt)
+        working.fold(
+            [Proposal.from_json(item) for item in found["accepted"]], step.number, step.chapter
+        )
+        fields["accepted"] += found["accepted"]
+        fields["problems"] += found["problems"]
+        warnings.update(found["warnings"])
+    return {**fields, "warnings": dict(warnings)}
+
+
+def _accepted(step: Step, listed: TermList, base: Resolver, attempt: dict) -> dict:
+    """The record fields of a successful attempt: what was accepted, dropped and warned about."""
+    proposals = attempt.pop("parsed")
+    found = terms_in_step(step, base, new_terms(proposals))
+    checked = check_proposals(proposals, listed, found)
+    return {
+        "status": "ok",
+        "accepted": [proposal.to_json() for proposal in checked.accepted],
+        "problems": checked.problems,
+        "warnings": checked.warnings,
+    }
 
 
 def _run_settings(request: RunRequest, markdown: str) -> dict:
@@ -207,9 +299,12 @@ def run_terms_pass(
     directory = request.directory or glossary_dir(request.book_path)
     store = _open_store(request, directory, _run_settings(request, markdown))
     terms = store.replay()
-    done = {record["step"] for record in store.records()}
+    records = store.records()
+    _refuse_a_hole(store, records)
+    done = {record["step"] for record in records if record["status"] == "ok"}
     budget = Budget(request.max_cost)
     outcome = RunOutcome(store.run_id)
+    failure: str | None = None
     for step in steps:
         if step.number in done:
             continue
@@ -217,26 +312,46 @@ def run_terms_pass(
             record = run_step(
                 step, terms, base, provider, budget, request.prices, sleep, request.params
             )
+        except StepStopped as stop:
+            store.append(stop.record)  # its paid attempts are kept; the step is asked again
+            outcome.stopped = str(stop)
+            break
         except CostCeilingReached as stop:
             outcome.stopped = str(stop)
             break
         store.append(record)
+        if record["status"] == "failed":
+            failure = f"step {step.number} (chapter {step.chapter}) failed: {record['failure']}"
+            break
         terms.fold(
             [Proposal.from_json(item) for item in record["accepted"]], step.number, step.chapter
         )
         store.write_terms(terms)
         outcome.steps_done += 1
-        if record["status"] == "failed":
-            outcome.failed_steps.append(step.number)
         progress(
-            f"step {step.number} (chapter {step.chapter}): {record['status']}, "
+            f"step {step.number} (chapter {step.chapter}): ok, "
             f"{len(record['accepted'])} items, {len(terms)} terms listed"
+            + (f", in {record['parts']} parts" if "parts" in record else "")
         )
     outcome.spent = budget.spent
     if not store.terms_path.exists():
         store.write_terms(terms)
-    store.update_run(updated=now(), stopped=outcome.stopped)
+    store.update_run(updated=now(), stopped=failure or outcome.stopped)
     store.report_path.write_text(format_report(store) + "\n", encoding="utf-8")
+    if failure:
+        raise StepFailed(failure)
     if request.activate or active_run(directory) is None:
         set_active(directory, store.run_id)
     return outcome
+
+
+def _refuse_a_hole(store: RunStore, records: list[dict]) -> None:
+    """A run in which a step failed and later steps were recorded after it (made before a failed
+    step stopped the run) has a hole: it cannot be continued."""
+    ok = {record["step"] for record in records if record["status"] == "ok"}
+    failed = [record["step"] for record in records if record["status"] == "failed"]
+    for step in failed:
+        if step not in ok and any(record["step"] > step for record in records):
+            raise ResumeRefused(
+                f"{store.run_id} went on past failed step {step}: a new run is needed"
+            )

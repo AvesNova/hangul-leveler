@@ -166,7 +166,9 @@ def format_words_report(store: RunStore) -> str:
 def _terms_report(store: RunStore) -> str:
     run, records = store.run(), store.records()
     attempts = [attempt for record in records for attempt in record["attempts"]]
-    failed = [record["step"] for record in records if record["status"] == "failed"]
+    # a step failed and asked again has two records: it counts once, by its latest
+    latest = {record["step"]: record for record in records}
+    failed = [step for step, record in latest.items() if record["status"] == "failed"]
     characters = sum(record["characters"] for record in records if record["status"] == "ok")
     accepted = [item for record in records for item in record["accepted"]]
     added = Counter(item["kind"] for item in accepted)
@@ -186,7 +188,7 @@ def _terms_report(store: RunStore) -> str:
         f"model {run['model']}; settings {run['settings']}; prompt {run['prompt_version']}",
         f"code {run['code']['commit']}{' (dirty)' if run['code']['dirty'] else ''}",
         "",
-        f"steps recorded: {len(records)}; failed: {len(failed)} {failed or ''}".rstrip(),
+        f"steps recorded: {len(latest)}; failed: {len(failed)} {failed or ''}".rstrip(),
     ]
     if run.get("stopped"):
         lines.append(f"stopped early: {run['stopped']}")
@@ -197,7 +199,8 @@ def _terms_report(store: RunStore) -> str:
         f"output {_sum(attempts, 'output_tokens'):.0f} "
         f"(thinking {_sum(attempts, 'reasoning_tokens'):.0f})",
         f"calls: {len(attempts)}; retried steps: "
-        f"{sum(len(record['attempts']) > 1 for record in records)}; "
+        f"{sum(len(record['attempts']) > 1 for record in records)} "
+        f"(cut in parts: {sum(record.get('parts', 0) > 0 for record in records)}); "
         f"cut off {statuses['cut_off']}, unparseable {statuses['parse_error']}, "
         f"errors {statuses['error']}; "
         f"network retries {sum(len(a.get('network_errors', [])) for a in attempts)}; "
