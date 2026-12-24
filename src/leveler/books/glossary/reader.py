@@ -2,8 +2,9 @@
 implementation behind the glossary's reader line, the app's chapter view and the evidence
 re-resolution of stored pages.
 
-`shown_units` resolves a block of text with the terms listed up to its step as the names (so a
-name is one unit from its first step on; the Resolver also applies the join rule), then applies
+`shown_units` resolves a block of text with the terms that apply up to its step as the names (a
+term that is no dictionary word from its first use in the text, any other from the step that
+listed it: `GlossaryRun.applies_from`; the Resolver also applies the join rule), then applies
 the ambiguity and words passes' decisions for the sentences of the text (the ambiguity pass's
 first within a sentence), each to its written word in that sentence only:
 
@@ -21,6 +22,8 @@ name, or an invented term with its gloss; a name that is also a word is flagged 
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -41,7 +44,7 @@ from leveler.books.glossary.decisions import (
 )
 from leveler.books.glossary.occurrences import resolver_with_terms, unmatched_words
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir
-from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, TermList
+from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Term, TermList
 from leveler.text import tags
 from leveler.text.analyser import Candidate, Morph, Unit
 from leveler.text.lexicon.table import Resolved
@@ -79,13 +82,36 @@ class GlossaryRun:
     decisions: Decisions = field(default_factory=Decisions)
     step_of_block: dict[tuple[int, int], int] = field(default_factory=dict)  # (chapter, block)
     step_of_text: dict[str, int] = field(default_factory=dict)  # block text, first step with it
+    first_use: dict[str, int] = field(default_factory=dict)  # term -> first step whose text has it
     _unmatched: dict = field(default_factory=dict)  # lexicon id -> unmatched_words function
+    _applies_from: dict = field(default_factory=dict)  # lexicon id -> {term: step}
+
+    def applies_from(self, base: Resolver) -> Callable[[Term], int]:
+        """The step from which a term is read as a name. A term that is also a dictionary word
+        (`Lexicon.is_word`: 하늘, 별) applies from the step the model listed it in: before that
+        its occurrences may be the ordinary word. Any other term applies from the first step
+        whose text holds it, when that is earlier: the model often lists a term chapters after
+        its first use, and a string that is no word is the same term wherever it stands."""
+        steps = self._applies_from.get(id(base.lexicon))
+        if steps is None:
+            steps = self._applies_from[id(base.lexicon)] = {
+                entry.term: entry.step
+                if base.lexicon.is_word(entry.term)
+                else min(entry.step, self.first_use.get(entry.term, entry.step))
+                for entry in self.terms
+            }
+        return lambda entry: steps[entry.term]
 
     def names(self, base: Resolver, step: int | None) -> frozenset[str]:
-        """The terms read as names up to `step` (`TermList.term_set`), a title's unmatched words
-        found with `base`'s lexicon (cached: titles are resolved once per lexicon)."""
+        """The terms read as names up to `step` (`TermList.term_set`, each from the step
+        `applies_from` gives), a title's unmatched words found with `base`'s lexicon (cached:
+        titles are resolved once per lexicon)."""
         unmatched = self._unmatched.setdefault(id(base.lexicon), unmatched_words(base))
-        return self.terms.term_set(unmatched, step)
+        return self.terms.term_set(unmatched, step, self.applies_from(base))
+
+    def invented(self, base: Resolver, step: int | None) -> frozenset[str]:
+        """The invented terms that apply up to `step` (`TermList.invented_set`)."""
+        return self.terms.invented_set(step, self.applies_from(base))
 
     def last_step_through_chapter(self, chapter: int) -> int:
         """The last step holding a block of chapter `chapter` or an earlier one (0 before any):
@@ -116,7 +142,26 @@ class GlossaryRun:
                 if piece.block != TITLE_BLOCK:
                     loaded.step_of_block.setdefault((step.chapter, piece.block), step.number)
                     loaded.step_of_text.setdefault(piece.text, step.number)
+        loaded.first_use = first_use_steps(loaded.terms, steps)
         return loaded
+
+
+def first_use_steps(terms: TermList, steps: Iterable[Step]) -> dict[str, int]:
+    """For each term found in the text, the number of the first step that holds it at the start
+    of a word (not after a letter or digit), the longest term at a place taking it. A plain
+    search of the text: it only opens the gate for a term (`GlossaryRun.applies_from`); whether
+    a written word is the term is still decided by the names mechanism (`occurrences`)."""
+    longest_first = sorted((entry.term for entry in terms), key=len, reverse=True)
+    if not longest_first:
+        return {}
+    pattern = re.compile(
+        r"(?<![0-9A-Za-z\uac00-\ud7a3])(?:" + "|".join(map(re.escape, longest_first)) + ")"
+    )
+    first: dict[str, int] = {}
+    for step in steps:
+        for match in pattern.finditer(step.text):
+            first.setdefault(match.group(0), step.number)
+    return first
 
 
 @dataclass(frozen=True)
@@ -138,9 +183,7 @@ def shown_units(
     text = normalise(text)
     if glossary is None:
         return [_shown(r, base, None) for r in base.resolve(text, prefer_longest=True)]
-    resolver = resolver_with_terms(
-        base, glossary.names(base, step), glossary.terms.invented_set(step)
-    )
+    resolver = resolver_with_terms(base, glossary.names(base, step), glossary.invented(base, step))
     units = [
         _shown(r, resolver, glossary.terms) for r in resolver.resolve(text, prefer_longest=True)
     ]

@@ -363,6 +363,36 @@ def test_consumers_read_the_active_run_and_ignore_names_txt(book, tmp_path):
     assert GlossaryRun.load(book).terms.term_set(never) == {"도윤", "푸른달 서점"}
 
 
+def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, base):
+    from leveler.books.glossary.reader import GlossaryRun, shown_units
+    from leveler.books.glossary.store import set_active
+    from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Term, TermList
+
+    path = tmp_path / "books" / "story" / "book.md"
+    path.parent.mkdir(parents=True)
+    first, second = "루미나크가 학교에 왔다.", "벨리니는 루미나크와 학교를 보았다."
+    path.write_text(f"# 첫 장\n\n{first}\n\n# 둘째 장\n\n{second}\n", encoding="utf-8")
+    store = RunStore(glossary_dir(path) / "20260101-000000-test")
+    store.create({"run_id": store.run_id})
+    # the model listed all three only in the second chapter's step
+    listed = [
+        Term("루미나크", KIND_INVENTED, "a made-up thing", 2, 1, gloss="lumina"),
+        Term("벨리니", KIND_NAME, "a made-up name", 2, 1),
+        Term("학교", KIND_NAME, "a made-up name that is also a word", 2, 1),
+    ]
+    store.write_terms(TermList(listed))
+    set_active(glossary_dir(path), store.run_id)
+
+    glossary = GlossaryRun.load(path)
+    assert glossary.first_use == {"루미나크": 1, "학교": 1, "벨리니": 2}
+    # 루미나크 is no word: a name from the step that first holds it. 학교 is a word: before the
+    # step that listed it, it may be the ordinary word.
+    assert glossary.names(base, 1) == {"루미나크"} and glossary.invented(base, 1) == {"루미나크"}
+    assert glossary.names(base, 2) == {"루미나크", "벨리니", "학교"}
+    units = {unit.term: unit for unit in shown_units(first, base, glossary, 1)}
+    assert units["루미나크"].gloss == "lumina" and "학교" not in units
+
+
 def test_cli_run_report_activate_with_the_fake_provider(book, lexicon_path, tmp_path, capsys):
     script = tmp_path / "script.json"
     replies = [reply_for(title) for title in REPLIES]

@@ -82,6 +82,10 @@ class Term:
         )
 
 
+def listed_step(entry: Term) -> int:
+    return entry.step
+
+
 class TermList:
     """The terms listed so far, in the order they were listed."""
 
@@ -101,15 +105,19 @@ class TermList:
         return self.by_term[term]
 
     def term_set(
-        self, unmatched: Callable[[str], Iterable[str]], through_step: int | None = None
+        self,
+        unmatched: Callable[[str], Iterable[str]],
+        through_step: int | None = None,
+        applies_from: Callable[[Term], int] = listed_step,
     ) -> frozenset[str]:
-        """The terms the reader treats as names, those listed up to `through_step` (all when
-        None). Of a title, or an alias of one, only the words `unmatched` finds in it (words
-        that match no dictionary entry, `occurrences.unmatched_words`) are names: its other
-        words are read as text."""
+        """The terms the reader treats as names, those that apply up to `through_step` (all when
+        None; a term applies from `applies_from(term)`, by default the step it was listed in).
+        Of a title, or an alias of one, only the words `unmatched` finds in it (words that match
+        no dictionary entry, `occurrences.unmatched_words`) are names: its other words are read
+        as text."""
         names = set()
         for entry in self:
-            if through_step is not None and entry.step > through_step:
+            if through_step is not None and applies_from(entry) > through_step:
                 continue
             if self.is_title(entry):
                 names.update(unmatched(entry.term))
@@ -117,13 +125,16 @@ class TermList:
                 names.add(entry.term)
         return frozenset(names)
 
-    def invented_set(self, through_step: int | None = None) -> frozenset[str]:
-        """The invented terms listed up to `through_step` (all when None): the terms that may
-        follow a digit in their eojeol, as a unit does (50박싱)."""
+    def invented_set(
+        self, through_step: int | None = None, applies_from: Callable[[Term], int] = listed_step
+    ) -> frozenset[str]:
+        """The invented terms that apply up to `through_step` (all when None; see `term_set`):
+        the terms that may follow a digit in their eojeol, as a unit does (50박싱)."""
         return frozenset(
             entry.term
             for entry in self
-            if entry.kind == KIND_INVENTED and (through_step is None or entry.step <= through_step)
+            if entry.kind == KIND_INVENTED
+            and (through_step is None or applies_from(entry) <= through_step)
         )
 
     def is_title(self, entry: Term) -> bool:

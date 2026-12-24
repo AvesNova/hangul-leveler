@@ -92,7 +92,7 @@ def load_rewrite_glossary(book_path: Path) -> GlossaryRun | None:
     if source is None:
         return None
     own = Decisions.from_records(own_ambiguity_records(book_path))
-    view = GlossaryRun(source.terms, own.then(source.decisions))
+    view = GlossaryRun(source.terms, own.then(source.decisions), first_use=source.first_use)
     for section in rewrite_sections(book_path, source):
         for piece in section.step.pieces:
             if piece.block != TITLE_BLOCK:

@@ -209,8 +209,18 @@ chapter. The rest of the book follows in the background. In development a whole 
     the written word as J, VCP or E (도윤은, 도윤에게, 도윤이었다).
 
   Matching is longest first, so a multi-word name wins over its parts.
-- **Reader:** the terms go into the reader's term set before Kiwi, so a name is one unit from its
-  first step on.
+- **Reader:** the terms go into the reader's term set before Kiwi, so a name is one unit from the
+  step it applies from.
+- **From which step a term applies (`GlossaryRun.applies_from`):** a term that is also a word
+  (`is_word`: 하늘, 별) applies from the step the model listed it in, because before that its
+  occurrences may be the ordinary word. Any other term applies from the first step whose text
+  holds it at the start of a word (`first_use_steps`, a plain search of the current text), when
+  that is earlier. The model often lists a term chapters after its first use: in Mistborn's
+  two runs of the terms pass, more than half of the occurrences a run missed were of terms the
+  run did list, later (280 of 8,979 occurrences missed as listed, 118 with this rule; the
+  other run 348 and 185). A string that is no word is the same term wherever it stands. The
+  search only opens the gate: whether a written word is the term is still decided by the
+  occurrence rule above.
 - **Word evidence (one rule for "is this a word?"):** `Lexicon.word_evidence(lemma)` is
   `dictionary` (in KRDict), `frequent` (best frequency rank <= `FREQUENT_RANK` = 30,000), `tail`
   (only a frequency-list row without a rank or beyond 30,000: the lists are scraped from text and
