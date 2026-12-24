@@ -26,6 +26,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
+from leveler.books.glossary.acceptance import RunNotAccepted, acceptance_line, judge_run
 from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_SCHEMA
 from leveler.books.glossary.ambiguity_run import (
     AmbiguityRequest,
@@ -117,11 +118,18 @@ def _run(args: argparse.Namespace) -> None:
     resolver = _resolver(args)
     try:
         outcome = run_terms_pass(request, resolver, provider)
-    except (ResumeRefused, StepFailed) as refused:
+    except (ResumeRefused, StepFailed, RunNotAccepted) as refused:
         raise SystemExit(str(refused)) from None
     print(f"run {outcome.run_id}: {outcome.steps_done} steps recorded")
     if outcome.stopped:
         raise SystemExit(f"stopped: {outcome.stopped}")
+    if outcome.acceptance is None:
+        print("not judged or activated: the run does not cover the whole book yet")
+        if args.activate:
+            raise SystemExit("--activate: only a run of the whole book can become active")
+    else:
+        print(acceptance_line(outcome.acceptance))
+        print("now the book's active run" if outcome.activated else "not the book's active run")
     if args.ambiguity:
         # the name-or-word questions of the steps listed so far, as part of every run
         store = RunStore(glossary_dir(book_path) / outcome.run_id)
@@ -215,7 +223,13 @@ def _report(args: argparse.Namespace) -> None:
 
 
 def _activate(args: argparse.Namespace) -> None:
+    """Make a run the active one, if it passes acceptance against the book's present text
+    (judged now: the text may have changed since the run)."""
     store = _store(args)
+    acceptance = judge_run(store, _book_path(args), _resolver(args))
+    print(acceptance_line(acceptance))
+    if not acceptance["passed"]:
+        raise SystemExit(f"{store.run_id} is not accepted and stays inactive")
     set_active(store.directory.parent, store.run_id)
     print(f"active run: {store.run_id}")
 
@@ -247,7 +261,8 @@ def add_parser(books_sub) -> None:
     p.add_argument(
         "--activate",
         action="store_true",
-        help="Make this run the book's active run (the first run of a book always is)",
+        help="Make this run the book's active run once it covers the book and passes "
+        "acceptance (the first accepted run of a book always is)",
     )
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
@@ -295,7 +310,8 @@ def add_parser(books_sub) -> None:
     p.add_argument("--run", help="Run id")
     p.set_defaults(handler=_report)
 
-    p = sub.add_parser("activate", help="Make a run the book's active run")
+    p = sub.add_parser("activate", help="Make a run the book's active run, if it passes acceptance")
     _book_options(p)
     p.add_argument("--run", required=True, help="Run id")
+    _report_options(p)
     p.set_defaults(handler=_activate)

@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import UTC, datetime, timedelta, timezone
 
+from leveler.books.glossary.acceptance import acceptance_line
 from leveler.books.glossary.store import RunStore
 
 KST = timezone(timedelta(hours=9))
@@ -192,6 +193,11 @@ def _terms_report(store: RunStore) -> str:
     ]
     if run.get("stopped"):
         lines.append(f"stopped early: {run['stopped']}")
+    lines.append(
+        acceptance_line(run["acceptance"])
+        if run.get("acceptance")
+        else "acceptance: not judged (the run does not cover the book, or was made before it)"
+    )
     lines += [
         f"cost: ${_sum(attempts, 'cost_usd'):.4f} ({billed} of {len(attempts)} calls billed)",
         f"tokens: input {_sum(attempts, 'input_tokens'):.0f} "

@@ -19,6 +19,11 @@ continued. `steps` limits the run to a range of steps and `through_chapter` stop
 chapter, so production can run chapter by chapter; the same run continues where it stopped.
 `max_cost` stops the run before every call that could pass it; a step stopped in the middle is
 recorded as failed with its paid attempts and asked again on resume.
+
+Once every step of the book has a successful record the run is judged (`acceptance.py`) and the
+verdict stored in run.json. Only an accepted run becomes the book's active run: the first
+accepted run of a book, or any with `activate`. A run that fails acceptance raises
+`RunNotAccepted`; a run that does not cover the book yet is neither judged nor activated.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ from leveler.books.annotation.steps import (
     book_steps,
     step_pieces,
 )
+from leveler.books.glossary.acceptance import RunNotAccepted, acceptance_line, judge_run
 from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
 from leveler.books.glossary.occurrences import terms_in_step
@@ -99,6 +105,8 @@ class RunOutcome:
     steps_done: int = 0  # recorded in this call
     stopped: str | None = None  # why the run stopped early (cost ceiling)
     spent: float = 0.0  # US dollars, in this call
+    acceptance: dict | None = None  # judged once every step of the book is done
+    activated: bool = False  # made the book's active run by this call
 
 
 def existing_run_store(book_path: Path, run: str | None, directory: Path | None) -> RunStore:
@@ -337,11 +345,19 @@ def run_terms_pass(
     if not store.terms_path.exists():
         store.write_terms(terms)
     store.update_run(updated=now(), stopped=failure or outcome.stopped)
+    done = {record["step"] for record in store.records() if record["status"] == "ok"}
+    if all(step.number in done for step in book_steps(markdown, request.step_characters)):
+        outcome.acceptance = judge_run(store, request.book_path, base)
     store.report_path.write_text(format_report(store) + "\n", encoding="utf-8")
     if failure:
         raise StepFailed(failure)
+    if outcome.acceptance is None:
+        return outcome  # the book is not covered yet: nothing to judge or activate
+    if not outcome.acceptance["passed"]:
+        raise RunNotAccepted(f"{store.run_id}: {acceptance_line(outcome.acceptance)}")
     if request.activate or active_run(directory) is None:
         set_active(directory, store.run_id)
+        outcome.activated = True
     return outcome
 
 

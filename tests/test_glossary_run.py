@@ -5,6 +5,14 @@ import json
 import pytest
 
 from glossary_runs import write_active_run
+from leveler.books.annotation.steps import book_steps
+from leveler.books.glossary.acceptance import (
+    RECURRING_USES,
+    UNEXPLAINED_USES_LIMIT,
+    RunNotAccepted,
+    check_run,
+    unexplained_uses,
+)
 from leveler.books.glossary.calls import CallFailed, Prices, call_with_retries, waiting_out_outages
 from leveler.books.glossary.prompt import SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.report import format_report
@@ -16,6 +24,7 @@ from leveler.books.glossary.run import (
     run_terms_pass,
 )
 from leveler.books.glossary.store import RunStore, active_run, book_term_set, glossary_dir
+from leveler.books.glossary.terms import TermList
 from leveler.cli import main
 from leveler.rewrite import roles
 from leveler.rewrite.providers import (
@@ -262,12 +271,56 @@ def test_cost_ceiling_stops_before_the_call_that_could_pass_it(book, base):
     assert "cost: $0.0300 (3 of 3 calls billed)" in format_report(store)
 
 
-def test_a_book_without_an_active_run_gets_the_first_run_active_only(book, base):
-    first, _, _ = run(book, base, scripted(), through_chapter=0)
-    second, _, _ = run(book, base, scripted(), through_chapter=0)
+def test_a_book_without_an_active_run_gets_the_first_accepted_run_active_only(book, base):
+    first, store, _ = run(book, base, scripted())
+    second, _, _ = run(book, base, scripted())
+    assert first.activated and not second.activated
     assert active_run(glossary_dir(book)) == first.run_id
-    third, _, _ = run(book, base, scripted(), through_chapter=0, activate=True)
+    third, _, _ = run(book, base, scripted(), activate=True)
     assert active_run(glossary_dir(book)) == third.run_id != second.run_id
+    acceptance = store.run()["acceptance"]
+    assert acceptance == first.acceptance and acceptance["passed"]
+    assert (acceptance["steps"], acceptance["steps_done"]) == (3, 3)
+    assert acceptance["recurring_unexplained_words"] == 0 and acceptance["failures"] == []
+    assert "acceptance passed (3 of 3 steps; 0 recurring unexplained words" in format_report(store)
+
+
+def test_a_run_that_does_not_cover_the_book_is_neither_judged_nor_activated(book, base):
+    outcome, store, _ = run(book, base, scripted(), through_chapter=1, activate=True)
+    assert outcome.acceptance is None and not outcome.activated
+    assert "acceptance" not in store.run() and active_run(glossary_dir(book)) is None
+    assert "acceptance: not judged" in format_report(store)
+    resumed, _, _ = run(book, base, scripted(), resume=outcome.run_id)  # the last chapter
+    assert resumed.acceptance["passed"] and resumed.activated
+    assert active_run(glossary_dir(book)) == outcome.run_id
+
+
+def test_a_list_that_leaves_a_recurring_word_unexplained_is_not_accepted(book, base):
+    """The model lists nothing: 도윤, written four times, matches no dictionary entry."""
+    nothing = FakeProvider("fake/model", fn=lambda system, messages: json.dumps(EMPTY))
+    with pytest.raises(RunNotAccepted, match="FAILED: .*per 10,000 content words"):
+        run(book, base, nothing)
+    store = only_run(book)
+    acceptance = store.run()["acceptance"]
+    assert not acceptance["passed"] and acceptance["steps_done"] == 3
+    assert acceptance["most_used"] == [["도윤", 4]]
+    assert acceptance["recurring_unexplained_uses"] == 4
+    assert acceptance["per_10000_content_words"] > UNEXPLAINED_USES_LIMIT
+    assert active_run(glossary_dir(book)) is None  # kept, never active
+    assert "acceptance FAILED" in store.report_path.read_text(encoding="utf-8")
+
+
+def test_acceptance_counts_only_recurring_unexplained_words_against_the_whole_list(book, base):
+    outcome, store, _ = run(book, base, scripted())
+    steps = book_steps(BOOK)
+    uses, content_words = unexplained_uses(steps, store.replay(), base)
+    # a listed term is a name, and names are not content words
+    assert "도윤" not in uses and content_words > 0
+    assert all(count < RECURRING_USES for count in uses.values())
+    uses, more_content_words = unexplained_uses(steps, TermList(), base)
+    assert uses["도윤"] == 4 and more_content_words > content_words
+    record = check_run(store, BOOK.replace("웃었다", "울었다"), base)
+    assert record["failures"] == ["the run was made from another text of the book"]
 
 
 # --- a failed step: asked in halves, then the run stops -----------------------------------
@@ -612,9 +665,16 @@ def test_cli_run_report_activate_with_the_fake_provider(
     main(["books", "glossary", "report", str(book)])
     assert "terms listed: 5" in capsys.readouterr().out
     run_id = active_run(glossary_dir(book))
-    main(["books", "glossary", "activate", str(book), "--run", run_id])
-    assert run_id in capsys.readouterr().out
+    main(["books", "glossary", "activate", str(book), "--run", run_id, *common])
+    out = capsys.readouterr().out
+    assert "acceptance passed" in out and f"active run: {run_id}" in out
     assert "루미나크" in book_term_set(book, never)
+    # the text changed after the run: judged again at activation, and refused
+    book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
+    with pytest.raises(SystemExit, match="is not accepted"):
+        main(["books", "glossary", "activate", str(book), "--run", run_id, *common])
+    assert "made from another text" in capsys.readouterr().out
+    assert not RunStore(glossary_dir(book) / run_id).run()["acceptance"]["passed"]
     other = book.parent.parent / "other" / "book.md"
     other.parent.mkdir()
     other.write_text(BOOK, encoding="utf-8")

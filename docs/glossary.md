@@ -210,11 +210,43 @@ a call now goes to any eligible host. What section 5 measured about hosts and pr
 - **Monitoring on every run:** per call, the host, thinking tokens, retries, and terms per 1,000
   characters, so drift shows in the run report.
 
-**Order and buffering.** Steps never cross a chapter boundary, so a chapter's terms are complete
-once its last step is done. Production runs the terms pass chapter by chapter from the start of
-the book: the reader can open chapter 1 after its steps (one or two calls, about a minute), and
-the pass stays a few chapters ahead of the rewriter, which needs the terms before it starts a
-chapter. The rest of the book follows in the background. In development a whole run is fine.
+**Acceptance.** Intake runs with nobody watching, so whether a list may be used is decided by
+numbers that code computes, with no model call (`acceptance.py`). Once every step of the book has
+a successful record the run is judged, and the verdict is stored in `run.json` under `acceptance`
+and shown in the report. A run is accepted when:
+- it was made from the book's present text (the stored text hash matches);
+- every step of the book has a successful record;
+- recurring words that nothing explains are rare. With the run's whole list as the names, a
+  content word that matches no dictionary entry and is Hangul only is unexplained; one written
+  the same way 3 times or more in the book is recurring. The uses of recurring unexplained words
+  may not pass 30 per 10,000 content words of the book.
+
+Only an accepted run becomes the book's active run: the first accepted run of a book, or any
+run with `--activate`. A run that fails stays on disk, the command exits non-zero, and the
+active run is unchanged. `leveler books glossary activate` judges the run again against the
+present text before it activates it. A run that does not cover the book yet (`--steps`,
+`--through-chapter`, a cost ceiling) is neither judged nor activated.
+
+The limit of 30 is a tripwire for a list that failed grossly, not a measure of a good one.
+Measured on four novels (2026-12-25), uses of recurring unexplained words per 10,000 content
+words:
+
+| Novel (content words) | With its list | With no list |
+|---|---|---|
+| 34,000 | 9.6 | 277 |
+| 50,000 | 7.0 | 207 |
+| 139,000 | 18.6 | 532 |
+| 181,000 | 7.5 | 534 |
+
+A list removes 96 to 99 percent of them; what is left is mostly inflected forms the analyser
+misreads beside a listed term, and a few terms the pass missed. One missed term of moderate
+frequency passes (97 uses in the 139,000-word novel is 7 per 10,000). Four books are few: the
+limit says "this is far outside anything seen", and no more.
+
+**Order.** Steps never cross a chapter boundary, so a chapter's terms are complete once its last
+step is done, and the rewriter needs the terms of a chapter before it starts it. `--steps` and
+`--through-chapter` run a part of the book and `--resume` continues the same run, but a list is
+used (active) only once the whole book is listed and accepted.
 
 ### 3.2 Code
 

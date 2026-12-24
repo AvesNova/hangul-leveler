@@ -59,6 +59,16 @@ def resolver_with_terms(
 _HANGUL_WORD = re.compile(r"[\uac00-\ud7a3]+")
 
 
+def unexplained_word(text: str, resolved: Resolved) -> str | None:
+    """The written form of a unit of `text` when it is a content word that matches no dictionary
+    entry (match "none") and is Hangul only; else None."""
+    if resolved.match != "none" or resolved.unit.category != tags.CONTENT:
+        return None
+    morphs = resolved.unit.morphs
+    surface = text[min(morph.start for morph in morphs) : max(morph.end for morph in morphs)]
+    return surface if _HANGUL_WORD.fullmatch(surface) else None
+
+
 def unmatched_words(resolver: Resolver) -> Callable[[str], frozenset[str]]:
     """A cached function: the Hangul content words of a text that `resolver` matches to no
     dictionary entry (match "none"), as written: 룰러 in 로드 룰러, nothing in 로드 룰러의 금고's
@@ -67,15 +77,11 @@ def unmatched_words(resolver: Resolver) -> Callable[[str], frozenset[str]]:
     @cache
     def unmatched(text: str) -> frozenset[str]:
         text = names.normalise(text)
-        found = set()
-        for resolved in resolver.resolve(text, prefer_longest=True):
-            if resolved.match != "none" or resolved.unit.category != tags.CONTENT:
-                continue
-            morphs = resolved.unit.morphs
-            surface = text[min(m.start for m in morphs) : max(m.end for m in morphs)]
-            if _HANGUL_WORD.fullmatch(surface):
-                found.add(surface)
-        return frozenset(found)
+        words = (
+            unexplained_word(text, resolved)
+            for resolved in resolver.resolve(text, prefer_longest=True)
+        )
+        return frozenset(word for word in words if word is not None)
 
     return unmatched
 
