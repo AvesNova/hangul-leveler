@@ -1,5 +1,5 @@
-"""`leveler rewrite breaks|sections|plan|run|next|pairs|quiz-filter|meanings`. Registered from
-leveler.cli via `add_parser`."""
+"""`leveler rewrite breaks|sections|plan|run|next|mend-quotes|pairs|quiz-filter|meanings`.
+Registered from leveler.cli via `add_parser`."""
 
 from __future__ import annotations
 
@@ -755,6 +755,95 @@ def _catch_up_meanings(args: argparse.Namespace, library, run_dir: Path) -> None
         print(f"catching up the meanings failed: {error!r}", file=sys.stderr)
 
 
+def _write_mended_meanings(args: argparse.Namespace, run_dir: Path, chapters: list[int]) -> None:
+    """The word and grammar meanings of mended sections `chapters` (indices in the rewritten
+    book), written again under the meanings lock: a chapter's meanings are stored under the hash
+    of its text (`blocks.section_version`), so those of the old text are no longer shown.
+    The ambiguity step `_write_meanings` runs first asks nothing: its batches are keyed by section
+    id and number, and a mended section has its records. The ambiguity decisions of a sentence
+    whose marks changed (keyed by the sentence's text) are therefore not redone."""
+    from .ahead import meanings_lock
+
+    command = (
+        f"leveler rewrite meanings {args.book}-rewrite --chapter N --kind words --kind grammar"
+    )
+    with meanings_lock(run_dir) as held:
+        if not held:
+            print(
+                f"another process is writing meanings; for chapters {chapters} run: {command} "
+                "--max-cost 0.5",
+                file=sys.stderr,
+            )
+            return
+        _write_meanings(args, chapters)
+    print(
+        "ambiguity decisions of sentences whose quotation marks changed were not asked again "
+        "(its batches are keyed by section id and number, which a mend keeps)"
+    )
+
+
+def _mend_quotes(args: argparse.Namespace) -> None:
+    """Put quotation marks back into written, published sections the reader has not been shown
+    (mend.py), republish the book and write the meanings of the mended sections again. The
+    writer lock is held throughout (not with `--list`, which changes nothing)."""
+    from contextlib import nullcontext
+
+    from leveler.books.glossary.calls import Budget as SpendCeiling
+    from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
+
+    from .ahead import READING_RUN, greatest_shown_chapter, only_writer_of
+    from .library import Library
+    from .mend import MEND_DIRECTORY, MendOutcome, candidate_ids, mend_sections
+    from .roles import Calls, roles_with
+    from .run import SECTIONS_FILE, read_records, write_book
+
+    library = Library(library_settings(args))
+    book = rewritten_slug(args.book)
+    books_dir = library.reader.books_dir
+    run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
+    info = books_dir / book / REWRITE_FILE
+    if not info.is_file():
+        raise SystemExit(f"{args.book} has no published rewritten book")
+    published_ids = [s["id"] for s in json.loads(info.read_text(encoding="utf-8"))["sections"]]
+    shown = greatest_shown_chapter(library.settings.private_repo / "reader" / "events.jsonl", book)
+    records = read_records(run_dir / SECTIONS_FILE)
+    missing = [section_id for section_id in published_ids if section_id not in records]
+    if missing:
+        raise SystemExit(f"{run_dir} has no records of the published sections {missing}")
+    candidates = candidate_ids(published_ids, shown)
+    print(
+        f"{len(published_ids)} published sections; the reader has been shown up to chapter "
+        f"{shown} and may hold the one after; {len(candidates)} sections may change"
+    )
+    calls = Calls(
+        roles_with(_role_overrides(args.role)),
+        run_dir / MEND_DIRECTORY,
+        SpendCeiling(args.max_cost),
+    )
+    outcome = MendOutcome()
+    with nullcontext() if args.list else only_writer_of(run_dir):
+        try:
+            mend_sections(calls, run_dir, candidates, args.list, outcome)
+        finally:
+            if outcome.mended:  # every record appended is published, whatever stopped the work
+                records = read_records(run_dir / SECTIONS_FILE)
+                published = write_book(
+                    books_dir, args.book, run_dir, [records[i] for i in published_ids]
+                )
+                print(f"rewritten book: {published} ({len(published_ids)} sections)")
+                _write_mended_meanings(
+                    args, run_dir, [published_ids.index(i) for i in outcome.mended]
+                )
+    print(
+        f"mended {len(outcome.mended)} sections, rejected {len(outcome.rejected)}, "
+        f"not comparable {len(outcome.uncomparable)}; "
+        + ", ".join(f"{i} still lists {n}" for i, n in outcome.still_lost.items())
+        + f"; spent ${calls.budget.spent:.4f} on the mend calls"
+    )
+    if outcome.rejected or outcome.stopped:
+        raise SystemExit(1)
+
+
 def _ambiguity(args: argparse.Namespace) -> None:
     """The ambiguity pass over a rewritten book's sections (`rewrite_ambiguity.py`). Its model
     is the `ambiguity` role (default: Haiku 5.5, thinking, high effort); `--role` changes it."""
@@ -976,6 +1065,22 @@ def add_parser(sub) -> None:
     role_argument(p, "quiz_filter", "anthropic claude-haiku-5-5, 16000 tokens")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.set_defaults(handler=_quiz_filter)
+
+    p = rewrite_sub.add_parser(
+        "mend-quotes",
+        help="Put lost quotation marks back into written sections the reader has not been "
+        "shown (model calls)",
+    )
+    p.add_argument("book", help="The source book's slug, as for `rewrite next`")
+    role_argument(p, "rewriter", "anthropic claude-haiku-5-5, high effort, thinking")
+    p.add_argument("--max-cost", type=float, default=0.2, help="US dollars (default 0.2)")
+    p.add_argument(
+        "--list", action="store_true", help="Print what would be mended; no call, no change"
+    )
+    p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
+    model_arguments(p)
+    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
+    p.set_defaults(handler=_mend_quotes)
 
     p = rewrite_sub.add_parser(
         "pairs",

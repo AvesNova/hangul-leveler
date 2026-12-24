@@ -36,21 +36,34 @@ READING_RUN = "reading"
 DIRECT_WITHIN_SECTIONS = 2
 
 
-def last_shown_chapter(events_path: Path, book: str) -> int | None:
-    """The chapter (0-based) of the latest `shown` event of `book` in the reader's event log,
-    None when the book was never shown. Only lines that can be `shown` events are parsed."""
+def _shown_events(events_path: Path, book: str) -> Iterator[ReadingEvent]:
+    """The `shown` events of `book` in the reader's event log, in log order. Only lines that can
+    be `shown` events are parsed."""
     if not events_path.exists():
-        return None
-    latest: ReadingEvent | None = None
+        return
     with events_path.open(encoding="utf-8") as file:
         for line in file:
             if '"shown"' not in line:
                 continue
             event = ReadingEvent.model_validate_json(line)
             if event.kind == "shown" and event.book == book:
-                if latest is None or event.time >= latest.time:
-                    latest = event
+                yield event
+
+
+def last_shown_chapter(events_path: Path, book: str) -> int | None:
+    """The chapter (0-based) of the latest `shown` event of `book` in the reader's event log,
+    None when the book was never shown."""
+    latest: ReadingEvent | None = None
+    for event in _shown_events(events_path, book):
+        if latest is None or event.time >= latest.time:
+            latest = event
     return None if latest is None else latest.chapter
+
+
+def greatest_shown_chapter(events_path: Path, book: str) -> int | None:
+    """The greatest chapter (0-based) of `book` with any `shown` event in the reader's event log
+    (the reader may have gone back, so not the latest), None when the book was never shown."""
+    return max((event.chapter for event in _shown_events(events_path, book)), default=None)
 
 
 def written_sections(books_dir: Path, rewritten_book: str) -> int:

@@ -639,6 +639,15 @@ the next writer prepares the section itself.
    went missing and the paragraphs that are speech in the source and lost their quotation marks
    (the source paragraph has a double quotation mark and the retelling's has none, or leaves a
    different number of speeches open; code only reports them, the rewriter puts them back).
+   Sections written before that check lost some marks: `leveler rewrite mend-quotes BOOK`
+   (`--list` only prints them) asks the rewriter, one call per section, for the lost paragraphs
+   with the marks put back (`rewrite/mend.py`). Code only checks the reply as a whole (the same
+   paragraph numbers, and the same text once double quotation marks are removed from both) and
+   takes it whole or rejects it whole; it never puts a mark back itself. Only sections from two after
+   the greatest chapter the reader has been shown may change (the reader fetches the next one
+   ahead). Each mended section gets a new line in
+   `sections.jsonl` (a `mend` attempt and a `mended` entry), the book is republished and the
+   mended sections' meanings are written again.
    `natural` writes every paragraph again as Korean
    prose (the editor's role, without the source or the reader's level) and takes a new
    paragraph only when it costs the reader no more than a small margin of expected taps. Other
