@@ -635,8 +635,11 @@ the next writer prepares the section itself.
    without (the hard words outside the keep list when the section is over its target, and the
    less-known words of every stretch over the 50-eojeol cap), and is skipped when there are none;
    an `ease` whose text came out harder does not stand, and the next starts from the text before it. `fix` has one job, what is wrong: the facts a
-   reader got wrong twice (the checker is asked the failed ones again) and the keep words that
-   went missing. `natural` writes every paragraph again as Korean
+   reader got wrong twice (the checker is asked the failed ones again), the keep words that
+   went missing and the paragraphs that are speech in the source and lost their quotation marks
+   (the source paragraph has a double quotation mark and the retelling's has none, or leaves a
+   different number of speeches open; code only reports them, the rewriter puts them back).
+   `natural` writes every paragraph again as Korean
    prose (the editor's role, without the source or the reader's level) and takes a new
    paragraph only when it costs the reader no more than a small margin of expected taps. Other
    passes and instruction switches exist while the recipe experiments of 2026-12-20 are being

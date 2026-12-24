@@ -4,10 +4,11 @@ the section's vocabulary plan (plan.py).
   the request  the words to keep (an instruction) and the other words of the source the reader
                probably does not know (information, not a list of edits); no number per word
   the check    one pass of code over the retelling, whatever each word's origin: keep words
-               that went missing, and the section's rate against the budget
+               that went missing, spoken paragraphs that lost their quotation marks, and the
+               section's rate against the budget
   ease, fix    (retelling.py; the default recipe, retelling.DEFAULT_PASSES) one job each:
                `ease` is sent only the words to tell without (`ease_points`), `fix` only what
-               is wrong (lost facts, missing keep words)
+               is wrong (lost facts, missing keep words, lost quotation marks)
   the record   per planned word what happened to it and why, for the learner model later: a
                word left in because the rewriter found no other way is on the page for another
                reason than one the plan introduced
@@ -28,6 +29,10 @@ from .difficulty import Budget, Difficulty, SectionScorer, WordTap
 from .plan import BOOK, FREE, INTRODUCED, KEEP_GROUPS, KEPT, REPLACE, PlannedWord, SectionPlan
 from .prompts import GUESSABLE_KEEPS, PLAN_REWRITER_SYSTEM, TRANSLATED_SOURCE
 from .questions import Graded
+
+OPENING_QUOTE = "\u201c"
+CLOSING_QUOTE = "\u201d"
+STRAIGHT_QUOTE = '"'
 
 HARD_TAP = 0.3  # a word outside the keep list counts as hard from this tap chance
 WORDS_LISTED = 40  # per kind of point in an ease request
@@ -101,19 +106,59 @@ class PlanCheck:
     hard: list[WordTap]
     new_hard: list[str]  # the lemmas among them that are not in the source section
     over: bool  # the rate is above what is accepted
+    # paragraphs (from 0) spoken in the source whose quotation marks the rewrite has lost; None
+    # when the rewrite split or joined paragraphs, so the two cannot be compared one by one
+    paragraphs_without_quotes: list[int] | None
     keep: frozenset[str] = frozenset()  # the lemmas of the plan's keep words
+
+
+def _quote_balance(paragraph: str) -> int:
+    return paragraph.count(OPENING_QUOTE) - paragraph.count(CLOSING_QUOTE)
+
+
+def _has_double_quote(paragraph: str) -> bool:
+    return any(mark in paragraph for mark in (OPENING_QUOTE, CLOSING_QUOTE, STRAIGHT_QUOTE))
+
+
+def paragraphs_that_lost_quotes(
+    source_paragraphs: Sequence[str], paragraphs: Sequence[str]
+) -> list[int]:
+    """The indices (from 0) of the paragraphs whose speech lost its quotation marks: the source
+    paragraph has a double quotation mark and the retelling's paragraph has none, or leaves
+    a different number of speeches open (opening marks minus closing marks) than the source
+    does. A speech that runs on into the next paragraph is open in the source too and must
+    stay open. A straight quote counts only as 'has a mark'; single quotes are not checked.
+    Raises ValueError when the two have different numbers of paragraphs."""
+    if len(source_paragraphs) != len(paragraphs):
+        raise ValueError(
+            f"the source has {len(source_paragraphs)} paragraphs and the retelling "
+            f"{len(paragraphs)}: quotation marks cannot be compared paragraph by paragraph"
+        )
+    return [
+        index
+        for index, (source_paragraph, paragraph) in enumerate(
+            zip(source_paragraphs, paragraphs, strict=True)
+        )
+        if _has_double_quote(source_paragraph)
+        and (
+            not _has_double_quote(paragraph)
+            or _quote_balance(paragraph) != _quote_balance(source_paragraph)
+        )
+    ]
 
 
 def check_plan(
     scorer: SectionScorer,
     plan: SectionPlan,
     source: Difficulty,
+    source_paragraphs: Sequence[str],
     paragraphs: list[str],
     units_before: Sequence[PlacedUnit],
     budget: Budget,
 ) -> PlanCheck:
-    """The plan's check of `paragraphs`, scored after `units_before` (the content units within
-    one section's length before the section, `SectionScorer.units_before`)."""
+    """The plan's check of `paragraphs`, the retelling of `source_paragraphs`, scored after
+    `units_before` (the content units within one section's length before the section,
+    `SectionScorer.units_before`)."""
     difficulty = scorer.difficulty(paragraphs, units_before)
     keep = {word.lemma for word in plan.words if word.group in KEEP_GROUPS}
     in_source = {word.lemma for word in source.words}
@@ -132,6 +177,9 @@ def check_plan(
         hard,
         [w.lemma for w in hard if w.lemma not in in_source],
         difficulty.rate > budget.accept.high,
+        paragraphs_that_lost_quotes(source_paragraphs, paragraphs)
+        if len(paragraphs) == len(source_paragraphs)
+        else None,
         frozenset(keep),
     )
 
@@ -148,6 +196,21 @@ def dropped_line(check: PlanCheck, source: Difficulty) -> str:
     return (
         "Words of the keep list missing from your rewrite; bring each back as the source "
         f"uses it: {dropped}"
+    )
+
+
+def lost_quotes_line(check: PlanCheck) -> str:
+    """The spoken paragraphs that lost their quotation marks, numbered as in <your_rewrite>."""
+    numbers = ", ".join(str(index + 1) for index in check.paragraphs_without_quotes)
+    subject = (
+        f"Paragraph {numbers} is spoken aloud in the source and has"
+        if len(check.paragraphs_without_quotes) == 1
+        else f"Paragraphs {numbers} are spoken aloud in the source and have"
+    )
+    return (
+        f"{subject} lost the quotation marks in your rewrite; put the marks \u201c \u201d back "
+        "around exactly what is spoken, as in the same paragraph of the source, and change no "
+        "other word."
     )
 
 
@@ -210,10 +273,13 @@ def ease_report(points: dict[int, list[WordTap]]) -> str:
 
 def fix_report(check: PlanCheck, source: Difficulty, facts: list[Graded]) -> str:
     """What is wrong with a retelling, as the rewriter sees it in a `fix` request: the lost
-    facts (`facts`: those a reader got wrong) and the keep words that went missing."""
+    facts (`facts`: those a reader got wrong), the keep words that went missing and the spoken
+    paragraphs that lost their quotation marks."""
     lines = failed_fact_lines(facts)
     if check.dropped:
         lines.append(dropped_line(check, source))
+    if check.paragraphs_without_quotes:
+        lines.append(lost_quotes_line(check))
     return "\n".join(lines)
 
 
@@ -279,6 +345,8 @@ def _check_summary(check: PlanCheck) -> dict:
         "expected_taps": round(check.difficulty.expected_taps, 2),
         "over": check.over,
         "dropped": [word.lemma for word in check.dropped],
+        # from 0; null: the paragraphs do not line up with the source's
+        "paragraphs_without_quotes": check.paragraphs_without_quotes,
         "hard_words": [
             {
                 "lemma": w.lemma,

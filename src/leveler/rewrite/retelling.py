@@ -10,10 +10,11 @@ in order, each named:
              there is no such word; one whose text came out harder is recorded as an
              attempt and does not stand
   fix        one job, what is wrong: the facts a reader got wrong twice (the checker is asked
-             the failed ones again; a fact right the second time counts as kept) and the
-             keep words that went missing. The rewriter may answer that nothing needs
-             changing. The hard words a fix brings in are needed for a fact: no later `ease`
-             asks for them to go
+             the failed ones again; a fact right the second time counts as kept), the
+             keep words that went missing and the spoken paragraphs that lost their
+             quotation marks (planned.paragraphs_that_lost_quotes). The rewriter may answer
+             that nothing needs changing. The hard words a fix brings in are needed for a
+             fact: no later `ease` asks for them to go
   natural    every paragraph written again as Korean prose by a model (the editor's role)
              that sees the retelling only: not the source, not the reader's level. A new
              paragraph is taken when it costs the reader no more than `NATURAL_MARGIN`
@@ -129,7 +130,13 @@ class Workshop:
 
     def check(self, paragraphs: list[str]) -> PlanCheck:
         return check_plan(
-            self.scorer, self.arm.plan, self.source, paragraphs, self.units_before, self.aimed
+            self.scorer,
+            self.arm.plan,
+            self.source,
+            self.section.paragraphs,
+            paragraphs,
+            self.units_before,
+            self.aimed,
         )
 
     def scored(self, texts: list[list[str]]) -> ScoredVersions:
@@ -197,7 +204,7 @@ def ease(shop: Workshop, telling: Telling) -> None:
 def fix(shop: Workshop, telling: Telling) -> None:
     before, check = telling.attempts[telling.working], telling.checks[telling.working]
     wrong = _wrong_twice(shop, telling, telling.working)
-    if not wrong and not check.dropped:
+    if not wrong and not check.dropped and not check.paragraphs_without_quotes:
         return
     reply = shop.rewriter(
         f"<your_rewrite>\n{numbered(before.paragraphs)}\n</your_rewrite>\n\n"

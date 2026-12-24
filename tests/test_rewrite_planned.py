@@ -11,7 +11,13 @@ from leveler.rewrite.difficulty import AT_LEVEL, Band, Budget, SectionScorer
 from leveler.rewrite.level import reader_level
 from leveler.rewrite.loop import Context, rewrite_section
 from leveler.rewrite.plan import BookWords, PlanSettings, plan_sections
-from leveler.rewrite.planned import PlanArm, plan_system
+from leveler.rewrite.planned import (
+    PlanArm,
+    PlanCheck,
+    fix_report,
+    paragraphs_that_lost_quotes,
+    plan_system,
+)
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
     EASE_TASK,
@@ -28,6 +34,8 @@ from leveler.rewrite.run import rewrite_sections
 from leveler.rewrite.sections import Chapter, Section
 from leveler.rewrite.style import pronoun_counts, pronoun_rate
 from leveler.text import tags
+
+QUOTES = '\u201c\u201d"'
 
 # Tap chance per word at repeat count 0; every repeat ahead of the present halves it.
 TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "낯선": 0.6}
@@ -57,7 +65,7 @@ def _scorer() -> SectionScorer:
                 start = paragraph.index(word, start)
                 morph = SimpleNamespace(end=start + len(word))
                 resolved = SimpleNamespace(
-                    lemma=word, rank=100, unit=SimpleNamespace(morphs=(morph,))
+                    lemma=word.strip(QUOTES), rank=100, unit=SimpleNamespace(morphs=(morph,))
                 )
                 units.append(
                     SimpleNamespace(start=start, kind=tags.KIND_CONTENT, resolved=resolved)
@@ -112,10 +120,10 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=(), **arm):
+def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=(), source=SOURCE, **arm):
     scorer = _scorer()
-    section = Section(0, "장", 1, 1, (SOURCE,))
-    chapters = [Chapter("장", [SOURCE], ()), Chapter("다음", [LATER], ())]
+    section = Section(0, "장", 1, 1, (source,))
+    chapters = [Chapter("장", [source], ()), Chapter("다음", [LATER], ())]
     (plan,) = plan_sections(
         scorer,
         BookWords(scorer, chapters),
@@ -607,3 +615,123 @@ def test_no_check_outlives_a_section_whose_pass_failed(tmp_path):
     with pytest.raises(ValueError, match="rewriter broke"):
         _rewrite(tmp_path, model, ("draft", "ease"))
     assert checked.is_set() and threading.active_count() == threads_before
+
+
+OPEN, CLOSE = "\u201c", "\u201d"
+
+
+def test_a_speech_that_kept_its_marks_is_not_listed():
+    spoken = f"{OPEN}안녕 친구{CLOSE} 하고 말했다."
+    assert paragraphs_that_lost_quotes([spoken, "그냥 글"], [spoken, "그냥 글"]) == []
+
+
+def test_a_spoken_paragraph_with_all_its_marks_gone_is_listed():
+    spoken = f"{OPEN}안녕 친구{CLOSE} 하고 말했다."
+    assert paragraphs_that_lost_quotes(
+        ["글", spoken, "글"], ["글", "안녕 친구 하고 말했다.", "글"]
+    ) == [1]
+
+
+def test_a_spoken_paragraph_that_kept_only_its_closing_mark_is_listed():
+    spoken = f"{OPEN}안녕 친구{CLOSE} 하고 말했다."
+    assert paragraphs_that_lost_quotes([spoken], [f"안녕 친구{CLOSE} 하고 말했다."]) == [0]
+    assert paragraphs_that_lost_quotes([spoken], [f"{OPEN}안녕 친구 하고 말했다."]) == [0]
+
+
+def test_a_speech_left_open_in_the_source_must_stay_open_in_the_retelling():
+    open_source = f"{OPEN}안녕 친구, 오늘은 길게 말할게"
+    assert paragraphs_that_lost_quotes([open_source], [f"{OPEN}안녕 친구, 길게 말할게"]) == []
+    assert paragraphs_that_lost_quotes([open_source], [f"{OPEN}안녕 친구{CLOSE}"]) == [0]
+    assert paragraphs_that_lost_quotes([open_source], ["안녕 친구, 길게 말할게"]) == [0]
+
+
+def test_a_paragraph_without_speech_is_never_listed_even_if_the_retelling_adds_marks():
+    assert paragraphs_that_lost_quotes(["그냥 글"], [f"{OPEN}그냥 글{CLOSE}"]) == []
+
+
+def test_a_straight_quote_counts_as_a_mark_but_not_for_the_balance():
+    assert paragraphs_that_lost_quotes(['"안녕" 했다'], ['"안녕" 했다']) == []
+    assert paragraphs_that_lost_quotes(['"안녕" 했다'], ["안녕 했다"]) == [0]
+    # the source's straight quotes balance at 0: a retelling that opens a speech differs
+    assert paragraphs_that_lost_quotes(['"안녕" 했다'], [f"{OPEN}안녕 했다"]) == [0]
+    assert paragraphs_that_lost_quotes([f"{OPEN}안녕{CLOSE} 했다"], ['"안녕" 했다']) == []
+
+
+def test_a_different_number_of_paragraphs_raises():
+    with pytest.raises(ValueError, match="2 paragraphs and the retelling 1"):
+        paragraphs_that_lost_quotes(["가", "나"], ["가"])
+
+
+def test_a_retelling_that_split_a_paragraph_is_checked_without_the_quotation_marks(tmp_path):
+    def model(system: str, messages: list[dict]) -> str:
+        reply = json.loads(_model(system, messages))
+        if reply.get("note") == "draft":
+            reply["changes"] = [{"paragraph": 1, "text": "쉬운 자주\n\n쉬운 쉬운"}]
+        return json.dumps(reply)
+
+    result, _ = _rewrite(tmp_path, model, ("draft", "fix"), source=f"{OPEN}{SOURCE}{CLOSE}")
+    assert len(result.final.paragraphs) == 2
+    assert result.plan["final_check"]["paragraphs_without_quotes"] is None
+
+
+def _check_without_quotes(*lost: int, dropped=()) -> PlanCheck:
+    return PlanCheck(None, list(dropped), [], [], False, list(lost))  # type: ignore[arg-type]
+
+
+def test_the_fix_report_names_the_paragraphs_that_lost_their_marks():
+    report = fix_report(_check_without_quotes(1, 4), None, [])  # type: ignore[arg-type]
+    assert report == (
+        "Paragraphs 2, 5 are spoken aloud in the source and have lost the quotation marks in "
+        f"your rewrite; put the marks {OPEN} {CLOSE} back around exactly what is spoken, as in "
+        "the same paragraph of the source, and change no other word."
+    )
+    single = fix_report(_check_without_quotes(0), None, [])  # type: ignore[arg-type]
+    assert single.startswith("Paragraph 1 is spoken aloud in the source and has lost")
+    assert fix_report(_check_without_quotes(), None, []) == ""  # type: ignore[arg-type]
+
+
+def test_the_lost_marks_line_comes_after_the_lost_facts_and_the_dropped_words(tmp_path):
+    source = f"{OPEN}{SOURCE}{CLOSE}"
+    fact_answers = lambda text: "yes" if source in text else "no"  # noqa: E731
+    model = _one_job_model(fact_answers=fact_answers, mended=f"{OPEN}{MENDED}{CLOSE}")
+    result, calls = _rewrite(tmp_path, model, ("draft", "ease", "fix"), source=source)
+    fix = _requests(calls)[-1]
+    parts = [
+        "Facts of the source that a reader of your rewrite got wrong",
+        "Words of the keep list missing",
+        "Paragraph 1 is spoken aloud in the source and has lost",
+    ]
+    present = [part for part in parts if part in fix]
+    assert present == [parts[0], parts[2]] and fix.index(parts[0]) < fix.index(parts[2])
+    assert fix.endswith(FIX_TASK)
+
+
+def test_a_fix_is_made_when_the_only_fault_is_a_lost_quotation_mark(tmp_path):
+    source = f"{OPEN}{SOURCE}{CLOSE}"
+    mended = f"{OPEN}{MENDED}{CLOSE}"
+    result, calls = _rewrite(
+        tmp_path, _one_job_model(mended=mended), ("draft", "ease", "fix"), source=source
+    )
+    _, _, fix = _requests(calls)
+    check = fix.split("<check_results>\n")[1].split("\n</check_results>")[0]
+    assert check.startswith("Paragraph 1 is spoken aloud") and "\n" not in check
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease", "fix"]
+    assert result.final.paragraphs == [mended]
+    draft_check, eased_check, fixed_check = result.plan["attempt_checks"]
+    assert eased_check["paragraphs_without_quotes"] == [0]
+    assert (
+        fixed_check["paragraphs_without_quotes"]
+        == []
+        == result.plan["final_check"]["paragraphs_without_quotes"]
+    )
+
+
+def test_no_fix_is_made_when_no_quotation_mark_was_lost(tmp_path):
+    source = f"{OPEN}{SOURCE}{CLOSE}"
+    eased = f"{OPEN}{EASED}{CLOSE}"
+    result, calls = _rewrite(
+        tmp_path, _one_job_model(eased=eased), ("draft", "ease", "fix"), source=source
+    )
+    assert len(calls) == 2
+    assert [attempt.kind for attempt in result.attempts] == ["draft", "ease"]
+    assert result.plan["final_check"]["paragraphs_without_quotes"] == []
