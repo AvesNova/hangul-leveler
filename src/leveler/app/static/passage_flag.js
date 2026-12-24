@@ -1,8 +1,10 @@
 // Flagging a passage as odd or wrong, with a note. Press and hold a word: its eojeol is
-// highlighted and a small panel opens; a tap on another word stretches the highlight to it, and
-// the note is optional. Flags wait in the browser's storage and are sent in the background, as
-// reading events are, so none is lost without a connection. A flag is about the text and never
-// reaches the learner model: holding a word is not a lookup.
+// highlighted, and dragging on without lifting the finger stretches the highlight to the word
+// under it. On release a small panel opens with the note field; a tap on another word stretches
+// the highlight further or shrinks it, and the note is optional. Flags wait in the browser's
+// storage and are sent in the background, as reading events are, so none is lost without a
+// connection. A flag is about the text and never reaches the learner model: holding a word is
+// not a lookup.
 "use strict";
 
 import { postFlags } from "/static/reader_events.js";
@@ -81,8 +83,8 @@ function contextText(groups, first, last) {
 // Sets up flagging on the reader's page and returns its controls. `panel` is the form with the
 // flagged text (`shownText`), the `note` field and the `cancelButton`; `surface` is the reading
 // surface the panel lies over. `page()` gives what is shown now: {groups, book, chapter,
-// version}, `groups` being the reader's eojeol in reading order. `changed()` is called when the
-// panel opens or closes, `flagged(first, last)` when a flag is saved.
+// version}, `groups` being the reader's eojeol in reading order. `changed()` is called when a
+// highlight starts or ends, `flagged(first, last)` when a flag is saved.
 export function passageFlags(parts) {
   const { panel, shownText, note, cancelButton, surface, page, changed, flagged } = parts;
   let range; // {anchor, first, last}: the eojeol highlighted now; undefined while closed
@@ -97,17 +99,35 @@ export function passageFlags(parts) {
     shownText.textContent = open() ? flaggedText(groups, range.first, range.last) : "";
   }
 
-  // Opens the panel with the eojeol `index` highlighted, on the half of the surface the eojeol
-  // is not in.
+  // Puts the panel on the half of the surface that the highlighted eojeol are not centred in, so
+  // that it does not cover them where that can be avoided.
+  function placePanel() {
+    const { groups } = page();
+    const bounds = surface.getBoundingClientRect();
+    const firstBox = groups[range.first].group.getBoundingClientRect();
+    const lastBox = groups[range.last].group.getBoundingClientRect();
+    const top = Math.min(firstBox.top, lastBox.top);
+    const bottom = Math.max(firstBox.bottom, lastBox.bottom);
+    const centre = (top + bottom) / 2;
+    panel.classList.toggle("at-top", centre > bounds.top + bounds.height / 2);
+  }
+
+  // Highlights the eojeol `index`. The panel stays shut until `showPanel`, so that it can never
+  // be under the finger while the highlight is being dragged out. A highlight already open is
+  // replaced, with its note.
   function start(index) {
+    panel.hidden = true;
+    note.value = "";
     range = { anchor: index, first: index, last: index };
     paint();
-    const bounds = surface.getBoundingClientRect();
-    const pressed = page().groups[index].group.getBoundingClientRect();
-    const inLowerHalf = (pressed.top + pressed.bottom) / 2 > bounds.top + bounds.height / 2;
-    panel.classList.toggle("at-top", inLowerHalf);
-    panel.hidden = false;
     changed();
+  }
+
+  // Opens the panel for the highlighted eojeol, when the finger is lifted.
+  function showPanel() {
+    if (!open()) return;
+    placePanel();
+    panel.hidden = false;
   }
 
   // Stretches the highlight from the eojeol first pressed to the eojeol `index`.
@@ -116,6 +136,7 @@ export function passageFlags(parts) {
     range.first = Math.min(range.anchor, index);
     range.last = Math.max(range.anchor, index);
     paint();
+    if (!panel.hidden) placePanel();
   }
 
   function cancel() {
@@ -145,5 +166,5 @@ export function passageFlags(parts) {
   });
   cancelButton.addEventListener("click", cancel);
 
-  return { open, start, extend, cancel };
+  return { open, start, showPanel, extend, cancel };
 }

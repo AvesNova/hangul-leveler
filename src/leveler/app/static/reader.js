@@ -51,7 +51,8 @@ let sending = false;
 let opening = 0;
 let loading = false;
 
-// Flagging a passage as odd or wrong (static/passage_flag.js): a press held on a word opens it.
+// Flagging a passage as odd or wrong (static/passage_flag.js): a press held on a word starts it,
+// and dragging stretches it.
 const flagPanel = element("passage-flag");
 const flags = passageFlags({
   panel: flagPanel,
@@ -788,11 +789,21 @@ const HOLD_MS = 500; // a press this long on a word starts a flag
 const HOLD_SLACK_PX = 10; // how far the finger may wander during it
 let hold; // the timer of a press that may become a flag
 let held = false; // this press became a flag: its release is neither a lookup nor a page turn
+let heldPointerId; // the finger dragging out the highlight while `held`
 // The place in `groups` of the eojeol that `target` is in, if it is in one.
 const groupIndexAt = (target) => {
-  const group = target.closest?.(".reading-group");
+  const group = target?.closest?.(".reading-group");
   return group ? Number(group.dataset.index) : undefined;
 };
+// Whether the eojeol `index` is on the page shown: a flag never reaches over a page turn.
+const onShownPage = (index) => index >= pages[current].start && index < pages[current].end;
+
+// The lifted finger ends the drag: the highlight stays and the panel opens for it.
+function endHeldPress() {
+  held = false;
+  suppressClickUntil = performance.now() + 350;
+  flags.showPanel();
+}
 surface.addEventListener("pointerdown", (event) => {
   if (!event.isPrimary || event.button !== 0 || gloss.contains(event.target)) return;
   suppressClickUntil = 0;
@@ -800,22 +811,36 @@ surface.addEventListener("pointerdown", (event) => {
   held = false;
   clearTimeout(hold);
   const index = groupIndexAt(event.target);
-  if (index === undefined || flags.open() || !gloss.hidden) return;
+  if (index === undefined || !gloss.hidden) return;
   hold = setTimeout(() => {
     held = true;
+    heldPointerId = gesture.id;
     gesture = undefined;
     flags.start(index);
     navigator.vibrate?.(10);
   }, HOLD_MS);
 });
 surface.addEventListener("pointermove", (event) => {
+  if (held && event.pointerId === heldPointerId) {
+    // Between words, or outside the text, the highlight keeps its last range.
+    const index = groupIndexAt(document.elementFromPoint(event.clientX, event.clientY));
+    if (index !== undefined && onShownPage(index)) flags.extend(index);
+    return;
+  }
   if (gesture?.id !== event.pointerId) return;
   const moved = Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y);
   if (moved > HOLD_SLACK_PX) clearTimeout(hold);
 });
-surface.addEventListener("pointercancel", () => {
+// Once a hold has started, the finger's movement belongs to the highlight and not to scrolling.
+// The browser decides at the first movement past its own slop whether the touch is a scroll, so
+// the listener must not be passive.
+surface.addEventListener("touchmove", (event) => {
+  if (held) event.preventDefault();
+}, { passive: false });
+surface.addEventListener("pointercancel", (event) => {
   clearTimeout(hold);
   gesture = undefined;
+  if (held && event.pointerId === heldPointerId) endHeldPress();
 });
 // A held press must not open the phone's own menu for the word under the finger.
 surface.addEventListener("contextmenu", (event) => {
@@ -824,8 +849,7 @@ surface.addEventListener("contextmenu", (event) => {
 surface.addEventListener("pointerup", (event) => {
   clearTimeout(hold);
   if (held) {
-    held = false;
-    suppressClickUntil = performance.now() + 350;
+    if (event.pointerId === heldPointerId) endHeldPress();
     return;
   }
   if (gesture?.id !== event.pointerId) return;
@@ -848,7 +872,7 @@ surface.addEventListener("click", (event) => {
     event.stopImmediatePropagation();
     event.preventDefault();
     const index = groupIndexAt(event.target);
-    if (index !== undefined) flags.extend(index);
+    if (index !== undefined && onShownPage(index)) flags.extend(index);
     return;
   }
   // With a bubble open, a tap anywhere outside it only closes it: it never looks up the word

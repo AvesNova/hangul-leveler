@@ -683,5 +683,8 @@ def test_flagged_passages_are_logged_once_and_bad_ones_are_set_aside(tmp_path, l
     script = client.get("/static/passage_flag.js").text
     assert "export function passageFlags(" in script
     assert "export async function sendFlags(" in script
-    assert "flags.start(index)" in client.get("/static/reader.js").text
+    reader_script = client.get("/static/reader.js").text
+    assert "flags.start(index)" in reader_script
+    assert "document.elementFromPoint(" in reader_script and "flags.showPanel()" in reader_script
+    assert "Press and hold a word, then drag, to flag a passage." in client.get("/reader").text
     assert "postFlags" in client.get("/static/sync.js").text

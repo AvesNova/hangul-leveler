@@ -72,8 +72,9 @@ number of your choice) and results (estimate with its 90% range, answer
 counts, θ by rank, answers by rank band, out-of-fold calibration; tap near a dot to see its word). Pages
 and charts follow the phone's light or dark setting. The installed app stays
 upright when the phone is turned (the manifest's `orientation`); a page in a browser tab turns
-with the phone. In the reader, pressing and holding a word flags a passage as odd or wrong: a
-tap on another word stretches the highlight to it, and a note can be added. Flags go to
+with the phone. In the reader, pressing and holding a word and then dragging highlights a
+passage to flag as odd or wrong; after the finger is lifted, a tap on another word moves the end
+of the highlight to it, and a note can be added. Flags go to
 `reader/passage_flags.jsonl` in the private repository, each with its text and paragraph.
 
 What a quiz asks is set in `src/leveler/learner/quiz_types.py` (draw, follow-up paths and their
