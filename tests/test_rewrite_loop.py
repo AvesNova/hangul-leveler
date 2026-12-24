@@ -711,7 +711,11 @@ def test_the_record_is_the_same_whichever_chain_finishes_last(tmp_path):
         },
     )
     _, with_quiz_last = _prepared(tmp_path / "quiz-last", quiz_last)
-    assert with_facts_last == plain and with_quiz_last == plain
+
+    def made(record: dict) -> dict:  # the clock's second may change between two preparations
+        return {key: value for key, value in record.items() if key != "finished"}
+
+    assert made(with_facts_last) == made(plain) and made(with_quiz_last) == made(plain)
 
 
 def test_an_error_in_one_chain_is_raised_after_the_other_chain_has_finished(tmp_path):
