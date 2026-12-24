@@ -15,7 +15,7 @@ model call. A run is accepted when:
   pieces of words, and the limit above is applied to them.
 
 The limit is a tripwire for a list that failed grossly, not a measure of a good list. Measured
-on four novels (2026-12-25): 7 to 19 uses per 10,000 with their lists, 207 to 534 with no list
+on four novels (2026-12-25): 6 to 16 uses per 10,000 with their lists, 143 to 524 with no list
 at all. One missed term of moderate frequency (100 uses in a long novel: about 7 per 10,000)
 passes; a list that lost a main character does not.
 """

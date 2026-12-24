@@ -236,20 +236,21 @@ the whole list in one call (`listing.list_book_terms`): the terms pass, the reca
 acceptance and activation.
 
 The limit of 30 is a tripwire for a list that failed grossly, not a measure of a good one.
-Measured on four novels (2026-12-25), uses of recurring unexplained words per 10,000 content
-words:
+Measured on four novels (2026-12-25, with the reader's analyser, as the command judges), uses of
+recurring unexplained words per 10,000 content words:
 
 | Novel (content words) | With its list | With no list |
 |---|---|---|
-| 34,000 | 9.6 | 277 |
-| 50,000 | 7.0 | 207 |
-| 139,000 | 18.6 | 532 |
-| 181,000 | 7.5 | 534 |
+| 34,000 | 9.6 | 268 |
+| 50,000 | 6.4 | 143 |
+| 139,000 | 12.4 (another list of the same text: 16.4) | 524 |
+| 181,000 | 6.5 | 523 |
 
-A list removes 96 to 99 percent of them; what is left is mostly inflected forms the analyser
-misreads beside a listed term, and a few terms the pass missed. One missed term of moderate
-frequency passes (97 uses in the 139,000-word novel is 7 per 10,000). Four books are few: the
-limit says "this is far outside anything seen", and no more.
+A list removes 95 to 99 percent of them. What is left is mostly ordinary words the dictionary
+lacks (loanwords, forms of address) and inflected forms the analyser misreads beside a listed
+term. One missed term of moderate frequency passes (100 uses in the 139,000-word novel is 7 per
+10,000); the recall check below is what looks at each of those. Four books are few: the limit
+says "this is far outside anything seen", and no more.
 
 **Order.** Steps never cross a chapter boundary, so a chapter's terms are complete once its last
 step is done, and the rewriter needs the terms of a chapter before it starts it. `--steps` and
@@ -308,6 +309,15 @@ Limits:
 - The judgement rests on at most three sentences.
 - `word` and `form` verdicts are recorded but change nothing the reader sees: a name the model
   calls a `word` stays unlisted, and only the rate limit of acceptance sees it.
+
+First run on a whole novel (2026-12-25, the 139,000-word novel, a list of 436 terms made by the
+terms pass with Haiku 5.5): 14 forms asked in one call (2,100 output tokens, 0.13 cents); 13
+judged `word` and 1 `form`, none a name or an invented word, so nothing was added. The words
+were loanwords and forms of address the dictionary lacks (one of them written 100 times),
+polite set phrases and a sound word; reading the sentences, the verdicts fit the definitions.
+On that list the check confirmed the terms pass and repaired nothing. What it does not settle
+is what the reader should do with a frequent word the dictionary lacks. It is not a term; where
+such a word gets its meaning is an open question.
 
 ### 3.2 Code
 
