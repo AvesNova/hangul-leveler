@@ -54,7 +54,9 @@ class Candidate:
     # the learner model's chance that the gloss is opened at a first meeting: 1 - P(no tap),
     # a lookup or a check
     tap_chance: float
-    gloss: str  # the meaning an item with a reveal shows
+    # The word's dictionary meaning: what an extra item reveals, and a card when no use of
+    # the word in the text ahead has a stored meaning in context (`app/card_back.py`).
+    gloss: str
     plan_group: str | None = None  # the keep group the section's vocabulary plan put it in
 
 

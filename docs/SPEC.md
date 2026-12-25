@@ -431,7 +431,9 @@ later models can learn timing and forgetting.
   Familiar, Guess and Known). Under the meaning the card has two sections, closed and never shown
   on the first screen: "Definitions" (every KRDict entry and sense of the word, with word class,
   English equivalents and definition) and "Examples" (KRDict's short Korean phrases by sense,
-  at most six each), from `GET /dictionary?lemma=` (`app/dictionary.py`).
+  at most six each), from `GET /dictionary?lemma=` (`app/dictionary.py`). A reading card whose
+  meaning is the one the book uses (README, "The back of a card") has the word's dictionary
+  meaning as the first line of "Definitions".
   none: answer.
   self-test: answer, reveal. A made-up word: the answer only, on any path.
 - **Back and flag on the phone.** "Back" on the first screen of an item opens the previous item

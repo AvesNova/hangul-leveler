@@ -4,10 +4,11 @@ The server decides every item (`app/word_block.py`), so there is no plan to send
 the vocabulary quiz does: the page asks for the block's item, runs its screens with the
 quiz's screen code, posts what the reader did in one request and gets the next item. Every
 reply is one step: `{"done", "item", "previous"}`, where an item is `{"showing", "word",
-"follow_up": {"screens", "meaning"}}` (a quiz plan item's shape, with the opaque id of what
-is on show) and `previous` is the item answered before it with its two taps, for "Change
-the last answer". The reader's menu opens a block of what is due now ("study-now"); a done
-first step there means nothing is due.
+"follow_up": {"screens", "meaning", "dictionary_meaning"}}` (a quiz plan item's shape, with the
+opaque id of what is on show; `dictionary_meaning` is the word's dictionary meaning when
+`meaning` is the one the book uses, else null) and `previous` is the item answered before it
+with its two taps, for "Change the last answer". The reader's menu opens a block of what is
+due now ("study-now"); a done first step there means nothing is due.
 """
 
 from __future__ import annotations

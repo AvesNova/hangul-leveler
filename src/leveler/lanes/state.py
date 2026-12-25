@@ -26,6 +26,11 @@ longer shown. It keeps what was pressed then, under the keys of its time (`forma
 takes from it only that the item was shown and finished, a card's grade and memory, and the
 screen times. Fields that only older lines hold besides (a word's `probe_verified`, a block's
 time budget, the caps on showings and extra items, "cap" reasons) are read by nothing.
+
+The `item_shown` line of a card holds what its back showed as the word's meaning and where
+that came from (`card_back`, written by `app/card_back.py`; None for an item that is no card).
+The key was added on 2026-12-25 and no line was rewritten: a card's line without it is of a
+card that showed the gloss of the word's assignment.
 """
 
 from __future__ import annotations
@@ -138,6 +143,9 @@ class Showing:
     corrections: set[str] = field(default_factory=set)  # the corrections already taken
     # A finished extra item's observation in the learner's log (None: none was written).
     observation: str | None = None
+    # A card's back as its line logged it (`app/card_back.py`: the meaning shown and its
+    # source); None for an item that is no card, and for a card shown before backs were logged.
+    card_back: dict | None = None
     # a finished item's screens with the page visible, as the page timed them
     seconds_on_screen: float = 0.0
 
@@ -159,6 +167,9 @@ class Block:
     expected_return_seconds: float
     seed: int
     trigger: str  # TRIGGER_SECTION_END or TRIGGER_MENU
+    # Where the reading after the block starts in its section (`first_section_ahead`): its
+    # first eojeol, or, from the menu, the first eojeol of the page that was on show.
+    first_eojeol_ahead: int = 0
     showings: list[Showing] = field(default_factory=list)
     ended: bool = False
     # word -> the expected seconds from a decision of this block to the reader's next meeting
@@ -173,6 +184,12 @@ class Block:
         """The last section read to its end when the block started: the section just read, or
         the one before the section being read (-1 when that is the first)."""
         return self.chapter if self.trigger == TRIGGER_SECTION_END else self.chapter - 1
+
+    @property
+    def first_section_ahead(self) -> int:
+        """The section the reader reads after the block: the next one, or, from the menu, the
+        rest of the one being read (from `first_eojeol_ahead` on)."""
+        return self.last_section_read + 1
 
     def return_seconds(self, word: str) -> float:
         """The expected seconds until the word's next opportunity for a review: its first
@@ -269,6 +286,7 @@ class LaneState:
             event["expected_return_seconds"],
             int(event["seed"]),
             event["trigger"],
+            event["position_eojeol"] if event["trigger"] == TRIGGER_MENU else 0,
         )
         for entry in event["reading_review_returns"]:
             block.reading_review_returns[entry["word"]] = entry["seconds"]
@@ -295,6 +313,7 @@ class LaneState:
         if showing.answer_scale != FOUR_BUTTON_SCALE:
             return
         showing.with_reveal, showing.probe = event["with_reveal"], event["probe"]
+        showing.card_back = event.get("card_back")  # absent before 2026-12-25 (module docstring)
         if showing.item == ITEM_EXTRA:
             extra = event["extra"]
             self.extra_items[showing.id] = ExtraItem(

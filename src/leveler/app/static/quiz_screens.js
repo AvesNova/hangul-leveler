@@ -211,7 +211,9 @@ const renderExamples = (entries) => entries.flatMap((entry) => [
 // meaning is shown, hidden: they give the meaning away. The breakdown of the word is fetched
 // when either is first opened and reused for the other. `opened(action)` is told each time
 // one is opened ("definitions_opened" or "examples_opened"); none for the previous item
-// shown again. An item with no meaning screen (a made-up word) has no sections.
+// shown again. An item with no meaning screen (a made-up word) has no sections. When the
+// meaning shown is the one the book uses, the server also sends the word's dictionary meaning
+// (`follow_up.dictionary_meaning`): it is the first line of "Definitions", fetched or not.
 export function showDictionary(item, opened) {
   hideDictionary();
   if (!item.follow_up.screens.includes("reveal")) return;
@@ -219,23 +221,26 @@ export function showDictionary(item, opened) {
   for (const [id, action] of Object.entries(SECTIONS)) {
     const section = element(id);
     const body = section.querySelector(".dictionary-body");
+    const dictionaryMeaning = id === "definitions" ? item.follow_up.dictionary_meaning : null;
+    const first = () => (dictionaryMeaning ? [text("p", dictionaryMeaning)] : []);
     const toggled = async () => {
       if (!section.open) return;
       if (opened) opened(action);
       if (body.dataset.loaded) return;
-      body.replaceChildren(text("p", "Loading\u2026"));
+      body.replaceChildren(...first(), text("p", "Loading\u2026"));
       // An answer that arrives after the card moved on belongs to an item no longer on show.
       const stillShown = () => section.ontoggle === toggled;
       try {
         const { entries } = await fetchBreakdown(item.word);
         if (!stillShown()) return;
-        const nodes = renderers[id](entries);
+        const nodes = [...first(), ...renderers[id](entries)];
         body.replaceChildren(...(nodes.length ? nodes : [text("p", id === "examples"
           ? "No example phrases." : "KRDict has no entry for this word.")]));
         body.dataset.loaded = "true";
       } catch {
         if (!stillShown()) return;
-        body.replaceChildren(text("p", "Could not load the dictionary. Close and open to retry."));
+        body.replaceChildren(
+          ...first(), text("p", "Could not load the dictionary. Close and open to retry."));
       }
     };
     section.ontoggle = toggled;

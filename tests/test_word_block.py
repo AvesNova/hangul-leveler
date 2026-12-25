@@ -780,7 +780,8 @@ def test_extra_items_have_no_limit_and_about_three_in_ten_have_a_reveal(blocks):
         with_reveal = line["with_reveal"]
         expected = {"screens": list(WITH_REVEAL if with_reveal else ["answer"])}
         assert item["follow_up"] == expected | {
-            "meaning": f"({item['word']})" if with_reveal else None
+            "meaning": f"({item['word']})" if with_reveal else None,
+            "dictionary_meaning": None,
         }
         shapes[with_reveal] += 1
         assert not MARKERS.search(json.dumps(item, ensure_ascii=False))
@@ -1932,7 +1933,7 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
         item = step["item"]
         # a quiz plan item's shape and the opaque id of the showing
         assert set(item) == {"showing", "word", "follow_up"}
-        assert set(item["follow_up"]) == {"screens", "meaning"}
+        assert set(item["follow_up"]) == {"screens", "meaning", "dictionary_meaning"}
         if items:  # the item before it, with its two taps, to change them
             before = step["previous"]
             assert before["item"] == list(items.values())[-1]
@@ -2009,7 +2010,11 @@ def test_every_item_is_one_of_two_shapes_and_never_says_what_kind_it_is(blocks, 
     first = client.get(url).json()["item"]
     assert first == step.to_dict()["item"] and first["word"] == keep
     gloss = blocks.state.words[keep].gloss
-    assert first["follow_up"] == {"screens": ["answer", "reveal"], "meaning": gloss}
+    assert first["follow_up"] == {
+        "screens": ["answer", "reveal"],
+        "meaning": gloss,
+        "dictionary_meaning": None,  # the meaning shown is the dictionary's already
+    }
     item = answer(first, *AGAIN)
     # the clock stands still, so the failed card is not due: probe items fill the wait, then
     # extra items, until an extra item was seen with and without a reveal
@@ -2031,7 +2036,7 @@ def test_every_item_is_one_of_two_shapes_and_never_says_what_kind_it_is(blocks, 
     shapes = {}  # has a reveal -> the bare JSONs sent for such items
     for showing, item in sent.items():
         assert set(item) == {"showing", "word", "follow_up"}
-        assert set(item["follow_up"]) == {"screens", "meaning"}
+        assert set(item["follow_up"]) == {"screens", "meaning", "dictionary_meaning"}
         assert blocks.state.showings[showing].with_reveal == (
             item["follow_up"]["meaning"] is not None
         )

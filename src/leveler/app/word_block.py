@@ -29,6 +29,14 @@ when the item is shown, before any answer:
 The page learns the word, the screens and the meaning of an item and nothing else: not its
 kind, the lane, the lead, the first-card kind or the bucket.
 
+The meaning a card reveals is the one the reader is about to meet (`app/card_back.py`): the
+meaning in context stored for the word's next use in the reading after the block, as the
+reader's popup will show it there, and the word's dictionary meaning (the gloss of its
+assignment) when no use ahead has one. It is decided when the card is shown, by one rule for
+every lane, and logged on the card's `item_shown` line (`card_back`: the text, its source and
+why a dictionary meaning was shown); the page then gets the dictionary meaning too, for the
+card's Definitions section. An extra item reveals its dictionary meaning.
+
 Learner evidence (the observation log the learner model is fitted on), on the four buttons:
   - the first showing of a word's card and every extra item are written as ordinary
     vocabulary-quiz answers;
@@ -52,6 +60,7 @@ from pathlib import Path
 from threading import RLock, Thread
 from uuid import uuid4
 
+from leveler.app.card_back import SOURCE_MEANING_IN_CONTEXT, CardBack, CardBacks
 from leveler.app.reader import Reader, ReadingLog
 from leveler.app.word_candidates import WordCandidates
 from leveler.books.blocks import page_group_count
@@ -87,6 +96,7 @@ from leveler.lanes.state import (
     ExtraItem,
     LaneState,
     Showing,
+    TrackedWord,
 )
 from leveler.learner.log_annotations import FIELD_ANSWER, FIELD_SELF_GRADE, CorrectionRecord
 from leveler.learner.observations import (
@@ -139,9 +149,16 @@ class ShownItem:
     word: str
     screens: tuple[str, ...]
     meaning: str | None  # what the reveal shows; None for an item without one
+    # The word's dictionary meaning when the reveal shows another text (a card whose back shows
+    # the meaning the book uses): the first line of the card's Definitions section. Else None.
+    dictionary_meaning: str | None = None
 
     def to_dict(self) -> dict:
-        follow_up = {"screens": list(self.screens), "meaning": self.meaning}
+        follow_up = {
+            "screens": list(self.screens),
+            "meaning": self.meaning,
+            "dictionary_meaning": self.dictionary_meaning,
+        }
         return {"showing": self.showing, "word": self.word, "follow_up": follow_up}
 
 
@@ -210,6 +227,7 @@ class WordBlocks:
         self.reading_log = reading_log
         self.log = reading_log.path.parent / LOG_FILE
         self.candidates = WordCandidates(reader, bank)
+        self.card_backs = CardBacks(reader)
         self.record_evidence = record_evidence
         self.settings = settings or LaneSettings()
         self.now = now
@@ -507,13 +525,19 @@ class WordBlocks:
         Raises ValueError for a showing of a format that is no longer shown."""
         if showing.answer_scale != FOUR_BUTTON_SCALE:
             raise ValueError("an item in a format that is no longer shown")
+        if not showing.with_reveal:
+            return ShownItem(showing.id, showing.word, SCREENS_WITHOUT_REVEAL, None)
         if showing.item == ITEM_EXTRA:
-            gloss = self.state.extra_items[showing.id].gloss
-        else:
+            meaning, dictionary_meaning = self.state.extra_items[showing.id].gloss, None
+        else:  # a card: its back is what its line logged, whatever the text ahead is by now
             gloss = self.state.words[showing.word].gloss
-        if showing.with_reveal:
-            return ShownItem(showing.id, showing.word, SCREENS_WITH_REVEAL, gloss)
-        return ShownItem(showing.id, showing.word, SCREENS_WITHOUT_REVEAL, None)
+            back = showing.card_back
+            if back is None:  # shown before backs were logged: the gloss was the back
+                meaning, dictionary_meaning = gloss, None
+            else:
+                from_text = back["source"] == SOURCE_MEANING_IN_CONTEXT
+                meaning, dictionary_meaning = back["meaning"], gloss if from_text else None
+        return ShownItem(showing.id, showing.word, SCREENS_WITH_REVEAL, meaning, dictionary_meaning)
 
     def step(self, block: Block, showing: Showing) -> Step:
         """The step that shows `showing`, with the item finished last before it in the block."""
@@ -573,8 +597,26 @@ class WordBlocks:
             **timing_fields(item.timing if item else None),
             memory=tracked.memory.to_dict() if tracked and tracked.memory else None,
             extra=extra,
+            card_back=(
+                self.card_back(block, tracked).to_dict()
+                if item is not None and item.item == ITEM_CARD
+                else None
+            ),
         )
         return self.step(block, self.state.showings[showing_id])
+
+    def card_back(self, block: Block, word: TrackedWord) -> CardBack:
+        """What the back of the word's card shows in `block`: the meaning in context of the
+        word's next use in the reading after the block and the written sections after it,
+        else the gloss of its assignment (`app/card_back.py`). The same for every lane: the
+        lane is not looked at."""
+        return self.card_backs.back(
+            self.reader.books()[block.book],
+            word.word,
+            word.gloss,
+            block.first_section_ahead,
+            block.first_eojeol_ahead,
+        )
 
     def draw_extra_item(self, block: Block) -> tuple[dict, bool] | None:
         """The `extra` field of the showing of a new extra item, and whether the item has a

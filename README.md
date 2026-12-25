@@ -145,6 +145,20 @@ or whether it is a card, a probe or an extra item.
   FSRS review, the word's first showing included. The grade (`lanes/memory.py: card_grade`):
   Known then Known is Good, Guess then Known is Hard, everything else is Again; the second
   tap can lower the grade, never raise it.
+- **The back of a card** shows the meaning the reader is about to meet
+  (`src/leveler/app/card_back.py`): the meaning in context stored for the word's next use in
+  the reading after the block and the written sections after it (`rewrite/meanings.py` wrote
+  it; no model is called for a card). It is read by the rule the reader's popup uses
+  (`books/rewritten.py: current_meanings`), so the card and a tap on the page show the same
+  text. When a later use ahead has a clearly different meaning (the two share no word), the
+  first such meaning follows after a semicolon: two at most. A word with no stored meaning for
+  any use ahead (it is not in the text ahead, or its section's meanings are missing) shows its
+  dictionary meaning, the `gloss` of its assignment, as every card did before 2026-12-25. One
+  rule for every lane. The card's `item_shown` line keeps what was shown: `card_back` holds
+  the text (`meaning`), its `source` (`meaning_in_context` or `dictionary`), why a dictionary
+  meaning was shown (`fallback`: `no_coming_use` or `no_stored_meaning`), the uses the text
+  came from and where they were looked for. With a meaning in context on show, the dictionary
+  meaning is the first line of the card's Definitions section.
 - **A probe item** (the yardstick probe of a word in lanes D and E, which have no cards) is
   screen 1 only: logged, no review.
 - **An extra item** (below) has a reveal three times in ten (`extra_reveal_share`).

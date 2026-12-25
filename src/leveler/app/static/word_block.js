@@ -26,7 +26,8 @@ let open = false;
 let finished = null;
 let itemShown = false; // whether the block on show has shown an item
 let startedAt = ""; // local ISO time the block was opened on this page
-let item = null; // the item on show: {showing, word, follow_up: {screens, meaning}}
+// The item on show: {showing, word, follow_up: {screens, meaning, dictionary_meaning}}.
+let item = null;
 // The item answered before it: {item, responses: {answer, self_grade}} (its two taps).
 let previous = null;
 let responses = null;
