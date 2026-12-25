@@ -159,6 +159,9 @@ def test_a_sections_page_is_built_again_when_text_before_it_changes(tmp_path, le
     _, rewrite = _write_rewrite(settings, SCHOOL)
     reader = _reader(settings)
     before = _page(reader, rewrite, 2)
+    # its refresh in the background is done before the text changes: run after, it would save
+    # the page of the new text, which the restarted reader below must not find
+    reader.background.wait()
     assert _school(before) == pytest.approx(1 - 0.5 / 3)
     title, body = reader.chapters(rewrite)[2]
     restarted = _reader(settings)
