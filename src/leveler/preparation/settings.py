@@ -85,7 +85,10 @@ class PreparationSettings:
     # `reader_window_hours`, the work under way counted at its pieces' ceilings
     reader_usd_per_window: float = 3.0
     reader_window_hours: float = 24.0
-    book_usd: float = 30.0  # every part of one book in all (experiments not counted)
+    # Every part of one book in all (experiments not counted): a base and so much per prepared
+    # section (`book_ceiling`), so a runaway on a young book is caught early
+    book_base_usd: float = 1.0
+    book_usd_per_section: float = 0.20
     books_at_once: int = 1  # wanted books prepared at the same time
     # Free failures (nothing paid): the probe of the provider is tried again after these many
     # seconds, then every last one, each spread by up to `free_retry_spread` either way; a
@@ -100,3 +103,10 @@ class PreparationSettings:
     # More wall time than this between two looks of the server's probe loop: the computer slept,
     # and the schedule of every provider waited for starts again from its fast end
     slept_seconds: float = 60.0
+
+
+def book_ceiling(settings: PreparationSettings, prepared_sections: int) -> float:
+    """The book's ceiling in US dollars after `prepared_sections`: the sections whose retelling
+    is done (published), or, of a book read as written, whose record is done (its retelling
+    costs almost nothing)."""
+    return settings.book_base_usd + settings.book_usd_per_section * prepared_sections

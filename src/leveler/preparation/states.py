@@ -61,7 +61,7 @@ from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_r
 from leveler.books.glossary.store import active_list, active_run, glossary_dir
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug
 from leveler.books.word_record import load_record
-from leveler.preparation.books import read_choice
+from leveler.preparation.books import RETOLD, read_choice
 from leveler.preparation.locks import at_work
 from leveler.preparation.outcomes import (
     CLEARED,
@@ -85,7 +85,7 @@ from leveler.preparation.parts import (
     TOLERATED,
 )
 from leveler.preparation.retry import CEILING, network_state, waiting_providers
-from leveler.preparation.settings import PreparationSettings
+from leveler.preparation.settings import PreparationSettings, book_ceiling
 from leveler.preparation.spending import (
     ReaderSpending,
     Spending,
@@ -253,6 +253,7 @@ class _Context:
     reader: ReaderSpending
     reserved: float  # by the work under way
     term_list_through: int  # the last chapter the active list reaches (-1: none)
+    book_usd: float  # the book's ceiling (`settings.book_ceiling`)
     resumes: list[datetime] = field(default_factory=list)  # when work waiting for money goes on
 
     def state(self, part: str, piece, done: bool, prerequisites: list[PartState]) -> PartState:
@@ -296,7 +297,7 @@ class _Context:
         if state.state not in (NOT_STARTED, FAILED_STATE) or ceiling <= self.money_left:
             return state
         settings, left = self.settings, max(self.money_left, 0.0)
-        book_left = settings.book_usd - self.spending.total - self.reserved
+        book_left = self.book_usd - self.spending.total - self.reserved
         if book_left < ceiling:
             when = "it goes on when the book's ceiling is raised"
         else:
@@ -366,8 +367,9 @@ def book_status(
     through = None if active is None else active.through_chapter
     spent = spending(private_repo, source, ids, next_term_step(source_path))
     reader = reader_spending(private_repo, moment, timedelta(hours=settings.reader_window_hours))
-    context = _context(private_repo, source, settings, spent, reader, holding, through)
     choice = read_choice(source_path.parent)
+    prepared = _prepared_sections(choice.reading, reader_path, len(ids))
+    context = _context(private_repo, source, settings, spent, reader, holding, through, prepared)
     status = BookStatus(
         source,
         reader_path.parent.name,
@@ -406,6 +408,7 @@ def _context(
     reader: ReaderSpending,
     holding: str | None,
     through: int | None,
+    prepared: int,
 ) -> _Context:
     from leveler.books.glossary.store import code_version
 
@@ -430,11 +433,13 @@ def _context(
         for piece in pieces
     )
     ceiling = settings.reader_usd_per_window
-    money_left = min(ceiling - reader.total, settings.book_usd - spent.total) - reserved
+    book_usd = book_ceiling(settings, prepared)
+    money_left = min(ceiling - reader.total, book_usd - spent.total) - reserved
     stop = resume = None
-    if spent.total >= settings.book_usd:
+    if spent.total >= book_usd:
         stop = (
-            f"the book's ceiling of ${settings.book_usd:.2f} is reached (${spent.total:.3f}); "
+            f"the book's ceiling of ${book_usd:.2f} is reached (${spent.total:.3f}, "
+            f"{prepared} sections prepared); "
             "it goes on when the ceiling is raised"
         )
     elif money_left <= 0:
@@ -458,6 +463,7 @@ def _context(
         reader,
         reserved,
         -1 if through is None else through,
+        book_usd,
         [] if resume is None else [resume],
     )
 
@@ -593,6 +599,18 @@ def _prepared(source_path: Path, rewrites: Path, planned: list[str]) -> set[str]
         if current[chapter] is not None and record["fingerprint"] == current[chapter]:
             done.add(section_id)
     return done
+
+
+def _prepared_sections(reading: str, reader_path: Path, published: int) -> int:
+    """The sections of the book prepared so far (`settings.book_ceiling`): those published, or,
+    of a book read as written, those published whose record is done."""
+    if reading == RETOLD:
+        return published
+    chapters = reader_chapters(reader_path) if reader_path.is_file() else []
+    return sum(
+        has_record(reader_path, number, title, body)
+        for number, (title, body) in enumerate(chapters[:published])
+    )
 
 
 def _made_without_model(book_path: Path, chapter: int, title: str, body: str) -> bool:

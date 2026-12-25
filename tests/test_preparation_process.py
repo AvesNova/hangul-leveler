@@ -123,12 +123,12 @@ def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(tmp_pat
 
         with monkeypatch.context() as patch:
             pipeline = Pipeline(directory, patch)
+            # the book's ceiling out of the way: these calls cost more than real ones
+            base = replace(PreparationSettings(), book_base_usd=100.0)
+            tight = {**base.ceilings_usd}
             if questions_ceiling is not None:
-                base = PreparationSettings()
-                tight = {**base.ceilings_usd, QUESTIONS: questions_ceiling}
-                patch.setattr(
-                    work, "PreparationSettings", lambda: replace(base, ceilings_usd=tight)
-                )
+                tight[QUESTIONS] = questions_ceiling
+            patch.setattr(work, "PreparationSettings", lambda: replace(base, ceilings_usd=tight))
             patch.setattr(roles, "make_provider", lambda name, m, **o: FakeProvider(m, fn=model))
             pipeline.check()
             if crash:

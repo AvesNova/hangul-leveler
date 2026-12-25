@@ -225,8 +225,9 @@ def test_a_ceiling_reached_is_a_stop_with_its_reason(app):
     # what the reader's or the book's ceiling holds waits: it is never made without a model
     assert status.chapter_states[BREAKS][0].state == WAITING
     assert status.sections[2].parts[RECORD].state == WAITING
-    whole = PreparationSettings(book_usd=0.04)
-    assert "the book's ceiling of $0.04 is reached" in book_status(private, "story", whole).stop
+    whole = PreparationSettings(book_base_usd=0.01, book_usd_per_section=0.01)  # 3 published
+    stop = book_status(private, "story", whole).stop
+    assert "the book's ceiling of $0.04 is reached ($0.050, 3 sections prepared)" in stop
 
 
 def test_a_piece_whose_ceiling_is_more_than_the_money_left_waits_with_when(app):
@@ -249,7 +250,7 @@ def test_a_piece_whose_ceiling_is_more_than_the_money_left_waits_with_when(app):
     assert "waits for money" in message and "it goes on at" in message
     fits = PreparationSettings(reader_usd_per_window=1.0)  # $0.95 left: the breaks fit
     assert book_status(private, "story", fits).chapter_states[BREAKS][0].state == NOT_STARTED
-    low_book = PreparationSettings(book_usd=0.30)  # the book's ceiling leaves $0.25
+    low_book = PreparationSettings(book_base_usd=0.30, book_usd_per_section=0.0)  # $0.25 left
     held = book_status(private, "story", low_book).chapter_states[BREAKS][0]
     assert held.held and "when the book's ceiling is raised" in held.reason
 
@@ -315,10 +316,12 @@ def test_a_book_read_as_written_is_prepared_like_a_retold_one(app, tmp_path, cap
     status = book_status(private, "plain")
     assert (status.reader_book, status.reading) == ("plain-rewrite", AS_WRITTEN)
     assert status.ready_sections == 0
+    assert status.money_left == pytest.approx(1.0)  # the base of the book's ceiling
     write_book(private / "books", "plain", tmp_path / "run2", [section(0, 1, "아침이다.")])
+    assert book_status(private, "plain").money_left == pytest.approx(1.0)  # no record yet
     write_code_records(app.state.reader, "plain-rewrite", [0])
     status = book_status(private, "plain")
-    assert status.ready_sections == 1
+    assert status.ready_sections == 1 and status.money_left == pytest.approx(1.2)
     main(["prepare", "status", "plain", "--private-repo", str(private)])
     assert "plain (as written, read as plain-rewrite): 1 of " in capsys.readouterr().out
 

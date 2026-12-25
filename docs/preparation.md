@@ -157,7 +157,12 @@ check together, so a long extension can stop at that ceiling before its chapter.
 one series: its latest failure beyond the chapter it reaches is the state of every chapter not
 listed yet, so a later chapter coming due does not try it again sooner (a possibly paid failure
 waits for a page view). The reader has one ceiling over all
-their books, $3 in any 24 hours (rolling, not a calendar day), and a book one in all ($30). What
+their books, $3 in any 24 hours (rolling, not a calendar day), and a book one in all that grows
+with it: $1 plus $0.20 per prepared section (`book_base_usd`, `book_usd_per_section`,
+`settings.book_ceiling`), so a runaway on a young book stops early. A prepared section is one
+published (its retelling done) or, of a book read as written, published with its per-word record
+(its retelling costs a cent or less); experiments are not counted. The pilot book at 33 sections
+had spent $4.70 of its $7.60. What
 was spent comes from the ledgers, plus the possibly paid failures. These replace milestone 1's
 rule of at most 3 paid stale records per run.
 
@@ -180,6 +185,8 @@ Known and left as is:
 - Possibly paid charges are never cleared: on a flaky connection, a direct retelling at the
   reader's edge that fails mid-stream about 12 times ($0.08 each) reaches the $1 ceiling and
   stops that section until the ceiling is raised.
+- The book's ceiling grows only as sections are prepared: a book whose spending outruns $0.20 a
+  section (about 1.4 times the pilot's) ends `waiting` until the owner raises the setting.
 - The reader's and the book's ceilings are not reserved atomically between the server's thread
   and a work process that ends: the overshoot is at most one check's reservations.
 - One lost call of the ambiguity pass is charged once per section in it.
