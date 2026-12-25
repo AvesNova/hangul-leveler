@@ -99,16 +99,9 @@ def _private_repo(args: argparse.Namespace) -> Path:
 
 
 def _status(args: argparse.Namespace) -> None:
-    from dataclasses import replace
-
-    from leveler.preparation.parts import RETELLING
-    from leveler.preparation.settings import PreparationSettings
-
     private_repo = _private_repo(args)
-    base = PreparationSettings()
-    settings = replace(base, ceilings_usd={**base.ceilings_usd, RETELLING: args.retelling_ceiling})
     try:
-        status = book_status(private_repo, args.book, settings)
+        status = book_status(private_repo, args.book)
     except ValueError as error:
         raise SystemExit(str(error)) from None
     if args.json:
@@ -120,9 +113,7 @@ def _status(args: argparse.Namespace) -> None:
 def _inputs(args: argparse.Namespace):
     from leveler.preparation.work import Inputs
 
-    return Inputs(
-        _private_repo(args), args.lexicon, args.observations, args.facts, args.retelling_ceiling
-    )
+    return Inputs(_private_repo(args), args.lexicon, args.observations, args.facts)
 
 
 def _check(args: argparse.Namespace) -> None:
@@ -163,8 +154,7 @@ def add_parser(sub) -> None:
     from leveler.cli import DATA_DIR, DEFAULT_LEXICON
     from leveler.learner.cli import model_arguments
     from leveler.preparation.decide import WITHOUT_MODEL
-    from leveler.preparation.parts import RETELLING
-    from leveler.preparation.settings import BATCH, DIRECT, PreparationSettings
+    from leveler.preparation.settings import BATCH, DIRECT
 
     prepare = sub.add_parser("prepare", help="A book's preparation for its reader")
     prepare_sub = prepare.add_subparsers(dest="prepare_command", required=True, metavar="<action>")
@@ -173,24 +163,14 @@ def add_parser(sub) -> None:
         p.add_argument("book", help="A book slug: the source book or its rewritten copy")
         p.add_argument("--private-repo", type=Path, help="Default: the private data checkout")
 
-    def ceiling_argument(p: argparse.ArgumentParser) -> None:
-        p.add_argument(
-            "--retelling-ceiling",
-            type=float,
-            default=PreparationSettings().ceilings_usd[RETELLING],
-            help="US dollars one section's retelling may cost (the server's --write-ahead)",
-        )
-
     def work_arguments(p: argparse.ArgumentParser) -> None:
         p.add_argument("--lexicon", type=Path, default=DEFAULT_LEXICON)
         model_arguments(p)
-        ceiling_argument(p)
 
     p = prepare_sub.add_parser(
         "status", help="The state of every part of every section of a book (no model call)"
     )
     book_argument(p)
-    ceiling_argument(p)
     p.add_argument("--json", action="store_true", help="The status as the server sends it")
     p.set_defaults(handler=_status)
 

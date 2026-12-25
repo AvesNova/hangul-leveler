@@ -94,8 +94,7 @@ failure is noted as a permanent failure (a fault that repeats cannot start the s
 and again). The term list is extended through the chapter of the section at its depth (`books
 glossary run --through-chapter`), so no step meets a chapter beyond the list.
 
-The server (`app/preparer.py`, `leveler app --write-ahead USD`, the retelling's ceiling per
-section) checks the chosen books when it starts and when the reader is shown a page; it also
+The server (`app/preparer.py`, `leveler app --prepare`) checks the chosen books when it starts and when the reader is shown a page; it also
 probes the providers waited for. All of it runs in one thread of the server's own: a request
 that stores the reader's events only says a page was shown and returns, never waiting for the
 preparation, its files or the network. The thread publishes the status of each book prepared
@@ -152,7 +151,9 @@ every call and poll whether the reader came close, and is then made directly.
 ## Ceilings and failures
 
 Every piece has a ceiling in US dollars over all its tries (settings: about five times its median
-direct cost; the retelling's is the server's `--write-ahead`). The term list's piece is the step
+direct cost; the retelling's is the owner's $0.40 a section, and a book read as written has a
+retelling ceiling of its own, `as_written_retelling_usd`, $0.05, since it calls no rewriter). The
+term list's piece is the step
 of its run the list goes on with (`<run>/step-N`): a step that stopped is asked again in the same
 run, so its tries add up whichever chapter the reader is at. Its work is one command, though:
 the step's room is the `--max-cost` of every step it extends the list by and of its recall
@@ -186,7 +187,7 @@ the thread checks the chosen books again at the first such time (`resume_at`).
 Known and left as is:
 
 - Possibly paid charges are never cleared: on a flaky connection, a direct retelling at the
-  reader's edge that fails mid-stream about 12 times ($0.08 each) reaches the $1 ceiling and
+  reader's edge that fails mid-stream about 5 times ($0.08 each) reaches the $0.40 ceiling and
   stops that section until the ceiling is raised.
 - The book's ceiling grows only as sections are prepared: a book whose spending outruns $0.20 a
   section (about 1.4 times the pilot's) ends `waiting` until the owner raises the setting.
@@ -201,8 +202,8 @@ Known and left as is:
 with `books_at_once` above 1 the reader's ceiling could be passed by at most the reservations of
 the other books under way.
 
-A piece at its own ceiling is `stopped`: a higher ceiling lets it go on (the retelling's:
-`--write-ahead` and a restart; the others': `ceilings_usd` in `preparation/settings.py`);
+A piece at its own ceiling is `stopped`: a higher ceiling lets it go on (`ceilings_usd` or
+`as_written_retelling_usd` in `preparation/settings.py`, then a restart of the server);
 `leveler prepare retry` does not. The reader's or the book's ceiling makes the work `waiting`
 with the reason and the time it goes on (when enough of the window's spending has left it); it
 never makes a record without a model, which is only for the record's own ceiling or its own

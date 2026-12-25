@@ -36,7 +36,7 @@ def repo(tmp_path, monkeypatch):
 def preparer_of(repo, prober, monkeypatch) -> tuple[Preparer, list[str]]:
     """A preparer whose checks are only noted."""
     checked: list[str] = []
-    preparer = Preparer(AppSettings(private_repo=repo, write_ahead_max_cost=0.75), prober=prober)
+    preparer = Preparer(AppSettings(private_repo=repo, prepare_books=True), prober=prober)
     monkeypatch.setattr(preparer, "_check", lambda book, page_view, shown: checked.append(book))
     return preparer, checked
 

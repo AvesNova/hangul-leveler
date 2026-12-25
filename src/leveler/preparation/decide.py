@@ -129,10 +129,11 @@ def decide(
         for (piece, state), distance in zip(pieces, distances, strict=True):
             candidates.append((distance, part, piece, state, route(part, distance, settings)))
     left = status.money_left
+    ceilings = settings.ceilings(status.reading)
     kept = []
     for candidate in sorted(candidates, key=lambda c: (c[0], PARTS.index(c[1]))):
         distance, part, piece, _, _ = candidate
-        ceiling = settings.ceilings_usd[part]
+        ceiling = ceilings[part]
         if ceiling > left:
             if held is not None:
                 held.append(

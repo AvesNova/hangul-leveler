@@ -93,7 +93,7 @@ class Pipeline:
             lexicon=tmp_path / "lexicon.csv",
             observations=tmp_path / "observations.jsonl",
             facts=tmp_path / "facts.json",
-            write_ahead_max_cost=0.75,
+            prepare_books=True,
         )
         self.inputs = Preparer(self.settings).inputs
         self.preparer = Preparer(self.settings, start=self._start, prober=self._probe)
@@ -428,7 +428,7 @@ def test_a_ceiling_reached_is_a_stop_with_its_reason_and_a_record_is_made_withou
     assert pipeline.check(page_view=True) == []  # a stop is not tried again
     messages = pipeline.trouble()
     (message,) = [m for m in messages if f"the {RETELLING} of 1 pieces stopped" in m]
-    assert "--write-ahead" in message and "prepare retry" not in message  # what helps
+    assert "ceilings_usd['retelling']" in message  # what helps, and not `prepare retry`
 
 
 def test_work_that_ends_without_its_artefact_is_not_started_again_and_again(pipeline, monkeypatch):

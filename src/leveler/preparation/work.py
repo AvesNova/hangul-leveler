@@ -56,18 +56,15 @@ READING_RUN = "reading"  # rewrite/ahead.py
 
 @dataclass(frozen=True)
 class Inputs:
-    """What the work runs with: the server's inputs, and the retelling's ceiling per section
-    (the server's `write_ahead_max_cost`)."""
+    """What the work runs with: the server's inputs."""
 
     private_repo: Path
     lexicon: Path
     observations: Path
     facts: Path
-    retelling_ceiling: float
 
     def settings(self) -> PreparationSettings:
-        base = PreparationSettings()
-        return replace(base, ceilings_usd={**base.ceilings_usd, RETELLING: self.retelling_ceiling})
+        return PreparationSettings()
 
     def model_arguments(self) -> list[str]:
         return [
@@ -80,7 +77,6 @@ class Inputs:
         return [
             *(sys.executable, "-c", "from leveler.cli import main; main()"),
             *("prepare", *arguments, *self.model_arguments()),
-            *("--retelling-ceiling", str(self.retelling_ceiling)),
         ]
 
     def app_settings(self):
@@ -126,7 +122,7 @@ def do_work(inputs: Inputs, book: str, work: Work) -> None:
         noted: set = set()
 
         def fail(pieces: list, error: BaseException) -> None:
-            _note(inputs, settings, book, work.part, pieces, error)
+            _note(inputs, settings, status, work.part, pieces, error)
             noted.update(pieces)
 
         with reusing_paid_work():
@@ -215,7 +211,10 @@ def _done(status: BookStatus, part: str, piece) -> bool:
     return True  # the section is no longer planned (the chapter was cut otherwise): nothing owed
 
 
-def _note(inputs: Inputs, settings, book: str, part: str, pieces: list, error: BaseException):
+def _note(
+    inputs: Inputs, settings, status: BookStatus, part: str, pieces: list, error: BaseException
+):
+    book = status.book
     kind = failure_kind(error)
     reason = f"{type(error).__name__}: {error}"
     fields: dict = {}
@@ -227,7 +226,7 @@ def _note(inputs: Inputs, settings, book: str, part: str, pieces: list, error: B
         if part == TERM_LIST:  # the step the list was being extended by when it failed
             fields["step"] = next_term_step(inputs.private_repo / "books" / book / "book.md")
     elif kind == CEILING:
-        fields["ceiling_usd"] = settings.ceilings_usd[part]
+        fields["ceiling_usd"] = settings.ceilings(status.reading)[part]
     for piece in pieces:
         where = {"chapter": piece} if part in CHAPTER_PARTS else {"section": piece}
         note_failure(inputs.private_repo, book, part, kind, reason, **where, **fields)
@@ -247,7 +246,8 @@ def _run_part(inputs: Inputs, settings, status: BookStatus, work: Work, fail) ->
     published = [section.section_id for section in status.sections if section.published]
     source_path = inputs.private_repo / "books" / book / "book.md"
     spent = spending(inputs.private_repo, book, published, next_term_step(source_path))
-    left = {piece: spent.room(part, piece, settings.ceilings_usd[part]) for piece in pieces}
+    ceiling = settings.ceilings(status.reading)[part]
+    left = {piece: spent.room(part, piece, ceiling) for piece in pieces}
 
     way_of = dict(zip(work.pieces, work.routes, strict=True))
 

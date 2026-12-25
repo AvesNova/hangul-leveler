@@ -17,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from leveler.lanes.settings import LaneSettings
+from leveler.preparation.books import AS_WRITTEN
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
@@ -60,12 +61,13 @@ def _parts() -> dict[str, PartCost]:
 
 def _ceilings() -> dict[str, float]:
     # US dollars one piece may cost in all, every try counted: about five times the median
-    # direct cost and above the most any piece has cost so far
+    # direct cost and above the most any piece has cost so far (the retelling: the owner's
+    # $0.40 a section, 2026-12-25, five times its median; one Opus-era section cost $0.70)
     return {
         TERM_LIST: 0.25,
         BREAKS: 0.50,
         QUESTIONS: 0.15,
-        RETELLING: 0.75,
+        RETELLING: 0.40,
         AMBIGUITY: 0.05,
         RECORD: 0.25,
     }
@@ -81,6 +83,9 @@ class PreparationSettings:
     reading_minutes_per_section: float = 30.0
     parts: dict[str, PartCost] = field(default_factory=_parts)
     ceilings_usd: dict[str, float] = field(default_factory=_ceilings)
+    # The retelling of a book read as written (no rewriter call: one fact check of the source
+    # text, often a stored reply, and the quiz's answers; under a cent so far)
+    as_written_retelling_usd: float = 0.05
     # Every part of every book of the reader (one reader: all the books) in the last
     # `reader_window_hours`, the work under way counted at its pieces' ceilings
     reader_usd_per_window: float = 3.0
@@ -103,6 +108,12 @@ class PreparationSettings:
     # More wall time than this between two looks of the server's probe loop: the computer slept,
     # and the schedule of every provider waited for starts again from its fast end
     slept_seconds: float = 60.0
+
+    def ceilings(self, reading: str) -> dict[str, float]:
+        """part -> US dollars one piece of it may cost, for a book of this `reading`."""
+        if reading == AS_WRITTEN:
+            return {**self.ceilings_usd, RETELLING: self.as_written_retelling_usd}
+        return dict(self.ceilings_usd)
 
 
 def book_ceiling(settings: PreparationSettings, prepared_sections: int) -> float:

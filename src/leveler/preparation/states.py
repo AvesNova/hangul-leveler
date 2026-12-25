@@ -254,6 +254,7 @@ class _Context:
     reserved: float  # by the work under way
     term_list_through: int  # the last chapter the active list reaches (-1: none)
     book_usd: float  # the book's ceiling (`settings.book_ceiling`)
+    ceilings: dict[str, float]  # part -> a piece's ceiling for this book (`settings.ceilings`)
     resumes: list[datetime] = field(default_factory=list)  # when work waiting for money goes on
 
     def state(self, part: str, piece, done: bool, prerequisites: list[PartState]) -> PartState:
@@ -264,7 +265,7 @@ class _Context:
             return PartState(RUNNING)
         if self.stop is not None:  # waits: never made without a model for a ceiling not its own
             return PartState(WAITING, self.stop)
-        ceiling = self.settings.ceilings_usd[part]
+        ceiling = self.ceilings[part]
         if self.spending.room(part, piece, ceiling) <= 0:
             reason = f"its ceiling of ${ceiling:.2f} is reached by possibly paid failures"
             return PartState(STOPPED, reason, by_ceiling=True)
@@ -369,7 +370,9 @@ def book_status(
     reader = reader_spending(private_repo, moment, timedelta(hours=settings.reader_window_hours))
     choice = read_choice(source_path.parent)
     prepared = _prepared_sections(choice.reading, reader_path, len(ids))
-    context = _context(private_repo, source, settings, spent, reader, holding, through, prepared)
+    context = _context(
+        private_repo, source, settings, spent, reader, holding, through, prepared, choice.reading
+    )
     status = BookStatus(
         source,
         reader_path.parent.name,
@@ -409,6 +412,7 @@ def _context(
     holding: str | None,
     through: int | None,
     prepared: int,
+    reading: str,
 ) -> _Context:
     from leveler.books.glossary.store import code_version
 
@@ -426,9 +430,10 @@ def _context(
             nothing_to_ask.add((line["section"], line["source_run"]))
     working = {part: at_work(private_repo, source, part) for part in PARTS if part != holding}
     working = {part: pieces for part, pieces in working.items() if pieces is not None}
+    ceilings = settings.ceilings(reading)
     # the work under way may still spend what its pieces were given: that much is reserved
     reserved = sum(
-        spent.room(part, piece, settings.ceilings_usd[part])
+        spent.room(part, piece, ceilings[part])
         for part, pieces in working.items()
         for piece in pieces
     )
@@ -443,7 +448,7 @@ def _context(
             "it goes on when the ceiling is raised"
         )
     elif money_left <= 0:
-        resume = reader.room_at(ceiling, reserved + min(settings.ceilings_usd.values()))
+        resume = reader.room_at(ceiling, reserved + min(ceilings.values()))
         stop = (
             f"the reader's ceiling of ${ceiling:.2f} per {settings.reader_window_hours:g} hours "
             f"is reached (${reader.total:.3f} paid, ${reserved:.3f} reserved by the work under "
@@ -464,6 +469,7 @@ def _context(
         reserved,
         -1 if through is None else through,
         book_usd,
+        ceilings,
         [] if resume is None else [resume],
     )
 

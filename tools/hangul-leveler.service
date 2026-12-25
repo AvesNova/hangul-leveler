@@ -17,9 +17,9 @@ After=graphical-session.target
 
 [Service]
 WorkingDirectory=%h/avesnova/hangul-leveler/hangul-leveler
-ExecStart=%h/.local/bin/with-secrets anthropic -- %h/.local/bin/uv run --extra anthropic leveler app --tailscale --write-ahead 1
-# --write-ahead: the US dollars one section's retelling may cost; the server prepares the
-# wanted books (src/leveler/app/preparer.py). A stop or restart ends the server only: the work
+ExecStart=%h/.local/bin/with-secrets anthropic -- %h/.local/bin/uv run --extra anthropic leveler app --tailscale --prepare
+# --prepare: the server prepares the wanted books (src/leveler/app/preparer.py), within the
+# ceilings of src/leveler/preparation/settings.py. A stop or restart ends the server only: the work
 # processes it started (`leveler prepare work`) stay in this unit's group and finish their
 # piece (src/leveler/preparation/work.py `start_process`).
 KillMode=process

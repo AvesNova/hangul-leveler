@@ -22,7 +22,7 @@ at a time.
 
 Only the books chosen now are prepared (`preparation.books.chosen_books`, the one rule of every
 check): wanted, at most `books_at_once` of them, those the reader was shown most recently.
-Nothing is prepared when the server runs without a retelling ceiling (`write_ahead_max_cost`).
+Nothing is prepared unless the server runs with `--prepare` (`prepare_books`).
 """
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ from leveler.app.settings import AppSettings
 from leveler.preparation.books import chosen_books
 from leveler.preparation.ledger import LEDGER_FILE
 from leveler.preparation.outcomes import OUTCOMES_FILE
-from leveler.preparation.parts import RETELLING
 from leveler.preparation.retry import (
     probe,
     probe_faulted,
@@ -74,15 +73,9 @@ class Preparer:
     def __init__(self, settings: AppSettings, start: Start = start_process, prober: Probe = probe):
         self.private_repo = settings.private_repo
         self.inputs = (
-            None
-            if settings.write_ahead_max_cost is None
-            else Inputs(
-                settings.private_repo,
-                settings.lexicon,
-                settings.observations,
-                settings.facts,
-                settings.write_ahead_max_cost,
-            )
+            Inputs(settings.private_repo, settings.lexicon, settings.observations, settings.facts)
+            if settings.prepare_books
+            else None
         )
         self.start_work = start
         self.prober = prober
@@ -395,11 +388,6 @@ def _remedy(book: str, part: str, by_ceiling: bool) -> str:
     """What lets a stopped part go on."""
     if not by_ceiling:
         return f"`leveler prepare retry {book}` tries again."
-    if part == RETELLING:
-        return (
-            "A higher ceiling lets it go on: the server's --write-ahead (US dollars per section's "
-            "retelling), then a restart."
-        )
     return (
         f"A higher ceiling lets it go on: `ceilings_usd[{part!r}]` in preparation/settings.py; "
         "nothing else does (`prepare retry` does not)."
