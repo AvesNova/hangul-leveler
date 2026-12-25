@@ -653,9 +653,50 @@ was a homograph, and the labels are one annotator's.
   shows names, invented terms with their gloss, the ambiguity pass's decisions (homographs and
   reading corrections) and joins, each block with the terms of its step; without one, the plain
   Resolver output (joins included). The chapter version is a hash of the chapter's text alone
-  (`blocks.section_version`), so bookmarks, marks and popup meanings stay with the chapter when
-  a name, a join or a correction changes its units: a mark goes to the unit that now holds its
-  position, a meaning is shown where its unit still has the same written form and lemma.
+  (`blocks.section_version`), so bookmarks and marks stay with the chapter when a name, a join
+  or a correction changes its units: a mark goes to the unit that now holds its position.
+- **Read text:** the reader view is what a section's per-word record is made from (§3.5). Once
+  a text has its record, the app shows the record's units, not `shown_units`: a later change
+  of the terms list or the analysis no longer changes a text that was ready to read.
+
+### 3.5 The per-word record
+
+Code in `books/word_record.py` (the record, its store) and `rewrite/meanings.py` (the step that
+writes it). One record per section of text the reader reads, `books/<slug>/words/NN.json`,
+written once when the section is ready: for a retold section after the ambiguity pass, for a
+section read as the book has it by the same command (`leveler rewrite meanings BOOK --chapter
+N`). It replaces the words pass (deleted) and the stored popup meanings.
+
+- **What an entry says:** the position, the text as written, the kind (`word`, `unknown`,
+  `name`, `invented`, `grammar`), the dictionary form and word class, the distinct word
+  (`text/lexicon/words.py`; a compound: the word of each part), how the word was settled
+  (`dictionary`: the spelling and word class leave one; `model`; `default`: several possible
+  and the model chose none, so the most basic), the analysis's form when the model corrected
+  it, the meaning here, a grammar piece's construction, and the analyser's morphemes so the
+  page is drawn without analysing again.
+- **The words call:** every content word is listed with its dictionary form and written form;
+  a word whose spelling and exact word class leave several distinct words has them lettered
+  under it, each with up to six equivalents and the start of its definition. The reply gives
+  the meaning here, the letter, and only where the listing is wrong a `dictionary_form` or a
+  `kind` (`name`, `invented`, `part`). One more round asks again what was skipped or is still
+  open. The instructions take the reading language and the explaining language as inputs and
+  name no kind of book.
+- **Rules applied by code,** each decision counted in the record's `counts`:
+  a letter settles the word; no letter leaves the most basic word, marked `default` (it is
+  shown, counted and taught as that word, with the model's meaning for the sentence); a new
+  dictionary form is taken only when the dictionary or the word list knows it; `name` and
+  `invented` are taken only for a form the dictionary does not have, and such a unit is then
+  shown and counted like a listed name or invented term; a `part` is joined to the touching
+  unit before it.
+- **Frozen:** a text's record is never written twice by the pipeline. `--remake` writes it
+  again on purpose (`--kind words` or `--kind grammar` for one call) and prints every position
+  whose kind, dictionary form, word, meaning or construction changed. A section whose text is
+  written again (a mend) gets a new record; the old one is kept under `words/replaced/` and
+  still reads the pages that showed the old text.
+- **Readers:** the page and popups (`app/reader.py`), the reading evidence
+  (`Reader.units_of_shown_page`), the card candidates and backs (`app/word_candidates.py`,
+  `app/card_back.py`). A text without a record (a draft, a section not ready) is analysed by
+  code: every word the most basic word of its spelling, no meanings in context.
 
 ## 4. What is removed
 

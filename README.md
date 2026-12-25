@@ -124,7 +124,11 @@ When the reader reaches the end of the written text, the next section's assignme
 (`assignment_skipped`, reason `section_not_written_yet`) and the page says that the next section
 is not written yet, then that it is ready; going on from there opens a second block for the
 section just read: it assigns the new section's words and shows the cards that fell due in the
-wait. Sections further ahead that are not written yet are left for a later block. A section the
+wait. Sections further ahead that are not written yet are left for a later block. A written
+section whose text has no per-word record yet offers no words either: which distinct word a
+position is, is settled by the record, and a card of the word code alone reads there could
+never meet its word. It is skipped the same way (reason `section_has_no_word_record`) and
+assigned by a later block once the record is written. A section the
 reader had already opened, or the one just read, has `sections_before` null: no lead is possible
 and its lane B and C words get the `after` first card.
 
@@ -149,11 +153,12 @@ or whether it is a card, a probe or an extra item.
   tap can lower the grade, never raise it.
 - **The back of a card** shows the meaning the reader is about to meet
   (`src/leveler/app/card_back.py`): the meaning in context stored for the word's next use in
-  the reading after the block and the written sections after it (`rewrite/meanings.py` wrote
-  it; no model is called for a card). It is read by the rule the reader's popup uses
-  (`books/rewritten.py: current_meanings`), so the card and a tap on the page show the same
-  text. When a later use ahead has a clearly different meaning (the two share no word), the
-  first such meaning follows after a semicolon: two at most. A word with no stored meaning for
+  the reading after the block and the written sections after it (the per-word record of those
+  sections holds it, `books/word_record.py`; no model is called for a card). A card is of one
+  distinct word: a use of another word with the same spelling is not its use. The popup reads
+  the same record, so the card and a tap on the page show the same text. When a later use
+  ahead has a clearly different meaning (the two share no word), the first such meaning
+  follows after a semicolon: two at most. A word with no stored meaning for
   any use ahead (its uses are all behind the reader, or the meanings of the sections ahead are
   missing) shows the meaning the book used last: the stored meaning of its latest use behind
   the reader that has one, and that one alone, so a card reviewed after the word's last use
@@ -393,7 +398,8 @@ leveler rewrite run BOOK --max-cost USD       # retell the chapters section by s
 leveler rewrite run BOOK --max-cost USD --publish   # ... and write the book the reader reads
 leveler rewrite next BOOK --max-cost USD      # retell and publish the next reading section
 leveler rewrite next BOOK --max-cost USD --until-ahead 7   # ... one section, only if fewer than 7 written sections follow the reader
-leveler rewrite meanings BOOK --chapter N --kind words --max-cost USD  # popup meanings
+leveler rewrite meanings BOOK --chapter N --max-cost USD   # the per-word record of a section: what each word is and means
+leveler rewrite meanings BOOK --chapter N --remake --kind words --max-cost USD   # development: re-make it, print what changed
 leveler rewrite ambiguity BOOK-rewrite --max-cost USD   # is a listed term the name or the word?
 leveler rewrite quiz-filter RUN_DIR --max-cost USD      # rerun the closed-book quiz filter
 leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs to the blind page

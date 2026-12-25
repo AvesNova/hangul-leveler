@@ -28,7 +28,9 @@ Does the lead change how often the reader opens the word's gloss when the word i
   own section, else 0. As built: the meetings are the reading reviews of the scheduler
   (`lanes/reading_reviews.py`); the first meeting is the occurrence of the word in its section
   whose earliest review is first, and it is opened when any review of that occurrence is a tap
-  or a check. A unit with no meeting in a counted section is an error, not a missing value.
+  or a check. A unit with no meeting in a counted section is an error, not a missing value
+  (but for a word that is not in its section's per-word record, which is left out and counted:
+  amendment of 2026-12-25 on the distinct word).
 - **Model:** logit P(Y = 1) = logit(p) + a_s + g * L, where p is the word's forecast tap chance
   logged at assignment (fixed before the outcome), L its lead in sections, and a_s one intercept
   per set of leads that was possible for its section (`sections_before` 0-1: {0}; 2-3: {0, 2};
@@ -154,3 +156,55 @@ has read no outcome), and without reading any outcome.
 - **What did not change.** Lane assignment, the draw of the lead, which sections count, the
   scheduler and its grades, the logging of reviews, and every definition in this plan. The
   change is by date and not by arm.
+
+### 2026-12-25: a card is of one distinct word, not of a spelling
+
+Made on 2026-12-25 KST at N = 9 counted sections, before the first look (look 0: the analysis
+has read no outcome), and without reading any outcome.
+
+- **What changed.** Until this change a tracked word was a spelling: its card, its reviews by
+  reading and its first meeting counted every word written so. With it a tracked word is one
+  distinct word of the dictionary (`src/leveler/text/lexicon/words.py`; two different words
+  that share a spelling are two, the senses and forms of one word are one), and every text
+  that is read has a per-word record that says which distinct word each position is
+  (`src/leveler/books/word_record.py`). The lanes log names a word by its distinct word's
+  identity; a card still shows the spelling.
+- **The words already assigned.** Each got one identity, by a rule that reads the word, its
+  section and that section's record and nothing else: a word from a section's text is the
+  distinct word of the first position of that section's record whose dictionary form is the
+  word's spelling; a word from outside the book is the most basic word of its spelling and
+  word class (the dictionary's level, then its order). For a word that is the only one of its
+  spelling nothing changes; a word whose spelling several distinct words share is now a card
+  of one of them.
+- **A word that is not in its section's record is left out of the looks, and counted.** The
+  analysis at assignment can have read a word in a section that the section's record says is
+  not there (a form of another word, or the text cut otherwise). Such a word keeps its card, as
+  the most basic word of its spelling, but the card taught a word that does not stand in its
+  section, so there is no meeting to measure. The owner decided on 2026-12-25, before any look
+  (look 0), that such a word is left out of the primary analysis and of every secondary table,
+  and that every look report states how many were left out (one number, not by lead, first
+  card or lane). The rule reads the section's record and the assignment only, never an answer,
+  a tap or any other outcome (`lead_time_analysis.words_not_in_their_record`). Every other
+  unit with no meeting in a counted section is still an error that stops the look.
+- **A section is assigned once its text has its record.** From this change a written section
+  offers words to track only once its text has its per-word record, so a word drawn from a
+  section's text is a word of that section's record. A section without one is skipped
+  (`assignment_skipped`, reason `section_has_no_word_record`) and assigned by a later block
+  once it has it, as a section that was not written yet is.
+- **Meetings.** A meeting of a tracked word, for the scheduler's reviews by reading and for
+  the first meeting of this plan, is an occurrence of its distinct word. An occurrence of
+  another word of the same spelling is no meeting and no review. The reviews by reading
+  already logged stay with the card they were given to.
+- **Every lane alike.** The rules look at the word, its spelling and the record of the text,
+  never at the lane, the lead or `first_card`, and they apply to every tracked word from the
+  same moment.
+- **Why.** The owner decided that every distinct word is tracked on its own: two words that
+  share a spelling are learned separately, and a card of one says nothing of the other.
+- **What is logged.** The conversion rewrote every name of a word in
+  `reader/word_lanes.jsonl` from the spelling to the identity and changed nothing else in any
+  line; the log as it was is kept beside the conversion script in the private repository's
+  commit tagged `format-v7`. The answers the word blocks wrote to the learner's log got the
+  key `distinct_word`. The conversion prints how many of each it changed when it is run.
+- **What did not change.** Lane assignment, the draw of the lead, which sections count, the
+  scheduler, its grades and every card's memory, and the logged outcomes. The change is by
+  date and not by arm.

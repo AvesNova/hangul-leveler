@@ -119,6 +119,36 @@ reader; a separate `books/` package is part of the target structure.
   repo, one event per line: the data is a log by nature, each session adds a few readable lines,
   backups are small pushes, and at one learner's scale it loads in milliseconds. Derived values
   (frequency rank, θ) are computed, not stored.
+- **A word is a distinct word.** What the learner model tracks, what reading evidence is booked
+  under and what a card teaches is a *distinct word*: two words that share a spelling (the
+  dictionary's homonyms, "eye" and "snow") are two; the senses, uses and conjugated forms of
+  one word are one. It is named by an identity every consumer treats as opaque
+  (`text/lexicon/words.py`): the dictionary's own permanent id of the word's first entry
+  (`krdict:72704`), or `spelled:<form>` for a word no entry explains. The id is the
+  dictionary's, so it survives a rebuild of our tables, and it says nothing of the language.
+  Should a new dictionary join the entry an identity names to another word, a record's
+  identity is read as that word (`WordIndex.canonical`), while a card word, which is compared
+  as stored with the words of the texts, is refused until the lanes log is converted
+  (`WordIndex.require_canonical`, checked when the lanes state is loaded and at a look).
+  An occurrence a stored page has with no unit at its place in the record or the analysis is
+  booked under its stored form as spelled, not under the most basic word of that spelling as a
+  bare quiz answer is (a known difference; no logged occurrence is in that case today).
+  Code alone gives a unit the most basic word its dictionary form can be in the analyser's exact
+  word class (`WordIndex.default`); in text that is read, the per-word record says which word
+  each position is.
+- **The per-word record** (`books/<slug>/words/NN.json`, `books/word_record.py`): one record per
+  section of text the reader reads, one entry per tappable position: what stands there (word,
+  unknown word, name, invented word, grammar), which distinct word it is and how that was
+  settled, and what it means here. Written once, when the section becomes ready
+  (`rewrite/meanings.py`: the words call picks among lettered homonyms and corrects the
+  analysis where it is wrong, the grammar call explains the grammar; `docs/glossary.md` §3.5),
+  for a retold section and a section read as the book has it by the same code. The page, the
+  popups, the reading evidence and the cards read it and nothing else; the analyser does not run
+  again for a recorded text. `leveler rewrite meanings --remake` (development) writes a record
+  again and prints what changed.
+- **An answer names its distinct word or none.** `distinct_word` of an observation is the
+  identity the answer is about when the asker knew it (a card of a word of a text), else null: a
+  spelling shown alone (the bare quiz) counts for the most basic word of that spelling.
 - **The answer scale.** Every vocabulary answer carries a required `answer_scale`, the buttons
   its taps were given on, written right before `answer`: `know_familiar_new` (three buttons:
   `answer` is `know` / `familiar` / `new`, then a reveal question that depends on it) or
@@ -555,7 +585,7 @@ weight lets a stronger break win over evenness. `--section-sizes` sets smaller s
 book's first sections while its difficulty is unknown. Sections already rewritten are kept as
 they are and only the rest of the chapter is planned. The first two sections, split evenly at 800, ended at breaks both
 models rated 0–1, and read as ending at random. Each section becomes one chapter of the
-rewritten book (`books/<slug>-rewrite/`). A word's repeat count is its lemma's uses within one
+rewritten book (`books/<slug>-rewrite/`). A word's repeat count is its distinct word's uses within one
 section's length (750 eojeol, `SECTION_LENGTH_EOJEOL`) of text before it, read or not, section
 and chapter breaks ignored: a section is scored after that much of the sections before it,
 written or planned (`learner/repeat_curve.py`, docs/learner_model_design.md section 9). The
@@ -649,7 +679,8 @@ the next writer prepares the section itself.
    the greatest chapter the reader has been shown may change (the reader fetches the next one
    ahead). Each mended section gets a new line in
    `sections.jsonl` (a `mend` attempt and a `mended` entry), the book is republished and the
-   mended sections' meanings are written again.
+   mended sections' per-word records are written again (the record of the replaced text is kept
+   under `words/replaced/`, for the pages shown from it).
    `natural` writes every paragraph again as Korean
    prose (the editor's role, without the source or the reader's level) and takes a new
    paragraph only when it costs the reader no more than a small margin of expected taps. Other
@@ -773,6 +804,9 @@ rewrite from a book the learner wants to read before building the whole chapter 
   `content` (words), `grammar` (particles, endings, affixes, copula, auxiliary and grammatical
   bound nouns), `title` (an address term right after a name: 양 군 씨 님 선생 선생님 형 언니 오빠 누나
   양반, closed list in `text/tags.py`) and `name` (a name or placeholder such as A, X, ㄱ). The
+  kinds come from the text's per-word record when it has one (a recorded word or unknown word
+  is `content`, a name or invented word `name`, grammar `grammar` or `title`), else from the
+  code's analysis. The
   server computes each popup: a content word shows its dictionary meanings first; a particle or
   ending shows the KRDict definition (its English equivalent is only a romanisation), with the
   label "particle", "ending" or "grammar point"; a title shows its KRDict gloss; a name shows
@@ -882,6 +916,26 @@ finished. The following features come after the developer-reading baseline.
 - Own thin provider adapters (Anthropic native + OpenAI-compatible/OpenRouter) over LiteLLM or a
   framework: caching and effort are exactly where generic layers are loosest, and we need every
   call logged in one format.
+
+- Per distinct word, not per spelling or per sense (owner, 2026-12-25): homonyms are different
+  words to learn, senses of one word are learned together, and sense-level tracking would need
+  sense decisions no dictionary table and no cheap model call gives reliably. The identity is
+  the dictionary's entry id, not a spelling with a number of ours, so nothing we rebuild can
+  shift it.
+- One frozen record per read text over analysing again at every use: the page, the evidence and
+  the cards cannot disagree when all three read one stored answer, and an analysis or prompt
+  change cannot silently re-book what was read. The price is a development command to re-make a
+  record on purpose.
+- The record's checking rides in the words call the section already paid for, not in a call of
+  its own: the model reads the same passage once; the extra is the lettered candidates in the
+  prompt and three optional fields in the reply.
+- Known ties to the languages, recorded so they are not deepened: entries of different word
+  classes are joined into one distinct word by a shared equivalent in the explaining language;
+  the prompt's examples are per explaining language (`MEANING_EXAMPLES`); the grammar call's
+  prompt still names its language.
+- A distinct word's frequency rank is its spelling's (the lists count spellings). The rarer word
+  of a spelling is therefore forecast as easier than it is until evidence about it arrives: a
+  known systematic bias, left as it is until a per-word frequency exists.
 
 ## 9. Open questions
 
