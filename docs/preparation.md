@@ -210,6 +210,12 @@ Known and left as is:
 - Possibly paid charges are never cleared: on a flaky connection, a direct retelling at the
   reader's edge that fails mid-stream about 5 times ($0.08 each) reaches the $0.40 ceiling and
   stops that section until the ceiling is raised.
+- Sections never cross chapters (`rewrite/sections.py`), so a book whose chapters are far
+  shorter than a section gets one small section per chapter, each with its own quiz and the
+  fixed costs of every part (the-hand-in-the-darkness: 11 chapters of 66 to 231 words;
+  online-short-stories: 18 chapters, 10 of them under 100 words). At the parts' median costs
+  such a section costs about $0.26 with its chapter's parts, more than the $0.20 the book's
+  ceiling grows by, so its room shrinks section by section.
 - The book's ceiling grows only as sections are prepared: a book whose spending outruns $0.20 a
   section (about 1.4 times the pilot's) ends `waiting` until the owner raises the setting.
 - The reader's and the book's ceilings are not reserved atomically between the server's thread
