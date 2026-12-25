@@ -332,6 +332,10 @@ def build_parser() -> argparse.ArgumentParser:
     from leveler.books.cli import add_parser as add_books_parser
 
     add_books_parser(sub)
+
+    from leveler.preparation.cli import add_parser as add_prepare_parser
+
+    add_prepare_parser(sub)
     return parser
 
 

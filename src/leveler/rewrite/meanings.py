@@ -785,3 +785,21 @@ def write_section_record(
         entries,
         dict(sorted(counts.items())),
     )
+
+
+def record_without_model(reader, book: str, chapter: int) -> SectionRecord:
+    """The record of section `chapter`'s present text with no answer from a model (`model`
+    None): the code's analysis, each word the most basic one of its spelling, no meanings in
+    context. Made when the model's record of a section cannot be had, so the section can still be
+    read (`rewrite.cli._write_meanings`)."""
+    from leveler.app.reader import revision
+
+    analysed = reader.rendered_chapter(book, chapter, from_record=False)
+    lexicon = reader.lexicon(revision(reader.settings.lexicon))
+    counts: Counter = Counter()
+    entries = recorded_units(
+        analysed["layout"].paragraph_texts, analysed["units"], lexicon, {}, {}, counts
+    )
+    return SectionRecord(
+        analysed["version"], DEFAULT_LANGUAGES, None, None, entries, dict(sorted(counts.items()))
+    )

@@ -34,6 +34,7 @@ from leveler.app.unit_popups import UnitPopups
 from leveler.books.blocks import (
     PAGE_GROUP,
     Block,
+    book_title,
     page_group_count,
     section_version,
     split_blocks,
@@ -83,6 +84,7 @@ from leveler.learner.repeat_curve import (
     units_before,
 )
 from leveler.paths import git_commit
+from leveler.preparation.states import has_record, offered_sections
 from leveler.text import tags
 from leveler.text.analyser import READER_MODEL, Analyser, shared_analyser
 from leveler.text.lexicon import glosses
@@ -206,6 +208,8 @@ class Reader:
         self.preparation_lock = Lock()
         self.glossary_lock = Lock()
         self.model_lock = Lock()
+        self.ready_lock = Lock()
+        self.ready_counts: dict[str, tuple[tuple, int]] = {}  # book path -> (files, count)
         self.load_chapters = lru_cache(maxsize=16)(self._load_chapters)
         self.lexicon = lru_cache(maxsize=2)(self._load_lexicon)
         self.load_model = lru_cache(maxsize=1)(self._load_model)
@@ -370,8 +374,22 @@ class Reader:
         """Whether the present text of section `chapter` of the book at `path` has its
         per-word record (`books/word_record.py`)."""
         title, body = self.chapters(path)[chapter]
-        paragraphs = [block.text for block in split_blocks(body, title) if not block.image]
-        return load_record(path, chapter, section_version(title, paragraphs)) is not None
+        return has_record(path, chapter, title, body)
+
+    def ready_sections(self, path: Path) -> int:
+        """How many sections of the book at `path`, from the first, are offered to the reader
+        (`preparation.states.offered_sections`, the rule the status shows). Cached on the book's
+        text and its records' files."""
+        chapters = self.chapters(path)
+        key = (revision(path), tuple(record_revision(path, i) for i in range(len(chapters))))
+        with self.ready_lock:
+            cached = self.ready_counts.get(str(path))
+            if cached is not None and cached[0] == key:
+                return cached[1]
+        count = offered_sections(path, chapters)
+        with self.ready_lock:
+            self.ready_counts[str(path)] = (key, count)
+        return count
 
     def record_key(self, path: Path, chapter: int) -> RecordKey | None:
         """Names the per-word record stored for section `chapter` of the book at `path`, as it
@@ -525,16 +543,19 @@ class Reader:
         }
 
     def what_follows(self, path: Path, chapter: int) -> str:
-        """What comes after section `chapter`: "written" (the next section exists),
+        """What comes after section `chapter`: "written" (the next section is ready),
         "end_of_book" (an ordinary book's last chapter), "not_written_yet" (a rewritten book
-        whose source has later chapters) or "unknown" (a rewritten book written up to the
-        source's last chapter; the source may still have sections of it left). Cheap: it
-        reads the section list and the source's chapter count, and plans nothing."""
-        if chapter + 1 < len(self.chapters(path)):
+        whose next section is not ready yet: published without its record, or not written while
+        its source has later chapters) or "unknown" (a rewritten book written up to the source's
+        last chapter; the source may still have sections of it left). Cheap: it reads the
+        section list, the records' files and the source's chapter count, and plans nothing."""
+        if chapter + 1 < self.ready_sections(path):
             return "written"
         source = rewrite_source(path)
         if source is None:
             return "end_of_book"
+        if chapter + 1 < len(self.chapters(path)):
+            return "not_written_yet"  # published, its record not written yet
         source_chapters = len(self.chapters(source))
         if section_source_chapter(path, chapter) < source_chapters - 1:
             return "not_written_yet"
@@ -1047,10 +1068,6 @@ def recorded_spans(shown: ReadingEvent, units: dict[str, TappableUnit]) -> list[
     return spans
 
 
-def book_title(book: str) -> str:
-    return book.replace("-", " ").title()
-
-
 def reading_log_of(request: Request) -> ReadingLog:
     """The dev view (/dev/reader) logs apart from real reading (/reader)."""
     reader = request.app.state.reader
@@ -1069,14 +1086,16 @@ def library(request: Request):
         rewritten = rewrite_source(path) is not None
         if not dev and not rewritten:
             continue  # the reading view lists rewritten books only; the dev view lists all
-        titles = [title for title, _ in reader.chapters(path)]
-        if not titles:
-            continue
+        # only the sections that are ready: a section is offered once its record exists
+        titles = [title for title, _ in reader.chapters(path)][: reader.ready_sections(path)]
         last_view = last_views.get(book)
+        if not titles and last_view is None:
+            continue  # a book with a reading position stays, its place kept until it is ready
         books[book] = {
             "title": book_title(book),
             "chapters": titles,
-            "resume": last_view.chapter if last_view and last_view.chapter < len(titles) else None,
+            # kept when beyond the sections ready now: the reader waits there, not at the start
+            "resume": last_view.chapter if last_view else None,
             "first": next((i for i, title in enumerate(titles) if title.startswith("프롤로그")), 0),
             "word_blocks": rewritten,  # the word blocks of the experiment run in rewritten books
         }
@@ -1099,13 +1118,14 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
     reader = request.app.state.reader
     path = reader.books().get(book)
     chapters = reader.chapters(path) if path else []
-    if not 0 <= chapter < len(chapters):
+    ready = reader.ready_sections(path) if path else 0
+    if not 0 <= chapter < ready:  # a section that is not ready is not served
         raise HTTPException(status_code=404, detail="Chapter unavailable")
     title, body = chapters[chapter]
     data = reader.chapter_data(path, chapter, title, body, reading_log_of(request))
     reader.prepare_ahead(book, chapter + 1)  # the next section is ready before it is asked for
-    # The titles of the sections written so far: the page learns of one written while it is open.
-    data["chapters"] = [title for title, _ in chapters]
+    # The titles of the sections ready so far: the page learns of one made ready while it is open.
+    data["chapters"] = [title for title, _ in chapters[:ready]]
     data["following"] = reader.what_follows(path, chapter)
     return JSONResponse(data, headers=PRIVATE)
 

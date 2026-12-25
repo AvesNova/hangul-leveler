@@ -947,7 +947,13 @@ function openBook(book) {
   const { chapters, resume, first } = library.books[book];
   const last = book === library.legacy ? read("reader:resume", resume ?? first) : resume ?? first;
   const saved = read(resumeKey(book), last);
-  void openChapter(book, saved >= 0 && saved < chapters.length ? saved : first);
+  if (Number.isInteger(saved) && saved >= chapters.length) {
+    // the reader's place is a section not ready yet: wait there rather than go back to the start
+    bookSelect.value = book;
+    status.textContent = "The next section is not ready yet.";
+    return;
+  }
+  void openChapter(book, saved >= 0 ? saved : first);
 }
 
 const bookIds = Object.keys(library.books);

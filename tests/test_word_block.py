@@ -40,6 +40,7 @@ from leveler.scheduling.fsrs7 import STABILITY_MAX, Grade
 from leveler.text.lexicon.words import spelled
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
+from records import write_code_records
 
 START = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
 BOOK = "story-rewrite"
@@ -1247,6 +1248,7 @@ def test_a_block_from_the_menu_falls_back_on_its_share_of_half_an_hour(blocks):
 
 
 def test_the_menu_route_opens_a_block_of_the_dev_view_and_says_when_nothing_is_due(app, lexicon):
+    write_code_records(app.state.reader, BOOK)  # its sections are ready: the book is listed
     dev = app.state.dev_word_blocks
     dev.candidates = FakeCandidates(lexicon)
     dev.now = Clock()

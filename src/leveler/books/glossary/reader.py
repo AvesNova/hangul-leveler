@@ -226,6 +226,22 @@ class GlossaryRun:
         return loaded
 
 
+def names_up_to(glossary: GlossaryRun | None) -> Callable[[int], tuple[str, ...]]:
+    """A function giving the names and invented terms of `glossary` (the terms the reader
+    treats as names) first listed in a chapter up to the given one (0-based): one list for every
+    section of a chapter, and nothing from later chapters. A chapter the list is not accepted
+    through fails (`ChapterBeyondList`). No glossary: no names."""
+    terms = glossary.terms if glossary else None
+    named = [t for t in terms if not terms.is_title(t)] if terms else []
+
+    def up_to(chapter: int) -> tuple[str, ...]:
+        if glossary:
+            glossary.check_chapter(chapter)
+        return tuple(sorted(t.term for t in named if t.chapter <= chapter))
+
+    return up_to
+
+
 def description_versions(
     terms: TermList, step_records: Iterable[dict]
 ) -> dict[str, list[tuple[int, str]]]:

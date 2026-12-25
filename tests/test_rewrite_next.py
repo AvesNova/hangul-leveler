@@ -8,13 +8,18 @@ from types import SimpleNamespace
 
 import pytest
 
+from leveler.books.blocks import reader_chapters, text_version
 from leveler.books.glossary import rewrite_view
 from leveler.books.glossary.calls import Budget as SpendCeiling
+from leveler.books.glossary.calls import CostCeilingReached
 from leveler.books.rewritten import REWRITE_FILE
-from leveler.books.word_record import RECORDS_DIR, record_file
-from leveler.rewrite import ahead, cli, roles
+from leveler.books.word_record import RECORDS_DIR, SectionRecord, save_record
+from leveler.preparation.outcomes import MADE_WITHOUT_MODEL, last_failures, last_outcomes
+from leveler.preparation.states import RECORD_WITHOUT_MODEL, book_status, ready_prefix
+from leveler.rewrite import ahead, cli, meanings, roles
 from leveler.rewrite import library as library_module
 from leveler.rewrite.breaks import has_ratings, save_ratings
+from leveler.rewrite.meanings import DEFAULT_LANGUAGES
 from leveler.rewrite.plan import SectionPlan
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prepared import PREPARED_DIR, fingerprint, load_preparation
@@ -149,10 +154,11 @@ class Setup:
         self.on_meanings(arguments[0], chapters)
         if arguments[0] == "meanings":  # the step writes each section's per-word record
             book = self.repo / "books" / f"{BOOK}-rewrite" / "book.md"
+            texts = reader_chapters(book)
             for chapter in chapters:
-                record = record_file(book, chapter)
-                record.parent.mkdir(exist_ok=True)
-                record.write_text("{}")
+                version = text_version(*texts[chapter])
+                record = SectionRecord(version, DEFAULT_LANGUAGES, "fake/model", None, {})
+                save_record(book, chapter, record, remake=True)
 
     def sections(self, finished: dict | None = None, sizes: str = SIZES) -> list:
         """The book's sections planned around `finished` records (all chapters)."""
@@ -332,6 +338,7 @@ def test_a_failing_preparation_leaves_the_section_and_its_book_as_without_it(
     assert setup.next() == 0
     following = setup.sections()[1]
     assert f"preparing {following.id} failed" in capsys.readouterr().err
+    assert set(last_failures(setup.repo, BOOK)) == {("questions", following.id)}
     assert setup.prepared() == []
     (record,) = setup.records().values()
     _same_record(record, baseline[0])
@@ -457,6 +464,11 @@ def test_an_error_in_the_meanings_fails_the_process_after_the_section_was_publis
     assert [s["id"] for s in book["sections"]] == list(setup.records())
     assert not ahead.meanings_are_being_written(setup.run_dir)  # both locks ended with it
     assert not ahead.a_writer_is_at_work(setup.run_dir)
+    # the failure is a state of the section, not only a line of the process's log
+    (section_id,) = setup.records()
+    failures = last_failures(setup.repo, BOOK)
+    assert set(failures) == {("ambiguity", section_id)}
+    assert "the meanings reply was refused" in failures["ambiguity", section_id]["reason"]
 
 
 def test_a_section_left_without_meanings_gets_them_from_the_next_writer(setup):
@@ -499,3 +511,72 @@ def test_the_meanings_steps_are_made_in_batches_unless_told_to_call_directly(set
     assert seen[0] is not None and seen[1] is not None  # inside `calling_in_batches`
     assert seen[2] is None and seen[3] is None
     assert roles._direct_needed is None  # outside the command: direct again
+
+
+def _stale_records(setup: Setup, chapters: list[int]) -> None:
+    """Change the published text of `chapters`, as a mend does: their records are of the old
+    text (stale), as a mend leaves them when their remaking fails."""
+    records = list(setup.records().values())
+    for chapter in chapters:
+        records[chapter] = {**records[chapter], "paragraphs": [*records[chapter]["paragraphs"]]}
+        records[chapter]["paragraphs"][0] += " 더"
+    write_book(setup.repo / "books", BOOK, setup.run_dir, records)
+
+
+def _ready(setup: Setup) -> int:
+    book = setup.repo / "books" / f"{BOOK}-rewrite" / "book.md"
+    return ready_prefix(book, reader_chapters(book))
+
+
+def test_a_record_of_an_older_text_is_made_again_by_the_next_writer(setup):
+    """A mended section keeps its old record when its remaking fails; the catch-up asks by the
+    reader's own test (a record of the present text), not by whether a file exists."""
+    setup.command()
+    setup.command()
+    assert _ready(setup) == 2
+    _stale_records(setup, [0])
+    assert _ready(setup) == 0
+    setup.meanings_steps.clear()
+    setup.command()
+    assert ("meanings", [0]) in setup.meanings_steps and _ready(setup) == 3
+
+
+def test_a_record_the_model_cannot_give_is_made_without_one_and_the_section_is_ready(
+    setup, monkeypatch
+):
+    def ceiling(step, chapters):
+        if step == "meanings":
+            raise CostCeilingReached("the next call could pass $0.50")
+
+    def without_model(reader, book, chapter):
+        texts = reader_chapters(setup.repo / "books" / book / "book.md")
+        return SectionRecord(text_version(*texts[chapter]), DEFAULT_LANGUAGES, None, None, {})
+
+    monkeypatch.setattr(meanings, "record_without_model", without_model)
+    setup.on_meanings = ceiling
+    setup.command()  # the process does not fail: the section is readable
+    (section_id,) = setup.records()
+    assert _ready(setup) == 1
+    (line,) = last_outcomes(setup.repo, BOOK, MADE_WITHOUT_MODEL).values()
+    assert line["section"] == section_id and "could pass $0.50" in line["reason"]
+    status = book_status(setup.repo, BOOK)
+    assert status.sections[0].parts["record"].reason.startswith(RECORD_WITHOUT_MODEL)
+
+
+def test_many_stale_records_at_once_are_not_paid_through(setup, monkeypatch, capsys):
+    def without_model(reader, book, chapter):
+        texts = reader_chapters(setup.repo / "books" / book / "book.md")
+        return SectionRecord(text_version(*texts[chapter]), DEFAULT_LANGUAGES, None, None, {})
+
+    monkeypatch.setattr(meanings, "record_without_model", without_model)
+    for _ in range(3):
+        setup.command()
+    _stale_records(setup, [0, 1, 2])
+    monkeypatch.setattr(cli, "CATCH_UP_CHAPTERS", 1)
+    setup.meanings_steps.clear()
+    cli._catch_up_meanings(setup.arguments(), library_module.Library(None), setup.run_dir)
+    assert setup.meanings_steps == [("ambiguity", [0]), ("meanings", [0])]  # one paid
+    assert _ready(setup) == 3
+    made = last_outcomes(setup.repo, BOOK, MADE_WITHOUT_MODEL)
+    assert {section for _, section in made} == set(list(setup.records())[1:])
+    assert "get records made without a model" in capsys.readouterr().err

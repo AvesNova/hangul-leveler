@@ -16,19 +16,22 @@ from leveler.app.reader import BOOK, FROM_DISK, revision
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
-from leveler.books.word_record import SectionRecord, save_record
+from leveler.books.word_record import SectionRecord, record_file, save_record
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.text import tags
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
+from records import write_code_records
 
 
-def listed_in_reading_view(book):
-    """Make a test book count as rewritten (its own source); the reading view lists only those."""
+def listed_in_reading_view(book, reader):
+    """Make a test book count as rewritten (its own source), with its sections ready (each with
+    its per-word record); the reading view lists only those."""
     count = len(split_chapters(book.read_text(encoding="utf-8"), "책"))
     sections = [{"id": f"ch{index:02d}-s01-x"} for index in range(count)]
     info = {"source_book": book.parent.name, "sections": sections}
     (book.parent / REWRITE_FILE).write_text(json.dumps(info), encoding="utf-8")
+    write_code_records(reader, book.parent.name)
 
 
 def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
@@ -54,7 +57,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     book.parent.mkdir(parents=True)
     book.write_text("# 첫 장\n\n민지가 학교에 갔다.\n\n민지가 학교에 갔다.", encoding="utf-8")
     write_active_run(book, ["민지"])
-    listed_in_reading_view(book)
+    listed_in_reading_view(book, app.state.reader)
     collection = private / "books" / "story-collection" / "book.md"
     collection.parent.mkdir(parents=True)
     collection.write_text(
@@ -75,7 +78,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     # raw books are listed in the dev view only; the reading view lists rewritten books
     assert "Story Collection" in client.get("/dev/reader").text
     assert "Story Collection" not in client.get("/reader").text
-    listed_in_reading_view(collection)
+    listed_in_reading_view(collection, app.state.reader)
     assert "Story Collection" in client.get("/reader").text
     chapter = client.get(chapter_url)
     assert chapter.headers["cache-control"] == "no-store"
@@ -173,6 +176,13 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     assert library["active"] == "story-collection"
     assert library["books"][BOOK]["resume"] == 0
     assert library["books"]["story-collection"]["chapters"] == ["첫 장", "둘째 이야기"]
+    # a book whose sections are not ready again (their records are being made) stays listed
+    # where the reader was, not dropped or sent back to its start
+    record_file(book, 0).unlink()
+    page = client.get("/reader").text.split('id="reader-data">', 1)[1].split("</script>", 1)[0]
+    waiting = json.loads(page)["books"][BOOK]
+    assert (waiting["chapters"], waiting["resume"]) == ([], 0)
+    write_code_records(app.state.reader, BOOK)
 
     undo = {
         **reading_event,
@@ -347,17 +357,15 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     }
     write_book(private / "books", "story", tmp_path / "run", [record])
 
-    listed = client.get("/reader").text.split('id="reader-data">', 1)[1].split("</script>")[0]
-    assert list(json.loads(listed)["books"]) == ["story-rewrite"]
-    url = "/reader/books/story-rewrite/chapters/0"
-    data = client.get(url).json()
-    kinds = {word["lemma"]: word["kind"] for word in data["words"].values()}
-    assert kinds["민지"] == "name"  # the source book's names list
-    assert "gown" not in kinds  # an English gloss is never tappable
-    pieces = [piece for group in data["paragraphs"][0] for piece in group]
-    assert ["(gown)", None, True] in pieces
+    def listed() -> list[str]:
+        page = client.get("/reader").text
+        return list(
+            json.loads(page.split('id="reader-data">', 1)[1].split("</script>")[0])["books"]
+        )
 
-    # Meanings in context reach the popup by word id, from the per-word record of the text
+    # Published, but without its per-word record the section is not ready: not offered
+    url = "/reader/books/story-rewrite/chapters/0"
+    assert listed() == [] and client.get(url).status_code == 404
     reader = app.state.reader
     book = reader.books()["story-rewrite"]
     analysed = reader.rendered_chapter("story-rewrite", 0, from_record=False)
@@ -378,15 +386,22 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
         )
         return SectionRecord(text_version, DEFAULT_LANGUAGES, "m", None, entries)
 
-    school = next(key for key, word in data["words"].items() if word["lemma"] == "학교")
-    particle = next(key for key, word in data["words"].items() if word["lemma"] == "에")
-    assert data["context"] == {} and data["constructions"] == {}  # no record yet
-    # A record of another text of the section is not used: the chapter is analysed by code
-    # and has no meanings in context.
+    school = next(key for key, unit in analysed["units"].items() if unit.resolved.lemma == "학교")
+    particle = next(key for key, unit in analysed["units"].items() if unit.resolved.lemma == "에")
+    # A record of another text of the section does not make it ready
     save_record(book, 0, record_of("0" * 16, {school: "school"}))
-    other_text = client.get(url).json()
-    assert other_text["context"] == {} and other_text["words"] == data["words"]
-    save_record(book, 0, record_of(data["version"], {school: "school"}))
+    assert listed() == [] and client.get(url).status_code == 404
+    save_record(book, 0, record_of(analysed["version"]), remake=True)
+    assert listed() == ["story-rewrite"]
+    data = client.get(url).json()
+    assert data["context"] == {} and data["constructions"] == {}  # no meaning was written
+    kinds = {word["lemma"]: word["kind"] for word in data["words"].values()}
+    assert kinds["민지"] == "name"  # the source book's names list
+    assert "gown" not in kinds  # an English gloss is never tappable
+    pieces = [piece for group in data["paragraphs"][0] for piece in group]
+    assert ["(gown)", None, True] in pieces
+    # Meanings in context reach the popup by word id, from the per-word record of the text
+    save_record(book, 0, record_of(data["version"], {school: "school"}), remake=True)
     shown = client.get(url).json()
     assert shown["context"] == {school: "school"} and shown["constructions"] == {}
     # the page is the record's: every position, its kind and its distinct word
@@ -634,6 +649,12 @@ def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
 
     # Written up to the source's second chapter of three: the source has more text.
     write_book(private / "books", "story", tmp_path / "run", [section(0, 1), section(1, 1)])
+    reader = client.app.state.reader
+    write_code_records(reader, "story-rewrite", [0])
+    # the second section is published, without its record: it is being prepared
+    assert following("story-rewrite", 0) == "not_written_yet"
+    assert client.get("/reader/books/story-rewrite/chapters/1").status_code == 404
+    write_code_records(reader, "story-rewrite", [1])
     assert following("story-rewrite", 0) == "written"
     assert following("story-rewrite", 1) == "not_written_yet"
     assert client.get("/reader/books/story-rewrite/chapters/2").status_code == 404
@@ -642,6 +663,7 @@ def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
     write_book(
         private / "books", "story", tmp_path / "run", [section(0, 1), section(1, 1), section(2, 1)]
     )
+    write_code_records(reader, "story-rewrite", [2])
     assert following("story-rewrite", 1) == "written"
     assert following("story-rewrite", 2) == "unknown"
 

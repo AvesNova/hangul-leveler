@@ -9,6 +9,7 @@ from pathlib import Path
 from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import Block
+from leveler.books.glossary.reader import names_up_to
 from leveler.books.rewritten import rewritten_slug
 
 from .difficulty import SectionScorer
@@ -98,16 +99,7 @@ class Library:
         list for every section of a chapter, so the rewriter's prompts share it, and nothing
         from later chapters. A chapter the list is not accepted through fails
         (`ChapterBeyondList`)."""
-        glossary = self.reader.glossary(glossary_book)
-        terms = glossary.terms if glossary else None
-        named = [t for t in terms if not terms.is_title(t)] if terms else []
-
-        def up_to(chapter: int) -> tuple[str, ...]:
-            if glossary:
-                glossary.check_chapter(chapter)
-            return tuple(sorted(t.term for t in named if t.chapter <= chapter))
-
-        return up_to
+        return names_up_to(self.reader.glossary(glossary_book))
 
     def learner_fingerprint(self) -> str:
         learner = self.reader.learner()

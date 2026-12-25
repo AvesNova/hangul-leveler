@@ -22,6 +22,7 @@ from leveler.app.comparisons import Comparisons
 from leveler.app.comparisons import router as comparisons_router
 from leveler.app.computing import ResultsCache
 from leveler.app.dictionary import Dictionary
+from leveler.app.preparation_routes import router as preparation_router
 from leveler.app.quiz import QuizService, default_bank_loader
 from leveler.app.quiz_routes import router as quiz_router
 from leveler.app.reader import Reader, start_write_ahead_from_last_shown
@@ -163,6 +164,7 @@ def create_app(
     app.include_router(quiz_router)
     app.include_router(comparisons_router)
     app.include_router(reader_router)
+    app.include_router(preparation_router)
     app.include_router(reader_router, prefix="/dev")  # the dev view: same reader, own log
     app.include_router(word_block_router)
     app.include_router(word_block_router, prefix="/dev")

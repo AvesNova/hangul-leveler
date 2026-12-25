@@ -285,10 +285,10 @@ def test_a_meaning_is_used_only_from_the_record_of_the_text_the_section_has(stor
     assert backs.back(path, FRIEND, "friend; pal", 2).meaning == "friends"
     assert client.get(url).json()["context"][unit] == "friends"
 
-    # the section has no record: it is analysed by code and has no meanings in context; the
-    # back is then the meaning of the last use that has one
+    # the section has no record: it is not offered to the reader; the back is then the meaning
+    # of the last use that has one
     record_file(path, 2).unlink()
-    assert client.get(url).json()["context"] == {}
+    assert client.get(url).status_code == 404
     no_record = backs.back(path, FRIEND, "friend; pal", 2)
     assert (no_record.meaning, no_record.source, no_record.fallback) == (
         "friend",
@@ -299,7 +299,7 @@ def test_a_meaning_is_used_only_from_the_record_of_the_text_the_section_has(stor
     assert backs.back(path, FRIEND, "friend; pal", 3).meaning == "friend"  # nor as a last use
     # the stored record is of another text of the section: the same
     store(story, 2, {"친구": ["companion"]}, text_version="0" * 16)
-    assert client.get(url).json()["context"] == {}
+    assert client.get(url).status_code == 404
     assert backs.back(path, FRIEND, "friend; pal", 2) == no_record
     assert backs.back(path, FRIEND, "friend; pal", 3).meaning == "friend"
     assert backs.back(path, FRIEND, "friend; pal", 1).source == SOURCE_MEANING_IN_CONTEXT

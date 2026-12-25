@@ -19,6 +19,7 @@ import json
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from pathlib import Path
 
 from leveler.text.names import normalise
 
@@ -145,6 +146,23 @@ def section_version(title: str, paragraphs: list[str]) -> str:
     depends on the text alone, so bookmarks, marks and popup meanings stay with their section
     when the analysis of the text changes (a new name, a corrected lemma, a lexicon update)."""
     return hashlib.sha256(json.dumps([title, paragraphs]).encode()).hexdigest()[:16]
+
+
+def book_title(slug: str) -> str:
+    """The title a book is shown with, from its slug; also the title of a chapter that has no
+    heading."""
+    return slug.replace("-", " ").title()
+
+
+def reader_chapters(book_path: Path) -> list[tuple[str, str]]:
+    """(title, body) of each chapter of the book at `book_path`, as the reader splits it."""
+    return split_chapters(book_path.read_text(encoding="utf-8"), book_title(book_path.parent.name))
+
+
+def text_version(title: str, body: str) -> str:
+    """`section_version` of a chapter's title and body."""
+    paragraphs = [block.text for block in split_blocks(body, title) if not block.image]
+    return section_version(title, paragraphs)
 
 
 def split_blocks(body: str, title: str) -> list[Block]:

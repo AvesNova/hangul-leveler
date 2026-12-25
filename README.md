@@ -49,6 +49,7 @@ leveler score FILE --names FILE.names    # coverage, lookups (all, and first-tim
 leveler books add BOOK.epub --book-language ko --reading-language ko --explaining-language en
                                          # add a book (epub or Markdown): text, chapters, quality check, record; no model call (docs/intake.md)
 leveler books status SLUG                # what intake recorded, and how far the book's term list reaches
+leveler prepare status SLUG              # the state of every part of every section; no model call (docs/preparation.md)
 leveler books glossary run SLUG --through-chapter 2   # make or extend the term list by chapters (docs/glossary.md)
 leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다." --names names.txt
 leveler learner check --report PATH      # the model's checks: held-out words, later answers, calibration
