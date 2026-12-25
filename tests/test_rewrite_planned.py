@@ -260,7 +260,11 @@ def test_a_section_started_again_after_a_stop_decides_and_costs_as_if_never_stop
     assert [a.kind for a in again.attempts] == [a.kind for a in whole.attempts] == ["draft"]
     assert again.final.paragraphs == whole.final.paragraphs
     (stop,) = [c for c in again.plan["choices"] if c["kind"] == "stopped_at_cost_limit"]
-    assert stop == next(c for c in whole.plan["choices"] if c["kind"] == stop["kind"])
+    before = next(c for c in whole.plan["choices"] if c["kind"] == stop["kind"])
+    # the spend seen at the stop may count the draft's fact check or not, as the check running
+    # beside the pass has answered by then or not (a known limit, docs/preparation.md)
+    seen, seen_before = stop.pop("spent_usd"), before.pop("spent_usd")
+    assert stop == before and min(seen, seen_before) > limit
     whole_spent, _, again_spent = spent
     assert again_spent == pytest.approx(whole_spent) and whole_spent > limit
 
