@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from leveler.errors import Refusal
 from leveler.rewrite.difficulty import (
     ABOVE_LEVEL,
     AT_LEVEL,
@@ -83,7 +84,7 @@ def test_finished_sections_are_kept_and_only_the_rest_is_planned():
     sections = chapter_sections(4, "제목", paragraphs, strengths, finished, SIZES)
     assert sections[0].paragraphs == finished[0]
     assert [len(s.paragraphs) for s in sections] == [5, 4, 3]
-    with pytest.raises(SystemExit):
+    with pytest.raises(Refusal):
         chapter_sections(4, "제목", paragraphs, strengths, [tuple(paragraphs[1:3])], SIZES)
 
 

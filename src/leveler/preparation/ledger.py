@@ -27,11 +27,15 @@ A line:
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from uuid import uuid4
 
 from leveler.stored import append_jsonl, read_jsonl
 
@@ -153,3 +157,78 @@ def read_ledger(path: Path) -> list[dict]:
 def spent(lines: list[dict], part: str | None = None) -> float:
     """US dollars of the ledger lines, of one part or of all."""
     return sum(line["cost_usd"] for line in lines if part is None or line["part"] == part)
+
+
+# --- direct calls under way --------------------------------------------------
+
+IN_FLIGHT_DIR = "in_flight"
+
+
+class DirectCallNote:
+    """A note, in `rewrites/<book>/in_flight/`, that a direct call of `label` is being sent by
+    this process: written just before the request goes, removed once its reply is stored and
+    booked or its failure is known. A note left by a process that is gone (killed during the
+    call) means the call may have been paid for with nothing kept: the preparation counts it as
+    a possibly paid failure (`left_behind`)."""
+
+    def __init__(self, booking: Booking, label: str, log: Path):
+        self.booking, self.label, self.log = booking, label, log
+        self.path: Path | None = None
+
+    def sending(self) -> None:
+        directory = self.booking.private_repo / "rewrites" / self.booking.book / IN_FLIGHT_DIR
+        directory.mkdir(parents=True, exist_ok=True)
+        self.path = directory / f"{uuid4().hex}.json"
+        note = {
+            "part": self.booking.part,
+            "label": self.label,
+            "log": _log_name(self.booking, self.log),
+            "pid": os.getpid(),
+            "started": now(),
+        }
+        self.path.write_text(json.dumps(note) + "\n", encoding="utf-8")
+
+    def done(self) -> None:
+        if self.path is not None:
+            self.path.unlink(missing_ok=True)
+            self.path = None
+
+
+def count_left_behind(private_repo: Path, book: str, count: Callable[[dict], None]) -> int:
+    """`count(note)` once for every note left behind (`left_behind`), then remove it; returns
+    how many. Under a lock on the book's notes: two checks at once (the server's thread and a
+    work process that ends) count a note once."""
+    directory = private_repo / "rewrites" / book / IN_FLIGHT_DIR
+    if not directory.is_dir():
+        return 0
+    with (directory / ".counting").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file is closed
+        notes = left_behind(private_repo, book)
+        for path, note in notes:
+            count(note)
+            path.unlink(missing_ok=True)
+    return len(notes)
+
+
+def left_behind(private_repo: Path, book: str) -> list[tuple[Path, dict]]:
+    """The notes of direct calls whose process is gone (`DirectCallNote`)."""
+    directory = private_repo / "rewrites" / book / IN_FLIGHT_DIR
+    notes = []
+    for path in sorted(directory.glob("*.json")):
+        try:
+            note = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue  # its call ended (or it was counted) since the listing
+        if not _alive(note["pid"]):
+            notes.append((path, note))
+    return notes
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # another user's process of that number
+    return True

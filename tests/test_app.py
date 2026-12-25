@@ -59,10 +59,10 @@ def test_home_links_to_results_and_quiz(client):
     assert 'href="/results"' in page and 'href="/quiz"' in page
 
 
-def test_home_says_when_the_write_ahead_has_stopped(client, monkeypatch):
+def test_home_says_when_the_preparation_has_stopped(client, monkeypatch):
     assert 'role="alert"' not in client.get("/").text
-    message = "Writing ahead of story has stopped: 4 writers in a row ended"
-    monkeypatch.setattr(client.app.state.write_ahead, "trouble", lambda: [message])
+    message = "Preparing story has stopped: its ceiling of $3.00 a day is reached."
+    monkeypatch.setattr(client.app.state.preparer, "trouble", lambda: [message])
     assert f'<p class="error" role="alert">{message}</p>' in client.get("/").text
 
 
@@ -495,16 +495,23 @@ def test_app_version_follows_the_files(tmp_path, monkeypatch):
     assert assets.asset_version() != changed
 
 
-def test_the_server_checks_the_write_ahead_again_and_again_until_shutdown(settings, monkeypatch):
+def test_the_server_checks_at_start_then_probes_until_shutdown(settings, monkeypatch):
     calls = []
-    monkeypatch.setattr(
-        main_module, "start_write_ahead_from_last_shown", lambda *a: calls.append(a)
-    )
-    with TestClient(create_app(settings, write_ahead_check_seconds=0.02)):
+    preparer = main_module.Preparer
+
+    def probe_due(self, last_shown):
+        calls.append("probe")
+        time.sleep(0.05)  # a probe under way when the server stops is waited for
+
+    monkeypatch.setattr(preparer, "started", lambda self, last_shown: calls.append("started"))
+    monkeypatch.setattr(preparer, "probe_due", probe_due)
+    with TestClient(create_app(settings, probe_look_seconds=0.01)) as client:
         deadline = time.time() + 10
         while len(calls) < 3 and time.time() < deadline:
-            time.sleep(0.02)
-    assert len(calls) >= 3
+            time.sleep(0.01)
+        thread = client.app.state.preparer._thread
+    assert calls[0] == "started" and set(calls[1:]) == {"probe"}  # one check, then probes only
+    assert not thread.is_alive()  # stopped and joined at shutdown
     count = len(calls)
-    time.sleep(0.2)
-    assert len(calls) == count  # cancelled at shutdown
+    time.sleep(0.1)
+    assert len(calls) == count

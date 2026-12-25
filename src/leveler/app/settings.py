@@ -27,6 +27,6 @@ class AppSettings:
     backup_on_shutdown: bool = True
     prepare_plans_on_startup: bool = True  # load the bank and prepare the next quizzes at once
     backup_interval_seconds: float | None = 600  # while either log has changes; None: never
-    # Keep a rewritten book seven sections ahead of the reader, each section's run stopped at
-    # this many US dollars; None: never (app/write_ahead.py).
+    # Prepare the wanted books ahead of the reader (app/preparer.py), each section's retelling
+    # stopped at this many US dollars; None: never.
     write_ahead_max_cost: float | None = None

@@ -1,15 +1,21 @@
 """The state of every part of every section of a book, worked out from what is stored
 (docs/preparation.md). Nothing here is stored a second time, so a state cannot go stale.
 
-    done         the part's artefact exists for the text it belongs to
-    running      a process holds the lock of the work (rewrite/ahead.py: the writer's lock for a
-                 retelling, the meanings lock for the ambiguity answers and records)
-    failed       the latest outcome of the piece is a failure (outcomes.py) and the part is not
-                 done; the reason is shown
-    skipped      by design: the retelling of a book read as written; the ambiguity answers of a
-                 book with no term list (there is nothing to ask)
-    waiting      a prerequisite is not done
-    not_started  none of these
+    done                 the part's artefact exists for the text it belongs to
+    running              a process holds the part's lock and works on the piece (locks.py)
+    failed               the latest outcome of the piece is a failure (outcomes.py) that is
+                         tried again: at once (free, the network is back; or permanent, made by
+                         other code), or on a page view of the book (possibly paid)
+    waiting_for_network  a free failure while the provider's requests fail (retry.py): since
+                         when, and the probes tried
+    stopped              the piece's ceiling is reached, or a permanent failure of the code that
+                         runs, or the probe of the provider it waits for failed; the reason is
+                         shown
+    skipped              by design: the ambiguity answers of a book with no term list
+    waiting              a prerequisite is not done, or the reader's or the book's ceiling is
+                         reached, or what they leave is less than the piece's ceiling (`held`;
+                         the reason says when it goes on)
+    not_started          none of these
 
 Where each part's "done" comes from:
 
@@ -21,13 +27,16 @@ Where each part's "done" comes from:
     retelling   the section is in the published rewritten book (`rewrite.json`)
     ambiguity   a record of the section in the rewritten book's `glossary/ambiguity.jsonl`, made
                 with the active list, or the section's per-word record (made after the answers)
+                when no failure of the answers is noted since (one made without them)
     record      the per-word record of the section's present text (`books/word_record.py`);
-                one made without a model (outcomes.py) says so
+                one made without a model says so
 
-The rows of a retold book are its published sections, the sections prepared ahead of it with
-the present fingerprint, and the next section when its preparation failed after the book was
-last published. Sections not yet cut from their chapter have no row; the chapter parts are
-counted per chapter.
+The rows of a retold book are its published sections, then the sections planned in the source
+chapters whose breaks are rated (`rewrite.sections.cut_sections`, around the published ones),
+numbered on from them. Chapters not yet cut have no rows; the chapter parts are per chapter.
+
+A book is retold or read as written by the owner's choice (books.py). A book to retell that has
+no published section yet has only planned rows, from its first chapter.
 
 A section of a retold book is ready when the parts the reader needs (`parts.READER_NEEDS`) are
 done and every section before it is ready (`BookStatus.ready_sections`). A book read as written
@@ -37,16 +46,27 @@ is not prepared by this pipeline yet: every chapter is offered, as the app does
 
 from __future__ import annotations
 
+import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from leveler.books.blocks import reader_chapters, text_version
 from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_run_id
-from leveler.books.glossary.store import active_list, glossary_dir
+from leveler.books.glossary.store import active_list, active_run, glossary_dir
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug
 from leveler.books.word_record import load_record
-from leveler.preparation.outcomes import MADE_WITHOUT_MODEL, last_failures, last_outcomes
+from leveler.preparation.books import AS_WRITTEN, read_choice
+from leveler.preparation.locks import at_work
+from leveler.preparation.outcomes import (
+    CLEARED,
+    FAILED,
+    MADE_WITHOUT_MODEL,
+    piece_of,
+    read_outcomes,
+)
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
@@ -58,40 +78,65 @@ from leveler.preparation.parts import (
     RECORD,
     RETELLING,
     TERM_LIST,
+    TOLERATED,
 )
+from leveler.preparation.retry import CEILING, network_state, waiting_providers
+from leveler.preparation.settings import PreparationSettings
+from leveler.preparation.spending import (
+    ReaderSpending,
+    Spending,
+    next_term_step,
+    reader_spending,
+    spending,
+)
+from leveler.rewrite.providers import FREE, PERMANENT
 from leveler.stored import read_jsonl
 
 NOT_STARTED = "not_started"
 WAITING = "waiting"
 RUNNING = "running"
 DONE = "done"
-FAILED = "failed"
+FAILED_STATE = "failed"
+WAITING_FOR_NETWORK = "waiting_for_network"
+STOPPED = "stopped"
 SKIPPED = "skipped"
-STATES = (DONE, RUNNING, FAILED, SKIPPED, WAITING, NOT_STARTED)
+STATES = (DONE, RUNNING, FAILED_STATE, WAITING_FOR_NETWORK, STOPPED, SKIPPED, WAITING, NOT_STARTED)
 FINISHED = (DONE, SKIPPED)  # a prerequisite in one of these lets the part after it go on
+
+# When a failed piece is tried again
+AT_ONCE = "at_once"
+ON_PAGE_VIEW = "on_page_view"
 
 READING_RUN = "reading"  # rewrite/ahead.py; repeated so this module needs no rewrite code
 PREPARED_DIR = "prepared"  # rewrite/prepared.py
+RECORD_WITHOUT_MODEL = "record made without a model"
 
 
 @dataclass(frozen=True)
 class PartState:
     state: str
-    reason: str | None = None  # of a failure: the error; of a record made without a model: why
+    reason: str | None = None  # of a failure or a stop: why; of a record made without a model
+    retry: str | None = None  # of a failure: AT_ONCE or ON_PAGE_VIEW
+    since: str | None = None  # waiting for the network: since when (UTC)
+    tries: int | None = None  # waiting for the network: the probes tried
+    by_ceiling: bool = False  # stopped by the piece's own ceiling: raising it lets it go on
+    held: bool = False  # waits for money: the reader's and the book's ceilings leave too little
 
     def to_json(self) -> dict:
-        return {"state": self.state, **({"reason": self.reason} if self.reason else {})}
-
-
-RECORD_WITHOUT_MODEL = "record made without a model"
+        fields = {"reason": self.reason, "retry": self.retry, "since": self.since}
+        fields["tries"] = self.tries
+        fields["by_ceiling"] = self.by_ceiling or None
+        fields["held"] = self.held or None
+        return {"state": self.state, **{k: v for k, v in fields.items() if v is not None}}
 
 
 @dataclass
 class SectionStatus:
-    number: int | None  # the section's chapter index in the reader's book; None: not published
+    number: int  # the section's place in the reader's book (published, or planned after them)
     section_id: str | None  # None for a chapter of a book read as written
     source_chapter: int
     parts: dict[str, PartState]
+    published: bool = True
     ready: bool = False
 
     def to_json(self) -> dict:
@@ -99,6 +144,7 @@ class SectionStatus:
             "number": self.number,
             "id": self.section_id,
             "source_chapter": self.source_chapter,
+            "published": self.published,
             "ready": self.ready,
             "parts": {part: state.to_json() for part, state in self.parts.items()},
         }
@@ -111,9 +157,19 @@ class BookStatus:
     retold: bool
     chapter_states: dict[str, list[PartState]]  # chapter part -> state per source chapter
     sections: list[SectionStatus] = field(default_factory=list)
-    writer_at_work: bool = False
-    meanings_at_work: bool = False
+    at_work: dict[str, list] = field(default_factory=dict)  # part -> pieces being worked on
     term_list_through: int | None = None  # the last source chapter the active list reaches
+    spent_window: float = 0.0  # the reader's, over all books, in the ceiling's window
+    spent: float = 0.0  # this book's, in all
+    # US dollars new work may still reserve (each piece at its ceiling) under the reader's and the
+    # book's ceilings, after what was paid and what the work under way may still spend
+    money_left: float = float("inf")
+    reader_spending: ReaderSpending | None = None
+    stop: str | None = None  # the reader's or the book's ceiling reached: why nothing starts
+    network: list[dict] = field(default_factory=list)  # providers this book's work waits for
+    # the first time work that waits for money goes on (the reader's window has room): None
+    # when nothing waits for it, or only for the book's ceiling to be raised
+    resume_at: datetime | None = None
 
     @property
     def ready_sections(self) -> int:
@@ -124,6 +180,10 @@ class BookStatus:
                 break
             count += 1
         return count
+
+    @property
+    def published_sections(self) -> int:
+        return sum(section.published for section in self.sections)
 
     def counts(self) -> dict[str, dict[str, int]]:
         """part -> state -> how many pieces (chapters for the chapter parts, else sections);
@@ -147,10 +207,21 @@ class BookStatus:
             "prepared_by_pipeline": self.retold,
             "source_chapters": len(self.chapter_states[TERM_LIST]),
             "term_list_through": self.term_list_through,
-            "writer_at_work": self.writer_at_work,
-            "meanings_at_work": self.meanings_at_work,
+            "at_work": self.at_work,
+            "spent_window_usd": round(self.spent_window, 4),
+            "spent_usd": round(self.spent, 4),
+            "money_left_usd": None
+            if self.money_left == float("inf")
+            else round(self.money_left, 4),
+            "stop": self.stop,
+            "resume_at": None if self.resume_at is None else self.resume_at.isoformat(),
+            "waiting_for_network": self.network,
             "ready_sections": self.ready_sections,
             "counts": self.counts(),
+            "chapters": {
+                part: [state.to_json() for state in states]
+                for part, states in self.chapter_states.items()
+            },
             "sections": [section.to_json() for section in self.sections],
         }
 
@@ -165,14 +236,224 @@ def source_book_of(private_repo: Path, book: str) -> str:
     return book if source is None else source.parent.name
 
 
-def _lock_held(run_dir: Path, writer: bool) -> bool:
-    from leveler.rewrite.ahead import a_writer_is_at_work, meanings_are_being_written
+@dataclass
+class _Context:
+    """What every piece's state is judged by."""
 
-    return a_writer_is_at_work(run_dir) if writer else meanings_are_being_written(run_dir)
+    private_repo: Path
+    settings: PreparationSettings
+    at_work: dict[str, list]
+    failures: dict  # (part, piece) -> the latest failure line since the last "cleared"
+    without_model: dict  # (part, piece) -> the latest made_without_model line
+    spending: Spending
+    commit: str | None
+    stop: str | None
+    money_left: float
+    reader: ReaderSpending
+    reserved: float  # by the work under way
+    term_list_through: int  # the last chapter the active list reaches (-1: none)
+    resumes: list[datetime] = field(default_factory=list)  # when work waiting for money goes on
+
+    def state(self, part: str, piece, done: bool, prerequisites: list[PartState]) -> PartState:
+        """The state of `part` of `piece` that is `done` or not, after its `prerequisites`."""
+        if done:
+            return PartState(DONE)
+        if piece in self.at_work.get(part, ()):
+            return PartState(RUNNING)
+        if self.stop is not None:  # waits: never made without a model for a ceiling not its own
+            return PartState(WAITING, self.stop)
+        ceiling = self.settings.ceilings_usd[part]
+        if self.spending.room(part, piece, ceiling) <= 0:
+            reason = f"its ceiling of ${ceiling:.2f} is reached by possibly paid failures"
+            return PartState(STOPPED, reason, by_ceiling=True)
+        failure = (
+            self._term_list_failure() if part == TERM_LIST else self.failures.get((part, piece))
+        )
+        if failure is not None:
+            state = self._after(failure, ceiling)
+            if state is not None:
+                return self._for_money(state, ceiling)
+        finished = (DONE, SKIPPED, STOPPED) if part in _TOLERATING else FINISHED
+        if any(state.state not in finished for state in prerequisites):
+            return PartState(WAITING)
+        return self._for_money(PartState(NOT_STARTED), ceiling)
+
+    def _term_list_failure(self) -> dict | None:
+        """The list's latest failure beyond the chapter it reaches: the list is one series,
+        extended step by step through whichever chapter is due, so its failure is the state of
+        every chapter not listed yet (a later chapter due does not try it again sooner)."""
+        found = [
+            line
+            for (part, chapter), line in self.failures.items()
+            if part == TERM_LIST and chapter > self.term_list_through
+        ]
+        return max(found, key=lambda line: line["time"], default=None)
+
+    def _for_money(self, state: PartState, ceiling: float) -> PartState:
+        """`state` of a piece that would start now, unless the money left is less than its
+        `ceiling` (what it reserves when it starts, decide.py): then it waits, with when."""
+        if state.state not in (NOT_STARTED, FAILED_STATE) or ceiling <= self.money_left:
+            return state
+        settings, left = self.settings, max(self.money_left, 0.0)
+        book_left = settings.book_usd - self.spending.total - self.reserved
+        if book_left < ceiling:
+            when = "it goes on when the book's ceiling is raised"
+        else:
+            window = settings.reader_usd_per_window
+            resume = self.reader.room_at(window, self.reserved + ceiling)
+            self.resumes.append(resume)
+            when = f"it goes on at {resume.isoformat(timespec='minutes')} (UTC)"
+        reason = (
+            f"its ceiling of ${ceiling:.2f} is more than the ${left:.3f} the reader's and the "
+            f"book's ceilings leave (${self.reserved:.3f} reserved by the work under way); {when}"
+        )
+        return PartState(WAITING, reason, held=True)
+
+    def _after(self, failure: dict, ceiling: float) -> PartState | None:
+        kind, reason = failure["kind"], failure["reason"]
+        if kind == FREE:
+            waiting = network_state(self.private_repo, failure["provider"])
+            if waiting is not None and waiting.fault is not None:
+                return PartState(
+                    STOPPED, f"the probe of {waiting.provider} failed: {waiting.fault}"
+                )
+            if waiting is not None:
+                return PartState(
+                    WAITING_FOR_NETWORK, reason, since=waiting.since, tries=waiting.tries
+                )
+            return PartState(FAILED_STATE, reason, retry=AT_ONCE)
+        if kind == PERMANENT:
+            if failure["code"] == self.commit:
+                return PartState(STOPPED, f"failed for good: {reason}")
+            return PartState(FAILED_STATE, reason, retry=AT_ONCE)  # other code may succeed
+        if kind == CEILING:
+            if failure["ceiling_usd"] >= ceiling:
+                return PartState(STOPPED, f"its cost limit: {reason}", by_ceiling=True)
+            return None  # the ceiling was raised since
+        return PartState(FAILED_STATE, reason, retry=ON_PAGE_VIEW)  # possibly paid
+
+
+# The parts that go on without a prerequisite that stopped (TOLERATED): a record is made without
+# the ambiguity answers that could not be had.
+_TOLERATING = {part for part in PARTS if set(PREREQUISITES[part]) & set(TOLERATED)}
+
+
+def book_status(
+    private_repo: Path,
+    book: str,
+    settings: PreparationSettings | None = None,
+    moment: datetime | None = None,
+    holding: str | None = None,
+) -> BookStatus:
+    """The state of every part of `book` (a source book or its rewritten copy) for its reader.
+    `holding`: a part whose lock the caller holds, whose pieces are judged as if not running."""
+    settings = settings or PreparationSettings()
+    moment = moment or datetime.now(UTC)
+    source = source_book_of(private_repo, book)
+    books_dir = private_repo / "books"
+    source_path = books_dir / source / "book.md"
+    reader_path = books_dir / rewritten_slug(source) / "book.md"
+    if read_choice(source_path.parent).reading == AS_WRITTEN:
+        return _read_as_written(source, source_path)
+    info = reader_path.parent / REWRITE_FILE
+    # a book to retell that has no section yet: its first is written from the start
+    published = (
+        json.loads(info.read_text(encoding="utf-8"))
+        if info.is_file()
+        else {"sections": [], "run": None}
+    )
+    ids = [section["id"] for section in published["sections"]]
+    active = active_list(glossary_dir(source_path))
+    through = None if active is None else active.through_chapter
+    spent = spending(private_repo, source, ids, next_term_step(source_path))
+    reader = reader_spending(private_repo, moment, timedelta(hours=settings.reader_window_hours))
+    context = _context(private_repo, source, settings, spent, reader, holding, through)
+    status = BookStatus(
+        source,
+        reader_path.parent.name,
+        True,
+        _chapter_states(source_path, through, context),
+        at_work=context.at_work,
+        term_list_through=through,
+        spent_window=reader.total,
+        spent=spent.total,
+        money_left=context.money_left,
+        reader_spending=reader,
+        stop=context.stop,
+        network=[
+            {"provider": state.provider, "since": state.since, "tries": state.tries}
+            | ({"fault": state.fault} if state.fault else {})
+            for state in waiting_providers(private_repo)
+            if source in state.books
+        ],
+    )
+    _retold_sections(status, source_path, reader_path, published, context, private_repo)
+    status.resume_at = min(context.resumes, default=None)
+    return status
+
+
+def _context(
+    private_repo,
+    source,
+    settings,
+    spent: Spending,
+    reader: ReaderSpending,
+    holding: str | None,
+    through: int | None,
+) -> _Context:
+    from leveler.books.glossary.store import code_version
+
+    failures: dict = {}
+    without_model: dict = {}
+    for line in read_outcomes(private_repo, source):
+        if line["outcome"] == CLEARED:
+            failures.clear()
+        elif line["outcome"] == FAILED:
+            failures[line["part"], piece_of(line)] = line
+        elif line["outcome"] == MADE_WITHOUT_MODEL:
+            without_model[line["part"], piece_of(line)] = line
+    working = {part: at_work(private_repo, source, part) for part in PARTS if part != holding}
+    working = {part: pieces for part, pieces in working.items() if pieces is not None}
+    # the work under way may still spend what its pieces were given: that much is reserved
+    reserved = sum(
+        spent.room(part, piece, settings.ceilings_usd[part])
+        for part, pieces in working.items()
+        for piece in pieces
+    )
+    ceiling = settings.reader_usd_per_window
+    money_left = min(ceiling - reader.total, settings.book_usd - spent.total) - reserved
+    stop = resume = None
+    if spent.total >= settings.book_usd:
+        stop = (
+            f"the book's ceiling of ${settings.book_usd:.2f} is reached (${spent.total:.3f}); "
+            "it goes on when the ceiling is raised"
+        )
+    elif money_left <= 0:
+        resume = reader.room_at(ceiling, reserved + min(settings.ceilings_usd.values()))
+        stop = (
+            f"the reader's ceiling of ${ceiling:.2f} per {settings.reader_window_hours:g} hours "
+            f"is reached (${reader.total:.3f} paid, ${reserved:.3f} reserved by the work under "
+            f"way); it goes on at {resume.isoformat(timespec='minutes')} (UTC)"
+        )
+    return _Context(
+        private_repo,
+        settings,
+        working,
+        failures,
+        without_model,
+        spent,
+        code_version()["commit"],
+        stop,
+        money_left,
+        reader,
+        reserved,
+        -1 if through is None else through,
+        [] if resume is None else [resume],
+    )
 
 
 def _chapter_states(
-    source_path: Path, through: int | None, failures: dict
+    source_path: Path, through: int | None, context: _Context
 ) -> dict[str, list[PartState]]:
     from leveler.rewrite.breaks import has_ratings
     from leveler.rewrite.sections import book_chapters
@@ -182,59 +463,8 @@ def _chapter_states(
         listed = through is not None and index <= through
         rated = has_ratings(source_path.parent, index, chapter.paragraphs)
         for part, done in ((TERM_LIST, listed), (BREAKS, rated)):
-            failure = failures.get((part, index))
-            if done:
-                states[part].append(PartState(DONE))
-            elif failure is not None:
-                states[part].append(PartState(FAILED, failure["reason"]))
-            else:
-                states[part].append(PartState(NOT_STARTED))
+            states[part].append(context.state(part, index, done, []))
     return states
-
-
-def _later_part(
-    part: str, done: bool, running: bool, failure: dict | None, parts: dict[str, PartState]
-) -> PartState:
-    """The state of a section part from what is stored, its lock and its prerequisites."""
-    if done:
-        return PartState(DONE)
-    if running:
-        return PartState(RUNNING)
-    if failure is not None:
-        return PartState(FAILED, failure["reason"])
-    if any(parts[needed].state not in FINISHED for needed in PREREQUISITES[part]):
-        return PartState(WAITING)
-    return PartState(NOT_STARTED)
-
-
-def book_status(private_repo: Path, book: str) -> BookStatus:
-    """The state of every part of `book` (a source book or its rewritten copy) for its reader."""
-    source = source_book_of(private_repo, book)
-    books_dir = private_repo / "books"
-    source_path = books_dir / source / "book.md"
-    reader_path = books_dir / rewritten_slug(source) / "book.md"
-    retold = (reader_path.parent / REWRITE_FILE).is_file()
-    if not retold:
-        reader_path = source_path
-    active = active_list(glossary_dir(source_path))
-    through = None if active is None else active.through_chapter
-    failures = last_failures(private_repo, source)
-    run_dir = private_repo / "rewrites" / source / READING_RUN
-    status = BookStatus(
-        source,
-        reader_path.parent.name,
-        retold,
-        _chapter_states(source_path, through, failures),
-        writer_at_work=retold and _lock_held(run_dir, writer=True),
-        meanings_at_work=retold and _lock_held(run_dir, writer=False),
-        term_list_through=through,
-    )
-    if retold:
-        without_model = last_outcomes(private_repo, source, MADE_WITHOUT_MODEL)
-        _retold_sections(status, source_path, reader_path, run_dir, failures, without_model)
-    else:
-        _chapters_as_sections(status, reader_path)
-    return status
 
 
 def _chapter_part(status: BookStatus, part: str, chapter: int) -> PartState:
@@ -242,95 +472,107 @@ def _chapter_part(status: BookStatus, part: str, chapter: int) -> PartState:
     return states[chapter] if chapter < len(states) else PartState(NOT_STARTED)
 
 
+def planned_sections(source_path: Path, published: dict) -> list:
+    """The sections of the source chapters whose breaks are rated, planned around the published
+    ones (`published`: the rewritten book's `rewrite.json`), as the writer cuts them."""
+    from leveler.rewrite.breaks import has_ratings
+    from leveler.rewrite.run import SECTIONS_FILE, read_records
+    from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
+
+    chapters = book_chapters(source_path)
+    rated = [
+        index
+        for index, chapter in enumerate(chapters)
+        if has_ratings(source_path.parent, index, chapter.paragraphs)
+    ]
+    # the reading run's sections, or those of the run the book was first published from
+    reading = source_path.parents[2] / "rewrites" / source_path.parent.name / READING_RUN
+    finished = read_records(reading / SECTIONS_FILE)
+    if not finished and published["run"] is not None:
+        finished = read_records(Path(published["run"]) / SECTIONS_FILE)
+    return cut_sections(source_path, chapters, rated, finished, SectionSizes())
+
+
 def _retold_sections(
     status: BookStatus,
     source_path: Path,
     reader_path: Path,
-    run_dir: Path,
-    failures: dict,
-    without_model: dict,
+    published: dict,
+    context: _Context,
+    private_repo: Path,
 ) -> None:
-    import json
-    import re
-
-    published_file = reader_path.parent / REWRITE_FILE
-    published = json.loads(published_file.read_text(encoding="utf-8"))
     ids = [section["id"] for section in published["sections"]]
-    chapters = reader_chapters(reader_path)
-    has_list = source_run_id(reader_path) is not None
-    answered = {
-        record["section"]
-        for record in read_jsonl(rewrite_ambiguity_path(reader_path))
-        if record["source_run"] == source_run_id(reader_path)
-    }
-    ahead = _prepared_ahead(source_path, run_dir / PREPARED_DIR, set(ids))
-    rows = [*ids, *ahead]
-    failed_next = _failed_preparation(failures, published_file, rows)
-    if failed_next is not None:
-        rows.append(failed_next)
-    record_claimed = False  # the meanings lock works on the first section without its record
-    retelling_claimed = False  # the writer's lock, on the first prepared section not published
-    for number, section_id in enumerate(rows):
+    if reader_path.is_file():
+        chapters = reader_chapters(reader_path)
+        run_id = source_run_id(reader_path)
+        answered = {
+            record["section"]
+            for record in read_jsonl(rewrite_ambiguity_path(reader_path))
+            if record["source_run"] == run_id
+        }
+    else:
+        chapters, answered = [], set()
+        run_id = active_run(glossary_dir(source_path))
+    has_list = run_id is not None
+    planned = [
+        section.id for section in planned_sections(source_path, published) if section.id not in ids
+    ]
+    prepared = _prepared(source_path, private_repo / "rewrites" / status.book, planned)
+    for number, section_id in enumerate([*ids, *planned]):
         is_published = number < len(ids)
         chapter = int(re.match(r"ch(\d+)-", section_id).group(1))
         parts = {part: _chapter_part(status, part, chapter) for part in (TERM_LIST, BREAKS)}
-        prepared = section_id != failed_next
-        parts[QUESTIONS] = _later_part(
-            QUESTIONS, prepared, False, failures.get((QUESTIONS, section_id)), parts
+        parts[QUESTIONS] = context.state(
+            QUESTIONS, section_id, is_published or section_id in prepared, [*parts.values()]
         )
-        running = prepared and not is_published and status.writer_at_work
-        running = running and not retelling_claimed
-        retelling_claimed |= running
-        parts[RETELLING] = _later_part(
-            RETELLING, is_published, running, failures.get((RETELLING, section_id)), parts
+        before = status.sections[-1].parts[RETELLING] if status.sections else PartState(DONE)
+        parts[RETELLING] = context.state(
+            RETELLING, section_id, is_published, [*parts.values(), before]
         )
         recorded = (
             is_published
             and number < len(chapters)
             and has_record(reader_path, number, *chapters[number])
         )
-        working = is_published and not recorded and status.meanings_at_work
-        working = working and not record_claimed
-        record_claimed |= working
         if not has_list:
             parts[AMBIGUITY] = PartState(SKIPPED)
         else:
-            parts[AMBIGUITY] = _later_part(
+            parts[AMBIGUITY] = context.state(
                 AMBIGUITY,
-                recorded or section_id in answered,
-                working,
-                failures.get((AMBIGUITY, section_id)),
-                parts,
+                section_id,
+                # a record is made after the answers, or without them when they stopped
+                section_id in answered
+                or (recorded and (AMBIGUITY, section_id) not in context.failures),
+                [parts[TERM_LIST], parts[RETELLING]],
             )
-        parts[RECORD] = _later_part(
-            RECORD, recorded, working, failures.get((RECORD, section_id)), parts
+        parts[RECORD] = context.state(
+            RECORD, section_id, recorded, [parts[RETELLING], parts[AMBIGUITY]]
         )
         if recorded and _made_without_model(reader_path, number, *chapters[number]):
-            outcome = without_model.get((RECORD, section_id))
-            why = f": {outcome['reason']}" if outcome else ""
+            line = context.without_model.get((RECORD, section_id))
+            why = f": {line['reason']}" if line else ""
             parts[RECORD] = PartState(DONE, RECORD_WITHOUT_MODEL + why)
         status.sections.append(
-            SectionStatus(number if is_published else None, section_id, chapter, parts)
+            SectionStatus(number, section_id, chapter, parts, published=is_published)
         )
-    _mark_ready(status)
+    for section in status.sections:
+        section.ready = all(section.parts[part].state in FINISHED for part in READER_NEEDS)
 
 
-def _prepared_ahead(source_path: Path, prepared_dir: Path, published: set[str]) -> list[str]:
-    """The ids of the sections not yet published whose stored preparation was made with the
-    fingerprint the writer has now (a file of an older one, or of a section cut differently
-    since, is not the writer's next section's)."""
-    import json
-
+def _prepared(source_path: Path, rewrites: Path, planned: list[str]) -> set[str]:
+    """The planned sections whose stored preparation was made with the fingerprint the writer
+    has now (a file of an older one is not used by the writer)."""
     from leveler.books.glossary.reader import ChapterBeyondList, GlossaryRun, names_up_to
     from leveler.rewrite.prepared import current_fingerprint
 
     names = names_up_to(GlossaryRun.load(source_path))  # as the writer's (`Library.names`)
     current: dict[int, dict | None] = {}
-    ahead = []
-    for path in sorted(prepared_dir.glob("*.json")) if prepared_dir.is_dir() else []:
-        if path.stem in published:
+    done = set()
+    for section_id in planned:
+        path = rewrites / READING_RUN / PREPARED_DIR / f"{section_id}.json"
+        if not path.is_file():
             continue
-        chapter = int(path.stem[2:].split("-")[0])
+        chapter = int(re.match(r"ch(\d+)-", section_id).group(1))
         if chapter not in current:
             try:
                 current[chapter] = current_fingerprint(names(chapter))
@@ -338,38 +580,19 @@ def _prepared_ahead(source_path: Path, prepared_dir: Path, published: set[str]) 
                 current[chapter] = None
         record = json.loads(path.read_text(encoding="utf-8"))
         if current[chapter] is not None and record["fingerprint"] == current[chapter]:
-            ahead.append(path.stem)
-    return ahead
+            done.add(section_id)
+    return done
 
 
-def _failed_preparation(failures: dict, published_file: Path, rows: list[str]) -> str | None:
-    """The next section whose preparation failed and that has no row: the latest questions
-    failure noted after the book was last published (an older one is of a section that was
-    published since, or cut differently)."""
-    from datetime import UTC, datetime
-
-    # to the second, as the outcome's time is
-    published_at = datetime.fromtimestamp(published_file.stat().st_mtime, UTC).replace(
-        microsecond=0
-    )
-    latest = None
-    for (part, piece), line in failures.items():
-        if part != QUESTIONS or piece in rows:
-            continue
-        if datetime.fromisoformat(line["time"]) < published_at:
-            continue
-        if latest is None or line["time"] > latest["time"]:
-            latest = line
-    return None if latest is None else latest["section"]
-
-
-def _chapters_as_sections(status: BookStatus, book_path: Path) -> None:
+def _read_as_written(source: str, book_path: Path) -> BookStatus:
     """A book read as written: each chapter is a row, offered as the app offers it
     (`offered_sections`); its parts are not shown, since the pipeline does not prepare it."""
     chapters = reader_chapters(book_path)
     offered = offered_sections(book_path, chapters)
+    status = BookStatus(source, source, False, {TERM_LIST: [], BREAKS: []})
     for number in range(len(chapters)):
         status.sections.append(SectionStatus(number, None, number, {}, ready=number < offered))
+    return status
 
 
 def _made_without_model(book_path: Path, chapter: int, title: str, body: str) -> bool:
@@ -395,18 +618,6 @@ def ready_prefix(book_path: Path, chapters: list[tuple[str, str]]) -> int:
     return count
 
 
-def sections_lacking_record(book_path: Path, chapters: list[tuple[str, str]]) -> list[int]:
-    """The sections of the retold book at `book_path` (its `chapters`) without the record of
-    their present text, in reading order from the first that is not ready: what the meanings
-    catch-up makes, by the same test as the ready rule."""
-    first = ready_prefix(book_path, chapters)
-    return [
-        chapter
-        for chapter in range(first, len(chapters))
-        if not has_record(book_path, chapter, *chapters[chapter])
-    ]
-
-
 def offered_sections(book_path: Path, chapters: list[tuple[str, str]]) -> int:
     """How many sections of the reader's book at `book_path` (its `chapters`), from the first,
     are offered to the reader; the one rule of the app and the status. A retold book: those that
@@ -415,8 +626,3 @@ def offered_sections(book_path: Path, chapters: list[tuple[str, str]]) -> int:
     if rewrite_source(book_path) is None:
         return len(chapters)
     return ready_prefix(book_path, chapters)
-
-
-def _mark_ready(status: BookStatus) -> None:
-    for section in status.sections:
-        section.ready = all(section.parts[part].state in FINISHED for part in READER_NEEDS)

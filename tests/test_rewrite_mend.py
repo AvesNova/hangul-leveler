@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 from leveler.books.rewritten import REWRITE_FILE
+from leveler.preparation.locks import working_on
+from leveler.preparation.parts import RETELLING
 from leveler.rewrite import cli, mend, roles
 from leveler.rewrite import library as library_module
 from leveler.rewrite.ahead import greatest_shown_chapter
@@ -133,7 +135,6 @@ class Setup:
             log.write_text(event.model_dump_json(exclude_none=True) + "\n", encoding="utf-8")
         self.reply = self.puts_the_marks_back
         self.model_calls: list[str] = []
-        self.meanings: list[list[int]] = []
         books = self.books
 
         class FakeLibrary:
@@ -144,9 +145,6 @@ class Setup:
         monkeypatch.setattr(library_module, "Library", FakeLibrary)
         monkeypatch.setattr(
             roles, "make_provider", lambda name, model, **o: FakeProvider(model, fn=self._reply)
-        )
-        monkeypatch.setattr(
-            cli, "_write_meanings", lambda args, chapters: self.meanings.append(chapters)
         )
 
     def puts_the_marks_back(self, calls: list[str]) -> dict:
@@ -188,9 +186,18 @@ def test_an_unread_section_is_mended_and_the_book_republished(tmp_path, monkeypa
     assert len(setup.model_calls) == 1
     assert '<paragraph number="2">' in setup.model_calls[0]
     assert SPOKEN_SOURCE in setup.model_calls[0] and SPOKEN_LOST in setup.model_calls[0]
-    assert setup.meanings == [[2]]
+    # its record is of the old text: the preparation makes it again
+    assert "records are made again by the preparation" in capsys.readouterr().out
     assert (setup.run_dir / mend.MEND_DIRECTORY / "calls.jsonl").is_file()
-    assert "spent" in capsys.readouterr().out
+
+
+def test_no_mend_while_the_book_is_being_retold(tmp_path, monkeypatch):
+    setup = Setup(tmp_path, monkeypatch)
+    with working_on(setup.repo, BOOK, RETELLING, ["ch00-s09-x"]) as held:
+        assert held
+        with pytest.raises(SystemExit, match="is being retold"):
+            setup.run()
+    assert setup.model_calls == []
 
 
 def test_a_rejected_reply_changes_nothing_and_exits_nonzero(tmp_path, monkeypatch):
@@ -201,7 +208,7 @@ def test_a_rejected_reply_changes_nothing_and_exits_nonzero(tmp_path, monkeypatc
         setup.run()
     assert stopped.value.code == 1
     assert (setup.run_dir / SECTIONS_FILE).read_text(encoding="utf-8") == before
-    assert not (setup.book_dir / "book.md").exists() and setup.meanings == []
+    assert not (setup.book_dir / "book.md").exists()
 
 
 def test_list_makes_no_call_and_changes_nothing(tmp_path, monkeypatch, capsys):

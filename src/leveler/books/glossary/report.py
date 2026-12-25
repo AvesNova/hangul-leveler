@@ -184,9 +184,7 @@ def _terms_report(store: RunStore) -> str:
         f"{sum(len(record['attempts']) > 1 for record in records)} "
         f"(cut in parts: {sum(record.get('parts', 0) > 0 for record in records)}); "
         f"cut off {statuses['cut_off']}, unparseable {statuses['parse_error']}, "
-        f"errors {statuses['error']}; "
-        f"network retries {sum(len(a.get('network_errors', [])) for a in attempts)}; "
-        f"rate-limit waits {sum(sum(a.get('rate_limit_waits', [])) for a in attempts):.0f} s",
+        f"errors {statuses['error']}",
         "hosts: " + (", ".join(f"{host} x{count}" for host, count in hosts.most_common()) or "-"),
         f"terms listed: {new_count} ({added['name']} names, {added['invented']} invented, "
         f"{added['title']} titles, {added['alias']} aliases), {added['update']} updates; "

@@ -343,7 +343,7 @@ def ask_batches(book, base, provider, steps):
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
     chosen = [step for step in book_steps(BOOK) if step.number in steps]
     batches = pending_batches(chosen, store.terms(), base, set())
-    asking = (provider, Budget(None), Prices(), lambda seconds: None, base.lexicon.is_word)
+    asking = (provider, Budget(None), Prices(), base.lexicon.is_word)
     log = CallLog(store.directory)
     return [
         run_batch(batch, *asking, None, log, f"batch-{batch.index}") for batch in batches

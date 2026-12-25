@@ -21,7 +21,7 @@ from leveler.rewrite.prompts import (
     QUIZ_OPTIONS_SYSTEM,
     QUIZ_SYSTEM,
 )
-from leveler.rewrite.providers import FakeProvider, ProviderError, content_text
+from leveler.rewrite.providers import PERMANENT, FakeProvider, ProviderError, content_text
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.run import continue_run, rewrite_sections, section_record, write_book
 from leveler.rewrite.sections import Section
@@ -723,7 +723,7 @@ def test_an_error_in_one_chain_is_raised_after_the_other_chain_has_finished(tmp_
 
     def quiz_fails(system, messages):
         if _is_quiz_writer(system, ""):
-            raise ProviderError("the quiz writer refused", retryable=False)
+            raise ProviderError("the quiz writer refused", PERMANENT)
         return _model(system, messages)
 
     audited_facts = _gated(

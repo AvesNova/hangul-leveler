@@ -11,6 +11,7 @@ from leveler.app.settings import AppSettings
 from leveler.books.blocks import Block
 from leveler.books.glossary.reader import names_up_to
 from leveler.books.rewritten import rewritten_slug
+from leveler.errors import Refusal
 
 from .difficulty import SectionScorer
 from .level import DEFAULT_PARTS, TapChances, reader_level
@@ -24,7 +25,7 @@ class Library:
     def book_path(self, slug: str) -> Path:
         path = self.reader.books().get(slug)
         if path is None:
-            raise SystemExit(f"no book {slug!r} under {self.reader.books_dir}")
+            raise Refusal(f"no book {slug!r} under {self.reader.books_dir}")
         return path
 
     def scorer(self, glossary_book: Path) -> SectionScorer:
@@ -40,7 +41,7 @@ class Library:
         lexicon_revision = revision(self.settings.lexicon)
         learner = reader.learner()
         if learner is None:
-            raise SystemExit("the learner model has no observations to fit")
+            raise Refusal("the learner model has no observations to fit")
 
         def analysis(step: int | None):
             def analyse(paragraphs: list[str]):
@@ -84,7 +85,7 @@ class Library:
         dictionary form) in `glossary_book`'s rewrite."""
         learner = self.reader.learner()
         if learner is None:
-            raise SystemExit("the learner model has no observations to fit")
+            raise Refusal("the learner model has no observations to fit")
         reading_book = rewritten_slug(glossary_book.parent.name)
 
         def chances(lemmas):

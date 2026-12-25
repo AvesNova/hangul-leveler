@@ -37,6 +37,7 @@ from pathlib import Path
 
 from leveler.books.blocks import split_blocks, split_chapters
 from leveler.books.rewritten import section_id
+from leveler.errors import Refusal
 
 PARAGRAPH_BREAK = "\n\n"
 # A scene-break line: separator characters only (☆ ☆ ☆, * * *, ◇, ───), no quotes or letters.
@@ -167,7 +168,7 @@ def chapter_sections(
     kept = [len(section) for section in finished]
     done = sum(kept)
     if [p for section in finished for p in section] != paragraphs[:done]:
-        raise SystemExit(
+        raise Refusal(
             f"chapter {chapter}: the finished sections are not the start of its current text"
         )
     starts = [sum(kept[: number + 1]) for number in range(len(kept))]
@@ -250,3 +251,31 @@ def _without_short_scenes(paragraphs: list[str], starts: list[int]) -> tuple[int
                 changed = True
                 break
     return tuple(kept)
+
+
+def cut_sections(
+    path: Path, chapters: list[Chapter], chosen: list[int], finished: dict[str, dict], sizes
+) -> list[Section]:
+    """The sections of the chosen chapters of the book at `path`: the finished ones (records of
+    a run) kept, the rest planned scene by scene at the stored break ratings (breaks.py)."""
+    from .breaks import break_strengths
+
+    sections = []
+    for index in chosen:
+        chapter = chapters[index]
+        done = sorted(
+            (record for record in finished.values() if record["chapter"] == index),
+            key=lambda record: record["number"],
+        )
+        strengths = break_strengths(path.parent, index, chapter.paragraphs)
+        sections += chapter_sections(
+            index,
+            chapter.title,
+            chapter.paragraphs,
+            strengths,
+            [tuple(r["source"]) for r in done],
+            sizes,
+            chapter.scene_starts,
+            chapter.breaks,
+        )
+    return sections

@@ -79,7 +79,7 @@ def forms_book(tmp_path):
 
 def terms_pass_only(book, base, provider) -> RunStore:
     """A run made by the terms pass alone: it covers the book and has not been asked about."""
-    outcome = run_terms_pass(request(book), base, provider, lambda s: None, lambda m: None)
+    outcome = run_terms_pass(request(book), base, provider, lambda m: None)
     return RunStore(glossary_dir(book) / outcome.run_id)
 
 
@@ -88,7 +88,6 @@ def recall_check(book, base, provider, run_id, **kwargs):
         RecallRequest(book_path=book, model="fake/model", run=run_id, **kwargs),
         base,
         provider,
-        lambda s: None,
         lambda m: None,
     )
 
@@ -111,7 +110,7 @@ def priced(text: str) -> Completion:
 
 def test_a_name_the_terms_pass_missed_is_asked_about_and_listed(book, base):
     provider = scripted(replies=MISSING_NAME, recall={"도윤": "name"})
-    outcome, store, _ = run(book, base, provider)
+    outcome, store = run(book, base, provider)
 
     # code asks about exactly the form the list lacks: its count and the sentences of its
     # first, middle and last use
@@ -189,7 +188,7 @@ def test_an_invented_verdict_lists_the_gloss(forms_book, base):
 def test_a_word_or_form_verdict_adds_nothing_but_is_recorded(tmp_path, base, verdict):
     book = make_book(tmp_path, PADDED_BOOK)
     provider = scripted(replies=MISSING_NAME, recall={"도윤": verdict})
-    outcome, store, _ = run(book, base, provider)
+    outcome, store = run(book, base, provider)
     assert "도윤" not in store.terms() and recall_verdicts(store) == {"도윤": verdict}
     acceptance = outcome.acceptance
     assert acceptance["passed"] and acceptance["without_verdict"] == 0
@@ -235,7 +234,7 @@ def test_the_recall_check_is_asked_through_a_chapter_the_terms_pass_has_covered(
     assert outcome.through_chapter == 0 and partial.run()["recall"]["through_chapter"] == 0
     # the check may change the list: the earlier judgement no longer describes the run
     assert "acceptance" not in partial.run()
-    run_terms_pass(request(book, resume=partial.run_id), base, scripted(), print, print)
+    run_terms_pass(request(book, resume=partial.run_id), base, scripted(), print)
     book.write_text(BOOK + "\n끝.\n", encoding="utf-8")
     with pytest.raises(ResumeRefused, match="another text"):
         recall_check(book, base, scripted(), partial.run_id)
@@ -248,7 +247,7 @@ def test_a_partial_list_is_asked_about_forms_that_recur_in_the_whole_book(tmp_pa
     text = BOOK + "\n칠레는 웃었다. 칠레가 왔다. 칠레도 갔다.\n"
     book = make_book(tmp_path, text)
     provider = scripted(replies=MISSING_NAME, recall={"도윤": "name", "칠레": "name"})
-    outcome, store, _ = run(book, base, provider, through_chapter=0)
+    outcome, store = run(book, base, provider, through_chapter=0)
     (user,) = recall_calls(provider)
     assert user == (
         "1. 도윤 (written 4 times)\n"
@@ -263,7 +262,7 @@ def test_a_partial_list_is_asked_about_forms_that_recur_in_the_whole_book(tmp_pa
     assert outcome.acceptance["through_chapter"] == 0 and outcome.acceptance["passed"]
     assert outcome.acceptance["recurring_unexplained_words"] == 0  # 칠레 is not met yet
 
-    extended, _, _ = run(book, base, provider, resume=store.run_id)
+    extended, _ = run(book, base, provider, resume=store.run_id)
     first, second = recall_calls(provider)  # 도윤 has its verdict: not asked again
     assert first == user and second.startswith("1. 칠레 (written 3 times)\n")
     assert [r["through_chapter"] for r in store.recall_records()] == [0, 2]
@@ -274,7 +273,7 @@ def test_a_partial_list_is_asked_about_forms_that_recur_in_the_whole_book(tmp_pa
 
 def terms_pass_only_through(book, base, chapter: int) -> RunStore:
     outcome = run_terms_pass(
-        request(book, through_chapter=chapter), base, scripted(), lambda s: None, lambda m: None
+        request(book, through_chapter=chapter), base, scripted(), lambda m: None
     )
     return RunStore(glossary_dir(book) / outcome.run_id)
 
@@ -459,7 +458,7 @@ def test_the_cost_ceiling_stops_the_check_before_a_call_and_a_later_call_goes_on
 
 def test_calling_the_check_again_on_a_finished_run_asks_nothing(book, base):
     provider = scripted(replies=MISSING_NAME, recall={"도윤": "name"})
-    outcome, store, _ = run(book, base, provider)
+    outcome, store = run(book, base, provider)
     silent = FakeProvider("fake/model", fn=lambda system, messages: pytest.fail("asked"))
     again = recall_check(book, base, silent, store.run_id)
     assert (again.rounds, again.forms_judged, again.terms_added) == (0, 0, 0)

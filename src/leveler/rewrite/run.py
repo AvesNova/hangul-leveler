@@ -30,6 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
+from leveler.errors import Refusal
 from leveler.paths import git_commit
 from leveler.stored import append_jsonl, read_jsonl, write_whole
 
@@ -105,7 +106,7 @@ def continue_run(run_dir: Path, earlier: Path) -> int:
         return 0
     records = read_records(earlier / SECTIONS_FILE)
     if not records:
-        raise SystemExit(f"{earlier} has no finished sections to continue from")
+        raise Refusal(f"{earlier} has no finished sections to continue from")
     lines = [
         json.dumps({**record, "continued_from": str(earlier)}, ensure_ascii=False)
         for record in records.values()
@@ -181,7 +182,7 @@ def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) ->
         if not changed:
             return
         if not settings_may_change:
-            raise SystemExit(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
+            raise Refusal(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
         append_jsonl(run_dir / "config-history.jsonl", old)
     run_dir.mkdir(parents=True, exist_ok=True)
     write_whole(path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")

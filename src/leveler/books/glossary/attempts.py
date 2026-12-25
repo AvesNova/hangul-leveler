@@ -17,7 +17,6 @@ from typing import Any
 from leveler.books.glossary.calls import (
     CUT_OFF_REASONS,
     Budget,
-    CallFailed,
     CallResult,
     Prices,
 )
@@ -77,7 +76,6 @@ def ask(
     provider: Provider,
     budget: Budget,
     prices: Prices,
-    sleep: Callable[[float], None],
     parse: Callable[[str], Any],
     params: dict | None,
     *,
@@ -87,42 +85,25 @@ def ask(
 ) -> dict:
     """One attempt: call the model and `parse` its reply (raising ValueError when it is not the
     answer). `params` are the per-call settings the provider takes (effort, thinking, schema,
-    max_tokens). The record's `status` is ok (with the parsed answer under `parsed`), error, cut_off
-    or parse_error. A request the API refuses is raised. The call is logged to `log` under
+    max_tokens). The record's `status` is ok (with the parsed answer under `parsed`), cut_off or
+    parse_error. A failed request raises its `ProviderError`. The call is logged to `log` under
     `label` and booked as the pass `role` (see the module docstring)."""
     messages = [{"role": "user", "content": user}]
-    try:
-        reply = paid_call(
-            log,
-            label,
-            role,
-            {"provider": provider.name, "model": provider.model},
-            provider,
-            system,
-            messages,
-            params or {},
-            lambda completion: attempt_cost(completion, prices),
-            sleep=sleep,
-        )
-        result = CallResult(
-            reply.completion, reply.network_errors, reply.rate_limit_waits, reply.latency_ms
-        )
-    except CallFailed as failure:
-        if not failure.retryable:
-            raise
-        extra = {
-            "status": "error",
-            "error": str(failure),
-            "rate_limit_waits": failure.rate_limit_waits,
-        }
-        return attempt_record(kind, system, user, None, extra, prices)
-    extra = {
-        "network_errors": result.network_errors,
-        "rate_limit_waits": result.rate_limit_waits,
-        "latency_ms": round(result.latency_ms),
-    }
+    reply = paid_call(
+        log,
+        label,
+        role,
+        {"provider": provider.name, "model": provider.model},
+        provider,
+        system,
+        messages,
+        params or {},
+        lambda completion: attempt_cost(completion, prices),
+    )
+    result = CallResult(reply.completion, reply.latency_ms)
+    extra = {"latency_ms": round(result.latency_ms)}
     attempt = attempt_record(kind, system, user, result.completion, extra, prices)
-    budget.charge(attempt["cost_usd"])
+    budget.charge(attempt["cost_usd"])  # a reused reply too: the run goes on as it would have
     if attempt["cut_off"]:
         return {**attempt, "status": "cut_off", "problem": "cut off"}
     try:

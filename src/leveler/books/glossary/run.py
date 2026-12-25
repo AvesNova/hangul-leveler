@@ -36,7 +36,6 @@ list is `listing.py`'s job, after the recall check.
 
 from __future__ import annotations
 
-import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -161,7 +160,6 @@ def _ask_until_ok(
     provider: Provider,
     budget: Budget,
     prices: Prices,
-    sleep: Callable[[float], None],
     params: dict | None,
     log: CallLog,
     label: str,
@@ -177,7 +175,6 @@ def _ask_until_ok(
             provider,
             budget,
             prices,
-            sleep,
             parse_reply,
             params,
             log=log,
@@ -203,7 +200,6 @@ def run_step(
     provider: Provider,
     budget: Budget,
     prices: Prices,
-    sleep: Callable[[float], None],
     params: dict | None,
     log: CallLog,
 ) -> dict:
@@ -226,7 +222,7 @@ def run_step(
         "problems": [],
         "warnings": {},
     }
-    asking = (attempts, provider, budget, prices, sleep, params, log, f"step-{step.number}")
+    asking = (attempts, provider, budget, prices, params, log, f"step-{step.number}")
     try:
         record.update(_ask_step(step, terms, base, asking))
     except CostCeilingReached as stop:
@@ -337,7 +333,6 @@ def run_terms_pass(
     request: RunRequest,
     base: Resolver,
     provider: Provider,
-    sleep: Callable[[float], None] = time.sleep,
     progress: Callable[[str], None] = print,
 ) -> RunOutcome:
     """Run (or continue) the terms pass over the selected steps; see the module docstring."""
@@ -358,7 +353,7 @@ def run_terms_pass(
             continue
         try:
             record = run_step(
-                step, terms, base, provider, budget, request.prices, sleep, request.params, log
+                step, terms, base, provider, budget, request.prices, request.params, log
             )
         except StepStopped as stop:
             # its paid attempts are kept; the step is asked again

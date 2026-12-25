@@ -1,0 +1,102 @@
+"""The numbers the preparation decides with (docs/preparation.md): what the reader needs, how
+long and how much each part takes, the ceilings, and the pace of the free retries.
+
+The part times and costs are medians of the pilot book's ledger (2026-12-26, one part of one
+section, or of one chapter for the chapter parts, from its first call's start to its last call's
+end): breaks 2.3 minutes in a batch and 0.5 direct; questions 5.7 and 1.8; retelling 25 and 9;
+ambiguity 1.6 and 0.1; record 0.6 direct (a batch is assumed to take as long as the ambiguity
+answers'). A record's cost is of one section of the 2026-12-26 rehearsal, its words and its
+grammar calls ($0.028 in a batch, twice that direct): the ledger's earlier records had no grammar
+call. The term list was never timed per chapter: 5 minutes is a guess. The reading pace is
+the fast end of the owner's page views (the gaps between opening one section and the next are
+24 to 40 minutes when read in one sitting); a faster pace prepares further ahead.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from leveler.lanes.settings import LaneSettings
+from leveler.preparation.parts import (
+    AMBIGUITY,
+    BREAKS,
+    QUESTIONS,
+    RECORD,
+    RETELLING,
+    TERM_LIST,
+)
+
+BATCH = "batch"
+DIRECT = "direct"
+
+
+@dataclass(frozen=True)
+class PartCost:
+    """One piece of a part (a section, or a chapter of a chapter part): its minutes and US
+    dollars by route."""
+
+    batch_minutes: float
+    direct_minutes: float
+    batch_usd: float
+    direct_usd: float
+
+    def minutes(self, route: str) -> float:
+        return self.batch_minutes if route == BATCH else self.direct_minutes
+
+    def usd(self, route: str) -> float:
+        return self.batch_usd if route == BATCH else self.direct_usd
+
+
+def _parts() -> dict[str, PartCost]:
+    return {
+        TERM_LIST: PartCost(5.0, 5.0, 0.033, 0.033),  # direct only so far
+        BREAKS: PartCost(2.3, 0.5, 0.070, 0.078),
+        QUESTIONS: PartCost(5.7, 1.8, 0.0084, 0.0159),
+        RETELLING: PartCost(25.1, 9.1, 0.0369, 0.0802),
+        AMBIGUITY: PartCost(1.6, 0.1, 0.0008, 0.0013),
+        RECORD: PartCost(1.6, 0.6, 0.028, 0.056),
+    }
+
+
+def _ceilings() -> dict[str, float]:
+    # US dollars one piece may cost in all, every try counted: about five times the median
+    # direct cost and above the most any piece has cost so far
+    return {
+        TERM_LIST: 0.25,
+        BREAKS: 0.50,
+        QUESTIONS: 0.15,
+        RETELLING: 0.75,
+        AMBIGUITY: 0.05,
+        RECORD: 0.25,
+    }
+
+
+@dataclass(frozen=True)
+class PreparationSettings:
+    # Sections that must be ready after the one being read: the longest lead of a first card
+    # (the card experiment assigns a word to a section up to that many ahead, `assign_sections`)
+    lead_sections: int = max(LaneSettings().lead_sections)
+    # Sections the reader must never wait for: the next one
+    reader_sections: int = 1
+    reading_minutes_per_section: float = 30.0
+    parts: dict[str, PartCost] = field(default_factory=_parts)
+    ceilings_usd: dict[str, float] = field(default_factory=_ceilings)
+    # Every part of every book of the reader (one reader: all the books) in the last
+    # `reader_window_hours`, the work under way counted at its pieces' ceilings
+    reader_usd_per_window: float = 3.0
+    reader_window_hours: float = 24.0
+    book_usd: float = 30.0  # every part of one book in all (experiments not counted)
+    books_at_once: int = 1  # wanted books prepared at the same time
+    # Free failures (nothing paid): the probe of the provider is tried again after these many
+    # seconds, then every last one, each spread by up to `free_retry_spread` either way; a
+    # retry-after the server asked for is waited out first
+    free_retry_seconds: tuple[float, ...] = (1.0, 5.0, 15.0, 60.0, 300.0, 1200.0, 3600.0)
+    free_retry_spread: float = 0.2
+    # A provider that fails again this soon after a probe was answered goes on from the probes
+    # it took, so a fault the probe does not see (an overloaded model) is not tried every second
+    free_retry_memory_seconds: float = 3600.0
+    # A page view probes a provider waited for at most this often
+    page_view_probe_seconds: float = 30.0
+    # More wall time than this between two looks of the server's probe loop: the computer slept,
+    # and the schedule of every provider waited for starts again from its fast end
+    slept_seconds: float = 60.0

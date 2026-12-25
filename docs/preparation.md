@@ -1,9 +1,8 @@
 # Preparing a book for its reader
 
 After a book is added (docs/intake.md), what costs money is made piece by piece while the reader
-reads. This page says what the pieces are, how their state is known, when a section is offered,
-and where every paid call is recorded. What decides the next piece of work and how far ahead is
-not built yet.
+reads. This page says what the pieces are, how their state is known, what starts them, how far
+ahead and by which route, what a failure does, and where every paid call is recorded.
 
 ## Parts
 
@@ -15,61 +14,217 @@ the text the reader reads:
 | `term_list` | chapter | the book | the active list (`glossary/active`) reaches the chapter |
 | `breaks` | chapter | the book | `breaks/chNN.json` rates the chapter's present paragraphs |
 | `questions` | section | term list, breaks | `rewrites/<book>/reading/prepared/<id>.json` was made with the writer's present fingerprint, or the section is published |
-| `retelling` | section | term list, breaks, questions, the section before | the section is in `rewrite.json`; skipped by design for a book read as written |
-| `ambiguity` | section | term list, retelling | a record of the section in the rewritten book's `glossary/ambiguity.jsonl` made with the active list, or its per-word record; skipped for a book with no term list |
-| `record` | section | ambiguity | the per-word record of the section's present text (`books/word_record.py`); one made without a model says so |
+| `retelling` | section | term list, breaks, questions, the section before | the section is in `rewrite.json` |
+| `ambiguity` | section | term list, retelling | a record of the section in the rewritten book's `glossary/ambiguity.jsonl` made with the active list, or its per-word record when no failure of the answers is noted; skipped for a book with no term list |
+| `record` | section | retelling, ambiguity (or its stop) | the per-word record of the section's present text (`books/word_record.py`); one made without a model says so |
+
+The only series is the retelling: a section's retelling needs the one before (its context), so
+one rewriter works on a book. Everything else runs as soon as its prerequisites are done.
+
+## The owner's choice of a book
+
+`books/<book>/preparation.json` (`preparation/books.py`): `reading` (`retold` or `as_written`)
+and `wanted` (prepared without being asked). `leveler books add` takes `--reading` with no
+default and marks the book wanted; `leveler books wanted SLUG yes|no` changes the mark. Data
+format 9 gave every stored source book its choice: retold when its `-rewrite` copy exists, else
+as written; only the pilot book wanted. A book read as written is not prepared by the pipeline
+yet: its status says so and every chapter is offered (`states.offered_sections`).
 
 ## States
 
 `preparation/states.py` works every state out from what is stored, so it cannot go stale:
-`done`; `running` (a process holds the lock of the work: the writer's lock for a retelling, the
-meanings lock for ambiguity answers and records, `rewrite/ahead.py`); `failed` with a reason;
-`skipped` by design; `waiting` for a prerequisite; `not_started`. The rows of a retold book are
-its published sections, the sections prepared ahead with the present fingerprint, and the next
-section when its preparation failed after the book was last published; sections not yet cut
-from their chapter have no row, and the chapter parts are counted per chapter. A book read as
-written is not prepared by this pipeline yet: the status says so, and that every chapter is
-offered, as the app offers it (`states.offered_sections`, one rule for both).
+
+| State | When |
+|---|---|
+| `done` | the artefact exists for the present text |
+| `running` | a process holds the part's lock and works on the piece, or was started for it in the last 2 minutes (`locks.py`) |
+| `failed` | the latest failure is tried again: at once (free with the network back; permanent of other code) or on a page view (possibly paid) |
+| `waiting_for_network` | a free failure while its provider's requests fail; since when, and the probes tried |
+| `stopped` | the piece's ceiling is reached, or a permanent failure of the code that runs, or the probe of the provider it waits for failed other than as a request; the reason is shown, with what lets it go on |
+| `skipped` | by design (no term list: no ambiguity answers) |
+| `waiting` | a prerequisite is not done (a record also goes on after an ambiguity pass that stopped), or the reader's or the book's ceiling is reached, or what they leave is less than the piece's ceiling (`held`): the reason says when it goes on |
+| `not_started` | none of these |
+
+The rows of a retold book are its published sections, then the sections planned in the chapters
+whose breaks are rated (cut as the writer cuts them), numbered on from them; a book to retell
+with nothing published yet has only planned rows. The chapter parts are counted per chapter.
 
     leveler prepare status SLUG [--json]     # the same as GET /preparation/SLUG
 
-**Outcomes.** A failure is the one state no artefact shows. The writer appends it to
-`rewrites/<book>/outcomes.jsonl` (time, book, part, section id or source chapter, `failed` or
-`made_without_model`, reason): the break ratings, the next section's questions, the retelling, the ambiguity answers
-and the record. A part whose artefact exists is done whatever that file says.
+**Outcomes.** What no artefact shows is appended to `rewrites/<book>/outcomes.jsonl`: a failed
+piece (part, section id or source chapter, `kind`, reason, the commit of the code; a possibly
+paid one with `charged_usd`, a free one with its `provider`), a record `made_without_model`,
+`network_down` and `network_back` (with the probes it took), and `cleared` (`leveler prepare
+retry SLUG`: try again what stopped). A part whose artefact exists is done whatever that file
+says.
+
+## What starts work, and when
+
+`preparation/decide.py`, `preparation/work.py`. A check of a book starts every piece of work that
+is due: not started, or failed and tried again now, within its part's depth. All the due pieces
+of one part go in one work item, one process (`leveler prepare work BOOK PART --piece ... --route
+...`), whose pieces run side by side; one process per part of a book at a time (its lock). A
+work item started takes its lock, decides again which of its pieces are still due, does them,
+notes each failure with its kind, and then checks the book itself: the preparation goes on by
+itself, part after part, with no timer. A piece that ends without its artefact and without a
+failure is noted as a permanent failure (a fault that repeats cannot start the same work again
+and again). The term list is extended through the chapter of the section at its depth (`books
+glossary run --through-chapter`), so no step meets a chapter beyond the list.
+
+The server (`app/preparer.py`, `leveler app --write-ahead USD`, the retelling's ceiling per
+section) checks the chosen books when it starts and when the reader is shown a page; it also
+probes the providers waited for. All of it runs in one thread of the server's own: a request
+that stores the reader's events only says a page was shown and returns, never waiting for the
+preparation, its files or the network. The thread publishes the status of each book prepared
+now and what the owner should know of it, with the time it was made, when something changed (a
+check, work started or ended, a failure, a payment, a probe) and otherwise every minute only
+while the reader was shown a page in the last ten minutes; the home page and
+`GET /preparation/{book}` read only that (with `published` and `running`), never computing a
+status. A fault of the preparation (anything raised in the thread, `SystemExit` too) is logged
+(the journal) and shown on the home page, never an HTTP error; a thread that ended is shown as
+"the preparation is not running", with why. Library code raises `errors.Refusal`, never
+`SystemExit`: only the command line turns it into an exit. The thread is stopped and joined when
+the server stops (a probe under way ends within its 10-second timeout). Only the books chosen
+now are prepared (`books.chosen_books`): wanted, at most `books_at_once` (1) of them, those the
+reader was shown last. Every check obeys it, the server's and the one a work process runs as
+it ends (from the reader's event log), so a book un-wanted or left for another stops after the
+work under way. A work item is a
+detached process (an intermediate one in a new session), so stopping or restarting the server
+leaves it, and its paid work, alone; under systemd it stays in the unit's group, which
+`KillMode=process` leaves alone (`tools/hangul-leveler.service`).
+
+`leveler books glossary run`, run by hand, is one foreground command: a failed request ends it
+with its kind and nothing is tried again inside it; run again, it goes on where it stopped and
+reuses every reply paid for. The preparation runs the same command as a term-list piece and
+retries it by the rules below; the command does not keep a second set of retries of its own.
+
+## How far ahead, and by which route
+
+`preparation/depth.py`, one function of each part's time and cost (`preparation/settings.py`,
+medians from the pilot book's ledger), the reader's pace `P` (30 minutes a section: the fast end
+of the reading log) and what the reader needs. With `chain(part, route)` the minutes of the
+longest chain of parts from `part` to the record:
+
+    ahead(part)  = lead + ceil(chain(part, batch) / P)          lead = 6 (the longest card lead)
+    route(part, d): the cheapest route with d - 1 - 1 >= ceil(chain(part, route) / P), else the fastest
+
+A part is started for a section at most `ahead(part)` sections after the one being read;
+section `d` after it is made by batch (half price, no time limit) unless the reader would wait.
+The staggering falls out: the questions go one section deeper than the retelling (8 against 7),
+the chapter parts are asked of the chapter of the section at their depth (an uncut chapter
+counts as the sections its length makes). With today's numbers this is what the constants it
+replaced decided (`SECTIONS_AHEAD` 7, `DIRECT_WITHIN_SECTIONS` 2): the retelling up to 7
+sections ahead and directly within 2, the questions up to 8 and directly within 3; the ambiguity
+answers and records are direct within 2 (they were within 1: fractions of a cent, and safer).
+The card experiment's view of how far ahead the book is written (`rolling_origin.SECTIONS_AHEAD`)
+is `ahead(retelling)`, 7.
+
+Each piece takes the route its own distance gives: with the reader at section 31, the questions
+of 34 go direct and those of 35 and 36 in batches, in one work item (the route is set per piece
+in the thread it runs in, `roles.calling_in_batches`). Each section of a part is its own
+one-request batch, submitted side by side with the others: a batch takes about as long whatever
+its size, so this costs no wall time and keeps a section's failure its own. A batch call asks at
+every call and poll whether the reader came close, and is then made directly.
+
+## Ceilings and failures
+
+Every piece has a ceiling in US dollars over all its tries (settings: about five times its median
+direct cost; the retelling's is the server's `--write-ahead`). The term list's piece is the step
+of its run the list goes on with (`<run>/step-N`): a step that stopped is asked again in the same
+run, so its tries add up whichever chapter the reader is at. Its work is one command, though:
+the step's room is the `--max-cost` of every step it extends the list by and of its recall
+check together, so a long extension can stop at that ceiling before its chapter. The list is
+one series: its latest failure beyond the chapter it reaches is the state of every chapter not
+listed yet, so a later chapter coming due does not try it again sooner (a possibly paid failure
+waits for a page view). The reader has one ceiling over all
+their books, $3 in any 24 hours (rolling, not a calendar day), and a book one in all ($30). What
+was spent comes from the ledgers, plus the possibly paid failures. These replace milestone 1's
+rule of at most 3 paid stale records per run.
+
+One account: a piece's work is given its ceiling minus its possibly paid charges only (what
+has no stored reply). Its ledger lines have stored replies, which the work replays and charges
+at their recorded cost, so a run started again spends, decides (the retelling's soft cost limit
+included) and reports exactly as the run it continues would have; the ledger's total is never
+counted on top of the replays. A possibly paid failure of the term list is charged to the step
+it failed in, so a new step starts with nothing charged.
+
+Reservations: a piece started reserves what it was given, so the work under
+way together can never take the reader or the book past a ceiling; a check gives the money left
+to the pieces nearest the reader first, and a piece that does not fit waits for a later check
+(a line in the book's `preparation.log`). A piece whose ceiling is more than the money left is
+`waiting` (`held`) with the reason and when it goes on, in the status and on the home page;
+the thread checks the chosen books again at the first such time (`resume_at`).
+
+Known and left as is:
+
+- Possibly paid charges are never cleared: on a flaky connection, a direct retelling at the
+  reader's edge that fails mid-stream about 12 times ($0.08 each) reaches the $1 ceiling and
+  stops that section until the ceiling is raised.
+- The reader's and the book's ceilings are not reserved atomically between the server's thread
+  and a work process that ends: the overshoot is at most one check's reservations.
+- One lost call of the ambiguity pass is charged once per section in it.
+- On a resume, the fact checks that ran alongside a pass finish at once, so the soft cost limit
+  can see more spend and stop a pass earlier than the uninterrupted run would; cut-off replies
+  are never replayed.
+- A clock that jumps (forward or back) can let about one day's ceiling through once, or delay
+  the next probe; a page view still probes. The reservations count this book's work under way;
+with `books_at_once` above 1 the reader's ceiling could be passed by at most the reservations of
+the other books under way.
+
+A piece at its own ceiling is `stopped`: a higher ceiling lets it go on (the retelling's:
+`--write-ahead` and a restart; the others': `ceilings_usd` in `preparation/settings.py`);
+`leveler prepare retry` does not. The reader's or the book's ceiling makes the work `waiting`
+with the reason and the time it goes on (when enough of the window's spending has left it); it
+never makes a record without a model, which is only for the record's own ceiling or its own
+permanent failure.
+
+`preparation/retry.py`. A failed request is never asked again where it failed (the SDK's own
+retries are off, `max_retries=0`); its kind decides:
+
+- **free** (no connection, a name not resolved, a refused or timed-out connection, 408, 409,
+  425, 429, 5xx, 529, any failed question about a submitted batch): nothing was paid. The work
+  waits for the network: one probe per provider (a free `models.list`), shared by every book
+  waiting for it, after 1, 5, 15, 60, 300, 1200 s and then hourly, each spread by 20 %, never
+  sooner than a retry-after. A page view of a waiting book probes at once, at most every 30 s,
+  and a failed one leaves the schedule as it was. When far more time passed between two looks
+  of the probe loop than it waits (the computer slept), every schedule starts again from 1 s.
+  When a probe is answered, the books that waited are checked. A provider that fails again
+  within the hour goes on from the probes it took. A probe that fails other than as a request
+  (no key, a reply the SDK cannot read) stops the waiting with its reason (`stopped`), so it is
+  not asked every second; `leveler prepare retry` ends it. When even that cannot be written,
+  the thread probes the provider no more before the schedule's longest wait (an hour), and the
+  fault is shown. The probes run in the server's one preparation thread, and every change of a
+  provider's state holds its file's lock.
+- **possibly paid** (a read timeout or a connection broken after the request was sent; a
+  streamed reply ended by an overloaded, API or rate-limit `error` event after its content had
+  begun, a content block's start or delta, so tokens may have been made; before that the event
+  is free): counted at the part's direct price against its ceiling, and tried again on a page
+  view of the book. A direct call writes a note (`rewrites/<book>/in_flight/`) just before it is
+  sent and removes it when its reply is stored and booked or it fails in any way; a note whose
+  process is gone (killed during the call) becomes a possibly paid failure of its piece at the
+  next check, counted once under a lock on the book's notes (two checks may run at once).
+- **permanent** (400, 401, 403, 404, 413, a billing error, a reply the step cannot use, a fault of
+  the code): stopped at once with the reason, until the code changes or the owner asks. A fault
+  of the code after a direct request went (`FaultAfterSending`) is also charged once at the
+  part's direct price: the reply may have been paid for.
+- **ceiling**: the piece's own: stopped until the ceiling is raised.
 
 ## Ready
 
 A section is offered to the reader, listed, served, counted as what follows, and offers card
-words, only when the parts the reader needs (`READER_NEEDS`: its text, retold or as written, and
-its per-word record) are done, and every section before it is ready
-(`states.ready_prefix`; `Reader.ready_sections`). A section published while its record is
-being written, or whose record failed, is "not written yet" to the page. The cards already
-offered words only from sections with a record (`assign_sections`); that check is unchanged.
+words, only when the parts the reader needs (`READER_NEEDS`: its text and its per-word record)
+are done, and every section before it is ready (`states.ready_prefix`;
+`Reader.ready_sections`). A book whose sections are not ready again keeps the reader's place.
 
-A book whose sections are not ready again keeps the reader's place: it stays listed, and a
-position beyond the ready sections is kept (the page says the next section is not ready yet).
-
-**Never kept from reading for good.** The meanings catch-up of every writer makes the records
-the ready rule finds missing, by the same test (`states.sections_lacking_record`: no record of
-the section's present text, in reading order from the first section not ready), so a record left
-stale by a mend whose remaking failed is made again. When a section's record cannot be had from
-the model (its cost limit was reached, the provider refused the request for good, or the reply
-was cut off), it is made without one (`meanings.record_without_model`: the code's analysis, each
-word the most basic one of its spelling), noted as `made_without_model` with the reason, and
-shown as "record made without a model"; the section is then ready. Ambiguity answers that cannot
-be had leave the records to be made without them. A network error or an outage is tried again
-by a later writer.
+**Never kept from reading for good.** When a section's record cannot be had from the model (its
+ceiling, a permanent failure), it is made without one (`meanings.record_without_model`), noted
+as `made_without_model`, and the section is ready. Ambiguity answers that stopped leave the
+record to be made without them. A mended section's record is of its old text: the preparation
+makes it again.
 
 **Stale at once is a code change.** Records are stored under the version of their text
 (`blocks.section_version`); tests pin the version of a fixed text and of a published section, so
-a change that would make every record stale fails the suite and needs a stored-format
-conversion. Until per-part ceilings exist, one catch-up makes at most `CATCH_UP_CHAPTERS` (3)
-records by paid calls; stale records beyond those are made without a model at once, and said so.
-
-Not changed yet: a book read as written still offers every chapter, and the write-ahead still
-counts published sections when it decides whether to write the next one, so its depth is the
-same.
+a change that would make every record stale fails the suite and needs a stored-format conversion.
 
 ## The ledger
 

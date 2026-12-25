@@ -20,7 +20,6 @@ was (still usable through the chapter it was accepted through).
 from __future__ import annotations
 
 import json
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -83,12 +82,11 @@ def list_book_terms(
     base: Resolver,
     terms_provider: Provider,
     recall_provider: Provider,
-    sleep: Callable[[float], None] = time.sleep,
     progress: Callable[[str], None] = print,
 ) -> ListingOutcome:
     """Make, or extend by chapters, a book's term list; see the module docstring. Raises
     StepFailed, RecallFailed, ResumeRefused or RunNotAccepted."""
-    terms = run_terms_pass(terms_request, base, terms_provider, sleep, progress)
+    terms = run_terms_pass(terms_request, base, terms_provider, progress)
     outcome = ListingOutcome(terms)
     through = terms.listed_through_chapter
     if terms.stopped or through < 0:
@@ -106,7 +104,7 @@ def list_book_terms(
         through_chapter=through,
         booking=terms_request.booking,
     )
-    outcome.recall = run_recall_check(recall_request, base, recall_provider, sleep, progress)
+    outcome.recall = run_recall_check(recall_request, base, recall_provider, progress)
     if outcome.recall.stopped:
         return outcome
     directory = terms_request.directory or glossary_dir(terms_request.book_path)

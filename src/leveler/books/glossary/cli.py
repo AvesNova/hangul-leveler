@@ -30,7 +30,7 @@ from pathlib import Path
 
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
 from leveler.books.glossary.acceptance import RunNotAccepted, acceptance_line
-from leveler.books.glossary.calls import Prices
+from leveler.books.glossary.calls import Prices, SpendingStopped
 from leveler.books.glossary.listing import RecallModel, list_book_terms, run_in_progress
 from leveler.books.glossary.prompt import SCHEMA
 from leveler.books.glossary.recall import RecallFailed, RecallOutcome
@@ -39,6 +39,7 @@ from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused, RunRequest, StepFailed
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir
 from leveler.rewrite.paid import reusing_paid_work
+from leveler.rewrite.providers import ProviderError
 from leveler.rewrite.roles import (
     RECALL,
     RECALL_DEFAULT,
@@ -132,14 +133,20 @@ def _run(args: argparse.Namespace) -> None:
             listing = list_book_terms(request, recall_model, resolver, provider, recall_provider)
     except (ResumeRefused, StepFailed, RecallFailed, RunNotAccepted) as refused:
         raise SystemExit(str(refused)) from None
+    except ProviderError as failure:  # not tried again here: run the command again to go on
+        raise SystemExit(
+            f"a request failed ({failure.kind}): {failure}. The run goes on where it stopped "
+            "when the command is run again, every reply paid for reused; the preparation "
+            "(`leveler prepare`) tries again by itself."
+        ) from failure
     outcome = listing.terms
     print(f"run {outcome.run_id}: {outcome.steps_done} steps recorded")
     if outcome.stopped:
-        raise SystemExit(f"stopped: {outcome.stopped}")
+        raise SpendingStopped(outcome.stopped)
     if listing.recall is not None:
         print(_recall_line(listing.recall))
         if listing.recall.stopped:
-            raise SystemExit(f"stopped: {listing.recall.stopped}")
+            raise SpendingStopped(listing.recall.stopped)
     if listing.acceptance is None:
         print("not judged or activated: the run covers no whole chapter from the book's start")
         return

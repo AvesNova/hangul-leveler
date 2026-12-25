@@ -21,11 +21,18 @@ the stop reason, so every attempt can be logged and costed.
                      cost)
   fake               deterministic, for tests and dry runs
 
-Network, rate-limit and server failures of every provider's requests raise `ProviderError`
-with `retryable=True`; callers decide how to back off (`books/glossary/calls.py`). The one
-exception is a request about a batch already submitted (its state, its result): the batch is
-paid for, so the provider itself asks again for up to `OUTAGE_WAIT_SECONDS` and then fails for
-good, so that no caller answers the failure by submitting the same request a second time.
+A failed request raises `ProviderError` with its `kind` (`FAILURE_KINDS`), and is never asked
+again here (the SDK's own retries are off, so nothing is retried twice over): the preparation
+decides when to try again (preparation/retry.py).
+
+  free           nothing was paid: no connection, a name not resolved, a connection refused or
+                 timed out, HTTP 408, 409, 425, 429 (with its retry-after), 5xx, 529, and any
+                 failed request about a batch already submitted (its state, its results)
+  possibly_paid  the request was sent and its answer lost: a read timeout, the connection
+                 broken while the reply came (a direct call, or a batch's submission), or a
+                 streamed reply ended by an overloaded, API or rate-limit `error` event
+  permanent      the request itself is refused: 400 (a billing or credit error among them),
+                 401, 403, 404 (an unknown model), 413, any other status
 """
 
 from __future__ import annotations
@@ -39,6 +46,8 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
+
+from leveler.errors import Refusal
 
 ANTHROPIC_MODELS = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 
@@ -111,14 +120,45 @@ class Completion:
     batch: bool = False  # served by the Message Batches API (half price: see `cost_usd`)
 
 
-class ProviderError(RuntimeError):
-    """A failed request. `retryable`: network, rate limit or server trouble, worth retrying
-    after a pause; otherwise the request itself is wrong."""
+FREE = "free"
+POSSIBLY_PAID = "possibly_paid"
+PERMANENT = "permanent"
+FAILURE_KINDS = (FREE, POSSIBLY_PAID, PERMANENT)
 
-    def __init__(self, message: str, retryable: bool, status: int | None = None):
+
+class ProviderError(RuntimeError):
+    """A failed request, of `kind` (one of `FAILURE_KINDS`, see the module docstring).
+    `retry_after`: the seconds the server asked to wait (429, 503), when it said."""
+
+    def __init__(
+        self, message: str, kind: str, status: int | None = None, retry_after: float | None = None
+    ):
+        if kind not in FAILURE_KINDS:
+            raise ValueError(f"unknown failure kind {kind!r}")
         super().__init__(message)
-        self.retryable = retryable
+        self.kind = kind
         self.status = status
+        self.retry_after = retry_after
+        self.provider: str | None = None  # the provider's name, set by `paid.paid_call`
+
+
+class FaultAfterSending(RuntimeError):
+    """A fault of the code after a direct request was sent (`paid.paid_call`): a permanent
+    failure that may have been paid for once."""
+
+
+def kind_of_status(status: int) -> str:
+    """The kind of a failed HTTP request by its status."""
+    return FREE if status in _RETRYABLE_STATUS or 500 <= status < 600 else PERMANENT
+
+
+def retry_after_of(headers) -> float | None:
+    """The seconds a `retry-after` header asks for (a number of seconds; a date is not used)."""
+    value = headers.get("retry-after") if headers is not None else None
+    try:
+        return float(value) if value is not None else None
+    except ValueError:
+        return None
 
 
 class Provider(Protocol):
@@ -134,22 +174,8 @@ class Provider(Protocol):
 BATCH_POLL_SECONDS = 10
 
 
-def outage_waits(
-    first: float = 2.0, longest: float = 300.0, total: float = 6 * 3600.0
-) -> tuple[float, ...]:
-    """Seconds to wait before each new try while the network or the server is down: `first`,
-    doubling up to `longest`, until the waits add up to at least `total`."""
-    waits: list[float] = []
-    while sum(waits) < total:
-        waits.append(min(first * 2 ** len(waits), longest))
-    return tuple(waits)
-
-
-# How long an outage is waited out where nothing is lost by waiting (a batch already paid for;
-# a writer with no time limit): 2, 4 ... 256 seconds, then every 5 minutes, 6 hours in all.
-OUTAGE_WAITS = outage_waits()
-OUTAGE_WAIT_SECONDS = sum(OUTAGE_WAITS)
-
+# The error types of an `error` event in a streamed reply that are worth trying again.
+_STREAM_RETRYABLE_ERROR_TYPES = {"overloaded_error", "api_error", "rate_limit_error"}
 _REFUSED_ERROR_TYPES = {
     "invalid_request_error",
     "authentication_error",
@@ -159,15 +185,41 @@ _REFUSED_ERROR_TYPES = {
 }
 
 
-def _transient_sdk_error(error: Exception) -> bool:
-    """A network or server failure of an SDK request: worth asking again. A connection lost in
-    the middle of a streamed reply can surface as the HTTP library's own error."""
+def sdk_failure(
+    error: Exception, sent_is_paid: bool, content_begun: bool = True
+) -> ProviderError | None:
+    """The `ProviderError` of an SDK request's failure, None for an error that is no request's
+    failure (a fault of the code). `sent_is_paid`: whether a request that reached the server and
+    lost its answer may have been paid for (a direct call, a batch's submission; not a question
+    about a submitted batch). `content_begun`: of a streamed reply, whether the model had begun
+    a content block before its `error` event (before that, nothing was made: free). A connection
+    lost in the middle of a streamed reply can surface as the HTTP library's own error."""
     import anthropic
-    import httpx
+    import httpx2 as httpx  # the SDK's HTTP library: not the `httpx` package
 
-    if isinstance(error, (anthropic.APIConnectionError, httpx.TransportError)):
-        return True
-    return isinstance(error, anthropic.APIStatusError) and error.status_code in _RETRYABLE_STATUS
+    text = f"{type(error).__name__}: {error}"
+    if isinstance(error, anthropic.APIStatusError) and error.status_code < 400:
+        # an `error` event in a reply that had begun (HTTP 200): its kind is its error's type
+        body = error.body if isinstance(error.body, dict) else {}
+        error_type = (body.get("error") or {}).get("type")
+        if error_type in _STREAM_RETRYABLE_ERROR_TYPES:  # paid if tokens may have been made
+            paid = sent_is_paid and content_begun
+            return ProviderError(text, POSSIBLY_PAID if paid else FREE)
+        return ProviderError(text, PERMANENT)
+    if isinstance(error, anthropic.APIStatusError):
+        status = error.status_code
+        return ProviderError(
+            text, kind_of_status(status), status, retry_after_of(error.response.headers)
+        )
+    if isinstance(error, anthropic.APIConnectionError | httpx.TransportError):
+        cause = error.__cause__ if isinstance(error, anthropic.APIConnectionError) else error
+        # nothing reached the server: no connection, no name, refused, timed out connecting,
+        # or the request could not be written whole
+        unsent = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.WriteError)
+        unsent = unsent + (httpx.WriteTimeout,)
+        sent = not isinstance(cause, unsent)
+        return ProviderError(text, POSSIBLY_PAID if sent and sent_is_paid else FREE)
+    return None
 
 
 class BatchSlot:
@@ -227,17 +279,18 @@ class AnthropicProvider:
             try:
                 import anthropic
             except ImportError as e:
-                raise SystemExit(
+                raise Refusal(
                     "the anthropic provider needs the SDK: uv sync --extra anthropic"
                 ) from e
-            client = anthropic.Anthropic()
+            client = anthropic.Anthropic(max_retries=0)  # retries are the preparation's
         self.client = client
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
         kwargs = self.request(system, messages, **params)
+        note = params.get("direct_note")
         if self.direct_needed is None:
-            return self._complete_directly(kwargs)
-        return self._complete_in_batch(kwargs, params.get("batch_slot") or BatchSlot())
+            return self._complete_directly(kwargs, note)
+        return self._complete_in_batch(kwargs, params.get("batch_slot") or BatchSlot(), note)
 
     def request(self, system: str, messages: list[dict], **params) -> dict:
         """The keyword arguments of one Messages request."""
@@ -262,21 +315,31 @@ class AnthropicProvider:
             kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
         return kwargs
 
-    def _complete_directly(self, kwargs: dict) -> Completion:
+    def _complete_directly(self, kwargs: dict, note=None) -> Completion:
+        """One streamed request; `note` (`preparation.ledger.DirectCallNote`), given, is
+        written just before it is sent."""
+
+        begun = []  # an event of the reply's content arrived (the model had begun to make it)
+
         def streamed():
             # streaming avoids HTTP timeouts on long thinking + output
             with self.client.messages.stream(**kwargs) as stream:
+                for event in stream:
+                    if not begun and event.type in _CONTENT_EVENTS:
+                        begun.append(event.type)
                 return stream.get_final_message()
 
-        message = _sending(streamed)
+        if note is not None:
+            note.sending()
+        message = _sending(streamed, content_begun=lambda: bool(begun))
         return completion_of(message, getattr(message, "_request_id", None), batch=False)
 
-    def _complete_in_batch(self, kwargs: dict, slot: BatchSlot) -> Completion:
+    def _complete_in_batch(self, kwargs: dict, slot: BatchSlot, note=None) -> Completion:
         batch_id = slot.batch_id  # submitted by a process that was stopped while it waited
         while True:
             if batch_id is None:
                 if self.direct_needed():
-                    return self._complete_directly(kwargs)
+                    return self._complete_directly(kwargs, note)
                 batch_id = _sending(
                     lambda: self.client.messages.batches.create(
                         requests=[{"custom_id": "call", "params": kwargs}]
@@ -300,15 +363,15 @@ class AnthropicProvider:
                 return completion_of(outcome.message, batch_id, batch=True)
             slot.ended(batch_id, outcome.type)
             if cancelled:
-                return self._complete_directly(kwargs)
+                return self._complete_directly(kwargs, note)
             if outcome.type == "errored":
                 error = outcome.error.error
                 raise ProviderError(
                     f"batch request failed: {error.type}: {error.message}",
-                    retryable=error.type not in _REFUSED_ERROR_TYPES,
+                    PERMANENT if error.type in _REFUSED_ERROR_TYPES else FREE,
                 )
             if outcome.type != "expired":  # cancelled by someone else
-                raise ProviderError(f"batch {batch_id} ended as {outcome.type}", retryable=True)
+                raise ProviderError(f"batch {batch_id} ended as {outcome.type}", FREE)
             batch_id = None  # expired unprocessed after a day: the same request again
 
     def _wait_for_end(self, batch_id: str) -> bool:
@@ -328,41 +391,37 @@ class AnthropicProvider:
         """The result of the batch's one request."""
         entries = self._asking(lambda: list(self.client.messages.batches.results(batch_id)))
         if len(entries) != 1:
-            raise ProviderError(f"batch {batch_id} has {len(entries)} results", retryable=False)
+            raise ProviderError(f"batch {batch_id} has {len(entries)} results", PERMANENT)
         return entries[0].result
 
     def _asking(self, ask: Callable):
-        """`ask()` about a submitted batch, asked again after each of `OUTAGE_WAITS` while the
-        network or the server fails. The batch is already paid for, so giving up is final (not
-        retryable): a caller must not answer it by submitting the request again."""
-        for wait in (*OUTAGE_WAITS, None):
-            try:
-                return ask()
-            except Exception as error:
-                if not _transient_sdk_error(error):
-                    raise
-                if wait is None:
-                    raise ProviderError(
-                        f"no answer about a submitted batch for {OUTAGE_WAIT_SECONDS / 3600:.0f} "
-                        f"hours: {error}",
-                        retryable=False,
-                    ) from error
-                self.sleep(wait)
-        raise AssertionError("unreachable")
+        """`ask()` about a submitted batch. Its failure is free (the batch is paid for once and
+        noted in its slot, so the next try collects it and submits nothing)."""
+        try:
+            return ask()
+        except Exception as error:
+            failure = sdk_failure(error, sent_is_paid=False)
+            if failure is None:
+                raise
+            raise failure from error
 
 
-def _sending(send: Callable):
-    """`send()`, a request that starts a call (a direct call, a batch's submission): its network
-    and server failures become retryable `ProviderError`s, with the HTTP status."""
+# The events of a streamed reply that show the model had begun its content (a block, thinking
+# included): an `error` event before any of them came before anything was made.
+_CONTENT_EVENTS = {"content_block_start", "content_block_delta", "text", "thinking"}
+
+
+def _sending(send: Callable, content_begun: Callable[[], bool] = lambda: True):
+    """`send()`, a request that starts a call (a direct call, a batch's submission): its failure
+    as a `ProviderError` of its kind; a lost answer may have been paid for. `content_begun`: of
+    a streamed reply, whether its content had begun when it failed."""
     try:
         return send()
     except Exception as error:
-        if not _transient_sdk_error(error):
+        failure = sdk_failure(error, sent_is_paid=True, content_begun=content_begun())
+        if failure is None:
             raise
-        status = getattr(error, "status_code", None)
-        raise ProviderError(
-            f"{type(error).__name__}: {error}", retryable=True, status=status
-        ) from error
+        raise failure from error
 
 
 def completion_of(message, request_id: str | None, batch: bool) -> Completion:
@@ -447,6 +506,8 @@ class OpenAICompatibleProvider:
         return body
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
+        if note := params.get("direct_note"):
+            note.sending()
         data = self.http("POST", "/chat/completions", self.request_body(system, messages, **params))
         return parse_chat_completion(data, self.model)
 
@@ -467,12 +528,17 @@ class OpenAICompatibleProvider:
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", "replace")[:500]
             raise ProviderError(
-                f"HTTP {error.code}: {detail}", error.code in _RETRYABLE_STATUS, error.code
+                f"HTTP {error.code}: {detail}",
+                kind_of_status(error.code),
+                error.code,
+                retry_after_of(error.headers),
             ) from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
-            raise ProviderError(f"network: {error}", retryable=True) from None
+        except urllib.error.URLError as error:  # before an answer began: nothing was sent
+            raise ProviderError(f"network: {error}", FREE) from None
+        except (TimeoutError, ConnectionError) as error:  # the request was sent, the answer lost
+            raise ProviderError(f"network: {error}", POSSIBLY_PAID) from None
         except json.JSONDecodeError as error:
-            raise ProviderError(f"unreadable response: {error}", retryable=True) from None
+            raise ProviderError(f"unreadable response: {error}", POSSIBLY_PAID) from None
 
 
 def parse_chat_completion(data: dict, requested_model: str) -> Completion:
@@ -483,12 +549,13 @@ def parse_chat_completion(data: dict, requested_model: str) -> Completion:
         code = error.get("code") if isinstance(error, dict) else None
         message = error.get("message") if isinstance(error, dict) else str(error)
         status = code if isinstance(code, int) else None
-        raise ProviderError(f"API error {code}: {message}", status in _RETRYABLE_STATUS, status)
+        kind = kind_of_status(status) if status is not None else POSSIBLY_PAID
+        raise ProviderError(f"API error {code}: {message}", kind, status)
     if not data.get("choices"):
-        raise ProviderError("response without choices", retryable=True)
+        raise ProviderError("response without choices", POSSIBLY_PAID)
     choice = data["choices"][0]
     if choice.get("error"):
-        raise ProviderError(f"choice error: {choice['error']}", retryable=True)
+        raise ProviderError(f"choice error: {choice['error']}", POSSIBLY_PAID)
     message = choice.get("message") or {}
     u = data.get("usage") or {}
     usage: dict[str, float] = {
@@ -591,7 +658,8 @@ class FakeProvider:
 
     def complete(self, system: str, messages: list[dict], **params) -> Completion:
         self.calls.append((system, messages))
-        self.params.append(params)
+        # the request's parameters, not the plumbing of the call (its note of being under way)
+        self.params.append({k: v for k, v in params.items() if k != "direct_note"})
         src = source_of(messages)
         if self.fn:
             text = self.fn(system, messages)
@@ -618,10 +686,10 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
             direct_needed=opts.get("direct_needed"),
         )
     if opts.get("direct_needed") is not None and name != "fake":
-        raise SystemExit(f"the {name} provider has no batch calls (only anthropic does)")
+        raise Refusal(f"the {name} provider has no batch calls (only anthropic does)")
     if name == "openai-compatible":
         if not model:
-            raise SystemExit("--model is required for the openai-compatible provider")
+            raise Refusal("--model is required for the openai-compatible provider")
         return OpenAICompatibleProvider(
             model,
             base_url=opts.get("base_url") or "http://localhost:11434/v1",
@@ -630,7 +698,7 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
         )
     if name == "openrouter":
         if not model:
-            raise SystemExit("--model is required for the openrouter provider")
+            raise Refusal("--model is required for the openrouter provider")
         return OpenAICompatibleProvider(
             model,
             base_url=opts.get("base_url") or OPENROUTER_BASE_URL,
@@ -648,7 +716,7 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
         )
     if name == "fake":
         return FakeProvider(model or "echo")
-    raise SystemExit(f"unknown provider {name!r}")
+    raise Refusal(f"unknown provider {name!r}")
 
 
 PROVIDERS = ("anthropic", "openai-compatible", "openrouter", "fake")

@@ -55,8 +55,8 @@ def web_app_manifest() -> JSONResponse:
 
 @router.get("/", response_class=HTMLResponse)
 def home(request: Request):
-    trouble = request.app.state.write_ahead.trouble()
-    return templates.TemplateResponse(request, "home.html", {"write_ahead_trouble": trouble})
+    trouble = request.app.state.preparer.trouble()  # as the preparation last published it
+    return templates.TemplateResponse(request, "home.html", {"preparation_trouble": trouble})
 
 
 @router.get("/results", response_class=HTMLResponse)

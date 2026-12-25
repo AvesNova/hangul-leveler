@@ -26,6 +26,7 @@ from leveler.books.intake import (
 )
 from leveler.books.quality_check import MAX_UNMATCHED_SHARE, check_quality
 from leveler.cli import main
+from leveler.preparation.books import AS_WRITTEN, RETOLD, BookChoice, read_choice
 from leveler.text.analyser import READER_MODEL
 from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
@@ -57,7 +58,7 @@ def test_adding_an_epub_stores_the_text_the_original_and_the_record(tmp_path, le
     )
     books = tmp_path / "books"
     source = make_epub(tmp_path / "A Test Book (2).epub")
-    added = add_book(source, books, KOREAN, lexicon)
+    added = add_book(source, books, KOREAN, lexicon, RETOLD)
 
     assert added.slug == "a-test-book-2" and added.path == books / "a-test-book-2" / "book.md"
     text = added.path.read_text(encoding="utf-8")
@@ -67,6 +68,10 @@ def test_adding_an_epub_stores_the_text_the_original_and_the_record(tmp_path, le
     )
     assert (added.path.parent / "book.epub").read_bytes() == source.read_bytes()
     assert sorted(path.name for path in books.iterdir()) == ["a-test-book-2"]  # nothing half-made
+    # the owner's choice: how it is read, given; wanted, so its preparation starts
+    assert read_choice(added.path.parent) == BookChoice(RETOLD, wanted=True)
+    with pytest.raises(ValueError, match="unknown reading"):
+        add_book(source, tmp_path / "other", KOREAN, lexicon, "skimmed")
 
     record = added.record
     assert record == read_book_record(added.path.parent)
@@ -95,7 +100,7 @@ def test_footnotes_go_to_notes_and_are_counted(tmp_path, lexicon):
         ),
     }
     added = add_book(
-        make_epub(tmp_path / "notes.epub", documents=documents), tmp_path, KOREAN, lexicon
+        make_epub(tmp_path / "notes.epub", documents=documents), tmp_path, KOREAN, lexicon, RETOLD
     )
     assert added.record.footnotes == 1
     assert (added.path.parent / "notes.md").read_text(encoding="utf-8").startswith("# 첫째 장\n\n")
@@ -111,7 +116,7 @@ def test_a_markdown_file_is_cleaned_and_its_chapters_found(tmp_path, lexicon):
         '<image src="pic-2" width="1" />\n\n그는 집에 갔다.\n',
     )
     books = tmp_path / "books"
-    added = add_book(source, books, KOREAN, lexicon)
+    added = add_book(source, books, KOREAN, lexicon, RETOLD)
     # no ASCII word in the file's name: the slug is made from the text
     assert added.slug == f"book-{added.record.text_sha256.removeprefix('sha256:')[:8]}"
     assert added.path.read_text(encoding="utf-8") == (
@@ -126,7 +131,7 @@ def test_a_markdown_file_is_cleaned_and_its_chapters_found(tmp_path, lexicon):
 def test_a_book_without_chapter_headings_is_cut_and_not_refused(tmp_path, lexicon):
     paragraphs = ["아이가 학교에 갔다. " * 20 for _ in range(LONGEST_CHAPTER // 60 + 20)]
     source = write(tmp_path / "plain.md", "머리말이다.\n\n" + "\n\n".join(paragraphs) + "\n")
-    added = add_book(source, tmp_path / "books", KOREAN, lexicon)
+    added = add_book(source, tmp_path / "books", KOREAN, lexicon, RETOLD)
     chapters = added.record.chapters
     assert len(chapters) >= 3 and chapters[0].title == "plain – 1"
     assert [c.found_by for c in chapters][:2] == [FOUND_BY_HEADING, FOUND_BY_PARAGRAPH]
@@ -140,7 +145,7 @@ def test_text_before_the_first_heading_is_kept_as_a_chapter(tmp_path, lexicon):
         "# 모음\n\n엮은이의 말이다.\n\n## 첫 이야기\n\n아이가 학교에 갔다.\n### 낮\n"
         "밥을 먹었다.\n\n## 둘째 이야기\n\n아침이다.\n",
     )
-    added = add_book(source, tmp_path / "books", KOREAN, lexicon)
+    added = add_book(source, tmp_path / "books", KOREAN, lexicon, RETOLD)
     assert added.record.title == "모음"
     assert [c.title for c in added.record.chapters] == ["모음", "첫 이야기", "둘째 이야기"]
     stored = added.path.read_text(encoding="utf-8")
@@ -154,64 +159,90 @@ def test_every_refusal_has_its_reason_and_writes_nothing(tmp_path, lexicon, monk
     good = make_epub(tmp_path / "good.epub")
 
     error = refused(
-        Refusal.UNSUPPORTED_LANGUAGES, books, good, books, Languages("ko", "ko", "ko"), lexicon
+        Refusal.UNSUPPORTED_LANGUAGES,
+        books,
+        good,
+        books,
+        Languages("ko", "ko", "ko"),
+        lexicon,
+        RETOLD,
     )
     assert "supported: book ko, reading ko, explaining en" in str(error)
-    refused(Refusal.UNSUPPORTED_LANGUAGES, books, good, books, Languages("ja", "ja", "en"), lexicon)
+    refused(
+        Refusal.UNSUPPORTED_LANGUAGES,
+        books,
+        good,
+        books,
+        Languages("ja", "ja", "en"),
+        lexicon,
+        RETOLD,
+    )
 
     text_file = write(tmp_path / "series.txt", "민지가 학교에 갔다.\n")
-    refused(Refusal.UNSUPPORTED_FILE, books, text_file, books, KOREAN, lexicon)
-    refused(Refusal.UNREADABLE_FILE, books, tmp_path / "missing.epub", books, KOREAN, lexicon)
+    refused(Refusal.UNSUPPORTED_FILE, books, text_file, books, KOREAN, lexicon, RETOLD)
+    refused(
+        Refusal.UNREADABLE_FILE, books, tmp_path / "missing.epub", books, KOREAN, lexicon, RETOLD
+    )
     not_an_epub = write(tmp_path / "broken.epub", "plain text")
-    refused(Refusal.UNREADABLE_FILE, books, not_an_epub, books, KOREAN, lexicon)
+    refused(Refusal.UNREADABLE_FILE, books, not_an_epub, books, KOREAN, lexicon, RETOLD)
     not_text = tmp_path / "bytes.md"
     not_text.write_bytes(b"\xff\xfe\x00\x01")
-    refused(Refusal.UNREADABLE_FILE, books, not_text, books, KOREAN, lexicon)
+    refused(Refusal.UNREADABLE_FILE, books, not_text, books, KOREAN, lexicon, RETOLD)
 
     locked = make_epub(
         tmp_path / "locked.epub", encryption="http://www.w3.org/2001/04/xmlenc#aes128-cbc"
     )
-    refused(Refusal.COPY_PROTECTED, books, locked, books, KOREAN, lexicon)
+    refused(Refusal.COPY_PROTECTED, books, locked, books, KOREAN, lexicon, RETOLD)
 
     pictures = make_epub(
         tmp_path / "pictures.epub", documents={"OEBPS/cover.xhtml": PAGE.format("<img/>")}
     )
-    refused(Refusal.NO_TEXT, books, pictures, books, KOREAN, lexicon)
+    refused(Refusal.NO_TEXT, books, pictures, books, KOREAN, lexicon, RETOLD)
     headings_only = write(tmp_path / "empty.md", "# 장\n\n![image](a.png)\n\n# 둘째 장\n")
-    refused(Refusal.NO_TEXT, books, headings_only, books, KOREAN, lexicon)
+    refused(Refusal.NO_TEXT, books, headings_only, books, KOREAN, lexicon, RETOLD)
     symbols = write(tmp_path / "symbols.md", "# 장\n\n!!! ??? ...\n")
-    refused(Refusal.NO_TEXT, books, symbols, books, KOREAN, lexicon)
+    refused(Refusal.NO_TEXT, books, symbols, books, KOREAN, lexicon, RETOLD)
 
     english = write(tmp_path / "english.md", "# One\n\n" + "The cat sat on the mat. " * 200)
-    error = refused(Refusal.NOT_THE_BOOK_LANGUAGE, books, english, books, KOREAN, lexicon)
+    error = refused(Refusal.NOT_THE_BOOK_LANGUAGE, books, english, books, KOREAN, lexicon, RETOLD)
     assert "Latin-script" in str(error)
 
-    refused(Refusal.INVALID_SLUG, books, good, books, KOREAN, lexicon, slug="Two Words")
+    refused(Refusal.INVALID_SLUG, books, good, books, KOREAN, lexicon, RETOLD, slug="Two Words")
 
     # markup the cleaning did not remove (here: the cleaning is switched off)
     dirty = write(tmp_path / "dirty.md", "# 장\n\n그는 학교에 갔다.<pagebreak />\n")
     with monkeypatch.context() as patched:
         patched.setattr(intake, "clean_markdown", lambda text: text)
-        error = refused(Refusal.MARKUP_LEFT, books, dirty, books, KOREAN, lexicon)
+        error = refused(Refusal.MARKUP_LEFT, books, dirty, books, KOREAN, lexicon, RETOLD)
     assert "<pagebreak> x1" in str(error)
 
 
 def test_the_same_text_again_is_refused_and_added_as_a_separate_copy_when_asked(tmp_path, lexicon):
     books = tmp_path / "books"
-    first = add_book(make_epub(tmp_path / "book.epub"), books, KOREAN, lexicon)
+    first = add_book(make_epub(tmp_path / "book.epub"), books, KOREAN, lexicon, RETOLD)
     assert first.slug == "book"
     again = make_epub(tmp_path / "another-name.epub")
-    error = refused(Refusal.SAME_TEXT, books, again, books, KOREAN, lexicon)
+    error = refused(Refusal.SAME_TEXT, books, again, books, KOREAN, lexicon, RETOLD)
     assert error.same_text_as == ("book",) and "already the text of book" in str(error)
     refused(
-        Refusal.SLUG_TAKEN, books, again, books, KOREAN, lexicon, slug="book", separate_copy=True
+        Refusal.SLUG_TAKEN,
+        books,
+        again,
+        books,
+        KOREAN,
+        lexicon,
+        RETOLD,
+        slug="book",
+        separate_copy=True,
     )
 
-    copy = add_book(again, books, KOREAN, lexicon, separate_copy=True)
+    copy = add_book(again, books, KOREAN, lexicon, RETOLD, separate_copy=True)
     assert copy.slug == "another-name" and copy.record.same_text_as == ("book",)
     assert copy.record.text_sha256 == first.record.text_sha256
     # a file of the same name: a number after the slug, never the other book's folder
-    third = add_book(make_epub(tmp_path / "book.epub"), books, KOREAN, lexicon, separate_copy=True)
+    third = add_book(
+        make_epub(tmp_path / "book.epub"), books, KOREAN, lexicon, RETOLD, separate_copy=True
+    )
     assert third.slug == "book-2" and third.record.same_text_as == ("another-name", "book")
     # a retold book is no source book: it is not compared
     retold = write(books / "book-rewrite" / "book.md", first.path.read_text(encoding="utf-8"))
@@ -256,7 +287,11 @@ def test_cli_add_and_status(tmp_path, lexicon_path, capsys):
     languages = ["--book-language", "ko", "--reading-language", "ko", "--explaining-language", "en"]
     lexicon_options = ["--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
     with pytest.raises(SystemExit):  # the languages are inputs: there is no default
-        main(["books", "add", str(source), *common, *lexicon_options])
+        main(["books", "add", str(source), *common, "--reading", "retold", *lexicon_options])
+    capsys.readouterr()
+    with pytest.raises(SystemExit):  # so is how the book is read
+        main(["books", "add", str(source), *common, *languages, *lexicon_options])
+    common = [*common, "--reading", "as_written"]
     capsys.readouterr()
     main(["books", "add", str(source), "--slug", "new-book", *common, *languages, *lexicon_options])
     out = capsys.readouterr().out
@@ -272,9 +307,14 @@ def test_cli_add_and_status(tmp_path, lexicon_path, capsys):
     main(["books", "add", str(source), "--separate-copy", *common, *languages, *lexicon_options])
     assert "a separate copy of the text of: new-book" in capsys.readouterr().out
 
+    common = ["--books-dir", str(books)]
     main(["books", "status", "new-book", *common])
     out = capsys.readouterr().out
     assert "new-book: 시험 책" in out and "term list: none yet" in out
+    assert "read as_written; wanted: yes" in out
+    main(["books", "wanted", "new-book", "no", *common])
+    assert read_choice(books / "new-book") == BookChoice(AS_WRITTEN, wanted=False)
+    capsys.readouterr()
     write_active_run(books / "new-book" / "book.md", ["철수"], through_chapter=0)
     main(["books", "status", "new-book", *common])
     assert "accepted through chapter 0 of chapters 0 to 1" in capsys.readouterr().out

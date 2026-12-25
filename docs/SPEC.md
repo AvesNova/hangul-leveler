@@ -629,16 +629,15 @@ fact writer, then the checker on the source, then the audit; beside them quiz wr
 option repair, then the closed-book and open-book answers (also at the same time). Every call is
 its own one-request batch, so a section waits for the longer chain, not the sum.
 
-The preparation reads only the source section and the book's names, so in the reading run
-(`rewrite next`) the writer of section k also prepares the section after it, in a thread of the
-same process while it prepares and retells k, and stores it as `<run>/prepared/<section id>.json`
+The preparation reads only the source section and the book's names, so in the reading run the
+questions of the sections ahead are made by work of their own, one section deeper than the
+retelling (docs/preparation.md), and stored as `<run>/prepared/<section id>.json`
 (`rewrite/prepared.py`: the parts, what they cost, and a fingerprint of the roles' settings, the
 digests of their prompts and schemas and the book's names). The writer of the next section starts
 at its draft when the file's fingerprint is current; its cost counts for that section (its record
-and its cost limit) as if the section had made it. The section after k is planned with k among
-the finished ones, as its writer will plan it, so the section ids match; the first section of a
-next chapter has that chapter's breaks rated first. A failed preparation is logged to stderr and
-the next writer prepares the section itself.
+and its cost limit) as if the section had made it. The sections ahead are planned around the
+finished ones, as their writer will plan them, so the section ids match; a chapter is cut once
+its breaks are rated. A failed preparation is noted with its kind and tried again by its rule.
 
 1. **Fact checks** (fact writer, sees the source): yes/no questions (about half answered "no")
    and A–D questions, written in Korean with one fact each, about one per 40 eojeol while the
@@ -770,14 +769,12 @@ annotator. Roles are changed per run with `--role rewriter.model=...`.
   the file. Effort is one neutral setting (none / low / medium / high) mapped per provider, with a
   raw override. Structured output (facts, questions, verdicts as JSON) goes through the adapter.
   Every call logs settings, prompt hash, tokens, cache reads/writes, cost and whether a Message
-  Batches call served it (half price). The write-ahead (`rewrite next --until-ahead`, one section per
-  process, started detached from the server) uses batches for every call and calls directly only
-  when fewer than 2 written sections follow the reader. The process releases the run's lock when
-  the section is published and writes its meanings under a second lock, so the next writer starts
-  meanwhile. The call log is also the memory of what was paid for: a writer started again after a
-  crash reuses every reply already given to the same request and collects the batches left
-  waiting, outages are waited out for up to 6 hours, and the server starts a writer that ended
-  without its section again at most three times (README, "Write-ahead and batch calls").
+  Batches call served it (half price). The preparation (docs/preparation.md: one detached process per piece
+  of work, started by the checks of the server and of the work before) uses batches for every
+  call and calls directly only when the reader would otherwise wait. The call log is also the
+  memory of what was paid for: work started again after a crash reuses every reply already given
+  to the same request and collects the batches left waiting; a failed request is tried again by
+  the rule of its kind, inside the piece's ceiling (README, "Preparation and batch calls").
 - **Cache annotations by source span and context.** Include the input revision, lexicon
   revision and model/prompt version. Reuse stable prompt prefixes when supported. Use inexpensive
   models for annotations and checks, and compare higher-cost rewriting only where it improves

@@ -19,6 +19,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from leveler.errors import Refusal
 from leveler.stored import write_whole
 
 from .roles import Calls, RoleSettings
@@ -132,7 +133,7 @@ def break_strengths(book_dir: Path, chapter: int, paragraphs: list[str]) -> list
     """strengths[i] rates the break before paragraph i (0-based), for i in 1..n-1; entries 0
     and n (the chapter's start and end) and unrated breaks are 0."""
     if not has_ratings(book_dir, chapter, paragraphs):
-        raise SystemExit(
+        raise Refusal(
             f"chapter {chapter} has no break ratings for its current text; "
             f"run `leveler rewrite breaks {book_dir.name} --chapter {chapter}` first"
         )

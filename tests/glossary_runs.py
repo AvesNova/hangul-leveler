@@ -148,19 +148,17 @@ def request(book, **kwargs) -> RunRequest:
     return RunRequest(book_path=book, model="fake/model", **kwargs)
 
 
-def run(book, base, provider, sleep=None, recall_provider=None, **kwargs):
-    """The whole making of a list (`list_book_terms`): its outcome, the run's store, the sleeps."""
-    sleeps: list[float] = []
+def run(book, base, provider, recall_provider=None, **kwargs):
+    """The whole making of a list (`list_book_terms`): its outcome and the run's store."""
     outcome = list_book_terms(
         request(book, **kwargs),
         RecallModel("fake/model", {}, {}),
         base,
         provider,
         recall_provider or provider,
-        sleep=sleep or sleeps.append,
         progress=lambda message: None,
     )
-    return outcome, RunStore(glossary_dir(book) / outcome.terms.run_id), sleeps
+    return outcome, RunStore(glossary_dir(book) / outcome.terms.run_id)
 
 
 def only_run(book, other: str | None = None) -> RunStore:

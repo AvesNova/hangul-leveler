@@ -10,6 +10,7 @@ from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.rewrite.difficulty import AT_LEVEL, Band, Budget, SectionScorer
 from leveler.rewrite.level import reader_level
 from leveler.rewrite.loop import Context, rewrite_section
+from leveler.rewrite.paid import reusing_paid_work
 from leveler.rewrite.plan import BookWords, PlanSettings, plan_sections
 from leveler.rewrite.planned import (
     PlanArm,
@@ -28,7 +29,13 @@ from leveler.rewrite.prompts import (
     PLAN_REWRITER_SYSTEM,
     QUIZ_SYSTEM,
 )
-from leveler.rewrite.providers import FakeProvider, ProviderError, content_text
+from leveler.rewrite.providers import (
+    PERMANENT,
+    Completion,
+    FakeProvider,
+    ProviderError,
+    content_text,
+)
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.run import rewrite_sections
 from leveler.rewrite.sections import Chapter, Section
@@ -120,7 +127,10 @@ def _model(system: str, messages: list[dict]) -> str:
     return json.dumps({"changes": [change], "kept_words": [], "note": "draft"})
 
 
-def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=(), source=SOURCE, **arm):
+def _rewrite(
+    tmp_path, model=_model, passes=("draft", "ease"), brief=(), source=SOURCE, spent=None, **arm
+):
+    """The section rewritten; `spent`, a list, is given what the calls cost."""
     scorer = _scorer()
     section = Section(0, "장", 1, 1, (source,))
     chapters = [Chapter("장", [source], ()), Chapter("다음", [LATER], ())]
@@ -139,7 +149,11 @@ def _rewrite(tmp_path, model=_model, passes=("draft", "ease"), brief=(), source=
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
     )
     planned = PlanArm(plan, "the reader", passes, brief, **arm)
-    result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), planned, ())
+    try:
+        result = rewrite_section(calls, scorer, BUDGET, section, Context("책", ()), planned, ())
+    finally:
+        if spent is not None:
+            spent.append(calls.budget.spent)
     records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     return result, [record for record in records if record["role"] == "rewriter"]
 
@@ -218,6 +232,37 @@ def test_no_pass_starts_once_the_section_has_cost_its_limit_and_the_text_it_has_
     (stop,) = [choice for choice in result.plan["choices"] if choice["kind"] != "facts_asked_again"]
     assert stop["kind"] == "stopped_at_cost_limit" and stop["before_pass"] == "ease"
     assert stop["limit_usd"] == 0.0
+
+
+def test_a_section_started_again_after_a_stop_decides_and_costs_as_if_never_stopped(tmp_path):
+    # the replies stored by the process that stopped are replayed at their recorded cost: the
+    # section's cost limit then stops the same passes, and the section costs the same
+    asked = []
+
+    def priced(system: str, messages: list[dict]) -> str | Completion:
+        asked.append(system)
+        if system.startswith(PLAN_REWRITER_SYSTEM[:40]):  # a rewriter's call: some cents
+            usage = {"input_tokens": 10000, "output_tokens": 2000}
+            return Completion(_model(system, messages), "claude-opus-5-5", "end_turn", usage)
+        if stopping and "<passage>" in content_text(messages[-1]["content"]):
+            raise RuntimeError("the process was stopped")  # the draft's fact check
+        return _model(system, messages)
+
+    passes, limit = ("draft", "ease"), 0.05  # the draft alone passes the limit
+    stopping, spent = False, []
+    whole, _ = _rewrite(tmp_path / "whole", priced, passes, spent=spent, cost_limit=limit)
+    stopping = True
+    with pytest.raises(RuntimeError, match="stopped"):
+        _rewrite(tmp_path / "again", priced, passes, spent=spent, cost_limit=limit)
+    stopping = False
+    with reusing_paid_work():
+        again, _ = _rewrite(tmp_path / "again", priced, passes, spent=spent, cost_limit=limit)
+    assert [a.kind for a in again.attempts] == [a.kind for a in whole.attempts] == ["draft"]
+    assert again.final.paragraphs == whole.final.paragraphs
+    (stop,) = [c for c in again.plan["choices"] if c["kind"] == "stopped_at_cost_limit"]
+    assert stop == next(c for c in whole.plan["choices"] if c["kind"] == stop["kind"])
+    whole_spent, _, again_spent = spent
+    assert again_spent == pytest.approx(whole_spent) and whole_spent > limit
 
 
 def test_an_ease_that_gained_nothing_is_followed_by_another(tmp_path):
@@ -577,7 +622,7 @@ def test_a_failed_check_raises_when_its_result_is_read_at_the_latest_before_rete
         if text.endswith(EASE_TASK):
             asked_rewriter.append(text)
         if "<passage>" in text and DRAFT in text:
-            raise ProviderError("the checker refused", retryable=False)
+            raise ProviderError("the checker refused", PERMANENT)
         return base(system, messages)
 
     with pytest.raises(ProviderError, match="refused"):
@@ -591,7 +636,7 @@ def test_a_fix_reads_a_failed_check_and_raises_it_there(tmp_path):
     def model(system: str, messages: list[dict]) -> str:
         text = content_text(messages[-1]["content"])
         if "<passage>" in text and EASED in text:
-            raise ProviderError("the checker refused", retryable=False)
+            raise ProviderError("the checker refused", PERMANENT)
         return base(system, messages)
 
     with pytest.raises(ProviderError, match="refused"):

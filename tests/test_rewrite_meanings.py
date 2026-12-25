@@ -26,6 +26,7 @@ from leveler.books.word_record import (
     record_file,
     stored_record,
 )
+from leveler.errors import Refusal
 from leveler.rewrite import meanings as meanings_module
 from leveler.rewrite import roles
 from leveler.rewrite.meanings import (
@@ -49,7 +50,7 @@ from leveler.rewrite.meanings import (
     write_section_record,
     write_words,
 )
-from leveler.rewrite.providers import FakeProvider, ProviderError, content_text
+from leveler.rewrite.providers import PERMANENT, FakeProvider, ProviderError, content_text
 from leveler.rewrite.roles import Calls
 from leveler.text import tags
 from leveler.text.analyser import Candidate, Morph, Unit
@@ -271,7 +272,7 @@ def test_the_commands_with_one_role_take_its_settings_like_the_loop():
             role_overrides(args.role), *([defaults[role]] if role in defaults else [])
         )
         assert (chosen[role].provider, chosen[role].model) == ("openrouter", "some/model")
-    with pytest.raises(SystemExit, match="unknown role"):
+    with pytest.raises(Refusal, match="unknown role"):
         roles_with(role_overrides(["rewriter.model=m"]), {GLOSSER: DEFAULT_GLOSSER})
 
 
@@ -403,7 +404,7 @@ def test_an_error_in_one_chunk_reaches_the_caller_after_the_others_finished(monk
     def model(system, messages):
         numbers = numbers_asked(messages)
         if numbers[0] == 1:
-            raise ProviderError("refused", retryable=False)
+            raise ProviderError("refused", PERMANENT)
         finished.append(numbers)
         return json.dumps({"words": []})
 

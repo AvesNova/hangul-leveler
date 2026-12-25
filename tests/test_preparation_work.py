@@ -1,0 +1,470 @@
+"""The preparation working by itself (preparation/work.py, preparation/cli.py, app/preparer.py):
+each check starts what is due, each work item checks again when it ends. The steps are faked
+(no model, no network), the questions are made by the real code with a scripted model; the
+work items run one after another in this process, as the detached processes would."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from glossary_runs import write_active_run
+from leveler.app.preparer import Preparer
+from leveler.app.settings import AppSettings
+from leveler.books.blocks import reader_chapters, text_version
+from leveler.books.glossary.calls import Budget as SpendCeiling
+from leveler.books.glossary.calls import SpendingStopped
+from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_run_id
+from leveler.books.word_record import SectionRecord, save_record
+from leveler.cli import main
+from leveler.preparation import work
+from leveler.preparation.books import RETOLD, BookChoice, write_choice
+from leveler.preparation.outcomes import (
+    NETWORK_BACK,
+    NETWORK_DOWN,
+    read_outcomes,
+)
+from leveler.preparation.parts import AMBIGUITY, QUESTIONS, RECORD, RETELLING
+from leveler.preparation.retry import network_state
+from leveler.preparation.states import (
+    DONE,
+    FAILED_STATE,
+    ON_PAGE_VIEW,
+    RECORD_WITHOUT_MODEL,
+    STOPPED,
+    WAITING_FOR_NETWORK,
+    book_status,
+)
+from leveler.rewrite import library as library_module
+from leveler.rewrite import meanings, roles
+from leveler.rewrite.breaks import save_ratings
+from leveler.rewrite.meanings import DEFAULT_LANGUAGES
+from leveler.rewrite.plan import SectionPlan
+from leveler.rewrite.planned import PlanArm
+from leveler.rewrite.prepared import PREPARED_DIR
+from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID, FakeProvider, ProviderError
+from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.run import SECTIONS_FILE, read_records, rewrite_sections, write_book
+from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
+from private_repo import current_format_repo
+from test_reading_log import shown_event
+from test_rewrite_loop import BUDGET, _model, _scorer
+
+BOOK = "story"
+READER_BOOK = f"{BOOK}-rewrite"
+CHAPTERS = 14  # a section each: far shorter than a section
+NAMES = ("민지",)
+
+
+def _book_text() -> str:
+    chapters = [
+        f"# {number}장\n\n문단{number}가 시작했다. 민지가 왔다.\n\n문단{number}이 끝났다."
+        for number in range(CHAPTERS)
+    ]
+    return "\n\n".join(chapters) + "\n"
+
+
+class Pipeline:
+    """A private repo with a book to retell (wanted, nothing made yet), the steps faked, and
+    the work items it starts run in order by `run`."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temporary"))
+        (tmp_path / "temporary").mkdir()
+        self.repo = current_format_repo(tmp_path / "external")
+        self.source = self.repo / "books" / BOOK / "book.md"
+        self.source.parent.mkdir(parents=True)
+        self.source.write_text(_book_text(), encoding="utf-8")
+        write_choice(self.source.parent, BookChoice(RETOLD, wanted=True))
+        write_active_run(self.source, list(NAMES))
+        self.run_dir = self.repo / "rewrites" / BOOK / "reading"
+        self.queue: list[list[str]] = []
+        self.steps: list[str] = []
+        self.failures: dict[str, list] = {}  # step -> errors to raise, one per run of it
+        self.settings = AppSettings(
+            private_repo=self.repo,
+            lexicon=tmp_path / "lexicon.csv",
+            observations=tmp_path / "observations.jsonl",
+            facts=tmp_path / "facts.json",
+            write_ahead_max_cost=0.75,
+        )
+        self.inputs = Preparer(self.settings).inputs
+        self.preparer = Preparer(self.settings, start=self._start, prober=self._probe)
+        self.answers: list[bool] = []
+        books_dir, source = self.repo / "books", self.source
+
+        class FakeLibrary:
+            def __init__(self, settings):
+                self.settings = settings
+                self.reader = SimpleNamespace(books_dir=books_dir)
+
+            def book_path(self, slug):
+                return books_dir / slug / "book.md" if slug != BOOK else source
+
+            def names(self, glossary_book):
+                return lambda chapter: NAMES
+
+        def without_model(reader, book, chapter):
+            texts = reader_chapters(books_dir / book / "book.md")
+            return SectionRecord(text_version(*texts[chapter]), DEFAULT_LANGUAGES, None, None, {})
+
+        monkeypatch.setattr(library_module, "Library", FakeLibrary)
+        monkeypatch.setattr(meanings, "record_without_model", without_model)
+        monkeypatch.setattr(
+            roles, "make_provider", lambda name, model, **o: FakeProvider(model, fn=_model)
+        )
+        monkeypatch.setattr(work, "_step", self._step)
+        monkeypatch.setattr(work, "start_process", self._start)
+
+    # --- the detached processes, run in order here ---
+
+    def _start(self, command: list[str], log) -> None:
+        self.queue.append(command[command.index("prepare") :])
+
+    def run(self) -> list[str]:
+        """Run the work started until nothing more starts; the work items, described."""
+        done = []
+        while self.queue:
+            command = self.queue.pop(0)
+            done.append(" ".join(command[2 : command.index("--route") + 2]))
+            main(command)  # `prepare work`: the work, then the check after it
+        return done
+
+    def check(self, page_view: bool = False) -> list[str]:
+        work.check(self.inputs, BOOK, page_view)
+        return self.run()
+
+    def _probe(self, provider: str):
+        return self.answers.pop(0), None
+
+    # --- the reader ---
+
+    def show(self, chapter: int, minutes: int = 0) -> None:
+        log = self.repo / "reader" / "events.jsonl"
+        log.parent.mkdir(exist_ok=True)
+        moment = datetime(2026, 12, 26, tzinfo=UTC) + timedelta(minutes=minutes)
+        event = shown_event(book=READER_BOOK, chapter=chapter, time=moment)
+        with log.open("a", encoding="utf-8") as file:
+            file.write(event.model_dump_json(exclude_none=True) + "\n")
+
+    def last_shown(self) -> dict:
+        return {READER_BOOK: datetime(2026, 12, 26, tzinfo=UTC)}
+
+    def trouble(self) -> list[str]:
+        """What the home page shows once the thread has published."""
+        self.preparer.publish(self.last_shown())
+        return self.preparer.trouble()
+
+    def page_view(self, chapter: int) -> list[str]:
+        self.show(chapter)
+        self.preparer.page_view(BOOK, self.last_shown())
+        return self.run()
+
+    # --- the faked steps ---
+
+    def _step(self, inputs, *arguments: str) -> None:
+        name = arguments[1]
+        self.steps.append(name)
+        failures = self.failures.get(name)
+        if failures:
+            raise failures.pop(0)
+        chapters = [int(arguments[i + 1]) for i, a in enumerate(arguments) if a == "--chapter"]
+        if name == "breaks":
+            for chapter in chapters:
+                paragraphs = book_chapters(self.source)[chapter].paragraphs
+                save_ratings(self.source.parent, chapter, paragraphs, "fake", {})
+        elif name == "run":
+            self._retell(arguments, chapters)
+        elif name == "ambiguity":
+            path = rewrite_ambiguity_path(self.repo / "books" / READER_BOOK / "book.md")
+            path.parent.mkdir(exist_ok=True)
+            run_id = source_run_id(self.repo / "books" / READER_BOOK / "book.md")
+            ids = self.published_ids()
+            with path.open("a", encoding="utf-8") as file:
+                for chapter in chapters:
+                    file.write(json.dumps({"section": ids[chapter], "source_run": run_id}) + "\n")
+        elif name == "meanings":
+            book = self.repo / "books" / READER_BOOK / "book.md"
+            for chapter in chapters:
+                version = text_version(*reader_chapters(book)[chapter])
+                record = SectionRecord(version, DEFAULT_LANGUAGES, "fake/model", None, {})
+                save_record(book, chapter, record, remake=True)
+        elif name == "nothing":
+            pass
+        else:
+            raise AssertionError(f"unexpected step {arguments}")
+
+    def _retell(self, arguments, chosen: list[int]) -> None:
+        chapters = book_chapters(self.source)
+        finished = read_records(self.run_dir / SECTIONS_FILE)
+        sections = cut_sections(self.source, chapters, chosen, finished, SectionSizes())
+        calls = Calls(roles_with({}), self.run_dir, SpendCeiling(None))
+        books = self.repo / "books"
+        rewrite_sections(
+            sections,
+            _scorer(),
+            calls,
+            BUDGET,
+            BOOK,
+            lambda chapter: NAMES,
+            {
+                s.id: PlanArm(SectionPlan(s, 0.0, 0.0, ()), "the reader", ("draft",))
+                for s in sections
+            },
+            1,
+            lambda records: write_book(books, BOOK, self.run_dir, records),
+            lambda message: None,
+            prepared_dir=self.run_dir / PREPARED_DIR,
+        )
+
+    # --- what is stored ---
+
+    def status(self):
+        return book_status(self.repo, BOOK, self.inputs.settings())
+
+    def published_ids(self) -> list[str]:
+        info = self.repo / "books" / READER_BOOK / "rewrite.json"
+        return [s["id"] for s in json.loads(info.read_text())["sections"]] if info.is_file() else []
+
+    def ready(self) -> int:
+        return self.status().ready_sections
+
+
+@pytest.fixture
+def pipeline(tmp_path, monkeypatch):
+    return Pipeline(tmp_path, monkeypatch)
+
+
+def test_a_wanted_book_is_prepared_from_nothing_to_the_depth_and_follows_the_reader(pipeline):
+    pipeline.preparer.started({})  # the server starts: the book was never shown
+    pipeline.run()
+    # never shown: the reader is before section 0, so 7 sections are ready (the old buffer),
+    # the questions of the 8th are made, and the chapters of both are rated
+    assert pipeline.ready() == 7 and len(pipeline.published_ids()) == 7
+    status = pipeline.status()
+    assert [s.parts[QUESTIONS].state for s in status.sections[7:8]] == [DONE]
+    assert len(status.sections) == 8  # chapters 0 to 7 cut, no further
+    assert pipeline.check() == []  # nothing more is due
+
+    work_items = pipeline.page_view(3)  # the reader opens section 3
+    assert pipeline.ready() == 11 and len(pipeline.published_ids()) == 11
+    retold = [item for item in work_items if item.split()[1] == RETELLING]
+    assert len(retold) == 4  # one at a time, each started once
+    assert pipeline.ready() == 11 and pipeline.check() == []
+
+
+def test_each_piece_calls_by_the_route_its_own_distance_gives(pipeline, monkeypatch):
+    questions, routes = work._questions, {}
+
+    def routed(inputs, status, section_id, max_cost):
+        number = next(s.number for s in status.sections if s.section_id == section_id)
+        routes[number] = "direct" if roles._direct_needed.get() is None else "batch"
+        questions(inputs, status, section_id, max_cost)
+
+    monkeypatch.setattr(work, "_questions", routed)
+    pipeline.check()
+    # the reader is before section 0: the questions are direct within 3 sections, then batched
+    assert routes == {n: "direct" if n < 3 else "batch" for n in range(len(routes))}
+    assert len(routes) == 8
+
+
+def test_a_network_failure_waits_for_the_provider_and_goes_on_when_it_answers(pipeline):
+    pipeline.failures["run"] = [ProviderError("connection refused", FREE)]
+    pipeline.check()
+    status = pipeline.status()
+    row = next(s for s in status.sections if not s.published)
+    assert row.parts[RETELLING].state == WAITING_FOR_NETWORK and row.parts[RETELLING].tries == 0
+    assert status.network and status.network[0]["provider"] == "anthropic"
+    book_lines = [line for line in read_outcomes(pipeline.repo, BOOK) if "part" not in line]
+    assert [line["outcome"] for line in book_lines] == [NETWORK_DOWN]
+    assert pipeline.check(page_view=False) == []  # nothing is due while the network is down
+    messages = pipeline.trouble()
+    assert any("waits for the network of anthropic" in message for message in messages)
+
+    pipeline.answers = [True]
+    pipeline.preparer.page_view(BOOK, pipeline.last_shown())  # a page view probes at once
+    pipeline.run()
+    assert network_state(pipeline.repo, "anthropic") is None
+    back = [line for line in read_outcomes(pipeline.repo, BOOK) if "part" not in line][-1]
+    assert (back["outcome"], back["tries"]) == (NETWORK_BACK, 1)
+    assert pipeline.ready() == 7
+
+
+def test_a_permanent_failure_stops_its_piece_and_the_section_is_read_without_it(pipeline):
+    pipeline.failures["ambiguity"] = [KeyError("a fault of the code")]
+    pipeline.check()
+    status = pipeline.status()
+    stopped = [s for s in status.sections if s.parts[AMBIGUITY].state == STOPPED]
+    assert len(stopped) == 1 and "a fault of the code" in stopped[0].parts[AMBIGUITY].reason
+    # the record went on without the answers (the ambiguity pass is tolerated)
+    assert pipeline.ready() == 7
+    assert pipeline.check(page_view=True) == []  # not tried again by itself
+
+
+def test_a_stopped_piece_is_tried_again_when_the_owner_asks(pipeline, monkeypatch):
+    questions = work._questions
+    failing = []
+
+    def refused(inputs, status, section_id, max_cost):
+        if section_id.startswith("ch03") and not failing:
+            failing.append(section_id)
+            raise ProviderError("HTTP 400: bad request", PERMANENT, 400)
+        questions(inputs, status, section_id, max_cost)
+
+    monkeypatch.setattr(work, "_questions", refused)
+    pipeline.check()
+    assert pipeline.ready() == 3  # the retelling waits for the questions of section 3
+    status = pipeline.status()
+    assert status.sections[3].parts[QUESTIONS].state == STOPPED
+    messages = pipeline.trouble()
+    assert any("the questions of 1 pieces stopped" in m and "HTTP 400" in m for m in messages)
+    main(["prepare", "retry", BOOK, "--private-repo", str(pipeline.repo)])
+    pipeline.check()
+    assert pipeline.ready() == 7
+
+
+def test_a_possibly_paid_failure_is_counted_and_tried_again_on_a_page_view(pipeline):
+    pipeline.failures["run"] = [ProviderError("read timeout", POSSIBLY_PAID)]
+    pipeline.check()
+    status = pipeline.status()
+    row = next(s for s in status.sections if not s.published)
+    state = row.parts[RETELLING]
+    assert (state.state, state.retry) == (FAILED_STATE, ON_PAGE_VIEW)
+    (line,) = [line for line in read_outcomes(pipeline.repo, BOOK) if line.get("part")]
+    assert line["charged_usd"] == pipeline.inputs.settings().parts[RETELLING].direct_usd
+    assert status.spent >= line["charged_usd"]
+    assert pipeline.check() == []
+    pipeline.page_view(0)
+    assert pipeline.ready() == 8  # the reader is at 0: one more is due
+
+
+def test_a_direct_call_left_behind_by_a_process_that_is_gone_counts_as_possibly_paid(pipeline):
+    import subprocess
+    import sys
+
+    from leveler.preparation.ledger import IN_FLIGHT_DIR
+
+    pipeline.check()
+    row = next(s for s in pipeline.status().sections if not s.published)
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                          capture_output=True, text=True, check=True)  # fmt: skip
+    in_flight = pipeline.repo / "rewrites" / BOOK / IN_FLIGHT_DIR
+    in_flight.mkdir(parents=True, exist_ok=True)
+    note = {"part": RETELLING, "label": f"{row.section_id}/rewriter", "log": "x",
+            "pid": int(gone.stdout), "started": "2026-12-26T00:00:00+00:00"}  # fmt: skip
+    (in_flight / "left.json").write_text(json.dumps(note))
+    pipeline.check()  # the retelling is not started at once: it may have been paid for
+    state = next(s for s in pipeline.status().sections if s.section_id == row.section_id)
+    assert (state.parts[RETELLING].state, state.parts[RETELLING].retry) == (
+        FAILED_STATE, ON_PAGE_VIEW,
+    )  # fmt: skip
+    (line,) = [line for line in read_outcomes(pipeline.repo, BOOK) if line.get("part")]
+    assert line["kind"] == POSSIBLY_PAID and "gone during a direct call" in line["reason"]
+    assert line["charged_usd"] == pipeline.inputs.settings().parts[RETELLING].direct_usd
+    assert list(in_flight.glob("*.json")) == []
+
+
+def test_a_ceiling_reached_is_a_stop_with_its_reason_and_a_record_is_made_without_a_model(
+    pipeline,
+):
+    pipeline.failures["meanings"] = [SpendingStopped("the next call could pass $0.25")]
+    pipeline.check()
+    status = pipeline.status()
+    record = status.sections[0].parts[RECORD]
+    assert record.state == DONE and record.reason.startswith(RECORD_WITHOUT_MODEL)
+    assert pipeline.ready() == 7  # the reader is never kept from a section whose text exists
+
+    stop = SpendingStopped("the next call could pass $0.75")
+    pipeline.failures["run"] = [stop]
+    pipeline.page_view(2)
+    status = pipeline.status()
+    row = next(s for s in status.sections if not s.published)
+    assert row.parts[RETELLING].state == STOPPED and "cost limit" in row.parts[RETELLING].reason
+    assert pipeline.check(page_view=True) == []  # a stop is not tried again
+    messages = pipeline.trouble()
+    (message,) = [m for m in messages if f"the {RETELLING} of 1 pieces stopped" in m]
+    assert "--write-ahead" in message and "prepare retry" not in message  # what helps
+
+
+def test_work_that_ends_without_its_artefact_is_not_started_again_and_again(pipeline, monkeypatch):
+    monkeypatch.setattr(work, "_retelling", lambda *arguments: None)  # does nothing, no error
+    pipeline.check()
+    status = pipeline.status()
+    row = next(s for s in status.sections if not s.published)
+    assert row.parts[RETELLING].state == STOPPED
+    assert "ended without its artefact" in row.parts[RETELLING].reason
+    assert pipeline.check(page_view=True) == []
+    failures = [line for line in read_outcomes(pipeline.repo, BOOK) if line["part"] == RETELLING]
+    assert len(failures) == 1 and failures[0]["kind"] == PERMANENT
+
+
+def test_only_wanted_books_are_prepared(pipeline):
+    write_choice(pipeline.source.parent, BookChoice(RETOLD, wanted=False))
+    pipeline.preparer.started({})
+    pipeline.preparer.page_view(BOOK, {})
+    assert pipeline.queue == [] and pipeline.preparer.chosen({}) == []
+    quiet = Preparer(AppSettings(private_repo=pipeline.repo))  # no ceiling: nothing at all
+    assert quiet.inputs is None and quiet.trouble() == []
+
+
+def test_a_work_process_that_ends_starts_nothing_for_a_book_no_longer_chosen(pipeline):
+    work.check(pipeline.inputs, BOOK, False, pipeline._start)  # what the server starts
+    started = len(pipeline.queue)
+    assert started
+    write_choice(pipeline.source.parent, BookChoice(RETOLD, wanted=False))  # un-wanted midway
+    assert len(pipeline.run()) == started  # what was started ends; its checks start nothing
+    assert pipeline.ready() < 7
+    # wanted again, but another wanted book was shown since: with one book at a time, the
+    # check a work process runs as it ends (from the reader's event log) starts nothing either
+    write_choice(pipeline.source.parent, BookChoice(RETOLD, wanted=True))
+    other = pipeline.repo / "books" / "omega"
+    other.mkdir()
+    write_choice(other, BookChoice(RETOLD, wanted=True))
+    pipeline.show(0)
+    log = pipeline.repo / "reader" / "events.jsonl"
+    later = shown_event(book="omega-rewrite", chapter=0, time=datetime(2026, 12, 27, tzinfo=UTC))
+    with log.open("a", encoding="utf-8") as file:
+        file.write(later.model_dump_json(exclude_none=True) + "\n")
+    assert work.check(pipeline.inputs, BOOK, False, pipeline._start) == []
+    assert pipeline.queue == []
+
+
+def test_a_fault_of_the_code_after_a_request_went_is_charged_once_and_stops_its_piece(pipeline):
+    from leveler.rewrite.providers import FaultAfterSending
+
+    pipeline.failures["run"] = [FaultAfterSending("KeyError: 'content'")]
+    pipeline.check()
+    row = next(s for s in pipeline.status().sections if not s.published)
+    state = row.parts[RETELLING]
+    assert state.state == STOPPED and "failed for good" in state.reason
+    (line,) = [line for line in read_outcomes(pipeline.repo, BOOK) if line.get("part")]
+    assert line["kind"] == PERMANENT
+    assert line["charged_usd"] == pipeline.inputs.settings().parts[RETELLING].direct_usd
+    assert pipeline.check(page_view=True) == []  # not tried again on a page view
+    (message,) = [m for m in pipeline.trouble() if f"the {RETELLING} of" in m]
+    assert "`leveler prepare retry story` tries again" in message
+
+
+def test_the_books_prepared_at_once_are_the_wanted_ones_shown_last(pipeline):
+    for slug in ("alpha", "omega"):
+        directory = pipeline.repo / "books" / slug
+        directory.mkdir()
+        write_choice(directory, BookChoice(RETOLD, wanted=True))
+    moment = datetime(2026, 12, 26, tzinfo=UTC)
+    shown = {"omega-rewrite": moment, BOOK: moment - timedelta(days=1)}
+    assert pipeline.preparer.chosen(shown) == ["omega"]  # books_at_once: 1
+    assert pipeline.preparer.chosen({}) == ["alpha"]  # never shown: by slug
+
+
+def test_a_work_being_started_is_at_work_until_it_holds_its_lock(pipeline, monkeypatch):
+    from leveler.preparation import locks
+
+    locks.mark_starting(pipeline.repo, BOOK, RETELLING, ["s1"])
+    assert locks.at_work(pipeline.repo, BOOK, RETELLING) == ["s1"]
+    with locks.working_on(pipeline.repo, BOOK, RETELLING, ["s1"]) as held:
+        assert held and locks.at_work(pipeline.repo, BOOK, RETELLING) == ["s1"]
+    assert locks.at_work(pipeline.repo, BOOK, RETELLING) is None
+    locks.mark_starting(pipeline.repo, BOOK, RETELLING, ["s2"])
+    monkeypatch.setattr(locks, "STARTING_SECONDS", 0.0)  # one that never got there
+    assert locks.at_work(pipeline.repo, BOOK, RETELLING) is None

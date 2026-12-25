@@ -33,7 +33,6 @@ from itertools import groupby
 
 import numpy as np
 
-from leveler.app.write_ahead import SECTIONS_AHEAD
 from leveler.books.blocks import PAGE_GROUP
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner
@@ -53,9 +52,15 @@ from leveler.learner.reading_evidence import (
     unit_outcomes,
 )
 from leveler.learner.repeat_curve import repeat_counts
+from leveler.preparation.depth import ahead
+from leveler.preparation.parts import RETELLING
+from leveler.preparation.settings import PreparationSettings
 
 # (training evidence, the fit at the previous present or None) -> the static fit on it
 StaticFit = Callable[[Sequence[Occasion], StrengthLearner | None], StrengthLearner]
+
+# as far ahead as the rewriter writes (preparation/depth.py)
+SECTIONS_AHEAD = ahead(RETELLING, PreparationSettings())
 
 
 @dataclass(frozen=True)

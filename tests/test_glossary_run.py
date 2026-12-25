@@ -31,7 +31,7 @@ from leveler.books.glossary.acceptance import (
     check_run,
     unexplained_uses,
 )
-from leveler.books.glossary.calls import CallFailed, Prices, call_with_retries, waiting_out_outages
+from leveler.books.glossary.calls import Prices, timed_call
 from leveler.books.glossary.listing import run_in_progress
 from leveler.books.glossary.prompt import PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.reader import GlossaryRun
@@ -56,6 +56,8 @@ from leveler.books.glossary.terms import TermList
 from leveler.cli import main
 from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import (
+    FREE,
+    PERMANENT,
     Completion,
     FakeProvider,
     ProviderError,
@@ -87,7 +89,7 @@ def book(tmp_path):
 
 def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
     provider = scripted()
-    outcome, store, _ = run(book, base, provider)
+    outcome, store = run(book, base, provider)
     assert (outcome.terms.steps_done, outcome.terms.stopped) == (3, None)
 
     terms = store.terms()
@@ -115,8 +117,6 @@ def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
         "reasoning",
         "provider",
         "latency_ms",
-        "network_errors",
-        "rate_limit_waits",
         "cost_usd",
     ):
         assert key in attempt
@@ -133,7 +133,7 @@ def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
 
 def test_cut_off_and_unparseable_replies_are_retried_once(book, base):
     cut = Completion(reply_for("첫 장"), "m", stop_reason="length")
-    outcome, store, _ = run(book, base, scripted(**{"첫 장": [cut, reply_for("첫 장")]}))
+    outcome, store = run(book, base, scripted(**{"첫 장": [cut, reply_for("첫 장")]}))
     assert outcome.terms.steps_done == 3 and len(store.records()[0]["attempts"]) == 2
     assert [a["kind"] for a in store.records()[0]["attempts"]] == ["first", "retry"]
     assert "parts" not in store.records()[0]
@@ -149,40 +149,39 @@ def test_cut_off_and_unparseable_replies_are_retried_once(book, base):
     assert active_run(glossary_dir(book)) == outcome.terms.run_id  # the failed run is not activated
 
 
-def test_a_step_that_errors_stops_the_run(book, base):
-    failure = ProviderError("HTTP 503: down", retryable=True, status=503)
-    sleeps: list[float] = []
-    with pytest.raises(StepFailed, match="step 2"):
-        run_terms_pass(request(book), base, scripted(**{"둘째 장": failure}), sleeps.append, print)
-    records = only_run(book).records()
-    assert [r["step"] for r in records] == [1, 2] and records[1]["status"] == "failed"
-    assert [a["status"] for a in records[1]["attempts"]] == ["error", "error"]
-    assert "503" in records[1]["attempts"][0]["error"]
-    assert sleeps and set(sleeps) <= {2, 4, 8, 16, 32, 64}  # a 503 is not rate limiting
+def test_a_failed_request_stops_the_run_with_its_kind_and_a_resume_goes_on(book, base):
+    """No call is asked again here: the preparation decides when (preparation/retry.py)."""
+    failure = ProviderError("HTTP 503: down", FREE, status=503)
+    with pytest.raises(ProviderError) as raised:
+        run_terms_pass(request(book), base, scripted(**{"둘째 장": failure}), print)
+    assert raised.value.kind == FREE
+    store = only_run(book)
+    assert [r["step"] for r in store.records()] == [1]  # the failed step left no record
+    resumed = run_terms_pass(request(book, resume=store.run_id), base, scripted(), print)
+    assert resumed.run_id == store.run_id and resumed.steps_done == 2
 
-
-def test_a_request_the_api_refuses_stops_the_run(book, base):
-    refusal = ProviderError("HTTP 401: bad key", retryable=False, status=401)
-    with pytest.raises(CallFailed):
+    refusal = ProviderError("HTTP 401: bad key", PERMANENT, status=401)
+    with pytest.raises(ProviderError) as raised:
         run(book, base, scripted(**{"첫 장": refusal}))
+    assert raised.value.kind == PERMANENT
 
 
 def test_resume_continues_at_the_first_step_without_a_record(book, base):
-    outcome, store, _ = run(book, base, scripted(), through_chapter=0)
+    outcome, store = run(book, base, scripted(), through_chapter=0)
     assert outcome.terms.steps_done == 1 and len(store.records()) == 1
     provider = scripted()
-    resumed, store, _ = run(book, base, provider, resume=outcome.terms.run_id)
+    resumed, store = run(book, base, provider, resume=outcome.terms.run_id)
     assert resumed.terms.run_id == outcome.terms.run_id and resumed.terms.steps_done == 2
     assert len(provider.calls) == 2 and [r["step"] for r in store.records()] == [1, 2, 3]
     assert "도윤 (name)" in provider.calls[0][1][0]["content"]  # the list carried over
-    again, _, _ = run(book, base, scripted(), resume=outcome.terms.run_id)
+    again, _ = run(book, base, scripted(), resume=outcome.terms.run_id)
     assert again.terms.steps_done == 0
 
 
 def test_step_range_and_chapter_limits(book, base):
-    outcome, store, _ = run(book, base, scripted(), steps=(2, 3))
+    outcome, store = run(book, base, scripted(), steps=(2, 3))
     assert [r["step"] for r in store.records()] == [2, 3]
-    outcome, store, _ = run(book, base, scripted(), through_chapter=1)
+    outcome, store = run(book, base, scripted(), through_chapter=1)
     assert [r["step"] for r in store.records()] == [1, 2]
 
 
@@ -205,8 +204,45 @@ def test_a_run_continues_with_another_model_and_every_step_names_its_settings(bo
     assert "started with model fake/model" in format_report(store)
 
 
+def test_a_run_resumed_after_its_prompt_changed_asks_the_new_prompt_and_reuses_no_old_reply(
+    book, base, monkeypatch
+):
+    from leveler.books.glossary import run as run_module
+    from leveler.rewrite.paid import reusing_paid_work
+
+    appended = RunStore.append
+
+    def stopped_at_step_2(store, record):  # its reply is in the call log, its record is not
+        if record["step"] == 2:
+            raise RuntimeError("the process was stopped")
+        appended(store, record)
+
+    with reusing_paid_work():
+        with monkeypatch.context() as patch:
+            patch.setattr(RunStore, "append", stopped_at_step_2)
+            with pytest.raises(RuntimeError, match="stopped"):
+                run_terms_pass(request(book), base, scripted(), print)
+        store = only_run(book)
+        assert [r["step"] for r in store.records()] == [1]
+        changed = SYSTEM_PROMPT + "\nOne more rule."
+        monkeypatch.setattr(run_module, "SYSTEM_PROMPT", changed)
+        monkeypatch.setattr(run_module, "PROMPT_VERSION", "glossary-changed")
+        provider = scripted()
+        resumed = run_terms_pass(request(book, resume=store.run_id), base, provider, print)
+    assert resumed.run_id == store.run_id and resumed.steps_done == 2
+    # step 2 is asked again with the new prompt: the reply to the old one is not reused
+    assert [system for system, _ in provider.calls] == [changed, changed]
+    assert [
+        (r["step"], r["prompt_version"], r["system_prompt_sha256"]) for r in store.records()
+    ] == [
+        (1, PROMPT_VERSION, sha256_text(SYSTEM_PROMPT)),
+        (2, "glossary-changed", sha256_text(changed)),
+        (3, "glossary-changed", sha256_text(changed)),
+    ]
+
+
 def test_resume_is_refused_for_another_text_or_step_size(book, base):
-    outcome, _, _ = run(book, base, scripted(), through_chapter=0)
+    outcome, _ = run(book, base, scripted(), through_chapter=0)
     with pytest.raises(ResumeRefused, match="another step size"):
         run(book, base, scripted(), resume=outcome.terms.run_id, step_characters=4000)
     book.write_text(BOOK + "\n끝.\n", encoding="utf-8")
@@ -220,17 +256,17 @@ def test_cost_ceiling_stops_before_the_call_that_could_pass_it(book, base):
     def costly(system, messages):
         return Completion(reply_for(passage_of(messages)), "m", "stop", {"cost_usd": 0.01})
 
-    outcome, store, _ = run(book, base, FakeProvider(fn=costly), max_cost=0.015)
+    outcome, store = run(book, base, FakeProvider(fn=costly), max_cost=0.015)
     assert outcome.terms.steps_done == 1 and "ceiling" in outcome.terms.stopped
     assert store.run()["stopped"] == outcome.terms.stopped
-    resumed, _, _ = run(book, base, FakeProvider(fn=costly), resume=outcome.terms.run_id)
+    resumed, _ = run(book, base, FakeProvider(fn=costly), resume=outcome.terms.run_id)
     assert resumed.terms.steps_done == 2 and resumed.terms.stopped is None
     assert "cost: $0.0300 (3 of 3 calls billed)" in format_report(store)
 
 
 def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(book, base):
-    first, store, _ = run(book, base, scripted())
-    second, _, _ = run(book, base, scripted())
+    first, store = run(book, base, scripted())
+    second, _ = run(book, base, scripted())
     assert first.activated and first.not_activated is None
     # a later accepted run is kept and is not made the list readers use
     assert second.acceptance["passed"] and not second.activated
@@ -249,7 +285,7 @@ def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(
 
 def test_a_list_is_accepted_through_a_chapter_and_extended_without_asking_again(book, base):
     provider = scripted()
-    outcome, store, _ = run(book, base, provider, through_chapter=0)
+    outcome, store = run(book, base, provider, through_chapter=0)
     run_id = outcome.terms.run_id
     assert outcome.terms.listed_through_chapter == 0 and not outcome.terms.covers_book
     assert outcome.acceptance["passed"] and outcome.acceptance["through_chapter"] == 0
@@ -260,7 +296,7 @@ def test_a_list_is_accepted_through_a_chapter_and_extended_without_asking_again(
     first_record = store.records()[0]
     assert len(provider.calls) == 1
 
-    extended, _, _ = run(book, base, provider, resume=run_id, through_chapter=1)
+    extended, _ = run(book, base, provider, resume=run_id, through_chapter=1)
     assert (
         extended.terms.listed_through_chapter == 1 and extended.acceptance["through_chapter"] == 1
     )
@@ -268,7 +304,7 @@ def test_a_list_is_accepted_through_a_chapter_and_extended_without_asking_again(
     assert len(provider.calls) == 2  # one call for the new chapter, none for the first
     assert store.records()[0] == first_record and [r["step"] for r in store.records()] == [1, 2]
 
-    whole, _, _ = run(book, base, provider, resume=run_id)  # to the end of the book
+    whole, _ = run(book, base, provider, resume=run_id)  # to the end of the book
     assert whole.terms.covers_book and whole.activated
     assert active_list(glossary_dir(book)) == ActiveList(run_id, 2)
     assert len(provider.calls) == 3 and store.records()[0] == first_record
@@ -278,7 +314,7 @@ def test_a_run_that_covers_no_whole_chapter_is_neither_judged_nor_activated(long
     """The first chapter of LONG_BOOK is cut in two when a whole step fails; with only the first
     half's cost allowed the run stops inside the chapter."""
     provider = FakeProvider("fake/model", script=[priced(BAD)])
-    outcome, store, _ = run(long_book, base, provider, max_cost=0.025)
+    outcome, store = run(long_book, base, provider, max_cost=0.025)
     assert outcome.terms.stopped and outcome.terms.listed_through_chapter == -1
     assert outcome.recall is None and outcome.acceptance is None and not outcome.activated
     assert "acceptance" not in store.run() and active_list(glossary_dir(long_book)) is None
@@ -295,7 +331,7 @@ def test_a_later_chapter_that_fails_acceptance_leaves_the_list_usable_as_far_as_
     )
     book.write_text(text, encoding="utf-8")
     replies = {**REPLIES, "둘째 장": {}}
-    outcome, store, _ = run(book, base, scripted(replies), through_chapter=0)
+    outcome, store = run(book, base, scripted(replies), through_chapter=0)
     assert outcome.activated
     with pytest.raises(RunNotAccepted, match="acceptance through chapter 1 of chapters 0 to 2"):
         run(book, base, scripted(replies), resume=outcome.terms.run_id, through_chapter=1)
@@ -307,7 +343,7 @@ def test_a_list_that_leaves_a_much_used_word_unexplained_is_not_accepted(book, b
     """The model lists nothing: 도윤 matches no dictionary entry, and the recall check judges it
     an ordinary word (a wrong verdict) and lists nothing either. Written four times it is a rare
     miss, counted and let through; written 34 times it is a pattern."""
-    outcome, store, _ = run(book, base, scripted(replies=NOTHING))
+    outcome, store = run(book, base, scripted(replies=NOTHING))
     acceptance = store.run()["acceptance"]
     assert acceptance["passed"] and acceptance["most_used"] == [["도윤", 4]]
     assert (acceptance["recurring_unexplained_uses"], acceptance["allowed_uses"]) == (4, 30)
@@ -328,7 +364,7 @@ def test_a_list_that_leaves_a_much_used_word_unexplained_is_not_accepted(book, b
 
 
 def test_acceptance_counts_only_recurring_unexplained_words_against_the_whole_list(book, base):
-    outcome, store, _ = run(book, base, scripted())
+    outcome, store = run(book, base, scripted())
     steps = book_steps(BOOK)
     uses, content_words = unexplained_uses(steps, store.replay(), base)
     # a listed term is a name, and names are not content words
@@ -400,7 +436,7 @@ def priced(text: str) -> Completion:
 def test_a_step_that_fails_whole_is_asked_in_halves(long_book, base):
     script = [BAD, BAD, as_json(FIRST_HALF), as_json(SECOND_HALF), as_json(LAST_CHAPTER)]
     provider = FakeProvider("fake/model", script=script)
-    outcome, store, _ = run(long_book, base, provider)
+    outcome, store = run(long_book, base, provider)
     first, second = store.records()
     assert outcome.terms.steps_done == 2 and first["status"] == "ok" and first["parts"] == 2
     assert [a["kind"] for a in first["attempts"]] == [
@@ -443,7 +479,7 @@ def test_run_step_leaves_the_callers_list_alone_and_folds_parts_on_a_copy(
     )
     terms = TermList()
     log = CallLog(tmp_path / "calls")
-    record = run_step(step, terms, base, provider, Budget(), Prices(), lambda s: None, None, log)
+    record = run_step(step, terms, base, provider, Budget(), Prices(), None, log)
     assert len(terms) == 0 and record["listed_before"] == 0 and record["parts"] == 2
     assert [item["term"] for item in record["accepted"]] == [
         "도윤", "푸른달 서점", "루미나크", "푸른달", "도윤",
@@ -477,7 +513,7 @@ def test_resume_asks_the_failed_step_again_and_goes_on(long_book, base):
     whole = {**SECOND_HALF, "names": FIRST_HALF["names"]}
     script = [priced(as_json(whole)), priced(as_json(LAST_CHAPTER))]
     provider = FakeProvider("fake/model", script=script)
-    outcome, store, _ = run(long_book, base, provider, resume=run_id)
+    outcome, store = run(long_book, base, provider, resume=run_id)
     assert outcome.terms.steps_done == 2 and len(provider.calls) == 2
     assert [(r["step"], r["status"]) for r in store.records()] == [
         (1, "failed"),
@@ -500,7 +536,7 @@ def test_resume_asks_the_failed_step_again_and_goes_on(long_book, base):
 
 
 def test_a_run_that_went_on_past_a_failed_step_cannot_be_continued(book, base):
-    outcome, store, _ = run(book, base, scripted(), through_chapter=1)
+    outcome, store = run(book, base, scripted(), through_chapter=1)
     records = store.records()
     records[0] = {**records[0], "status": "failed", "accepted": []}  # as the old code left it
     store.steps_path.write_text(
@@ -512,7 +548,7 @@ def test_a_run_that_went_on_past_a_failed_step_cannot_be_continued(book, base):
 
 def test_the_cost_ceiling_applies_before_every_part(long_book, base):
     provider = FakeProvider("fake/model", script=[priced(BAD)])
-    outcome, store, _ = run(long_book, base, provider, max_cost=0.025)
+    outcome, store = run(long_book, base, provider, max_cost=0.025)
     assert (
         outcome.terms.stopped
         and "ceiling" in outcome.terms.stopped
@@ -562,77 +598,18 @@ def test_openrouter_provider_sends_the_routing_with_every_request():
     assert plain["provider"]["data_collection"] == "deny" and "response_format" not in plain
 
 
-def limited(times: int, status: int = 429):
+def test_a_call_is_made_once_and_timed():
     calls = []
 
     def fn(system, messages):
         calls.append(1)
-        if len(calls) <= times:
-            raise ProviderError(f"HTTP {status}: slow down", retryable=True, status=status)
-        return "ok"
+        raise ProviderError("HTTP 429: slow down", FREE, status=429, retry_after=30)
 
-    return FakeProvider(fn=fn)
-
-
-def test_a_429_waits_30_60_120_240_seconds_after_the_network_retries():
-    sleeps: list[float] = []
-    result = call_with_retries(limited(7), "s", HELLO, {}, sleeps.append)
-    assert sleeps == [2, 4, 8, 16, 32, 64, 30] and result.rate_limit_waits == [30]
-    assert result.completion.text == "ok" and len(result.network_errors) == 7
-
-    sleeps.clear()
-    with pytest.raises(CallFailed) as failure:
-        call_with_retries(limited(10**6), "s", HELLO, {}, sleeps.append)
-    assert failure.value.rate_limit_waits == [30, 60, 120, 240]
-    network = [2, 4, 8, 16, 32, 64]
-    assert sleeps == [*network, 30, *network, 60, *network, 120, *network, 240, *network]
-    assert failure.value.status == 429 and failure.value.retryable
-
-    sleeps.clear()  # other server errors get the network retries only
-    with pytest.raises(CallFailed) as failure:
-        call_with_retries(limited(10**6, 503), "s", HELLO, {}, sleeps.append)
-    assert sleeps == [2, 4, 8, 16, 32, 64] and failure.value.rate_limit_waits == []
-
-
-def test_a_writer_with_no_time_limit_waits_out_an_outage_of_hours(capsys):
-    from leveler.rewrite.providers import OUTAGE_WAITS
-
-    sleeps: list[float] = []
-    with waiting_out_outages():
-        result = call_with_retries(limited(40, 503), "s", HELLO, {}, sleeps.append)
-    assert result.completion.text == "ok" and sleeps == list(OUTAGE_WAITS[:40])
-    assert sum(sleeps) > 2.5 * 3600  # the outage lasted two and a half hours
-    notes = capsys.readouterr().err
-    assert "HTTP 503: slow down); trying again in 300 s" in notes
-    assert "trying again in 32 s" not in notes  # only waits of a minute or more are reported
-
-    sleeps.clear()  # a 429 is one more reason to wait, on the same schedule; then it fails
-    with waiting_out_outages(), pytest.raises(CallFailed) as failure:
-        call_with_retries(limited(10**6), "s", HELLO, {}, sleeps.append)
-    assert sleeps == list(OUTAGE_WAITS) and failure.value.rate_limit_waits == []
-
-    sleeps.clear()  # outside the block the short rules hold again
-    with pytest.raises(CallFailed):
-        call_with_retries(limited(10**6, 503), "s", HELLO, {}, sleeps.append)
-    assert sleeps == [2, 4, 8, 16, 32, 64]
-
-
-def test_rate_limit_waits_are_recorded_in_the_step_record(book, base):
-    rate_limited = limited(7).fn
-
-    def answer(system, messages):
-        rate_limited(system, messages)  # raises 429 seven times
-        return EMPTY_REPLY
-
-    provider = FakeProvider(fn=answer)
-    waits: list[float] = []
-    outcome = run_terms_pass(
-        request(book, steps=(1, 1)), base, provider, waits.append, lambda message: None
-    )
-    store = RunStore(glossary_dir(book) / outcome.run_id)
-    attempt = store.records()[0]["attempts"][0]
-    assert attempt["rate_limit_waits"] == [30] and len(attempt["network_errors"]) == 7
-    assert "rate-limit waits 30 s" in format_report(store)
+    with pytest.raises(ProviderError) as raised:
+        timed_call(FakeProvider(fn=fn), "s", HELLO, {})
+    assert len(calls) == 1 and raised.value.retry_after == 30
+    result = timed_call(FakeProvider(fn=lambda system, messages: "ok"), "s", HELLO, {})
+    assert result.completion.text == "ok" and result.latency_ms >= 0
 
 
 # --- consumers and the CLI ---------------------------------------------------------------
@@ -792,6 +769,21 @@ def test_cli_run_takes_its_model_from_role_settings(
         main(["books", "glossary", "run", str(book), "--role", "ambiguity.effort=low"])
     with pytest.raises(SystemExit, match="unknown role"):
         main(["books", "glossary", "run", str(book), "--role", "rewriter.effort=low"])
+
+
+def test_a_manual_run_whose_request_fails_says_its_kind_and_goes_on_when_run_again(
+    book, lexicon_path, tmp_path, monkeypatch
+):
+    failing = scripted(**{"첫 장": ProviderError("HTTP 529: overloaded", FREE, status=529)})
+    use_provider(monkeypatch, failing)
+    command = ["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
+               "--data-dir", str(tmp_path)]  # fmt: skip
+    with pytest.raises(SystemExit, match=r"failed \(free\).*run again") as stopped:
+        main(command)
+    assert isinstance(stopped.value.__cause__, ProviderError)  # the preparation reads its kind
+    use_provider(monkeypatch, scripted())
+    main(command)  # goes on where it stopped
+    assert active_run(glossary_dir(book)) is not None
 
 
 def test_reasoning_off_is_sent_explicitly():

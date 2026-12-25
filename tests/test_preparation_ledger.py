@@ -76,7 +76,7 @@ def test_a_reply_logged_and_never_booked_is_booked_when_it_is_reused(tmp_path, m
 
 
 def glossary_ask(log: CallLog, provider, parse=lambda text: text):
-    return ask("first", "SYSTEM", "단계", provider, Budget(None), Prices(), lambda s: None, parse,
+    return ask("first", "SYSTEM", "단계", provider, Budget(None), Prices(), parse,
                None, log=log, label="step-1", role="terms")  # fmt: skip
 
 
@@ -145,3 +145,117 @@ def test_a_batch_an_attempt_submits_is_noted_and_collected_by_the_next_process(
     assert client.created == [] and attempt["status"] == "ok" and attempt["batch"] is True
     (record,) = read_jsonl(tmp_path / "glossary" / CALLS_FILE)
     assert record["request_id"] == "batch_1"
+
+
+def test_a_direct_call_is_noted_while_it_is_under_way_and_a_note_left_behind_is_found(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    import anthropic
+    import httpx2
+
+    from leveler.preparation.ledger import IN_FLIGHT_DIR, left_behind
+
+    in_flight = tmp_path / "rewrites" / "invented-book" / IN_FLIGHT_DIR
+    seen = []
+    message = {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+        "content": [{"type": "text", "text": "다 됐다"}], "stop_reason": "end_turn",
+        "stop_sequence": None, "usage": {"input_tokens": 3, "output_tokens": 2},
+    }  # fmt: skip
+    events = [
+        ("message_start", {"type": "message_start", "message": {**message, "content": []}}),
+        ("content_block_start", {"type": "content_block_start", "index": 0,
+                                 "content_block": {"type": "text", "text": ""}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                 "delta": {"type": "text_delta", "text": "다 됐다"}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                           "usage": {"output_tokens": 2}}),
+        ("message_stop", {"type": "message_stop"}),
+    ]  # fmt: skip
+
+    def handler(request):
+        seen.extend(json.loads(path.read_text())["label"] for path in in_flight.glob("*.json"))
+        body = "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in events)
+        return httpx2.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    client = anthropic.Anthropic(
+        api_key="test",
+        max_retries=0,
+        http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)),
+    )
+    provider = AnthropicProvider("claude-haiku-5-5", client=client)
+    calls = calls_of(tmp_path, tmp_path / "breaks", provider)
+    calls.text("segmenter", "SYSTEM", [{"role": "user", "content": "문단"}], "b/0/breaks")
+    assert seen == ["b/0/breaks"]  # written before the request went
+    assert list(in_flight.glob("*.json")) == []  # removed once the reply was stored and booked
+
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                          capture_output=True, text=True, check=True)  # fmt: skip
+    note = {"part": BREAKS, "label": "b/0/breaks", "log": "x", "pid": int(gone.stdout),
+            "started": "2026-01-01T00:00:00+00:00"}  # fmt: skip
+    (in_flight / "left.json").write_text(json.dumps(note))
+    assert [found for _, found in left_behind(tmp_path, "invented-book")] == [note]
+
+
+def test_a_fault_of_the_code_after_a_direct_request_went_leaves_no_note_and_says_it_was_sent(
+    tmp_path,
+):
+    from leveler.preparation.ledger import IN_FLIGHT_DIR
+    from leveler.rewrite.providers import FaultAfterSending
+
+    class Faulty:  # sends its request, then cannot read the reply
+        name, model = "anthropic", "claude-haiku-5-5"
+
+        def __init__(self, sent: bool):
+            self.sent = sent
+
+        def complete(self, system, messages, **params):
+            if self.sent:
+                params["direct_note"].sending()
+            raise KeyError("content")
+
+    in_flight = tmp_path / "rewrites" / "invented-book" / IN_FLIGHT_DIR
+    messages = [{"role": "user", "content": "문단"}]
+    for sent, raised in ((True, FaultAfterSending), (False, KeyError)):
+        calls = calls_of(tmp_path, tmp_path / "breaks", Faulty(sent))
+        with pytest.raises(raised) as fault:
+            calls.text("segmenter", "SYSTEM", messages, "b/0/breaks")
+        assert "content" in str(fault.value)
+        assert list(in_flight.glob("*.json")) == []  # not counted again as left behind
+
+
+def test_notes_left_behind_are_counted_once_by_two_checks_at_once(tmp_path):
+    import json
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    from leveler.preparation.ledger import IN_FLIGHT_DIR, count_left_behind
+
+    gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                          capture_output=True, text=True, check=True)  # fmt: skip
+    in_flight = tmp_path / "rewrites" / "invented-book" / IN_FLIGHT_DIR
+    in_flight.mkdir(parents=True)
+    note = {"part": BREAKS, "label": "b/0/breaks", "log": "x", "pid": int(gone.stdout),
+            "started": "2026-01-01T00:00:00+00:00"}  # fmt: skip
+    (in_flight / "left.json").write_text(json.dumps(note))
+    counted = []
+
+    def count(found):
+        time.sleep(0.05)  # the other check looks meanwhile
+        counted.append(found)
+
+    checks = [
+        threading.Thread(target=count_left_behind, args=(tmp_path, "invented-book", count))
+        for _ in range(2)
+    ]
+    for check in checks:
+        check.start()
+    for check in checks:
+        check.join()
+    assert counted == [note] and list(in_flight.glob("*.json")) == []
+    assert count_left_behind(tmp_path, "invented-book", count) == 0

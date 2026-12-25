@@ -11,8 +11,15 @@ from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import reader_chapters, text_version
 from leveler.books.glossary.reader import GlossaryRun, names_up_to
+from leveler.books.glossary.store import glossary_dir, set_active
 from leveler.cli import main
-from leveler.preparation.outcomes import last_failures, note_failure, outcomes_path
+from leveler.preparation.books import AS_WRITTEN, RETOLD, BookChoice, write_choice
+from leveler.preparation.outcomes import (
+    CLEARED,
+    note_book,
+    note_failure,
+    outcomes_path,
+)
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
@@ -21,17 +28,25 @@ from leveler.preparation.parts import (
     RETELLING,
     TERM_LIST,
 )
+from leveler.preparation.retry import CEILING, network_failed
+from leveler.preparation.settings import PreparationSettings
 from leveler.preparation.states import (
+    AT_ONCE,
     DONE,
-    FAILED,
+    FAILED_STATE,
     NOT_STARTED,
+    ON_PAGE_VIEW,
     RECORD_WITHOUT_MODEL,
+    STOPPED,
     WAITING,
-    PartState,
+    WAITING_FOR_NETWORK,
     book_status,
 )
+from leveler.rewrite.breaks import save_ratings
 from leveler.rewrite.prepared import current_fingerprint
+from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID
 from leveler.rewrite.run import write_book
+from leveler.rewrite.sections import book_chapters
 from private_repo import current_format_repo
 from records import write_code_records
 
@@ -54,12 +69,12 @@ def section(chapter: int, number: int, text: str) -> dict:
 def app(tmp_path, lexicon_path):
     """A source book of three chapters, a term list through its second, and a rewritten book of
     three published sections (two cut from the first chapter), the first two with records (made
-    without a model); a fourth section prepared ahead, and a fifth prepared with an older
-    fingerprint (it is no longer the writer's)."""
+    without a model)."""
     private = current_format_repo(tmp_path / "external")
     source = private / "books" / "story" / "book.md"
     source.parent.mkdir(parents=True)
     source.write_text(SOURCE, encoding="utf-8")
+    write_choice(source.parent, BookChoice(RETOLD, wanted=False))
     write_active_run(source, ["민지"], through_chapter=1)
     sections = [
         section(0, 1, "민지가 학교에 갔다."),
@@ -67,12 +82,7 @@ def app(tmp_path, lexicon_path):
         section(1, 1, "아침이다."),
     ]
     write_book(private / "books", "story", tmp_path / "run", sections)
-    prepared = private / "rewrites" / "story" / "reading" / "prepared"
-    prepared.mkdir(parents=True)
-    current = current_fingerprint(names_up_to(GlossaryRun.load(source))(1))
-    for section_id, made_with in (("ch01-s02-12", current), ("ch01-s03-13", {"older": True})):
-        record = {"section_id": section_id, "fingerprint": made_with}
-        (prepared / f"{section_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    (private / "rewrites" / "story" / "reading" / "prepared").mkdir(parents=True)
     settings = AppSettings(
         lexicon=lexicon_path,
         private_repo=private,
@@ -100,37 +110,160 @@ def test_states_are_worked_out_from_what_is_stored(app):
         "ch00-s01-01",
         "ch00-s02-02",
         "ch01-s01-11",
-        "ch01-s02-12",
-    ]
-    assert [section.number for section in status.sections] == [0, 1, 2, None]
-    assert states(status, TERM_LIST) == [DONE] * 4
-    assert states(status, QUESTIONS) == [DONE] * 4
-    assert states(status, RETELLING) == [DONE, DONE, DONE, WAITING]  # its breaks are not rated
-    assert states(status, AMBIGUITY) == [DONE, DONE, NOT_STARTED, WAITING]
-    assert states(status, RECORD) == [DONE, DONE, WAITING, WAITING]
-    assert [section.ready for section in status.sections] == [True, True, False, False]
+    ]  # no chapter after them is cut yet (no breaks rated)
+    assert [section.number for section in status.sections] == [0, 1, 2]
+    assert states(status, TERM_LIST) == [DONE] * 3
+    assert states(status, QUESTIONS) == [DONE] * 3
+    assert states(status, RETELLING) == [DONE] * 3
+    assert states(status, AMBIGUITY) == [DONE, DONE, NOT_STARTED]
+    assert states(status, RECORD) == [DONE, DONE, WAITING]  # the answers come first
+    assert [section.ready for section in status.sections] == [True, True, False]
     assert status.ready_sections == 2
-    assert status.counts()[RECORD] == {DONE: 2, WAITING: 2}
+    assert status.counts()[RECORD] == {DONE: 2, WAITING: 1}
     assert status.counts()[TERM_LIST] == {DONE: 2, NOT_STARTED: 1}
     record = status.sections[0].parts[RECORD]
     assert record.state == DONE and record.reason == RECORD_WITHOUT_MODEL
 
 
-def test_a_failed_preparation_of_the_next_section_has_its_row(app):
+def rate_breaks(private, chapter):
+    source = private / "books" / "story" / "book.md"
+    paragraphs = book_chapters(source)[chapter].paragraphs
+    save_ratings(source.parent, chapter, paragraphs, "fake", {})
+
+
+def test_a_chapter_whose_breaks_are_rated_has_planned_rows(app):
     private = app.state.reader.settings.private_repo
-    note_failure(private, "story", QUESTIONS, "the quiz writer was refused", section="ch01-s03-13")
+    rate_breaks(private, 2)
+    status = book_status(private, "story")
+    planned = status.sections[-1]
+    assert (planned.number, planned.source_chapter, planned.published) == (3, 2, False)
+    # the term list does not reach chapter 2 yet: nothing of the section can start
+    assert planned.parts[QUESTIONS].state == WAITING
+    set_active(glossary_dir(private / "books" / "story" / "book.md"), "20260101-000000-test", 2)
+    planned = book_status(private, "story").sections[-1]
+    assert planned.parts[QUESTIONS].state == NOT_STARTED
+    assert planned.parts[RETELLING].state == WAITING
+    note_failure(private, "story", QUESTIONS, PERMANENT, "refused", section=planned.section_id)
     with outcomes_path(private, "story").open("a", encoding="utf-8") as outcomes:
         old = {"time": "2020-01-01T00:00:00+00:00", "book": "story", "part": QUESTIONS,
-               "section": "ch00-s09-99", "outcome": FAILED, "reason": "older"}  # fmt: skip
+               "section": "ch00-s09-99", "outcome": "failed", "kind": PERMANENT,
+               "code": "older", "reason": "older"}  # fmt: skip
         outcomes.write(json.dumps(old) + "\n")
-    status = book_status(private, "story")
-    assert [section.section_id for section in status.sections][-2:] == [
-        "ch01-s02-12",
-        "ch01-s03-13",
-    ]
-    failed = status.sections[-1]
-    assert failed.parts[QUESTIONS] == PartState(FAILED, "the quiz writer was refused")
+    failed = book_status(private, "story").sections[-1]
+    # a permanent failure of the code that runs stops the piece; its retelling waits
+    assert failed.parts[QUESTIONS].state == STOPPED and "refused" in failed.parts[QUESTIONS].reason
     assert failed.parts[RETELLING].state == WAITING and not failed.ready
+    # a preparation stored with the writer's present fingerprint is done
+    names = names_up_to(GlossaryRun.load(private / "books" / "story" / "book.md"))(2)
+    prepared = private / "rewrites" / "story" / "reading" / "prepared"
+    record = {"section_id": failed.section_id, "fingerprint": current_fingerprint(names)}
+    (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert book_status(private, "story").sections[-1].parts[QUESTIONS].state == DONE
+    record["fingerprint"] = {"older": True}
+    (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert book_status(private, "story").sections[-1].parts[QUESTIONS].state == STOPPED
+
+
+def test_when_a_failure_is_tried_again_follows_its_kind(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))  # the network states of this test
+    private = app.state.reader.settings.private_repo
+    piece = {"section": "ch01-s01-11"}
+
+    def record_state():
+        return book_status(private, "story").sections[2].parts[RECORD]
+
+    def ambiguity_state():
+        return book_status(private, "story").sections[2].parts[AMBIGUITY]
+
+    note_failure(private, "story", AMBIGUITY, POSSIBLY_PAID, "lost", charged_usd=0.01, **piece)
+    state = ambiguity_state()
+    assert (state.state, state.retry) == (FAILED_STATE, ON_PAGE_VIEW)
+    assert book_status(private, "story").spent == pytest.approx(0.01)  # counted as paid
+
+    note_failure(private, "story", AMBIGUITY, PERMANENT, "a fault", **piece)
+    assert ambiguity_state().state == STOPPED
+    with outcomes_path(private, "story").open("a", encoding="utf-8") as outcomes:
+        line = json.loads(outcomes_path(private, "story").read_text().splitlines()[-1])
+        outcomes.write(json.dumps({**line, "code": "other code"}) + "\n")
+    state = ambiguity_state()
+    assert (state.state, state.retry) == (FAILED_STATE, AT_ONCE)  # the code changed since
+
+    note_failure(private, "story", AMBIGUITY, FREE, "no network", provider="anthropic", **piece)
+    state = ambiguity_state()
+    assert (state.state, state.retry) == (FAILED_STATE, AT_ONCE)  # no waiting: try at once
+    network_failed(private, "story", "anthropic", None, PreparationSettings())
+    state = ambiguity_state()
+    assert state.state == WAITING_FOR_NETWORK and state.tries == 0 and state.since
+    assert book_status(private, "story").network[0]["provider"] == "anthropic"
+
+    note_failure(private, "story", AMBIGUITY, CEILING, "spent", ceiling_usd=0.05, **piece)
+    assert ambiguity_state().state == STOPPED
+    raised = PreparationSettings(ceilings_usd={**PreparationSettings().ceilings_usd, AMBIGUITY: 1})
+    state = book_status(private, "story", raised).sections[2].parts[AMBIGUITY]
+    assert state.state == NOT_STARTED  # the ceiling was raised since
+
+    note_book(private, "story", CLEARED)  # `leveler prepare retry`
+    assert ambiguity_state().state == NOT_STARTED
+    assert record_state().state == WAITING
+
+
+def test_a_ceiling_reached_is_a_stop_with_its_reason(app):
+    private = app.state.reader.settings.private_repo
+    piece = {"section": "ch01-s01-11"}
+    note_failure(private, "story", AMBIGUITY, POSSIBLY_PAID, "lost", charged_usd=0.05, **piece)
+    state = book_status(private, "story").sections[2].parts[AMBIGUITY]
+    assert state.state == STOPPED and "ceiling of $0.05 is reached" in state.reason
+    # a stopped answer pass does not keep the record: it is made without the answers
+    assert book_status(private, "story").sections[2].parts[RECORD].state == NOT_STARTED
+    tight = PreparationSettings(reader_usd_per_window=0.04)
+    status = book_status(private, "story", tight)
+    assert "the reader's ceiling of $0.04 per 24 hours is reached" in status.stop
+    assert "it goes on at" in status.stop  # 24 hours after the charge, when it leaves the window
+    assert status.sections[2].parts[QUESTIONS].state == DONE  # done stays done
+    # what the reader's or the book's ceiling holds waits: it is never made without a model
+    assert status.chapter_states[BREAKS][0].state == WAITING
+    assert status.sections[2].parts[RECORD].state == WAITING
+    whole = PreparationSettings(book_usd=0.04)
+    assert "the book's ceiling of $0.04 is reached" in book_status(private, "story", whole).stop
+
+
+def test_a_piece_whose_ceiling_is_more_than_the_money_left_waits_with_when(app):
+    from leveler.app.preparer import _messages
+
+    private = app.state.reader.settings.private_repo
+    piece = {"section": "ch01-s01-11"}
+    note_failure(private, "story", AMBIGUITY, POSSIBLY_PAID, "lost", charged_usd=0.05, **piece)
+    some_left = PreparationSettings(reader_usd_per_window=0.15)  # $0.10 left
+    status = book_status(private, "story", some_left)
+    assert status.stop is None and status.money_left == pytest.approx(0.10)
+    breaks = status.chapter_states[BREAKS][0]  # its ceiling: $0.50
+    assert (breaks.state, breaks.held) == (WAITING, True)
+    assert "is more than the $0.100" in breaks.reason and "it goes on at" in breaks.reason
+    record = status.sections[2].parts[RECORD]  # its ceiling: $0.25
+    assert (record.state, record.held) == (WAITING, True)
+    assert record.to_json()["held"] is True
+    messages = _messages(status)
+    (message,) = [m for m in messages if f"the {BREAKS} of" in m]
+    assert "waits for money" in message and "it goes on at" in message
+    fits = PreparationSettings(reader_usd_per_window=1.0)  # $0.95 left: the breaks fit
+    assert book_status(private, "story", fits).chapter_states[BREAKS][0].state == NOT_STARTED
+    low_book = PreparationSettings(book_usd=0.30)  # the book's ceiling leaves $0.25
+    held = book_status(private, "story", low_book).chapter_states[BREAKS][0]
+    assert held.held and "when the book's ceiling is raised" in held.reason
+
+
+def test_the_term_lists_failure_is_the_state_of_every_chapter_not_listed_yet(app):
+    from leveler.preparation.parts import TERM_LIST
+
+    private = app.state.reader.settings.private_repo  # the list reaches chapter 1
+    note_failure(private, "story", TERM_LIST, POSSIBLY_PAID, "old", chapter=1, charged_usd=0.0,
+                 step="run-1/step-1")  # fmt: skip
+    assert book_status(private, "story").chapter_states[TERM_LIST][2].state == NOT_STARTED
+    # filed under a later chapter than the one due now (the list was extended further)
+    note_failure(private, "story", TERM_LIST, POSSIBLY_PAID, "lost", chapter=9, charged_usd=0.0,
+                 step="run-1/step-3")  # fmt: skip
+    state = book_status(private, "story").chapter_states[TERM_LIST][2]
+    assert (state.state, state.retry, state.reason) == (FAILED_STATE, ON_PAGE_VIEW, "lost")
 
 
 def test_the_version_of_a_text_is_pinned():
@@ -148,23 +281,24 @@ def test_the_text_a_published_section_has_is_pinned(tmp_path):
 
 def test_a_failure_is_shown_until_the_part_is_done(app):
     private = app.state.reader.settings.private_repo
-    note_failure(private, "story", RECORD, "the model\nwould not answer", section="ch01-s01-11")
-    note_failure(private, "story", BREAKS, "cut off", chapter=2)
+    note_failure(private, "story", RECORD, FREE, "the model\nwould not answer",
+                 section="ch01-s01-11", provider="anthropic")  # fmt: skip
+    note_failure(private, "story", BREAKS, POSSIBLY_PAID, "cut off", chapter=2, charged_usd=0.0)
     (line, _) = [
         json.loads(text) for text in outcomes_path(private, "story").read_text().split("\n") if text
     ]
-    assert line["reason"] == "the model would not answer" and line["outcome"] == FAILED
-    assert set(last_failures(private, "story")) == {(RECORD, "ch01-s01-11"), (BREAKS, 2)}
+    assert line["reason"] == "the model would not answer" and line["outcome"] == "failed"
+    assert line["kind"] == FREE and line["code"]
     status = book_status(private, "story")
     failed = status.sections[2].parts[RECORD]
-    assert (failed.state, failed.reason) == (FAILED, "the model would not answer")
-    assert status.chapter_states[BREAKS][2].state == FAILED
+    assert (failed.state, failed.reason) == (FAILED_STATE, "the model would not answer")
+    assert status.chapter_states[BREAKS][2].state == FAILED_STATE
     # the record written later: done, whatever the outcomes say
     write_code_records(app.state.reader, "story-rewrite", [2])
     status = book_status(private, "story")
     assert status.sections[2].parts[RECORD].state == DONE and status.ready_sections == 3
     with pytest.raises(ValueError, match="one section or one chapter"):
-        note_failure(private, "story", RECORD, "no piece")
+        note_failure(private, "story", RECORD, FREE, "no piece")
 
 
 def test_a_book_read_as_written_is_offered_whole_and_not_prepared_by_the_pipeline(app, capsys):
@@ -172,6 +306,7 @@ def test_a_book_read_as_written_is_offered_whole_and_not_prepared_by_the_pipelin
     plain = private / "books" / "plain" / "book.md"
     plain.parent.mkdir(parents=True)
     plain.write_text("# 하나\n\n아침이다.\n\n# 둘\n\n밤이다.\n", encoding="utf-8")
+    write_choice(plain.parent, BookChoice(AS_WRITTEN, wanted=False))
     write_code_records(app.state.reader, "plain", [0])
     status = book_status(private, "plain")
     assert (status.retold, status.reader_book) == (False, "plain")
@@ -186,17 +321,25 @@ def test_the_status_command_and_route_say_the_same(app, capsys):
     private = app.state.reader.settings.private_repo
     main(["prepare", "status", "story", "--private-repo", str(private)])
     text = capsys.readouterr().out
-    assert "story (retold, read as story-rewrite): 2 of 4 sections ready" in text
+    assert "story (retold, read as story-rewrite): 2 of 3 sections ready" in text
     assert "     0 [+_++++] ch00-s01-01 ready\n" in text  # no break ratings: not started
-    assert f"         record: {RECORD_WITHOUT_MODEL}\n" in text
-    assert "     2 [+_++_.] ch01-s01-11\n" in text and "     - [+_+...] ch01-s02-12" in text
+    assert f"         record done: {RECORD_WITHOUT_MODEL}\n" in text
+    assert "     2 [+_++_.] ch01-s01-11" in text
     main(["prepare", "status", "story", "--private-repo", str(private), "--json"])
     printed = json.loads(capsys.readouterr().out)
     client = TestClient(app)
-    assert client.get("/preparation/story").json() == printed
+    assert client.get("/preparation/story").status_code == 404  # not prepared now: not wanted
+    write_choice(private / "books" / "story", BookChoice(RETOLD, wanted=True))
+    assert client.get("/preparation/story").status_code == 404  # not published yet
+    app.state.preparer.publish({})  # what the preparation's thread does
+    served = client.get("/preparation/story").json()
+    assert served.pop("published") and served.pop("running") is False
+    assert served == printed
+    retold = client.get("/preparation/story-rewrite").json()  # by its retold copy too
+    assert {k: v for k, v in retold.items() if k not in ("published", "running")} == printed
     assert printed["ready_sections"] == 2 and printed["counts"]["record"] == {
         "done": 2,
-        "waiting": 2,
+        "waiting": 1,
     }
     assert client.get("/preparation/no-such-book").status_code == 404
     with pytest.raises(SystemExit, match="no book"):

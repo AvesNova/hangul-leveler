@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Home</h1>
-{% for message in write_ahead_trouble %}<p class="error" role="alert">{{ message }}</p>{% endfor %}
+{% for message in preparation_trouble %}<p class="error" role="alert">{{ message }}</p>{% endfor %}
 <nav class="menu">
   <a class="button" href="/quiz">Quiz</a>
   <a class="button" href="/results">Results</a>

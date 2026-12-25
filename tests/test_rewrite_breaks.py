@@ -5,6 +5,7 @@ import json
 import pytest
 
 from leveler.books.glossary.calls import Budget as SpendCeiling
+from leveler.errors import Refusal
 from leveler.rewrite.breaks import (
     DEFAULT_SEGMENTER,
     SEGMENTER,
@@ -51,12 +52,12 @@ def test_skipped_breaks_are_asked_for_again_and_extra_ones_ignored(tmp_path):
 
 def test_stored_ratings_give_strengths_for_the_same_text_only(tmp_path):
     book = tmp_path / "book"
-    with pytest.raises(SystemExit, match="leveler rewrite breaks"):
+    with pytest.raises(Refusal, match="leveler rewrite breaks"):
         break_strengths(book, 2, PARAGRAPHS)
     save_ratings(book, 2, PARAGRAPHS, "model", {1: _break(1, 0), 3: _break(3, 3)})
     # strengths[i] is the break before paragraph i (0-based); unrated breaks count 0
     assert break_strengths(book, 2, PARAGRAPHS) == [0, 0, 0, 3, 0]
     changed = [*PARAGRAPHS[:3], "고친 문단"]
     assert has_ratings(book, 2, PARAGRAPHS) and not has_ratings(book, 2, changed)
-    with pytest.raises(SystemExit):
+    with pytest.raises(Refusal):
         break_strengths(book, 2, changed)

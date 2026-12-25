@@ -36,9 +36,15 @@ PREREQUISITES: dict[str, tuple[str, ...]] = {
     QUESTIONS: (TERM_LIST, BREAKS),
     RETELLING: (TERM_LIST, BREAKS, QUESTIONS),  # and the section before: its context
     AMBIGUITY: (TERM_LIST, RETELLING),
-    RECORD: (AMBIGUITY,),
+    RECORD: (RETELLING, AMBIGUITY),
 }
 
 # What the reader needs of a section before it is offered (and offers card words): its text,
 # retold or as written, and its per-word record. The quiz comes with the retelling.
 READER_NEEDS = (RETELLING, RECORD)
+
+# Parts a later part goes on without when they stopped (a ceiling, a permanent failure): a
+# record is made without the ambiguity answers that could not be had. The tolerance of the
+# ambiguity pass is this: none of its answers are needed, so the reader is never kept waiting
+# for them.
+TOLERATED = (AMBIGUITY,)

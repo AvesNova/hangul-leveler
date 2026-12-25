@@ -221,12 +221,18 @@ def add_book(
     books_directory: Path,
     languages: Languages,
     lexicon: Lexicon,
+    reading: str,
     slug: str | None = None,
     separate_copy: bool = False,
 ) -> AddedBook:
     """Add the book in the file `source` (an epub, or Markdown with `#` chapter headings) to
-    `books_directory` and return its status; see the module's note. `slug`: the folder name
-    (default: made from the file's name, else from the text). Raises `BookRefused`."""
+    `books_directory` and return its status; see the module's note. `reading`: how it is read,
+    retold or as written (preparation/books.py); the book added is wanted, so its preparation
+    starts. `slug`: the folder name (default: made from the file's name, else from the text).
+    Raises `BookRefused`."""
+    from leveler.preparation.books import BookChoice, write_choice
+
+    choice = BookChoice(reading, wanted=True)  # an unknown reading raises before any work
     if languages not in SUPPORTED_LANGUAGES:
         supported = "; ".join(
             f"book {each.book}, reading {each.reading}, explaining {each.explaining}"
@@ -283,6 +289,7 @@ def add_book(
         write_whole(writing / "notes.md", notes)
     shutil.copy2(source, writing / kept_name)
     write_record(writing, record)
+    write_choice(writing, choice)
     writing.rename(books_directory / slug)
     return AddedBook(slug, books_directory / slug / "book.md", record)
 

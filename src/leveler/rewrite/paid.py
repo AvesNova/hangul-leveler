@@ -28,19 +28,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
-from leveler.books.glossary.calls import CUT_OFF_REASONS, call_with_retries
+from leveler.books.glossary.calls import CUT_OFF_REASONS, timed_call
 from leveler.preparation.ledger import Booking, book_call, is_booked
 from leveler.stored import append_jsonl, complete_lines, read_jsonl, write_whole
 
-from .providers import BatchSlot, Completion, Provider
+from .providers import BatchSlot, Completion, FaultAfterSending, Provider, ProviderError
 
 CALLS_FILE = "calls.jsonl"
 BATCHES_FILE = "batches.jsonl"
@@ -202,8 +201,6 @@ class PaidReply:
     completion: Completion
     cost_usd: float
     reused: bool  # answered from the log: paid for by an earlier process
-    network_errors: list[str] = field(default_factory=list)  # survived
-    rate_limit_waits: list[float] = field(default_factory=list)
     latency_ms: float = 0.0
 
 
@@ -257,14 +254,14 @@ def paid_call(
     params: dict,
     cost_of: Callable[[Completion], float],
     before_paying: Callable[[], None] = lambda: None,
-    sleep: Callable[[float], None] = time.sleep,
 ) -> PaidReply:
     """One call under `label`: answered from the directory's log when `reusing_paid_work` is
-    active and the same request was paid for before, else made (`call_with_retries`, which
-    raises `CallFailed`) after `before_paying()` (a cost ceiling's check). A batch the call
-    submits is noted in `batches.jsonl`, so a process stopped while it waits leaves it to be
-    collected. The reply's full record is appended to `calls.jsonl` as soon as it is in hand,
-    then its ledger line. `settings` are the role's settings, part of the request's identity."""
+    active and the same request was paid for before, else made once (`calls.timed_call`, which
+    raises `ProviderError`; a fault of the code after a direct request went, `FaultAfterSending`)
+    after `before_paying()` (a cost ceiling's check). A batch the call submits is noted in
+    `batches.jsonl`, so a process stopped while it waits leaves it to be collected. The reply's
+    full record is appended to `calls.jsonl` as soon as it is in hand, then its ledger line.
+    `settings` are the role's settings, part of the request's identity."""
     request = request_digest(settings, system, messages, params.get("schema"))
     log.directory.mkdir(parents=True, exist_ok=True)
     paid = paid_work_of(log.directory)
@@ -277,9 +274,29 @@ def paid_call(
                 _book_if_unbooked(log, stored)  # its process may have stopped before booking it
             return PaidReply(completion_of_record(stored), stored["cost_usd"], reused=True)
         call_params["batch_slot"] = slot = paid.batch_slot(request)
+    note = None
+    if log.booking is not None:
+        from leveler.preparation.ledger import DirectCallNote
+
+        call_params["direct_note"] = note = DirectCallNote(
+            log.booking, label, log.directory / CALLS_FILE
+        )
     before_paying()
     started = datetime.now(UTC)
-    result = call_with_retries(provider, system, messages, call_params, sleep)
+    try:
+        result = timed_call(provider, system, messages, call_params)
+    except ProviderError as error:
+        error.provider = provider.name  # whose network or server to wait for
+        if note is not None:
+            note.done()  # the failure is noted with its kind (and a possible payment) instead
+        raise
+    except Exception as error:  # a fault of the code: noted as a permanent failure instead
+        sent = note is not None and note.path is not None
+        if note is not None:
+            note.done()
+        if sent:  # its request had gone: it may have been paid for, once
+            raise FaultAfterSending(f"{type(error).__name__}: {error}") from error
+        raise
     finished = _now()
     completion = result.completion
     cost = cost_of(completion)
@@ -299,7 +316,6 @@ def paid_call(
         "batch": completion.batch,
         "cost_usd": cost,
         "latency_ms": round(result.latency_ms),
-        "network_errors": result.network_errors,
         "request_id": completion.request_id,
         "request": request,
     }
@@ -320,11 +336,11 @@ def paid_call(
             log=log.directory / CALLS_FILE,
             request_id=completion.request_id,
         )
+    if note is not None:
+        note.done()  # the reply is stored and booked
     return PaidReply(
         completion,
         cost,
         reused=False,
-        network_errors=result.network_errors,
-        rate_limit_waits=result.rate_limit_waits,
         latency_ms=result.latency_ms,
     )

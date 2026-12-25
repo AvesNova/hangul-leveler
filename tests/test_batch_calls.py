@@ -1,13 +1,16 @@
 """Message Batches calls of the Anthropic provider, against a fake client (no network)."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from leveler.books.glossary.calls import call_with_retries
+from leveler.errors import Refusal
 from leveler.rewrite.providers import (
     BATCH_POLL_SECONDS,
-    OUTAGE_WAITS,
+    FREE,
+    PERMANENT,
+    POSSIBLY_PAID,
     AnthropicProvider,
     BatchSlot,
     Completion,
@@ -89,6 +92,9 @@ class Stream:
     def __exit__(self, *exception):
         return False
 
+    def __iter__(self):
+        return iter(())  # its events: none are looked at here
+
     def get_final_message(self):
         return self.final
 
@@ -148,16 +154,16 @@ def test_a_batch_that_finished_before_the_cancel_is_used():
     assert completion.text == "batch" and completion.batch
 
 
-def test_an_errored_request_raises_with_the_right_retryability():
+def test_an_errored_request_raises_with_its_kind():
     def errored(kind):
         error = SimpleNamespace(type=kind, message="no")
         return SimpleNamespace(type="errored", error=SimpleNamespace(error=error))
 
-    for kind, retryable in (("invalid_request_error", False), ("overloaded_error", True)):
+    for kind, failure in (("invalid_request_error", PERMANENT), ("overloaded_error", FREE)):
         client = FakeClient(["ended"], [errored(kind)])
         with pytest.raises(ProviderError, match=kind) as raised:
             ask(provider(client, lambda: False))
-        assert raised.value.retryable is retryable
+        assert raised.value.kind == failure
 
 
 def test_an_expired_request_is_submitted_again():
@@ -166,39 +172,39 @@ def test_an_expired_request_is_submitted_again():
     assert len(client.created) == 2 and completion.text == "batch"
 
 
-def test_a_polling_error_is_polled_again_not_submitted_again():
-    failure = anthropic.APIConnectionError(request=None)
-    client = FakeClient([failure, "in_progress", failure, "ended"], [succeeded()])
-    sleeps = []
-    completion = ask(provider(client, lambda: False, sleeps))
-    assert len(client.created) == 1 and completion.text == "batch"
-    assert len(client.polls) == 4 and sleeps == [OUTAGE_WAITS[0], BATCH_POLL_SECONDS, 2]
-
-
-def test_a_submitted_batch_is_asked_about_for_six_hours_of_outage_then_given_up_for_good():
-    assert OUTAGE_WAITS[:9] == (2, 4, 8, 16, 32, 64, 128, 256, 300)
-    assert set(OUTAGE_WAITS[8:]) == {300} and 6 * 3600 <= sum(OUTAGE_WAITS) < 6 * 3600 + 300
-    client = FakeClient([anthropic.APIConnectionError(request=None)], [])
-    sleeps = []
-    with pytest.raises(ProviderError, match="no answer about a submitted batch") as raised:
-        ask(provider(client, lambda: False, sleeps))
-    assert sleeps == list(OUTAGE_WAITS) and len(client.created) == 1
-    # final: the retry rules must not answer it by paying for the request a second time
-    assert raised.value.retryable is False
+def test_a_polling_error_is_free_and_the_next_try_collects_the_batch_it_left():
+    client = FakeClient([anthropic.APIConnectionError(request=None), "ended"], [succeeded()])
+    slot = NotedSlot()
+    with pytest.raises(ProviderError) as raised:
+        ask_with(provider(client, lambda: False), slot)
+    # not retried here: the preparation decides when (no try twice over), and nothing was paid
+    assert raised.value.kind == FREE and len(client.polls) == 1
+    assert slot.told == [("submitted", "batch_1")]
+    completion = ask_with(provider(client, lambda: False), NotedSlot("batch_1"))
+    assert completion.text == "batch" and len(client.created) == 1
 
 
 def overloaded():
     import httpx
 
-    response = httpx.Response(529, request=httpx.Request("POST", "https://api.example/v1"))
+    request = httpx.Request("POST", "https://api.example/v1")
+    response = httpx.Response(529, request=request, headers={"retry-after": "30"})
     return anthropic.APIStatusError("overloaded", response=response, body=None)
 
 
-def test_a_network_or_server_failure_when_a_call_is_sent_is_retryable():
-    import httpx
+def test_a_failure_when_a_call_is_sent_has_its_kind():
+    import httpx2 as httpx
 
-    failures = [anthropic.APIConnectionError(request=None), httpx.ReadError("cut"), overloaded()]
-    for failure in failures:
+    unsent = anthropic.APIConnectionError(request=None)
+    unsent.__cause__ = httpx.ConnectError("refused")  # as the SDK raises it: from the cause
+    failures = [
+        (unsent, FREE),
+        (anthropic.APIConnectionError(request=None), POSSIBLY_PAID),  # what was sent: unknown
+        (httpx.ConnectError("refused"), FREE),
+        (httpx.ReadError("cut"), POSSIBLY_PAID),  # sent, and the answer lost
+        (overloaded(), FREE),
+    ]
+    for failure, kind in failures:
         client = FakeClient(["ended"], [succeeded()])
 
         def failing(*args, failure=failure, **kwargs):
@@ -209,30 +215,92 @@ def test_a_network_or_server_failure_when_a_call_is_sent_is_retryable():
         for direct in (False, True):
             with pytest.raises(ProviderError) as raised:
                 ask(provider(client, lambda direct=direct: direct))
-            assert raised.value.retryable
-            assert raised.value.status == (529 if failure is failures[2] else None)
+            assert raised.value.kind == kind, failure
+            assert raised.value.status == (529 if failure is failures[-1][0] else None)
+    assert raised.value.retry_after == 30
 
 
-def test_a_failed_submission_is_sent_again_by_the_retry_rules():
-    client = FakeClient(["ended"], [succeeded()])
-    create, failures = client.create, [anthropic.APIConnectionError(request=None)] * 2
+def test_a_failure_of_the_real_sdk_client_has_its_kind():
+    import httpx2
 
-    def flaky(requests):
-        if failures:
-            raise failures.pop()
-        return create(requests)
+    for failure, kind in (
+        (httpx2.ConnectError("refused"), FREE),
+        (httpx2.ReadError("cut"), POSSIBLY_PAID),
+    ):
 
-    client.messages.batches.create = flaky
-    sleeps = []
-    result = call_with_retries(
-        provider(client, lambda: False), "SYSTEM", [{"role": "user", "content": "가"}], {},
-        sleeps.append,
-    )  # fmt: skip
-    assert result.completion.text == "batch" and len(client.created) == 1
-    assert sleeps == [2, 4] and len(result.network_errors) == 2
+        def handler(request, failure=failure):
+            raise failure
+
+        client = anthropic.Anthropic(
+            api_key="test",
+            max_retries=0,
+            http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)),
+        )
+        for direct in (False, True):
+            with pytest.raises(ProviderError) as raised:
+                ask(provider(client, lambda direct=direct: direct))
+            assert raised.value.kind == kind, (failure, direct)
 
 
-def test_a_request_the_api_refuses_when_it_is_sent_is_raised_as_it_is():
+def test_a_streamed_reply_ended_by_an_error_event_has_the_kind_of_its_error():
+    import httpx2
+
+    start = {
+        "type": "message_start",
+        "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+            "content": [], "stop_reason": None, "stop_sequence": None,
+            "usage": {"input_tokens": 12, "output_tokens": 1},
+        },
+    }  # fmt: skip
+    block = {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "text", "text": ""},
+    }
+    delta = {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "text_delta", "text": "a"},
+    }
+    begun = [("content_block_start", block), ("content_block_delta", delta)]
+    for error_type, before, kind in (
+        ("overloaded_error", begun, POSSIBLY_PAID),  # tokens were made before it
+        ("api_error", begun[:1], POSSIBLY_PAID),
+        ("overloaded_error", [], FREE),  # before any content: nothing was made
+        ("api_error", [], FREE),
+        ("invalid_request_error", [], PERMANENT),
+    ):
+        error = {"type": "error", "error": {"type": error_type, "message": "no"}}
+        events = [("message_start", start), *before, ("error", error)]
+        body = "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in events)
+
+        def handler(request, body=body):
+            return httpx2.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+        client = anthropic.Anthropic(
+            api_key="test",
+            max_retries=0,
+            http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)),
+        )
+        with pytest.raises(ProviderError) as raised:
+            ask(provider(client, lambda: True))  # a direct call: streamed
+        assert raised.value.kind == kind, (error_type, before)
+
+
+def test_the_sdk_retries_nothing_itself(monkeypatch):
+    made = {}
+
+    class Client:
+        def __init__(self, **options):
+            made.update(options)
+
+    monkeypatch.setattr(anthropic, "Anthropic", Client)
+    AnthropicProvider("claude-sonnet-5-5")
+    assert made == {"max_retries": 0}
+
+
+def test_a_request_the_api_refuses_when_it_is_sent_is_permanent():
     import httpx
 
     response = httpx.Response(400, request=httpx.Request("POST", "https://api.example/v1"))
@@ -243,8 +311,9 @@ def test_a_request_the_api_refuses_when_it_is_sent_is_raised_as_it_is():
         raise refusal
 
     client.messages.batches.create = refusing
-    with pytest.raises(anthropic.BadRequestError):
+    with pytest.raises(ProviderError) as raised:
         ask(provider(client, lambda: False))
+    assert (raised.value.kind, raised.value.status) == (PERMANENT, 400)
 
 
 class NotedSlot(BatchSlot):
@@ -326,7 +395,7 @@ def test_a_request_the_api_refuses_while_polling_is_raised():
 
 def test_other_providers_refuse_batch_calls():
     for name in ("openai-compatible", "openrouter"):
-        with pytest.raises(SystemExit, match="no batch calls"):
+        with pytest.raises(Refusal, match="no batch calls"):
             make_provider(name, "some-model", direct_needed=lambda: False)
     assert isinstance(
         make_provider("fake", None, direct_needed=lambda: False).complete(

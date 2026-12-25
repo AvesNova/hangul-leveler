@@ -14,11 +14,13 @@ import argparse
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from threading import Lock
 
 from leveler.books.glossary.calls import CUT_OFF_REASONS, Budget
+from leveler.errors import Refusal
 from leveler.preparation.ledger import Booking
 
 from .paid import CallLog, paid_call
@@ -89,7 +91,7 @@ def role_overrides(items: list[str]) -> dict[str, dict]:
         key, _, value = item.partition("=")
         role, _, setting = key.partition(".")
         if not value or setting not in ROLE_SETTINGS:
-            raise SystemExit(f"--role {item!r}: expected role.setting=value")
+            raise Refusal(f"--role {item!r}: expected role.setting=value")
         parsed: object = value
         if setting == "thinking":
             parsed = value.lower() in ("1", "true", "yes", "on")
@@ -119,26 +121,37 @@ def roles_with(
     roles = dict(defaults)
     for role, changes in overrides.items():
         if role not in roles:
-            raise SystemExit(f"unknown role {role!r}; roles: {', '.join(roles)}")
+            raise Refusal(f"unknown role {role!r}; roles: {', '.join(roles)}")
         roles[role] = replace(roles[role], **changes)
     return roles
 
 
 # While `calling_in_batches` is active, every provider made here calls through the Message
-# Batches API unless this says a direct call is needed. Module-level because `rewrite next` runs
-# its steps as sub-commands in one process, and each makes its own providers.
-_direct_needed: Callable[[], bool] | None = None
+# Batches API unless this says a direct call is needed. A context variable because a preparation
+# work item runs its steps as sub-commands in one process, each making its own providers, and the
+# pieces of one item run side by side in threads, each by its own route (`together.py` runs a
+# task in its caller's context).
+_direct_needed: ContextVar[Callable[[], bool] | None] = ContextVar("direct_needed", default=None)
 
 
 @contextmanager
 def calling_in_batches(direct_needed: Callable[[], bool]) -> Iterator[None]:
     """Providers made inside the block call in batches, directly while `direct_needed()`."""
-    global _direct_needed
-    previous, _direct_needed = _direct_needed, direct_needed
+    token = _direct_needed.set(direct_needed)
     try:
         yield
     finally:
-        _direct_needed = previous
+        _direct_needed.reset(token)
+
+
+@contextmanager
+def calling_directly() -> Iterator[None]:
+    """Providers made inside the block call directly (inside a `calling_in_batches` too)."""
+    token = _direct_needed.set(None)
+    try:
+        yield
+    finally:
+        _direct_needed.reset(token)
 
 
 def provider_for(settings: RoleSettings) -> Provider:
@@ -147,7 +160,7 @@ def provider_for(settings: RoleSettings) -> Provider:
         settings.provider,
         settings.model,
         max_tokens=settings.max_tokens,
-        direct_needed=_direct_needed,
+        direct_needed=_direct_needed.get(),
     )
 
 
@@ -174,10 +187,13 @@ class Calls:
     do not depend on each other are made together, see `together.py`), and several `Calls` may
     log to one directory.
 
-    A reply reused from the log (`reusing_paid_work`) is charged to `budget` like a call: it was
-    paid for by the process that made it, and it counts against the same ceilings, so a section
-    started again cannot spend its limit once per start. It is not logged a second time;
-    `reused` counts such replies and `reused_cost` their cost."""
+    A reply reused from the log (`reusing_paid_work`) is charged to `budget` at its recorded
+    cost when it is replayed, like the call it stands for: a run started again then spends,
+    decides and reports exactly as the run it continues would have, its soft cost limits and its
+    ceiling included. (The preparation gives a step its piece's ceiling less only what has no
+    stored reply, its possibly paid failures, never the ledger's total on top of the replays.)
+    It is not logged a second time; `reused` counts such replies and `reused_cost` their
+    cost."""
 
     def __init__(
         self,

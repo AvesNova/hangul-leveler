@@ -11,7 +11,6 @@ they were made with: the reader uses those made with the source run now active.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -32,6 +31,7 @@ from leveler.books.glossary.rewrite_view import (
     source_run_id,
 )
 from leveler.books.rewritten import rewrite_source
+from leveler.errors import Refusal
 from leveler.preparation.ledger import Booking
 from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import Provider
@@ -85,7 +85,6 @@ def run_rewrite_ambiguity_pass(
     request: RewriteAmbiguityRequest,
     base: Resolver,
     provider: Provider,
-    sleep: Callable[[float], None] = time.sleep,
     progress: Callable[[str], None] = print,
 ) -> RewriteAmbiguityOutcome:
     """Ask the open batches of the rewritten book's sections (see the module docstring)."""
@@ -93,7 +92,7 @@ def run_rewrite_ambiguity_pass(
     source = GlossaryRun.load(source_path) if source_path else None
     run_id = source_run_id(request.book_path)
     if source is None or run_id is None:
-        raise SystemExit(f"{request.book_path} is not a rewritten book with a glossary run")
+        raise Refusal(f"{request.book_path} is not a rewritten book with a glossary run")
     batches = rewrite_batches(request.book_path, source, base, request.sections)
     budget = Budget(request.max_cost)
     outcome = RewriteAmbiguityOutcome(run_id)
@@ -108,7 +107,6 @@ def run_rewrite_ambiguity_pass(
                 provider,
                 budget,
                 request.prices,
-                sleep,
                 base.lexicon.is_word,
                 request.params,
                 log,

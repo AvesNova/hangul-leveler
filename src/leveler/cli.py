@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from leveler import __version__
 from leveler.data_format import check_data_format_or_exit
+from leveler.errors import Refusal
 from leveler.paths import DATA_DIR, file_signature
 from leveler.text import report
 from leveler.text.scorer import score
@@ -354,7 +355,10 @@ def main(argv: list[str] | None = None) -> None:
     private_repo = private_repo_of(args)
     if private_repo is not None:
         check_data_format_or_exit(private_repo)
-    args.handler(args)
+    try:
+        args.handler(args)
+    except Refusal as error:  # the library's refusal is the command's exit
+        raise SystemExit(str(error)) from error
 
 
 if __name__ == "__main__":

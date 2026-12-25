@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sys
 import traceback
 from collections.abc import Callable, Hashable
@@ -1158,26 +1159,24 @@ def rate_section(request: Request, book: BookId, chapter: int, rating: SectionRa
     return JSONResponse({"ease": rating.ease, "enjoyment": rating.enjoyment}, headers=PRIVATE)
 
 
-def start_write_ahead(reader: Reader, write_ahead, book: str, chapter: int) -> bool:
-    """Tell the write-ahead that `chapter` of `book` was shown; a book that is not a rewritten
-    one (or is gone) has nothing to write ahead. Returns whether a retelling was started."""
-    path = reader.books().get(book)
-    source = None if path is None else rewrite_source(path)
-    if source is None:
-        return False
-    return write_ahead.reader_opened(source.parent.name, chapter, len(reader.chapters(path)))
-
-
-def start_write_ahead_from_last_shown(reader: Reader, write_ahead) -> bool:
-    """At server start and at every check after it (main.keep_writing_ahead): the write-ahead
-    for the book of the most recent `shown` event, so the buffer fills while the reader is
-    away, without waiting for a page turn."""
+def last_shown(reader: Reader) -> dict[str, datetime]:
+    """Each book shown -> when it was last shown."""
     with reader.reading_log.lock:
-        last_views = list(reader.reading_log.history.last_views.values())
-    if not last_views:
-        return False
-    last = max(last_views, key=lambda event: event.time)
-    return start_write_ahead(reader, write_ahead, last.book, last.chapter)
+        return {book: event.time for book, event in reader.reading_log.history.last_views.items()}
+
+
+def prepare_on_page_view(books: dict, preparer, book: str) -> None:
+    """A page of `book` (of `books`: slug -> path) was shown: its preparation is checked in
+    the preparer's thread (app/preparer.py), never in this request."""
+    try:
+        path = books.get(book)
+        if path is None:
+            return
+        source = rewrite_source(path)
+        preparer.page_shown((source or path).parent.name)
+    except Exception as error:  # the reader's events are stored: never an HTTP error here
+        logging.getLogger(__name__).exception("page view of %s not passed on", book)
+        preparer.fault(f"page view of {book}", error)
 
 
 @router.post("/flags")
@@ -1204,7 +1203,7 @@ def record(request: Request, batch: ReadingBatch):
     log = reading_log_of(request)
     log.append(accepted)
     log.refuse(refused)
-    opened = {(e.book, e.chapter) for e in accepted if e.kind == "shown"}
-    for book, chapter in opened if log is reader.reading_log else ():  # not from the dev view
-        start_write_ahead(reader, request.app.state.write_ahead, book, chapter)
+    opened = {e.book for e in accepted if e.kind == "shown"}
+    for book in sorted(opened) if log is reader.reading_log else ():  # not from the dev view
+        prepare_on_page_view(books, request.app.state.preparer, book)
     return {"saved": len(accepted), "set_aside": len(refused)}

@@ -519,7 +519,7 @@ such a word gets its meaning is an open question.
 
 ### 3.3 Ambiguity questions
 
-Asked of the retold sections of a book (`leveler rewrite ambiguity`, and so `rewrite next`; "On a
+Asked of the retold sections of a book (`leveler rewrite ambiguity`, and so the preparation; "On a
 rewritten book" below). Code in `ambiguity.py` (flags and items), `ambiguity_prompt.py` (system
 prompt, version `glossary-v0-ambiguity`, strict schema, user message), `ambiguity_reply.py`
 (parse and answer handling), `ambiguity_run.py` (the batches), `rewrite_ambiguity.py` (the pass
@@ -601,7 +601,7 @@ when the run is loaded), a homograph decision `{"kind": "term", "sentence", "ter
 sentence can use a term both ways (바다는 바다를 좋아한다: the girl, then the sea).
 
 **On a rewritten book.** `leveler rewrite ambiguity BOOK [--chapter N] --max-cost D` (and so
-`rewrite next`) asks the same questions of each published section (`rewrite_ambiguity.py`),
+the preparation) asks the same questions of each published section (`rewrite_ambiguity.py`),
 with the terms listed by the end of the section's source chapter. Its model is a setting, the
 `ambiguity` role (`RoleSettings` in `rewrite/roles.py`, changed with `--role ambiguity.SETTING=
 VALUE` like the rewrite loop's roles): by default the Anthropic API, `claude-haiku-5-5`,

@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -203,11 +202,10 @@ class _Check:
         store: RunStore,
         terms: TermList,
         provider: Provider,
-        sleep: Callable[[float], None],
         progress: Callable[[str], None],
     ):
         self.request, self.store, self.terms = request, store, terms
-        self.provider, self.sleep, self.progress = provider, sleep, progress
+        self.provider, self.progress = provider, progress
         self.budget = Budget(request.max_cost)
         self.outcome = RecallOutcome(store.run_id)
         self.through_chapter = 0
@@ -237,7 +235,6 @@ class _Check:
                         self.provider,
                         self.budget,
                         self.request.prices,
-                        self.sleep,
                         parse_recall_reply(forms),
                         self.request.params,
                         log=CallLog(self.store.directory, self.request.booking),
@@ -363,7 +360,6 @@ def run_recall_check(
     request: RecallRequest,
     base: Resolver,
     provider: Provider,
-    sleep: Callable[[float], None] = time.sleep,
     progress: Callable[[str], None] = print,
 ) -> RecallOutcome:
     """Run (or continue) the recall check through a chapter the run's terms pass has covered;
@@ -385,7 +381,7 @@ def run_recall_check(
     if "recall" not in run:
         store.update_run(recall=_started_with(request, markdown, step_characters))
     _forget_judgement(store)
-    check = _Check(request, store, store.replay(), provider, sleep, progress)
+    check = _Check(request, store, store.replay(), provider, progress)
     check.through_chapter = check.outcome.through_chapter = through
     failure: RecallFailed | None = None
     try:

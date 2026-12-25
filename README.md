@@ -46,8 +46,9 @@ leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
 leveler names FILE > FILE.names          # propose a names list; edit it by hand
 leveler score FILE --names FILE.names    # coverage, lookups (all, and first-time only), unknowns, validity
-leveler books add BOOK.epub --book-language ko --reading-language ko --explaining-language en
+leveler books add BOOK.epub --book-language ko --reading-language ko --explaining-language en --reading retold
                                          # add a book (epub or Markdown): text, chapters, quality check, record; no model call (docs/intake.md)
+leveler books wanted SLUG yes|no         # whether the server prepares the book without being asked
 leveler books status SLUG                # what intake recorded, and how far the book's term list reaches
 leveler prepare status SLUG              # the state of every part of every section; no model call (docs/preparation.md)
 leveler books glossary run SLUG --through-chapter 2   # make or extend the term list by chapters (docs/glossary.md)
@@ -107,8 +108,8 @@ state is rebuilt; a changed answer is a new `answer_correction` line, never an e
 
 Each section has 6 tracked words per lane (`words_per_lane`). A block after section N assigns the
 words of every written section from N+1 up to N + 1 + the longest lead (7 sections ahead in
-steady state, which is how far ahead the book is kept written: `SECTIONS_AHEAD` in
-`src/leveler/app/write_ahead.py`, derived from the lane settings), so a word's first card can be
+steady state, which is how far ahead the book is kept written: `ahead(retelling)` in
+`src/leveler/preparation/depth.py`, derived from the lane settings), so a word's first card can be
 shown well before its section. A lane B or C word's first card comes either after its section
 (first shown in the block after the section is read; chance `first_card_after_probability`, 0.2)
 or with a lead L from `lead_sections` (0, 2, 4, 6): first shown in the block before section T - L
@@ -397,8 +398,8 @@ leveler rewrite sections BOOK                 # split chapters into sections, sc
 leveler rewrite plan BOOK                     # per section: words to keep, introduce, replace
 leveler rewrite run BOOK --max-cost USD       # retell the chapters section by section
 leveler rewrite run BOOK --max-cost USD --publish   # ... and write the book the reader reads
-leveler rewrite next BOOK --max-cost USD      # retell and publish the next reading section
-leveler rewrite next BOOK --max-cost USD --until-ahead 7   # ... one section, only if fewer than 7 written sections follow the reader
+leveler prepare check BOOK                    # start the preparation work due now (docs/preparation.md)
+leveler prepare retry BOOK                    # try again what stopped for a failure
 leveler rewrite meanings BOOK --chapter N --max-cost USD   # the per-word record of a section: what each word is and means
 leveler rewrite meanings BOOK --chapter N --remake --kind words --max-cost USD   # development: re-make it, print what changed
 leveler rewrite ambiguity BOOK-rewrite --max-cost USD   # is a listed term the name or the word?
@@ -407,7 +408,7 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
 ```
 
 - **Cost:** `sections`, `plan` and `pairs` make no model calls. Every other subcommand does and
-  requires `--max-cost`, a ceiling in US dollars (`run` and `next` stop before exceeding it).
+  requires `--max-cost`, a ceiling in US dollars (`run` stops before exceeding it).
   A section's own spending is bounded more gently: its passes are a fixed list, and once the
   section has cost `--section-cost` (default 0.30) no further pass starts and the text it has
   is the retelling, so `--max-cost` is only the emergency stop.
@@ -421,42 +422,26 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   and `ANTHROPIC_API_KEY`; `openrouter` needs `OPENROUTER_API_KEY`; `openai-compatible` talks to a
   `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional
   `OPENAI_API_KEY`; `fake` is for tests.
-- **Write-ahead and batch calls:** the server (`leveler app --write-ahead USD`) keeps the book 7
-  written sections ahead of the reader: at start-up (for the book last shown), at every page shown
-  and then every 15 seconds it starts `rewrite next BOOK --until-ahead 7` when fewer than 7
-  written sections follow the reader and no writer is at work. Each process writes one section,
-  costing at most `--max-cost`, and exits, so every section is written by the code on disk when
-  it starts. The writer is started through an
-  intermediate process in a new session, so it is not a descendant of the server: stopping or
-  restarting the server leaves a writer (and its paid hour of work) alone, and the next server
-  waits for it (the run's lock, `flock`). `next` makes every model call through the
-  Anthropic Message Batches API (half price on every token kind, polled every 10 seconds, no
-  time limit) and calls directly (full price) only while fewer than 2 written sections follow
-  the section last shown; a batch waiting then is cancelled (not billed if it had not started)
-  and called directly. `next --direct` always calls directly. Other commands call directly.
-  One `next` at a time writes a book's reading run (the run's lock); a second one stops with an
-  error. The lock is released as soon as the section is published: the process then writes that
-  section's ambiguity answers and meanings under a second lock (the meanings lock) while the
-  next writer, started by the server's check, already works. A published section left without
-  meanings (a process that failed or was stopped) gets them from the next writer, in a thread
-  beside its retelling, when no other process holds the meanings lock (at most 3 sections per
-  process).
-  While it retells a section, the same process prepares the next one (facts and quiz, from the
-  source alone) and stores it in the run's `prepared/` directory; the next writer starts at its
-  draft.
-  A writer can be stopped at any moment (a crash, a kill, a reboot, a power cut) and costs nothing
+- **Preparation and batch calls:** the server (`leveler app --write-ahead USD`, the retelling's
+  ceiling per section) prepares the wanted books ahead of the reader, part by part, each piece of
+  work a detached process that checks the book again when it ends (docs/preparation.md): how far
+  ahead each part goes and whether its calls go through the Anthropic Message Batches API (half
+  price on every token kind, polled every 10 seconds, no time limit) or directly comes from one
+  depth function of each part's time and cost and the reader's pace; the retelling is kept 7
+  sections ahead and made directly within 2. A batch waiting when the reader comes close is
+  cancelled (not billed if it had not started) and called directly. A failed request is not
+  asked again where it failed: nothing paid (the network, 429, 5xx) is tried again when the
+  provider answers a free probe, a request possibly paid on a page view of the book inside its
+  ceiling, a refused one never by itself. Every piece and every book has a ceiling; reaching one
+  is a stop shown on the home page and in `leveler prepare status`.
+  Work can be stopped at any moment (a crash, a kill, a reboot, a power cut) and costs nothing
   twice. Files are written whole or appended in one piece (`src/leveler/stored.py`; half a line
   left at the end of a log is set aside in `<log>.incomplete`). Every call's record in
-  `calls.jsonl` carries a digest of its request, and a writer started again answers the same
+  `calls.jsonl` carries a digest of its request, and work started again answers the same
   request from the log instead of the model, so it goes on from the call the other one stopped
-  at; each batch submitted is noted in `batches.jsonl`, and a batch a stopped writer was still
+  at; each batch submitted is noted in `batches.jsonl`, and a batch a stopped process was still
   waiting for is collected by the next (`src/leveler/rewrite/paid.py`). A reused reply counts
-  against the same cost ceilings as the call that paid for it. A network or server outage is
-  waited out: a failed call is sent again after 2, 4 ... 256 seconds and then every 5 minutes for
-  6 hours, and a submitted batch is asked about for as long. A writer that still ends without
-  its section is started again by the server at most three times, no sooner than 1 minute, 10
-  minutes and 1 hour after the start before; after that the home page and the book's
-  `write-ahead.log` say that the write-ahead has stopped, until the server restarts.
+  against the same cost ceilings as the call that paid for it.
   Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request

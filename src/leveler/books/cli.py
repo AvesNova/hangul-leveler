@@ -1,4 +1,5 @@
-"""`leveler books add`, `status` and `glossary`. Registered from leveler.cli via `add_parser`."""
+"""`leveler books add`, `wanted`, `status` and `glossary`. Registered from leveler.cli via
+`add_parser`."""
 
 from __future__ import annotations
 
@@ -28,11 +29,29 @@ def _add(args: argparse.Namespace) -> None:
     languages = Languages(args.book_language, args.reading_language, args.explaining_language)
     lexicon = load_lexicon(args.lexicon or settings.lexicon, args.data_dir or settings.data_dir)
     try:
-        added = add_book(args.source, books_dir, languages, lexicon, args.slug, args.separate_copy)
+        added = add_book(
+            args.source, books_dir, languages, lexicon, args.reading, args.slug, args.separate_copy
+        )
     except BookRefused as refused:
         raise SystemExit(f"not added ({refused.reason}): {refused}") from None
     print(f"added -> {added.path}")
     print(format_status(added.slug, added.record))
+    print(f"  read {args.reading}; wanted: its preparation starts when the server next checks")
+
+
+def _wanted(args: argparse.Namespace) -> None:
+    """Mark a source book wanted (prepared for reading without being asked) or not."""
+    from dataclasses import replace
+
+    from leveler.preparation.books import read_choice, write_choice
+
+    directory = _books_dir(args) / args.book
+    try:
+        choice = read_choice(directory)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    write_choice(directory, replace(choice, wanted=args.wanted == "yes"))
+    print(f"{args.book}: read {choice.reading}, wanted: {args.wanted}")
 
 
 def _status(args: argparse.Namespace) -> None:
@@ -49,6 +68,10 @@ def _status(args: argparse.Namespace) -> None:
     except ValueError as error:
         raise SystemExit(str(error)) from None
     print(format_status(args.book, record))
+    from leveler.preparation.books import read_choice
+
+    choice = read_choice(path.parent)
+    print(f"  read {choice.reading}; wanted: {'yes' if choice.wanted else 'no'}")
     active = active_list(glossary_dir(path))
     last = last_chapter(normalise(path.read_text(encoding="utf-8")))
     if active is None:
@@ -66,6 +89,8 @@ def lexicon_options(parser: argparse.ArgumentParser) -> None:
 
 
 def add_parser(sub) -> None:
+    from leveler.preparation.books import READINGS
+
     books = sub.add_parser("books", help="Manage the books in the private data checkout")
     books_sub = books.add_subparsers(dest="books_command", required=True, metavar="<action>")
     p = books_sub.add_parser(
@@ -88,9 +113,22 @@ def add_parser(sub) -> None:
         action="store_true",
         help="Add the book although another book already holds the same text",
     )
+    p.add_argument(
+        "--reading",
+        required=True,
+        choices=READINGS,
+        help="How the book is read: retold to the reader's level, or as written",
+    )
     p.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
     lexicon_options(p)
     p.set_defaults(handler=_add)
+    p = books_sub.add_parser(
+        "wanted", help="Whether a book is prepared for reading without being asked"
+    )
+    p.add_argument("book", help="A source book's slug")
+    p.add_argument("wanted", choices=("yes", "no"))
+    p.add_argument("--books-dir", type=Path, help="Default: the private checkout's books/")
+    p.set_defaults(handler=_wanted)
     p = books_sub.add_parser(
         "status", help="What intake recorded about a book, and how far its term list reaches"
     )
