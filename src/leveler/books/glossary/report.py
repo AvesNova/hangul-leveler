@@ -56,7 +56,7 @@ def format_recall_report(store: RunStore) -> str:
         [
             f"Recall check of run {run['run_id']}: started {kst(recall.get('started'))}, "
             f"updated {kst(recall.get('updated'))}",
-            f"model {recall.get('model')}; settings {recall.get('settings')}; "
+            f"started with model {recall.get('model')}; settings {recall.get('settings')}; "
             f"prompt {recall.get('prompt_version')}",
             f"rounds: {len({record['round'] for record in records})}; batches recorded: "
             f"{len(records)}; failed: {len(records) - len(ok)}",
@@ -223,10 +223,22 @@ def _terms_report(store: RunStore) -> str:
     warnings = Counter()
     for record in records:
         warnings.update(record["warnings"])
+    # the model that answered and the prompt, per successful step: a run may change them
+    made = Counter(
+        (record["attempts"][-1]["model"], record["prompt_version"])
+        for record in records
+        if record["status"] == "ok"
+    )
     lines = [
         f"Glossary run {run['run_id']} ({run['book']})",
         f"started {kst(run['started'])}, updated {kst(run.get('updated'))}",
-        f"model {run['model']}; settings {run['settings']}; prompt {run['prompt_version']}",
+        f"started with model {run['model']}; settings {run['settings']}; "
+        f"prompt {run['prompt_version']}",
+        "steps made by: "
+        + (
+            ", ".join(f"{model} with {prompt} x{count}" for (model, prompt), count in made.items())
+            or "-"
+        ),
         f"code {run['code']['commit']}{' (dirty)' if run['code']['dirty'] else ''}",
         "",
         f"steps recorded: {len(latest)}; failed: {len(failed)} {failed or ''}".rstrip(),

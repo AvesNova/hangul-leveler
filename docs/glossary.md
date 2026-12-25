@@ -253,6 +253,22 @@ term. One missed term of moderate frequency passes (100 uses in the 139,000-word
 10,000); the recall check below is what looks at each of those. Four books are few: the limit
 says "this is far outside anything seen", and no more.
 
+**A run's identity.** A run is one text of a book cut into steps of one size: `book_sha256` and
+`settings.step_characters` in `run.json`. Those two fix which passage a step number names, so a
+run of another text or step size is refused (`ResumeRefused`) and a new run is needed. The model,
+its role settings and the prompt are not part of the identity (they were until 2026-12-25, when a
+run refused to continue with any other). A list is made a chapter at a time while a book is read,
+over weeks, and the settings change meanwhile; refusing would restart every book in progress at
+every change. So a run goes on with the settings of the call that continues it, earlier steps
+stay as made, and every step record names what made it: `model`, `settings`, `prompt_version`,
+`system_prompt_sha256`, beside the model that answered and the whole prompt in each attempt. The
+recall check's records do the same. `run.json` keeps the settings the run, and its recall check,
+were started with; the report says so and counts the steps by model and prompt. The model in a
+run's id is the one it was started with: a name, not a description. What this costs: two runs
+of one book can no longer be compared as "model A against model B" by their ids alone; an
+experiment that compares settings starts a new run for each (a run is new unless `--resume`
+names one).
+
 **Order.** Steps never cross a chapter boundary, so a chapter's terms are complete once its last
 step is done, and the rewriter needs the terms of a chapter before it starts it. `--steps` and
 `--through-chapter` run a part of the book and `--resume` continues the same run, but a list is

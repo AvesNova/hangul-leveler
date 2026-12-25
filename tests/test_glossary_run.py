@@ -27,7 +27,7 @@ from leveler.books.glossary.acceptance import (
     unexplained_uses,
 )
 from leveler.books.glossary.calls import CallFailed, Prices, call_with_retries, waiting_out_outages
-from leveler.books.glossary.prompt import SCHEMA, SYSTEM_PROMPT
+from leveler.books.glossary.prompt import PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import (
     ResumeRefused,
@@ -36,7 +36,13 @@ from leveler.books.glossary.run import (
     run_step,
     run_terms_pass,
 )
-from leveler.books.glossary.store import RunStore, active_run, book_term_set, glossary_dir
+from leveler.books.glossary.store import (
+    RunStore,
+    active_run,
+    book_term_set,
+    glossary_dir,
+    sha256_text,
+)
 from leveler.books.glossary.terms import TermList
 from leveler.cli import main
 from leveler.rewrite.providers import (
@@ -170,14 +176,31 @@ def test_step_range_and_chapter_limits(book, base):
     assert [r["step"] for r in store.records()] == [1, 2]
 
 
-def test_resume_is_refused_for_other_settings_or_book_text(book, base):
+def test_a_run_continues_with_another_model_and_every_step_names_its_settings(book, base):
+    first = RunRequest(book, "fake/model", settings={"effort": "low"}, through_chapter=0)
+    outcome = run_terms_pass(first, base, scripted(), progress=lambda message: None)
+    later = RunRequest(book, "other/model", settings={"effort": "high"}, resume=outcome.run_id)
+    again = run_terms_pass(later, base, scripted(), progress=lambda message: None)
+    assert again.run_id == outcome.run_id and again.steps_done == 2  # earlier steps stay as made
+    store = RunStore(glossary_dir(book) / outcome.run_id)
+    assert [(r["step"], r["model"], r["settings"]) for r in store.records()] == [
+        (1, "fake/model", {"effort": "low"}),
+        (2, "other/model", {"effort": "high"}),
+        (3, "other/model", {"effort": "high"}),
+    ]
+    prompt = {(r["prompt_version"], r["system_prompt_sha256"]) for r in store.records()}
+    assert prompt == {(PROMPT_VERSION, sha256_text(SYSTEM_PROMPT))}
+    # run.json keeps what the run was started with; its identity is the text and the step size
+    assert store.run()["model"] == "fake/model" and store.run()["settings"]["effort"] == "low"
+    assert "started with model fake/model" in format_report(store)
+
+
+def test_resume_is_refused_for_another_text_or_step_size(book, base):
     outcome, _, _ = run(book, base, scripted(), through_chapter=0)
-    with pytest.raises(ResumeRefused, match="model"):
-        run_terms_pass(
-            RunRequest(book, "other/model", resume=outcome.terms.run_id), base, scripted(), print
-        )
+    with pytest.raises(ResumeRefused, match="another step size"):
+        run(book, base, scripted(), resume=outcome.terms.run_id, step_characters=4000)
     book.write_text(BOOK + "\n끝.\n", encoding="utf-8")
-    with pytest.raises(ResumeRefused, match="book_sha256"):
+    with pytest.raises(ResumeRefused, match="another book text"):
         run(book, base, scripted(), resume=outcome.terms.run_id)
     with pytest.raises(ResumeRefused, match="no run"):
         run(book, base, scripted(), resume="nonexistent")

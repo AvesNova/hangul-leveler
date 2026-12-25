@@ -15,8 +15,17 @@ of parts asked; the key is absent when the step was not cut.
 A step counts as done only when it has a record with status `ok`, so `--resume` asks a failed step
 again (its failed record stays in `steps.jsonl`, with its attempts and their cost). A run in
 which a failed step is followed by records of later steps (made before this rule) cannot be
-continued. `steps` limits the run to a range of steps and `through_chapter` stops it after a
-chapter, so production can run chapter by chapter; the same run continues where it stopped.
+continued.
+
+A run is one text of a book cut into steps of one size: that is its identity, and a run of
+another text or step size cannot be continued. The model, its role settings and the prompt are
+not part of it. A book's list is made over weeks, a chapter at a time, and the settings change
+meanwhile; a run then goes on with the new ones, every step record names the model, settings,
+prompt version and prompt hash it was made with, and earlier steps stay as made. `run.json`
+keeps the settings the run was started with.
+
+`steps` limits the run to a range of steps and `through_chapter` stops it after a chapter, so
+production can run chapter by chapter; the same run continues where it stopped.
 `max_cost` stops the run before every call that could pass it; a step stopped in the middle is
 recorded as failed with its paid attempts and asked again on resume.
 
@@ -52,6 +61,7 @@ from leveler.books.glossary.store import (
     identity_differences,
     new_run_id,
     now,
+    run_identity_differences,
     sha256_text,
 )
 from leveler.books.glossary.terms import Proposal, TermList
@@ -63,8 +73,8 @@ ATTEMPTS_PER_STEP = 2  # the first call and one retry
 
 
 class ResumeRefused(RuntimeError):
-    """The run to continue was made with other settings, prompt or book text, or went on past a
-    failed step."""
+    """The run to continue was made from another text of the book or with another step size, or
+    went on past a failed step."""
 
 
 class StepFailed(RuntimeError):
@@ -83,7 +93,7 @@ class StepStopped(CostCeilingReached):
 class RunRequest:
     book_path: Path
     model: str
-    settings: dict = field(default_factory=dict)  # the role settings; part of the identity
+    settings: dict = field(default_factory=dict)  # the role settings; stored with every step
     params: dict = field(default_factory=dict)  # per-call settings of the provider
     step_characters: int = DEFAULT_STEP_CHARACTERS
     prices: Prices = field(default_factory=Prices)  # for calls with no billed cost
@@ -273,10 +283,23 @@ def _open_store(request: RunRequest, directory: Path, run: dict) -> RunStore:
     store = RunStore(directory / request.resume)
     if not store.exists():
         raise ResumeRefused(f"no run at {store.directory}")
-    differences = identity_differences(store.run(), run)
+    differences = run_identity_differences(store.run(), run)
     if differences:
-        raise ResumeRefused(f"{request.resume} was made with other {', '.join(differences)}")
+        raise ResumeRefused(
+            f"{request.resume} was made with another {' and '.join(differences)}: a new run is "
+            "needed"
+        )
     return store
+
+
+def made_with(request: RunRequest) -> dict:
+    """What a step record says about how it was made, beside its prompt version: the model
+    asked, its role settings and the hash of the prompt's text."""
+    return {
+        "model": request.model,
+        "settings": request.settings,
+        "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
+    }
 
 
 def selected_steps(steps: list[Step], request: RunRequest) -> list[Step]:
@@ -316,12 +339,14 @@ def run_terms_pass(
                 step, terms, base, provider, budget, request.prices, sleep, request.params
             )
         except StepStopped as stop:
-            store.append(stop.record)  # its paid attempts are kept; the step is asked again
+            # its paid attempts are kept; the step is asked again
+            store.append({**stop.record, **made_with(request)})
             outcome.stopped = str(stop)
             break
         except CostCeilingReached as stop:
             outcome.stopped = str(stop)
             break
+        record = {**record, **made_with(request)}
         store.append(record)
         if record["status"] == "failed":
             failure = f"step {step.number} (chapter {step.chapter}) failed: {record['failure']}"

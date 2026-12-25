@@ -1,6 +1,7 @@
 """Run storage and the active run.
 
-    <glossary dir>/<run id>/run.json     settings, code commit, prices, outcome
+    <glossary dir>/<run id>/run.json     the text and step size (the run's identity), the settings
+                                         it was started with, code commit, prices, outcome
     <glossary dir>/<run id>/steps.jsonl  one record per step, append-only: every request and
                                          reply whole, what was accepted and dropped
     <glossary dir>/<run id>/recall.jsonl  one record per batch of the recall check, append-only
@@ -26,7 +27,7 @@ from pathlib import Path
 from leveler.books.glossary.terms import Proposal, TermList
 from leveler.stored import append_jsonl, read_jsonl, write_whole
 
-# run.json settings that must match for a run to be resumed
+# the settings a later pass over a run (the words pass) must keep to continue its records
 IDENTITY_KEYS = ("book_sha256", "model", "settings", "prompt_version", "system_prompt_sha256")
 
 
@@ -195,6 +196,19 @@ def recall_verdicts(store: RunStore) -> dict[str, str]:
 def identity_differences(stored: dict, current: dict) -> list[str]:
     """The identity keys whose values differ between two run.json contents."""
     return [key for key in IDENTITY_KEYS if stored.get(key) != current.get(key)]
+
+
+def run_identity_differences(stored: dict, current: dict) -> list[str]:
+    """What differs between two run.json contents in a term list run's identity: the book text
+    and the step size. Those two fix which passage each step number names, so the records of a
+    run stay comparable; the model, its settings and the prompt may change from step to step
+    (each record names its own)."""
+    differences = []
+    if stored["book_sha256"] != current["book_sha256"]:
+        differences.append("book text")
+    if stored["settings"]["step_characters"] != current["settings"]["step_characters"]:
+        differences.append("step size")
+    return differences
 
 
 def set_active(directory: Path, run_id: str) -> None:

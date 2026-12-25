@@ -49,12 +49,7 @@ from leveler.books.glossary.recall_prompt import (
 )
 from leveler.books.glossary.reply import check_proposals
 from leveler.books.glossary.report import format_report
-from leveler.books.glossary.run import (
-    ResumeRefused,
-    claim_pass_identity,
-    existing_run_store,
-    last_reason,
-)
+from leveler.books.glossary.run import ResumeRefused, existing_run_store, last_reason
 from leveler.books.glossary.store import (
     RunStore,
     code_version,
@@ -104,7 +99,7 @@ class Question:
 class RecallRequest:
     book_path: Path
     model: str
-    settings: dict = field(default_factory=dict)  # the role settings; part of the identity
+    settings: dict = field(default_factory=dict)  # the role settings; stored with every record
     params: dict = field(default_factory=dict)  # per-call settings of the provider
     prices: Prices = field(default_factory=Prices)
     max_cost: float | None = None
@@ -252,7 +247,10 @@ class _Check:
         record = {
             "round": self.round,
             "batch": self.batch,
+            "model": self.request.model,
+            "settings": self.request.settings,
             "prompt_version": RECALL_PROMPT_VERSION,
+            "system_prompt_sha256": sha256_text(RECALL_SYSTEM_PROMPT),
             "time": now(),
             "questions": [question.to_json() for question in questions],
             "verdicts": [],
@@ -305,8 +303,11 @@ class _Check:
         )
 
 
-def _identity(request: RecallRequest, markdown: str, step_characters: int) -> dict:
+def _started_with(request: RecallRequest, markdown: str, step_characters: int) -> dict:
+    """What run.json keeps of the check's first call. A later call may use another model,
+    settings or prompt: every record names its own."""
     return {
+        "started": now(),
         "book_sha256": sha256_text(markdown),
         "model": request.model,
         "settings": {
@@ -352,7 +353,8 @@ def run_recall_check(
     done = {record["step"] for record in store.records() if record["status"] == "ok"}
     if any(step.number not in done for step in steps):
         raise ResumeRefused(f"{store.run_id}: the terms pass has not covered the book")
-    claim_pass_identity(store, "recall", _identity(request, markdown, step_characters))
+    if "recall" not in run:
+        store.update_run(recall=_started_with(request, markdown, step_characters))
     _forget_judgement(store)
     check = _Check(request, store, store.replay(), provider, sleep, progress)
     failure: RecallFailed | None = None

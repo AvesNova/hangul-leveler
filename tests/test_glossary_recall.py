@@ -499,6 +499,8 @@ def test_cli_run_asks_the_recall_check_with_its_role_settings(
     }
     store = RunStore(glossary_dir(book) / active_run(glossary_dir(book)))
     assert store.run()["recall"]["settings"]["effort"] == "high"
+    (record,) = store.recall_records()  # every record names the model and settings it was made with
+    assert (record["model"], record["settings"]["effort"]) == ("fake/model", "high")
     assert "도윤" in store.terms()
 
     made.clear()  # the role is changed one setting at a time, like the others
