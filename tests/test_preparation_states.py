@@ -37,6 +37,7 @@ from leveler.preparation.states import (
     NOT_STARTED,
     ON_PAGE_VIEW,
     RECORD_WITHOUT_MODEL,
+    SKIPPED,
     STOPPED,
     WAITING,
     WAITING_FOR_NETWORK,
@@ -344,3 +345,15 @@ def test_the_status_command_and_route_say_the_same(app, capsys):
     assert client.get("/preparation/no-such-book").status_code == 404
     with pytest.raises(SystemExit, match="no book"):
         main(["prepare", "status", "no-such-book", "--private-repo", str(private)])
+
+
+def test_the_chapters_before_the_reading_began_are_skipped(app):
+    private = app.state.reader.settings.private_repo
+    path = private / "books" / "story-rewrite" / "rewrite.json"
+    info = json.loads(path.read_text())
+    for entry in info["sections"]:
+        entry["id"] = entry["id"].replace("ch00", "ch01")
+    path.write_text(json.dumps(info))
+    status = book_status(private, "story")
+    assert status.chapter_states[BREAKS][0].state == SKIPPED
+    assert status.chapter_states[BREAKS][1].state == NOT_STARTED

@@ -11,7 +11,8 @@
     stopped              the piece's ceiling is reached, or a permanent failure of the code that
                          runs, or the probe of the provider it waits for failed; the reason is
                          shown
-    skipped              by design: the ambiguity answers of a book with no term list
+    skipped              by design: the ambiguity answers of a book with no term list, the
+                         chapters before the one the reading began at
     waiting              a prerequisite is not done, or the reader's or the book's ceiling is
                          reached, or what they leave is less than the piece's ceiling (`held`;
                          the reason says when it goes on)
@@ -388,6 +389,12 @@ def book_status(
         ],
     )
     _retold_sections(status, source_path, reader_path, published, context, private_repo)
+    if status.sections:  # the reading began at the chapter of its first section
+        began = min(section.source_chapter for section in status.sections)
+        for states in status.chapter_states.values():
+            for chapter in range(began):
+                if states[chapter].state not in FINISHED:
+                    states[chapter] = PartState(SKIPPED, "before the chapter the reading began at")
     status.resume_at = min(context.resumes, default=None)
     return status
 

@@ -41,7 +41,7 @@ yet: its status says so and every chapter is offered (`states.offered_sections`)
 | `failed` | the latest failure is tried again: at once (free with the network back; permanent of other code) or on a page view (possibly paid) |
 | `waiting_for_network` | a free failure while its provider's requests fail; since when, and the probes tried |
 | `stopped` | the piece's ceiling is reached, or a permanent failure of the code that runs, or the probe of the provider it waits for failed other than as a request; the reason is shown, with what lets it go on |
-| `skipped` | by design (no term list: no ambiguity answers) |
+| `skipped` | by design (no term list: no ambiguity answers; the chapters before the one the reading began at) |
 | `waiting` | a prerequisite is not done (a record also goes on after an ambiguity pass that stopped), or the reader's or the book's ceiling is reached, or what they leave is less than the piece's ceiling (`held`): the reason says when it goes on |
 | `not_started` | none of these |
 

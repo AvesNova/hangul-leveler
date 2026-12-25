@@ -21,6 +21,7 @@ whose prerequisites are done, within its part's depth (depth.py), by its route.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from leveler.preparation.depth import ahead, route
@@ -162,7 +163,7 @@ def _first_section(status: BookStatus, chapter_sections: list[float], chapter: i
             return section.number
     last = max((s.source_chapter for s in status.sections), default=-1)
     if chapter <= last:
-        return 0  # an earlier chapter (the book was cut beyond it): due now
+        return math.inf  # before the reading or within it, with no section: never due
     place = len(status.sections)
     for between in range(last + 1, chapter):
         place += chapter_sections[between]

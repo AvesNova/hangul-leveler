@@ -149,3 +149,11 @@ def test_a_chapter_part_at_work_or_waiting_starts_nothing():
 def test_a_book_read_as_written_has_nothing_to_prepare_yet():
     status = BookStatus("plain", "plain", False, {TERM_LIST: [], BREAKS: []})
     assert decide(status, 0, SETTINGS, True, []) == []
+
+
+def test_a_chapter_before_the_one_the_reading_began_at_is_never_due():
+    status = book(published=4, planned=0)
+    for section in status.sections:
+        section.source_chapter += 1  # the reading began at chapter 1 (chapter 0: front matter)
+    status.chapter_states[BREAKS][0] = PartState(NOT_STARTED)
+    assert 0 not in due(status, reader=None).get(BREAKS, Work(BREAKS, (), ())).pieces
