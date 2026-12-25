@@ -1,9 +1,11 @@
 """Derive the outcomes of text that was read, and gloss exposures, from the raw reader log.
 
 The log records what a page showed (the whole paragraphs it was cut from, its window in them and
-the word spans). Which lemma each occurrence is evidence about is derived here by re-resolving
-that context with the current analysis. Only occurrences that are content words in the current
-analysis are vocabulary evidence; taps on grammar, titles and names stay in the raw log. A word
+the word spans). Which distinct word each occurrence is evidence about is derived here from the
+units a `PageResolver` gives for the page: those of the per-word record of the text the page
+showed when there is one, else the current analysis of the stored context. Only occurrences
+that are content words there are vocabulary evidence; taps on grammar, titles and names stay in
+the raw log. A word
 shown with an inline English gloss (가운(gown), in rewritten books) is no evidence either way:
 not tapping it says nothing about knowing it.
 """
@@ -22,24 +24,32 @@ from leveler.books.blocks import PAGE_GROUP
 from leveler.books.rewritten import glossed_word_spans
 from leveler.learner.reading_events import ReadingEvent
 from leveler.text.lexicon.table import Resolved
+from leveler.text.lexicon.words import spelled
 from leveler.text.tags import KIND_CONTENT
 
 logger = logging.getLogger(__name__)
 
 
 class ResolvedSpan(NamedTuple):
-    """A tappable unit found in a page context: character span, lemma, kind and (when the
-    analysis provides it) the full resolution the level scorer reads."""
+    """A tappable unit found in a page context: character span, dictionary form, kind, (when
+    the analysis provides it) the full resolution the level scorer reads, and the distinct word
+    evidence about it is booked under."""
 
     start: int
     end: int
     lemma: str
     kind: str = KIND_CONTENT
     resolved: Resolved | None = None
+    word: str = ""  # set for every content unit
+
+    @classmethod
+    def unresolved(cls, start: int, end: int, lemma: str) -> "ResolvedSpan":
+        """A content unit known only by its stored dictionary form: the word spelled so."""
+        return cls(start, end, lemma, KIND_CONTENT, None, spelled(lemma))
 
 
-# (book, page context) -> the tappable units of that context, with their character spans.
-PageResolver = Callable[[str, str], list[ResolvedSpan]]
+# a page's "shown" event -> the tappable units of its context, with their character spans in it.
+PageResolver = Callable[[ReadingEvent], list[ResolvedSpan]]
 
 
 @dataclass(frozen=True)
@@ -61,13 +71,18 @@ class Alignment(NamedTuple):
     # word id -> current unit, for occurrences that are content words now. An unaligned
     # occurrence gets a unit made from its stored span and lemma, without a resolution.
     units: dict[str, ResolvedSpan]
-    unaligned: list[str]  # no current unit overlaps: the stored lemma is used
+    unaligned: list[str]  # no current unit overlaps: the stored lemma is used, as spelled
     excluded: dict[str, str]  # word id -> current kind, for occurrences that are not content
 
     @property
     def lemmas(self) -> dict[str, str]:
-        """word id -> lemma, for occurrences that are content words now."""
+        """word id -> dictionary form, for occurrences that are content words now."""
         return {word: unit.lemma for word, unit in self.units.items()}
+
+    @property
+    def words(self) -> dict[str, str]:
+        """word id -> distinct word, for occurrences that are content words now."""
+        return {word: unit.word for word, unit in self.units.items()}
 
 
 def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alignment:
@@ -89,7 +104,7 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
         chosen = next(iter(exact or first or overlapping), None)
         if chosen is None:
             unaligned.append(word_id)
-            units[word_id] = ResolvedSpan(start, end, shown.lemmas[word_id])
+            units[word_id] = ResolvedSpan.unresolved(start, end, shown.lemmas[word_id])
         elif chosen.kind == KIND_CONTENT:
             units[word_id] = chosen
         else:
@@ -380,9 +395,7 @@ def reading_evidence(
     evidence = []
     unaligned_count = 0
     for view in page_views(events):
-        alignment = align_occurrences(
-            view.shown, resolve_page(view.shown.book, view.shown.context_text)
-        )
+        alignment = align_occurrences(view.shown, resolve_page(view.shown))
         unaligned_count += len(alignment.unaligned)
         evidence.extend(_page_evidence(view, alignment))
     if unaligned_count:
@@ -400,9 +413,9 @@ def _page_evidence(view: PageView, alignment: Alignment) -> Iterable[ReadingEvid
     """Gloss exposures of one page view and the tap, check or no-tap outcomes of the words it
     counts (one per current unit, see `unit_outcomes`)."""
     shown = view.shown
-    lemmas = alignment.lemmas
+    words = alignment.words
     for event in view.events:
-        word = lemmas.get(event.word)
+        word = words.get(event.word)
         if event.kind == "gloss" and word and event.meaning_shown:
             yield ReadingEvidence(word, shown.book, shown.chapter, event.time, event.time, "gloss")
     if not view.first_reading:
@@ -412,7 +425,7 @@ def _page_evidence(view: PageView, alignment: Alignment) -> Iterable[ReadingEvid
         if outcome.outcome == GLOSSED:
             continue
         yield ReadingEvidence(
-            outcome.unit.lemma,
+            outcome.unit.word,
             shown.book,
             shown.chapter,
             outcome.at,
@@ -438,7 +451,7 @@ def alignment_audit(events: Iterable[ReadingEvent], resolve_page: PageResolver) 
     pages = occurrences = unaligned = changed = 0
     excluded: Counter = Counter()
     for shown in (event for event in events if event.kind == "shown"):
-        alignment = align_occurrences(shown, resolve_page(shown.book, shown.context_text))
+        alignment = align_occurrences(shown, resolve_page(shown))
         pages += 1
         occurrences += len(shown.spans)
         unaligned += len(alignment.unaligned)

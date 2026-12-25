@@ -1,5 +1,6 @@
 """Occasions from the reading and quiz logs: misclicks, page completion and evidence counts."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from leveler.learner.event_replay import (
     READING_GROUP,
     Occasion,
     evidence_books,
+    observed_word,
     occasions,
     word_emission_counts,
     word_reading_counts,
@@ -21,8 +23,11 @@ from leveler.learner.observations import FOUR_BUTTON_SCALE
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ReadingEvidence, reading_evidence
 from leveler.learner.repeat_curve import REPEAT_COUNT_CAP
+from leveler.text import tags
+from leveler.text.lexicon.words import UnknownWord, WordIndex, spelled
 from occasion_simulation import observation
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
+from test_distinct_words import EYE, MESH, SNOW, TODAY_ADVERB, TODAY_NOUN, index_of
 
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
 
@@ -67,12 +72,12 @@ def test_reader_replay_keeps_gloss_after_a_misclick_and_waits_for_page_completio
     )
     # an undone tap is a misclick: no tap
     assert [(item.word, item.outcome) for item in evidence] == [
-        ("undo", "gloss"),
-        ("tap", "tap"),
-        ("undo", "no_tap"),
-        ("read", "no_tap"),
+        (spelled("undo"), "gloss"),
+        (spelled("tap"), "tap"),
+        (spelled("undo"), "no_tap"),
+        (spelled("read"), "no_tap"),
     ]
-    events = occasions(evidence, [])
+    events = occasions(evidence, [], WordIndex())
     scored = [event for event in events if event.result is not None]
     # dated when they happened, known once the page was completed
     assert [event.at for event in scored] == [second_tap.time, advance.time, advance.time]
@@ -162,10 +167,10 @@ def test_a_check_is_its_own_reading_outcome_between_tap_and_no_tap():
     word stays no evidence."""
     assert EMISSIONS[:3] == tuple((READING_GROUP, o) for o in ("tap", "check", "no_tap"))
     evidence = [
-        ReadingEvidence("가", "book", 0, NOW + timedelta(seconds=number), NOW, outcome)
+        ReadingEvidence(spelled("가"), "book", 0, NOW + timedelta(seconds=number), NOW, outcome)
         for number, outcome in enumerate(("tap", "check", "no_tap", "gloss"))
     ]
-    events = occasions(evidence, [])
+    events = occasions(evidence, [], WordIndex())
     assert [event.emissions for event in events] == [
         ((READING_GROUP, "tap"),),
         ((READING_GROUP, "check"),),
@@ -173,7 +178,7 @@ def test_a_check_is_its_own_reading_outcome_between_tap_and_no_tap():
         (("exposure", "gloss"),),
     ]
     assert [event.result for event in events] == [False, False, True, None]
-    counts = word_emission_counts(events)["가"][0]
+    counts = word_emission_counts(events)[spelled("가")][0]
     assert [counts[EMISSION_INDEX[READING_GROUP, o]] for o in ("tap", "check", "no_tap")] == [
         1,
         1,
@@ -193,7 +198,7 @@ def test_a_four_button_answer_is_evidence_in_its_own_groups_and_no_recall_target
         observation(3, "가", "familiar", True, grade="recognized"),
         observation(4, "가짜", "known", False, scale=FOUR_BUTTON_SCALE),  # made up: no occasion
     ]
-    events = occasions([], quizzes)
+    events = occasions([], quizzes, WordIndex())
     assert [event.emissions for event in events] == [
         (("first_of_four", "guess"),),
         (("first_of_four", "guess"), ("second_after_guess", "unknown"), ("exposure", "reveal")),
@@ -201,7 +206,7 @@ def test_a_four_button_answer_is_evidence_in_its_own_groups_and_no_recall_target
         (("first", "familiar"), ("after_familiar", "recognized"), ("exposure", "reveal")),
     ]
     assert [event.result for event in events] == [None, None, None, False]
-    counts = word_emission_counts(events)["가"][0]
+    counts = word_emission_counts(events)[spelled("가")][0]
     assert counts[EMISSION_INDEX["first_of_four", "guess"]] == 2
     assert counts[EMISSION_INDEX["second_after_guess", "unknown"]] == 1
     assert counts[EMISSION_INDEX["second_after_known", "known"]] == 1
@@ -216,3 +221,32 @@ def test_a_four_button_answer_is_evidence_in_its_own_groups_and_no_recall_target
         "second_after_guess",
         "second_after_known",
     }
+
+
+def test_an_answer_is_about_the_word_it_was_asked_about_else_the_most_basic_of_its_spelling():
+    index = index_of(MESH, SNOW, TODAY_NOUN, TODAY_ADVERB)
+    shown_alone = replace(observation(0, "눈", "know", True), part_of_speech=tags.NOUN)
+    # a spelling shown alone: the most basic word it can be in its word class (not the first)
+    assert observed_word(shown_alone, index) == index.default("눈", tags.NOUN) == SNOW.identity
+    assert observed_word(replace(shown_alone, part_of_speech=None), index) == SNOW.identity
+    assert observed_word(observation(1, "클록", "know", True), index) == spelled("클록")
+    # the asker knew which word of the spelling it showed: that word, as its entry is grouped now
+    of_a_text = replace(shown_alone, distinct_word=MESH.identity)
+    assert observed_word(of_a_text, index) == index.canonical(MESH.identity) == MESH.identity
+    adverb = replace(observation(2, "오늘", "know", True), distinct_word=TODAY_ADVERB.identity)
+    assert observed_word(adverb, index) == index.canonical(TODAY_ADVERB.identity)
+    assert observed_word(adverb, index) == TODAY_NOUN.identity  # one word in two word classes
+    spelled_word = replace(shown_alone, distinct_word=spelled("눈"))
+    assert observed_word(spelled_word, index) == spelled("눈")
+    # the occasions are booked under the same words
+    booked = occasions([], [shown_alone, of_a_text, adverb], index)
+    assert [event.word for event in booked] == [
+        SNOW.identity,
+        MESH.identity,
+        TODAY_NOUN.identity,
+    ]
+    # an entry the dictionary does not have is refused, and a made-up word is no distinct word
+    with pytest.raises(UnknownWord):
+        observed_word(replace(shown_alone, distinct_word=EYE.identity), index)
+    with pytest.raises(ValueError, match="no distinct word"):
+        replace(observation(3, "가짜", "new", False), distinct_word=spelled("가짜"))

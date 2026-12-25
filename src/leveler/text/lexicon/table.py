@@ -30,12 +30,13 @@ from __future__ import annotations
 
 import csv
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from leveler.text import tags
 from leveler.text.analyser import Unit
-from leveler.text.lexicon.krdict import KrdictIndex
+from leveler.text.lexicon.krdict import KrdictIndex, dictionary_classes
+from leveler.text.lexicon.words import WordIndex, spelled
 
 META_PREFIX = "# leveler-lexicon "
 FREQUENT_RANK = 30000
@@ -65,6 +66,12 @@ class Resolved:
     match: str
     parts: tuple[Entry, ...] = ()  # compound: the entry of each part
     matched_from: str | None = None  # the text's own lemma when `lemma` was derived or corrected
+    # The distinct word the unit is (`lexicon/words.py`): what evidence about it is booked
+    # under and what a card of it teaches. Empty for units that are never looked up. Set by
+    # `Lexicon.identified` from the dictionary form and word class alone; the per-word record
+    # of a text that is read replaces it with the word the use was checked to be.
+    word: str = ""
+    part_words: tuple[str, ...] = ()  # compound: the distinct word of each part
 
     @property
     def rank(self) -> int | None:
@@ -74,15 +81,6 @@ class Resolved:
     def scored_entry(self) -> Entry | None:
         """The entry the known-word model sees: none for a partial match."""
         return None if self.match == "partial" else self.entry
-
-    @property
-    def scored_entries(self) -> tuple[Entry, ...]:
-        """Every entry whose word probability the unit's reading probability is made of:
-        the matched entry, or the parts of a compound, or none."""
-        if self.parts:
-            return self.parts
-        entry = self.scored_entry
-        return (entry,) if entry else ()
 
 
 def _int(v: str) -> int | None:
@@ -104,10 +102,15 @@ def read_meta(path: Path) -> dict | None:
 
 class Lexicon:
     def __init__(
-        self, entries: list[Entry], meta: dict | None = None, krdict: KrdictIndex | None = None
+        self,
+        entries: list[Entry],
+        meta: dict | None = None,
+        krdict: KrdictIndex | None = None,
+        words: WordIndex | None = None,
     ):
         self.meta = meta
         self.krdict = krdict or KrdictIndex()
+        self.words = words or WordIndex()
         self.entries = {(e.lemma, e.pos): e for e in entries}
         self.by_lemma: dict[str, list[Entry]] = {}
         for e in entries:
@@ -117,7 +120,9 @@ class Lexicon:
         return len(self.entries)
 
     @classmethod
-    def load(cls, path: Path, krdict: KrdictIndex | None = None) -> Lexicon:
+    def load(
+        cls, path: Path, krdict: KrdictIndex | None = None, words: WordIndex | None = None
+    ) -> Lexicon:
         entries = []
         meta = read_meta(path)
         with open(path, encoding="utf-8", newline="") as f:
@@ -139,7 +144,7 @@ class Lexicon:
                         headwords=row.get("headwords", ""),
                     )
                 )
-        return cls(entries, meta, krdict)
+        return cls(entries, meta, krdict, words)
 
     def has_noun(self, lemma: str) -> bool:
         """A noun or POS-less row exists. Decides whether Kiwi's pieces of a
@@ -177,8 +182,32 @@ class Lexicon:
             return min(others, key=_rank_key), "other-pos"
         return None, "none"
 
+    def identified(self, resolved: Resolved) -> Resolved:
+        """`resolved` with the distinct word code alone gives it (`WordIndex.default`): of the
+        words its dictionary form can be in its word class, the most basic. A compound is
+        its own word, spelled as written, and its parts are identified too. Units that are
+        never looked up have none."""
+        if resolved.match == "n/a":
+            return resolved
+        if resolved.parts:
+            return replace(
+                resolved,
+                word=spelled(resolved.lemma),
+                part_words=tuple(
+                    self.words.default(part.lemma, part.pos) for part in resolved.parts
+                ),
+            )
+        exact = dictionary_classes([morph.tag for morph in resolved.unit.morphs], resolved.pos)
+        return replace(
+            resolved, word=self.words.default(resolved.lemma, resolved.pos, exact), part_words=()
+        )
+
     def resolve(self, unit: Unit, *, prefer_longest: bool = False) -> Resolved:
-        """Resolve a unit. The reader keeps the first match in longest-first candidate order."""
+        """Resolve a unit and identify its distinct word. The reader keeps the first match in
+        longest-first candidate order."""
+        return self.identified(self._resolve(unit, prefer_longest))
+
+    def _resolve(self, unit: Unit, prefer_longest: bool) -> Resolved:
         cands = unit.candidates
         if not cands:
             how = "none" if unit.category == tags.CONTENT else "n/a"

@@ -2,6 +2,7 @@
 three ways (tap, check, no tap); the budget counts gloss openings; cached fits of an older
 model version are refitted."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -10,17 +11,29 @@ import pytest
 
 from leveler.learner import current_strength
 from leveler.learner.current_strength import CachedStaticFits, fit_identity, fit_strength_learner
-from leveler.learner.event_replay import QUIZ, READING, READING_GROUP, Occasion
+from leveler.learner.event_replay import (
+    EMISSION_INDEX,
+    QUIZ,
+    READING,
+    READING_GROUP,
+    Occasion,
+    occasions,
+    word_emission_counts,
+)
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.strength_models import StrengthModel
 from leveler.rewrite.difficulty import SectionScorer
 from leveler.text import tags
+from leveler.text.lexicon.table import Entry, Lexicon
+from leveler.text.lexicon.words import spelled
+from occasion_simulation import observation
+from test_distinct_words import EYE, SNOW, index_of
 
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
 
 
 def test_reading_forecasts_use_the_book_offset_and_the_latest_book_for_a_new_one(lexicon):
-    words = sorted(lexicon.by_lemma)[:30]
+    words = [spelled(lemma) for lemma in sorted(lexicon.by_lemma)[:30]]
     events = [Occasion(w, QUIZ, NOW, NOW, True, (("first", "know"),)) for w in words[:10]]
     # The same words: tapped often in "hard", rarely in "easy" (read later).
     for hours, book, tap_every in ((1, "hard", 2), (2, "easy", 10)):
@@ -41,10 +54,12 @@ def test_reading_forecasts_use_the_book_offset_and_the_latest_book_for_a_new_one
     assert unread == easy
 
 
-def reading_events(words, book="book"):
-    """Each word read six times in a row (repeat counts 0 to 5): the first third of the words
-    mostly tapped, the second third mostly checked, the rest mostly left alone."""
+def reading_events(lemmas, book="book"):
+    """Each word (the one spelled as each of `lemmas`) read six times in a row (repeat counts
+    0 to 5): the first third of the words mostly tapped, the second third mostly checked, the
+    rest mostly left alone."""
     events = []
+    words = [spelled(lemma) for lemma in lemmas]
     for index, word in enumerate(words):
         usual = ("tap", "check", "no_tap")[3 * index // len(words)]
         for time in range(6):
@@ -73,8 +88,9 @@ def test_the_budget_counts_gloss_openings_lookups_plus_checks(lexicon):
                 start = paragraph.index(word, start)
                 resolved = SimpleNamespace(
                     lemma=word,
+                    word=spelled(word),
                     parts=(),
-                    scored_entries=[SimpleNamespace(lemma=word)],
+                    scored_entry=SimpleNamespace(lemma=word),
                     unit=SimpleNamespace(morphs=(SimpleNamespace(end=start + len(word)),)),
                 )
                 units.append(
@@ -89,7 +105,7 @@ def test_the_budget_counts_gloss_openings_lookups_plus_checks(lexicon):
     )
     text = [words[0], words[12], words[25], words[0]]  # the last is a repeat (k = 1)
     difficulty = scorer.difficulty([" ".join(text)], ())
-    outcomes = learner.reading_outcomes(text, [0, 0, 0, 1], "book")
+    outcomes = learner.reading_outcomes([spelled(lemma) for lemma in text], [0, 0, 0, 1], "book")
     np.testing.assert_allclose(outcomes.sum(axis=1), 1.0)
     assert (outcomes[:, 1] > 0.02).all()  # checks are a real share of the forecast
     gloss_openings = outcomes[:, 0] + outcomes[:, 1]
@@ -129,3 +145,48 @@ def test_a_cached_fit_of_an_older_model_version_is_refitted(lexicon, tmp_path, m
     new_key, stored = run()
     assert new_key != old_key
     assert (len(fitted), stored) == (2, {new_key})  # refitted; the stale fit is dropped
+
+
+def test_two_words_of_one_spelling_keep_their_evidence_apart():
+    """Homonyms are two words of the model: each has its own evidence row and forecast, while
+    the frequency rank, counted per spelling, is shared."""
+    ranks = {"눈": 300, "낱말": 5, "드문말": 5000}
+    entries = [
+        Entry(lemma, tags.NOUN, rank, "test", {"test": rank}, {}) for lemma, rank in ranks.items()
+    ]
+    source = WordFeatureSource(Lexicon(entries, words=index_of(EYE, SNOW)), {})
+    eye, snow = EYE.identity, SNOW.identity
+    assert source.rank_of_word(eye) == source.rank_of_word(snow) == source.frequency_rank("눈")
+
+    def read(word, outcome, minutes):
+        at = NOW + timedelta(minutes=minutes)
+        group = ((READING_GROUP, outcome),)
+        return Occasion(
+            word, READING, at, at, outcome == "no_tap", group, book="book", repeat_count=0
+        )
+
+    # two answers about the spelling 눈: a card of "snow" missed, and the spelling shown alone
+    # (the most basic word it can be, the first of the two: "eye") known
+    card_of_snow = replace(
+        observation(0, "눈", "new", True, grade="unrecognized"), distinct_word=snow
+    )
+    shown_alone = replace(observation(1, "눈", "know", True, grade="match"), part_of_speech="NOUN")
+    events = occasions([], [card_of_snow, shown_alone], source.lexicon.words)
+    assert [event.word for event in events] == [snow, eye]
+    # "eye" is read without a tap, "snow" is looked up every time
+    events += [read(eye, "no_tap", minutes) for minutes in range(6)]
+    events += [read(snow, "tap", minutes) for minutes in range(6)]
+    events += [read(spelled("낱말"), "no_tap", 7), read(spelled("드문말"), "tap", 8)]
+    counts = word_emission_counts(events)
+    assert set(counts) == {eye, snow, spelled("낱말"), spelled("드문말")}  # no row of the spelling
+    assert counts[eye][0, EMISSION_INDEX[READING_GROUP, "no_tap"]] == 6
+    assert counts[eye][0, EMISSION_INDEX["first", "know"]] == 1
+    assert counts[snow][0, EMISSION_INDEX[READING_GROUP, "tap"]] == 6
+    assert counts[snow][0, EMISSION_INDEX["first", "new"]] == 1
+    assert counts[snow][0, EMISSION_INDEX[READING_GROUP, "no_tap"]] == 0
+
+    learner = fit_strength_learner(source, events)
+    assert set(learner.rows) == set(counts) and learner.rows[eye] != learner.rows[snow]
+    assert learner.quiz_count == 2
+    no_tap_eye, no_tap_snow = learner.reading([eye, snow], book="book")
+    assert no_tap_eye > no_tap_snow  # the same spelling and rank: only the evidence differs

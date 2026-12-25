@@ -218,7 +218,7 @@ class QuizService:
                 "need at least one completed reading or real-word quiz observation"
             )
         # Reading probes are words read in any book.
-        reading = self._reader.measurements() if quiz_type.draw.mixture else ()
+        reading = self._reader.measurements_by_spelling() if quiz_type.draw.mixture else ()
         now = datetime.now(UTC)
         return build_session(
             quiz_type,

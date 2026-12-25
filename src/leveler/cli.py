@@ -98,6 +98,7 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR) -> Lexicon:
     from leveler.text.lexicon.krdict import KRDICT_FILE, KrdictIndex
     from leveler.text.lexicon.provenance import FALLBACK_WARNING, fingerprint
     from leveler.text.lexicon.table import Lexicon, read_meta
+    from leveler.text.lexicon.words import WordIndex
 
     with _loaded_lexicons_lock:  # one thread builds or parses; the others get its table
         if path == data_dir / "lexicon.csv":
@@ -110,7 +111,7 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR) -> Lexicon:
         revision = (path, data_dir, file_signature(path), file_signature(data_dir / KRDICT_FILE))
         lex = _loaded_lexicons.pop(revision, None)
         if lex is None:
-            lex = Lexicon.load(path, KrdictIndex.load(data_dir))
+            lex = Lexicon.load(path, KrdictIndex.load(data_dir), WordIndex.load(data_dir))
         _loaded_lexicons[revision] = lex
         while len(_loaded_lexicons) > LOADED_LEXICONS_KEPT:
             del _loaded_lexicons[next(iter(_loaded_lexicons))]
@@ -218,7 +219,7 @@ def _learner_model(args: argparse.Namespace, lexicon):
             )
         )
         events = read_reading_events(reader.reading_log.path)
-        resolve_page = reader.resolve_page_in_book
+        resolve_page = reader.units_of_shown_page
     try:
         model = current_strength(
             lexicon, args.observations, args.facts, args.cache_dir, events, resolve_page

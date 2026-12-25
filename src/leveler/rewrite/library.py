@@ -85,7 +85,12 @@ class Library:
         if learner is None:
             raise SystemExit("the learner model has no observations to fit")
         reading_book = rewritten_slug(glossary_book.parent.name)
-        return lambda lemmas: (1 - learner.reading(list(lemmas), None, reading_book)).tolist()
+
+        def chances(lemmas):
+            words = learner.words_of_spellings([(lemma, "") for lemma in lemmas])
+            return (1 - learner.reading(words, None, reading_book)).tolist()
+
+        return chances
 
     def names(self, glossary_book: Path):
         """A function giving the names and invented terms of `glossary_book` (the terms the

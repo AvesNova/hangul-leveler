@@ -9,6 +9,7 @@ from leveler.learner.features import WordFeatureSource
 from leveler.learner.model import LearnerModel
 from leveler.text.analyser import Analyser, shared_analyser
 from leveler.text.lexicon.table import Lexicon
+from leveler.text.lexicon.words import WordIndex
 from occasion_simulation import parametric_model
 from reading_snapshots import page_snapshot_fields
 
@@ -76,9 +77,12 @@ def lexicon(lexicon_path) -> Lexicon:
 
 
 def first_appearance(probability):
-    """A word probability for the scorer from a model without repeat readouts: every
-    appearance reads like the first."""
-    return lambda lemma, appearance: probability(lemma)
+    """A word probability for the scorer from a per-spelling model without repeat readouts:
+    every appearance reads like the first, and the distinct word the scorer asks about is read
+    as its spelling (the test lexicons have no dictionary, so every word is a spelled one; a
+    dictionary word raises)."""
+    no_dictionary = WordIndex()
+    return lambda word, appearance: probability(no_dictionary.headword(word))
 
 
 def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:

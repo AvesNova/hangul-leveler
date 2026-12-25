@@ -2433,13 +2433,16 @@ def test_card_answers_are_quiz_evidence_and_the_fit_takes_nothing_else(blocks, a
     assert len(read_reading_events(blocks.reading_log.path)) == 2  # the page shown and turned
 
     # the same evidence as any quiz answer; nothing else of the experiment is an occasion
-    quiz = [occasion for occasion in occasions([], log.observations) if occasion.channel == QUIZ]
-    assert len(quiz) == len(cards)
     learner = app.state.reader.learner()  # the app's fit, on the logs the experiment wrote
     assert learner is not None and learner.quiz_count == len(cards)
+    index = learner.source.lexicon.words
+    quiz = [o for o in occasions([], log.observations, index) if o.channel == QUIZ]
+    assert len(quiz) == len(cards)
     carded = {card["word"] for card in every_card}
     probed_only = {e["word"] for e in logged(blocks, "probe_answer")} - carded
-    assert probed_only and not probed_only & set(learner.rows)
+    with_evidence = {index.headword(word) for word in learner.rows}
+    assert carded & with_evidence  # the fit's words are compared by their spelling
+    assert probed_only and not probed_only & with_evidence
 
 
 def test_intervals_in_the_app_are_the_models_own(blocks):
@@ -2486,9 +2489,10 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     path = write_book(private / "books", "story", run, records)
     dictionary = private / "glosses" / "krdict_glosses.csv"
     dictionary.parent.mkdir()
-    rows = ["학교,명사,0,1,초급,school", "친구,명사,0,1,초급,friend", "가운,명사,0,1,초급,gown"]
-    rows += ["만나다,동사,0,1,초급,meet", "읽다,동사,0,1,초급,read", "입다,동사,0,1,초급,wear"]
-    header = "lemma,pos,homonym,sense,level,equivalent\n"
+    rows = ["학교,명사,0,1,초급,school,1", "친구,명사,0,1,초급,friend,2"]
+    rows += ["가운,명사,0,1,초급,gown,3", "만나다,동사,0,1,초급,meet,4"]
+    rows += ["읽다,동사,0,1,초급,read,5", "입다,동사,0,1,초급,wear,6"]
+    header = "lemma,pos,homonym,sense,level,equivalent,krdict_id\n"
     dictionary.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
     bank = QuizBank(
         [

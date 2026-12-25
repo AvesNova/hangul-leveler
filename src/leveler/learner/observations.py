@@ -216,6 +216,12 @@ class Observation:
     source                     which test page/version and session produced it
     kind                       see KINDS
     word, part_of_speech       as tested (part_of_speech is None for made-up words)
+    distinct_word              the identity (`text/lexicon/words.py`) of the distinct word the
+                               answer is about, when the asker knew which word of the spelling
+                               it showed (a card of a word of a text); None when a spelling was
+                               shown alone (the answer then counts for the most basic word the
+                               spelling can be, `event_replay.observed_word`) and for made-up
+                               words
     is_real_word               False for made-up words, which are "not known" by construction
     base_word                  for a made-up word, the real word it was derived from
     context                    {"phrase": ..., "span": [start, end]} when shown inside a phrase
@@ -251,10 +257,13 @@ class Observation:
     screen_times: ScreenTimes | None
     base_word: str | None = None
     context: dict | None = None
+    distinct_word: str | None = None
 
     def __post_init__(self) -> None:
         if not self.id:
             raise ValueError("id must not be empty")
+        if self.distinct_word is not None and not self.is_real_word:
+            raise ValueError("a made-up word is no distinct word")
         if datetime.fromisoformat(self.time).utcoffset() is None:
             raise ValueError(f"time {self.time!r} has no UTC offset")
         if self.kind not in KINDS:

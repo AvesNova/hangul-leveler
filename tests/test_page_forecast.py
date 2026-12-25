@@ -25,6 +25,7 @@ from leveler.learner.rolling_origin import (
     fits_at_presents,
     reading_occasions,
 )
+from leveler.text.lexicon.words import spelled
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -77,19 +78,22 @@ def page_events(
     return events
 
 
-def merged(book: str, context_text: str) -> list[ResolvedSpan]:
+def merged(shown: ReadingEvent) -> list[ResolvedSpan]:
     """The current analysis reads the stored "이 병" as one word."""
-    return [ResolvedSpan(0, len(context_text), "이병")]
+    return [ResolvedSpan.unresolved(0, len(shown.context_text), "이병")]
 
 
 def test_stored_occurrences_in_one_current_unit_are_one_sighting_tapped_if_any_was():
     events = page_events({"0:0": "이", "0:2": "병"}, START, [("tap", "0:2")])
     (view,) = page_views(events)
-    outcomes = unit_outcomes(view, align_occurrences(view.shown, merged("", "이 병")))
-    assert [(o.word_ids, o.unit.lemma, o.tapped) for o in outcomes] == [
-        (("0:0", "0:2"), "이병", True)
+    assert view.shown.context_text == "이 병"
+    outcomes = unit_outcomes(view, align_occurrences(view.shown, merged(view.shown)))
+    assert [(o.word_ids, o.unit.lemma, o.unit.word, o.tapped) for o in outcomes] == [
+        (("0:0", "0:2"), "이병", spelled("이병"), True)
     ]
-    assert [(e.word, e.outcome) for e in reading_evidence(events, merged)] == [("이병", "tap")]
+    assert [(e.word, e.outcome) for e in reading_evidence(events, merged)] == [
+        (spelled("이병"), "tap")
+    ]
 
 
 def test_an_undone_tap_is_a_misclick_and_a_check_is_its_own_outcome():
@@ -157,18 +161,18 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
     # Every occurrence ahead of a page turn, up to SECTIONS_AHEAD sections on, is a pair; its
     # repeat count counts the lemma's uses within one section's length before it, read or not.
     texts = book_texts(events, word_per_token_resolver)
-    all_occasions = [*occasions([], quizzes), *reading_occasions(texts)]
+    all_occasions = [*occasions([], quizzes, lexicon.words), *reading_occasions(texts)]
     # every reading outcome is evidence at its own repeat count
     assert sorted(
         (o.word, o.repeat_count) for o in all_occasions if o.channel == READING
     ) == sorted(
         [
-            *((word, 0) for word in words[:3]),
-            (words[2], 1),
-            *((word, 0) for word in words[3:5]),
-            (words[2], 2),
-            (words[3], 1),
-            (words[4], 1),
+            *((spelled(word), 0) for word in words[:3]),
+            (spelled(words[2]), 1),
+            *((spelled(word), 0) for word in words[3:5]),
+            (spelled(words[2]), 2),
+            (spelled(words[3]), 1),
+            (spelled(words[4]), 1),
         ]
     )
     fits = fits_at_presents(
@@ -197,7 +201,7 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
     last = fits.presents[-1]
     known = [o for o in all_occasions if o.available_at < last.at]
     expected = fit_strength_learner(WordFeatureSource(lexicon, {}), known).unit_outcomes(
-        [words[2]], [2], BOOK
+        [spelled(words[2])], [2], BOOK
     )
     final = next(f for f in forecasts if f.present == last and f.occurrence.unit.lemma == words[2])
     assert final.tap == pytest.approx(expected[0, 0], abs=1e-4)
@@ -232,10 +236,10 @@ def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started
         for item in reading_evidence(events, word_per_token_resolver)
     ]
     assert sorted(evidence) == [
-        ("병", "no_tap", 1),
-        ("병", "tap", 0),  # tapped when going back after finishing the page
-        ("이", "no_tap", 1),
-        ("이", "tap", 0),  # tapped on a view left before the page was finished
+        (spelled("병"), "no_tap", 1),
+        (spelled("병"), "tap", 0),  # tapped when going back after finishing the page
+        (spelled("이"), "no_tap", 1),
+        (spelled("이"), "tap", 0),  # tapped on a view left before the page was finished
     ]  # the re-read tap after chapter 1 was started does not count
 
 
@@ -244,4 +248,4 @@ def test_a_word_looked_up_only_as_part_of_a_grammar_point_is_no_evidence():
     tap = events[1]
     events[1] = ReadingEvent(**{**tap.model_dump(), "construction": ["0:0", "0:2"]})
     evidence = reading_evidence(events, word_per_token_resolver)
-    assert [(item.word, item.outcome) for item in evidence] == [("병", "tap")]
+    assert [(item.word, item.outcome) for item in evidence] == [(spelled("병"), "tap")]

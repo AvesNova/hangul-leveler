@@ -103,15 +103,15 @@ def units_before(texts: Sequence[TextUnits]) -> tuple[PlacedUnit, ...]:
     return tuple(found)
 
 
-def repeat_counts(lemmas: Sequence[str], eojeol: Sequence[int], first: int = 0) -> list[int]:
-    """k of each occurrence from index `first` on: the earlier occurrences of its lemma that
-    start at most `REPEAT_WINDOW_EOJEOL` eojeol before it. `lemmas` and `eojeol` are a text's
+def repeat_counts(words: Sequence[str], eojeol: Sequence[int], first: int = 0) -> list[int]:
+    """k of each occurrence from index `first` on: the earlier occurrences of its distinct word
+    that start at most `REPEAT_WINDOW_EOJEOL` eojeol before it. `words` and `eojeol` are a text's
     occurrences in reading order with the eojeol each starts in (non-decreasing); the ones
     before `first` only count. The one count used by the fit, the rewrite loop and the reader."""
     seen: dict[str, list[int]] = {}
     counts = []
-    for index, (lemma, position) in enumerate(zip(lemmas, eojeol, strict=True)):
-        uses = seen.setdefault(lemma, [])
+    for index, (word, position) in enumerate(zip(words, eojeol, strict=True)):
+        uses = seen.setdefault(word, [])
         if index >= first:
             counts.append(len(uses) - bisect_left(uses, position - REPEAT_WINDOW_EOJEOL))
         uses.append(position)

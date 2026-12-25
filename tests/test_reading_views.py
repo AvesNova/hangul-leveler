@@ -9,6 +9,7 @@ from leveler.learner.reading_evidence import (
     reading_evidence,
     seconds_on_screen,
 )
+from leveler.text.lexicon.words import spelled
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 from test_reading_log import _SNAPSHOT_FIELDS, shown_event
 
@@ -69,7 +70,11 @@ def test_a_page_flipped_past_counts_nothing_until_it_is_read():
     assert outcomes(flipped) == []
     # Read later, in a view the app logged no page turn for: its words count now, once.
     read = view(0, 3, seconds=6, at=10, turned=False, taps=(1,))
-    assert outcomes(flipped, read) == [("둘", "tap"), ("하나", "no_tap"), ("셋", "no_tap")]
+    assert outcomes(flipped, read) == [
+        (spelled("둘"), "tap"),
+        (spelled("하나"), "no_tap"),
+        (spelled("셋"), "no_tap"),
+    ]
     again = view(0, 3, seconds=6, at=30)
     assert outcomes(flipped, read, again) == outcomes(flipped, read)
 
@@ -85,12 +90,12 @@ def test_each_page_group_counts_once_whatever_the_page_boundaries():
     second = view(2, 6, seconds=8, at=20, taps=(2,))
     assert [one.counted_groups for one in page_views(first + second)] == [4, 2]
     assert outcomes(first, second) == [  # in time order
-        ("하나", "no_tap"),
-        ("둘", "no_tap"),
-        ("넷", "no_tap"),
-        ("셋", "tap"),
-        ("다섯", "no_tap"),
-        ("여섯", "no_tap"),
+        (spelled("하나"), "no_tap"),
+        (spelled("둘"), "no_tap"),
+        (spelled("넷"), "no_tap"),
+        (spelled("셋"), "tap"),
+        (spelled("다섯"), "no_tap"),
+        (spelled("여섯"), "no_tap"),
     ]
 
 
@@ -114,7 +119,7 @@ def test_a_mark_made_on_another_analysis_goes_to_the_word_holding_its_position()
     # An earlier view stored 하나 as two occurrences, 0:0 and 0:1; the second was tapped.
     split = view(0, 1, seconds=0.1, at=0, stored={"0:0": "하", "0:1": "나"}, tapped_ids=("0:1",))
     whole = view(0, 1, seconds=5, at=10)
-    assert outcomes(split, whole) == [("하나", "tap")]
+    assert outcomes(split, whole) == [(spelled("하나"), "tap")]
 
 
 def test_enough_time_follows_the_readers_own_pace():

@@ -1,5 +1,14 @@
 """Word -> feature vector for the dictionary-feature model.
 
+Two kinds of word are given features. A spelling (the bare quiz shows a spelling; the
+three-class model and the vocabulary size are per spelling): `WordFeatureSource.features`. A
+distinct word, named by its identity (`text/lexicon/words.py`; the strength model, which reading
+evidence and cards feed): `features_of_word`. A distinct word's frequency rank is its spelling's
+(the frequency lists count spellings, so the distinct words of one spelling share the rank). Its
+dictionary facts are its own where the tables say them per word (word class, learner level);
+origin and topic are known per spelling only, of the spelling's first word, so another word of
+the spelling has them "unknown".
+
 Features: ln(frequency rank), plus (optionally) one-hot dictionary facts from KRDict: origin kind,
 part of speech, learner level and broad topic (first part of the semantic category). A word with
 no dictionary entry gets the explicit category "no entry" in all four facts (a derived word
@@ -106,21 +115,42 @@ class FeatureEncoder:
 
 
 class WordFeatureSource:
-    """Looks words up in the frequency lexicon and the KRDict facts to give their features."""
+    """Looks distinct words up in the frequency lexicon, the dictionary and its facts to give
+    their features."""
 
     def __init__(self, lexicon: Lexicon, facts: Mapping[str, dict]) -> None:
         self.lexicon = lexicon
         self.facts = facts
 
     def frequency_rank(self, word: str) -> int | None:
-        """Smallest rank over the lexicon entries of this lemma (the rank the test bank used)."""
+        """Smallest rank over the lexicon entries of this spelling (the rank the test bank
+        used)."""
         ranks = [e.rank for e in self.lexicon.by_lemma.get(word, ()) if e.rank is not None]
         return min(ranks) if ranks else None
 
     def features(self, word: str) -> WordFeatures | None:
-        """The word's features, or None if the lexicon gives it no frequency rank."""
+        """The spelling's features, or None if the lexicon gives it no frequency rank."""
         rank = self.frequency_rank(word)
         return None if rank is None else word_features(rank, word, self.facts)
+
+    def rank_of_word(self, word: str) -> int | None:
+        """The rank of the distinct word's spelling: shared by every word of the spelling."""
+        return self.frequency_rank(self.lexicon.words.headword(word))
+
+    def features_of_word(self, word: str) -> WordFeatures | None:
+        """The distinct word's features, or None if the lexicon gives its spelling no rank."""
+        rank = self.rank_of_word(word)
+        return None if rank is None else self.features_of_word_at_rank(word, rank)
+
+    def features_of_word_at_rank(self, word: str, rank: int) -> WordFeatures:
+        """The features of the distinct word `word` if its frequency rank were `rank`."""
+        index = self.lexicon.words
+        headword = index.headword(word)
+        found = index.word(word)
+        if found is None or found is index.words(headword)[0]:
+            return word_features(rank, headword, self.facts)
+        own_class = found.entries[0].word_class
+        return WordFeatures(rank, (UNKNOWN, own_class, found.level, UNKNOWN))
 
 
 CONTINUOUS_COLUMNS = (0,)  # ln(rank); every other column is a 0/1 one-hot indicator
@@ -147,11 +177,12 @@ class ContinuousScaler:
 
 
 class LexicalDesign:
-    """Use the existing dictionary encoder and a missing-rank indicator."""
+    """Use the existing dictionary encoder and a missing-rank indicator. Its words are distinct
+    words (identities)."""
 
     def __init__(self, source: WordFeatureSource, words: Sequence[str]) -> None:
         self.source = source
-        known = [row for word in words if (row := source.features(word)) is not None]
+        known = [row for word in words if (row := source.features_of_word(word)) is not None]
         self.default_rank = int(np.median([row.frequency_rank for row in known])) if known else 1
         features, _ = self._features(words)
         self.encoder = FeatureEncoder(with_facts=True).fit(features)
@@ -163,11 +194,11 @@ class LexicalDesign:
         supplied: Sequence[WordFeatures | None] | None = None,
     ) -> tuple[list[WordFeatures], list[bool]]:
         if supplied is None:
-            supplied = [self.source.features(word) for word in words]
+            supplied = [self.source.features_of_word(word) for word in words]
         features, missing = [], []
         for word, row in zip(words, supplied, strict=True):
             missing.append(row is None)
-            features.append(row or word_features(self.default_rank, word, self.source.facts))
+            features.append(row or self.source.features_of_word_at_rank(word, self.default_rank))
         return features, missing
 
     def transform(

@@ -11,7 +11,7 @@ Coverage is computed as an expected count:
 
 Only `content` units count (see `tags.py` for what that includes); grammar is
 assumed known, listed names and `other` tokens are excluded. A Hangul unit with no lexical
-match is scored as its own lemma (`scored_lemmas`); a partial match, foreign script and hanja
+match is scored as its own word (`scored_words`); a partial match, foreign script and hanja
 without a match are scored as theta = 0. Scoring every unmatched unit as 0 made the reading forecast
 certain of a lookup the learner did not make (an interjection such as 윽).
 
@@ -36,7 +36,8 @@ from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 from leveler.text.validity import Validity, check
 
-# (lemma, earlier appearances of its unit in the scored text) -> P(no tap), None if unknown
+# (distinct word, earlier appearances of its unit in the scored text) -> P(no tap), None if
+# unknown. The word is an identity of `lexicon/words.py`.
 type WordProbability = Callable[[str, int], float | None]
 
 
@@ -46,29 +47,31 @@ COMPOUND_DISCOUNT = 1.0
 _HANGUL_WORD = re.compile(r"^[가-힣]+$")
 
 
-def scored_lemmas(r: Resolved) -> list[str]:
-    """The lemmas whose word probabilities make the unit's reading probability: its usable
-    lexical entries (a compound's parts); with no lexicon match at all, a Hangul unit's own
-    lemma (the learner model's estimate for a word without a rank); none for a partial match
-    (its lemma is only part of the word), foreign script or hanja."""
-    if r.scored_entries:
-        return [entry.lemma for entry in r.scored_entries]
+def scored_words(r: Resolved) -> list[str]:
+    """The distinct words whose word probabilities make the unit's reading probability: the
+    word of its usable lexical entry (a compound: of each part); with no lexicon match at all,
+    a Hangul unit's own word (the learner model's estimate for a word without a rank); none
+    for a partial match (its lemma is only part of the word), foreign script or hanja."""
+    if r.parts:
+        return list(r.part_words)
+    if r.scored_entry:
+        return [r.word]
     unmatched_hangul = r.match == "none" and r.lemma and _HANGUL_WORD.match(r.lemma)
-    return [r.lemma] if unmatched_hangul else []
+    return [r.word] if unmatched_hangul else []
 
 
 def unit_reading_probability(
     r: Resolved, probability: WordProbability, appearance: int = 0
 ) -> float:
     """Return the word prediction at its `appearance` (earlier appearances of the unit), made
-    of `scored_lemmas` (0 without any). A compound's probability is the product of its parts'
+    of `scored_words` (0 without any). A compound's probability is the product of its parts'
     at the compound's appearance."""
-    lemmas = scored_lemmas(r)
-    if not lemmas:
+    words = scored_words(r)
+    if not words:
         return 0.0
     result = COMPOUND_DISCOUNT if r.parts else 1.0
-    for lemma in lemmas:
-        result *= probability(lemma, appearance) or 0.0
+    for word in words:
+        result *= probability(word, appearance) or 0.0
     return result
 
 
@@ -119,13 +122,13 @@ class Score:
         return self.known_types / self.content_types if self.content_types else None
 
 
-def _key(r: Resolved) -> tuple[str, str]:
-    return (r.lemma, r.pos)
+def _key(r: Resolved) -> tuple[str, str, str]:
+    return (r.word, r.lemma, r.pos)
 
 
 def _stats(units: list[Resolved], probability: WordProbability) -> list[UnitStat]:
     counts = Counter(_key(r) for r in units)
-    first: dict[tuple[str, str], Resolved] = {}
+    first: dict[tuple[str, str, str], Resolved] = {}
     for r in units:
         first.setdefault(_key(r), r)
     stats = []

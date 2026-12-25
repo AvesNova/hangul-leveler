@@ -24,7 +24,7 @@ from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.resolver import Resolver
-from test_reading_log import _SNAPSHOT_FIELDS, make_reader, shown_event
+from test_reading_log import _SNAPSHOT_FIELDS, make_reader, shown_event, shown_page
 
 
 def entry(lemma, pos, rank):
@@ -224,9 +224,10 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
         marked["checks"],
     )
     # the stored page context resolves with the same view
-    layout = reader.rendered_chapter("book", 0)["layout"]
-    context = page_snapshot(layout, 0, len(layout.groups)).context_text
-    assert {u.lemma for u in reader.resolve_page_in_book("book", context)} >= {"살다", "친구"}
+    chapter = reader.rendered_chapter("book", 0)
+    layout = chapter["layout"]
+    shown = shown_page(page_snapshot(layout, 0, len(layout.groups)), chapter["units"])
+    assert {u.lemma for u in reader.units_of_shown_page(shown)} >= {"살다", "친구"}
 
 
 def test_a_page_built_while_the_glossary_changes_is_not_saved_as_the_new_glossarys(

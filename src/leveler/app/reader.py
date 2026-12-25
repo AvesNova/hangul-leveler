@@ -8,6 +8,7 @@ import sys
 import traceback
 from collections.abc import Callable, Hashable
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import cached_property, lru_cache, partial
 from pathlib import Path
@@ -420,7 +421,7 @@ class Reader:
                 settings.facts,
                 settings.cache_dir,
                 events,
-                self.resolve_page_in_book,
+                self.units_of_shown_page,
             )
         except NoObservations:
             return None
@@ -476,14 +477,22 @@ class Reader:
             events = read_reading_events(self.reading_log.path)
         return reading_evidence(
             (event for event in events if book is None or event.book == book),
-            self.resolve_page_in_book,
+            self.units_of_shown_page,
         )
 
-    def resolve_page_in_book(self, book: str, context_text: str) -> list[ResolvedSpan]:
-        """Resolve a stored page context with the current analysis, excluding the book's names."""
-        path = self.books().get(book)
+    def measurements_by_spelling(self) -> list[ReadingEvidence]:
+        """`measurements` with each word named by its spelling: what the bare quiz, which shows
+        a spelling alone, matches its items against."""
+        index = self.lexicon(revision(self.settings.lexicon)).words
+        return [replace(item, word=index.headword(item.word)) for item in self.measurements()]
+
+    def units_of_shown_page(self, shown: ReadingEvent) -> list[ResolvedSpan]:
+        """The tappable units of the page a "shown" event logged (the `PageResolver` of
+        reading evidence): its stored context resolved with the current analysis, excluding
+        the book's names."""
+        path = self.books().get(shown.book)
         glossary = self.glossary(path) if path else None
-        return self.resolve_page(context_text, glossary, revision(self.settings.lexicon))
+        return self.resolve_page(shown.context_text, glossary, revision(self.settings.lexicon))
 
     def _resolve_page(self, context_text: str, glossary, lexicon_revision) -> list[ResolvedSpan]:
         """Analyse a stored page context paragraph by paragraph, as the chapter analysis does
@@ -504,6 +513,7 @@ class Reader:
                     unit.resolved.lemma,
                     unit.kind,
                     unit.resolved,
+                    unit.resolved.word,
                 )
                 for unit in words
             )

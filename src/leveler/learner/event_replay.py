@@ -22,6 +22,7 @@ from leveler.learner.ordered_readout import READING_OUTCOMES
 from leveler.learner.quiz_types import SCREEN_REVEAL
 from leveler.learner.reading_evidence import ReadingEvidence
 from leveler.learner.repeat_curve import REPEAT_COUNT_CAP
+from leveler.text.lexicon.words import WordIndex
 
 READING = "reading"
 QUIZ = "quiz"
@@ -99,7 +100,16 @@ def _answer_emissions(observation: Observation) -> tuple[list[tuple[str, str]], 
     return emissions, result if answer == "know" else False
 
 
-def _quiz_occasion(observation: Observation) -> Occasion:
+def observed_word(observation: Observation, words: WordIndex) -> str:
+    """The distinct word a real-word answer is evidence about: the one it was asked about when
+    the asker knew (a card of a word of a text), else the most basic word the tested spelling
+    can be in its word class (`WordIndex.default`)."""
+    if observation.distinct_word is not None:
+        return words.canonical(observation.distinct_word)
+    return words.default(observation.word, observation.part_of_speech or "")
+
+
+def _quiz_occasion(observation: Observation, words: WordIndex) -> Occasion:
     screens = observation.screen_times.screens if observation.screen_times else ()
     at, available_at = quiz_window(observation)
     emissions, result = _answer_emissions(observation)
@@ -107,12 +117,16 @@ def _quiz_occasion(observation: Observation) -> Occasion:
         not screens and meaning_was_shown(observation)
     ):
         emissions.append(("exposure", "reveal"))
-    return Occasion(observation.word, QUIZ, at, available_at, result, tuple(emissions))
+    word = observed_word(observation, words)
+    return Occasion(word, QUIZ, at, available_at, result, tuple(emissions))
 
 
-def occasions(reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation]) -> list[Occasion]:
-    """Build real-word prediction occasions, including evidence with an unknown target."""
-    result = [_quiz_occasion(quiz) for quiz in quizzes if quiz.is_real_word]
+def occasions(
+    reading: Sequence[ReadingEvidence], quizzes: Sequence[Observation], words: WordIndex
+) -> list[Occasion]:
+    """Build real-word prediction occasions, including evidence with an unknown target. Every
+    occasion is about a distinct word (`words` names the one a quiz answer is about)."""
+    result = [_quiz_occasion(quiz, words) for quiz in quizzes if quiz.is_real_word]
     for item in reading:
         is_gloss = item.outcome == "gloss"
         result.append(

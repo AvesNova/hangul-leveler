@@ -4,6 +4,7 @@ from leveler.text.analyser import READER_MODEL, Morph, shared_analyser, units_fr
 from leveler.text.fallbacks import derive_adverb, split_compound
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
+from leveler.text.lexicon.words import spelled
 from leveler.text.resolver import Resolver
 from leveler.text.scorer import COMPOUND_DISCOUNT, unit_reading_probability
 
@@ -63,13 +64,14 @@ def test_compound_is_the_product_of_its_parts():
     r = resolver.fall_back(LEXICON.resolve(unit))
     assert r.match == "compound"
     assert [e.lemma for e in r.parts] == ["전", "학생"]
-    probabilities = {"전": 0.9, "학생": 0.5}
+    assert (r.word, r.part_words) == (spelled("전학생"), (spelled("전"), spelled("학생")))
+    probabilities = {spelled("전"): 0.9, spelled("학생"): 0.5}
     assert (
-        unit_reading_probability(r, lambda lemma, _: probabilities.get(lemma))
+        unit_reading_probability(r, lambda word, _: probabilities.get(word))
         == COMPOUND_DISCOUNT * 0.9 * 0.5
     )
     assert (
-        unit_reading_probability(r, lambda lemma, _: {"전": 0.9}.get(lemma)) == 0.0
+        unit_reading_probability(r, lambda word, _: {spelled("전"): 0.9}.get(word)) == 0.0
     )  # an unknown part: unknown
 
 

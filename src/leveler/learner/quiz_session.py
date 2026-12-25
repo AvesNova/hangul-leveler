@@ -198,7 +198,7 @@ def _made_up_item(
 
 
 def _readout(model: LearnerModel | StrengthLearner, items: list[Item]) -> Readout:
-    return model.readout([i.word for i in items], [model.source.features(i.word) for i in items])
+    return model.spelling_readout([(item.word, item.pos) for item in items])
 
 
 def _drawn_parameters(

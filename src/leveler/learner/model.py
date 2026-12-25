@@ -67,6 +67,11 @@ class LearnerModel:
         """theta per word (features given, e.g. from a Population)."""
         return self.readout(lemmas, features).recall
 
+    def spelling_readout(self, spellings: Sequence[tuple[str, str]]) -> Readout:
+        """`readout` of each (spelling, word class): this model is per spelling."""
+        words = [spelling for spelling, _ in spellings]
+        return self.readout(words, [self.source.features(word) for word in words])
+
     def word_recall(self, word: str) -> float | None:
         """theta of one word; None if the lexicon gives it no frequency rank."""
         features = self.source.features(word)

@@ -2,6 +2,7 @@
 
 import re
 
+from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ResolvedSpan
 
 
@@ -27,9 +28,10 @@ def page_snapshot_fields(lemmas: dict[str, str], analysis_version: str = "test")
     }
 
 
-def word_per_token_resolver(book: str, context_text: str) -> list[ResolvedSpan]:
-    """A fake page resolver: every space-separated token is a content word and its own lemma."""
+def word_per_token_resolver(shown: ReadingEvent) -> list[ResolvedSpan]:
+    """A fake page resolver: every space-separated token of the shown page's context is a
+    content word, its own lemma and the word spelled so."""
     return [
-        ResolvedSpan(match.start(), match.end(), match.group())
-        for match in re.finditer(r"\S+", context_text)
+        ResolvedSpan.unresolved(match.start(), match.end(), match.group())
+        for match in re.finditer(r"\S+", shown.context_text)
     ]

@@ -170,7 +170,8 @@ class WordCandidates:
         if self.out_of_book is None or self.out_of_book[0] != key:
             in_book = self.book_lemmas(book_path)
             items = [item for item in self.bank().items if item.gloss and item.word not in in_book]
-            no_tap = learner.reading([item.word for item in items], None, book_path.parent.name)
+            words = learner.words_of_spellings([(item.word, item.pos) for item in items])
+            no_tap = learner.reading(words, None, book_path.parent.name)
             candidates = [
                 Candidate(item.word, item.pos, item.rank, 1.0 - float(probability), item.gloss)
                 for item, probability in zip(items, no_tap, strict=True)

@@ -5,7 +5,9 @@ import csv
 import pytest
 
 from leveler.text import tags
+from leveler.text.analyser import READER_MODEL, Morph, shared_analyser, units_from_morphs
 from leveler.text.lexicon.krdict import KRDICT_FILE
+from leveler.text.lexicon.table import Entry, Lexicon, Resolved
 from leveler.text.lexicon.words import (
     DictionaryEntry,
     StaleIdentity,
@@ -15,6 +17,8 @@ from leveler.text.lexicon.words import (
     is_spelled,
     spelled,
 )
+from leveler.text.resolver import Resolver
+from leveler.text.scorer import scored_words
 
 EYE = DictionaryEntry("72704", "눈", "명사", 1, "초급", ("eye", "seeing ability"))
 MESH = DictionaryEntry("41542", "눈", "명사", 3, "고급", ("mesh",))
@@ -136,3 +140,49 @@ def test_the_index_is_loaded_from_the_dictionary_table(tmp_path):
     assert index.words("이") == ()
     assert index.words("새")[0].level == "없음"
     assert WordIndex.load(tmp_path / "nowhere").words("눈") == ()
+
+
+# ---- the distinct word of a resolved unit (`Lexicon.resolve`) --------------------------------
+
+FREQUENCY_ROWS = [
+    Entry("눈", tags.NOUN, 300, "test", {"test": 300}, {}),
+    Entry("사람", tags.NOUN, 40, "test", {"test": 40}, {}),
+]
+
+
+def resolved_unit(lexicon: Lexicon, form: str, tag: str) -> Resolved:
+    """The one unit a single morpheme makes, resolved in `lexicon`."""
+    (unit,) = units_from_morphs([Morph(form, tag, 0, len(form))])
+    return lexicon.resolve(unit)
+
+
+def test_a_resolved_unit_is_the_most_basic_word_its_dictionary_form_can_be():
+    # two nouns of one headword: the advanced one comes first in the dictionary
+    lexicon = Lexicon(FREQUENCY_ROWS, words=index_of(MESH, SNOW))
+    snow = resolved_unit(lexicon, "눈", "NNG")
+    assert (snow.lemma, snow.match) == ("눈", "exact")
+    assert (snow.word, snow.part_words) == ("krdict:20198", ())
+    assert scored_words(snow) == ["krdict:20198"]
+    # a form the dictionary lacks is the word spelled so, matched in the lexicon or not
+    assert resolved_unit(lexicon, "사람", "NNG").word == spelled("사람")
+    unmatched = resolved_unit(lexicon, "클록", "NNG")
+    assert (unmatched.match, unmatched.word) == ("none", spelled("클록"))
+    # a unit that is never looked up is no word
+    particle = resolved_unit(lexicon, "을", "JKO")
+    assert (particle.match, particle.word, particle.part_words) == ("n/a", "", ())
+
+
+def test_without_a_dictionary_a_resolved_unit_is_the_word_spelled_as_its_lemma():
+    resolved = resolved_unit(Lexicon(FREQUENCY_ROWS), "눈", "NNG")
+    assert (resolved.lemma, resolved.word, resolved.part_words) == ("눈", spelled("눈"), ())
+
+
+def test_a_compound_is_the_word_spelled_as_written_and_each_part_is_identified():
+    lexicon = Lexicon(FREQUENCY_ROWS, words=index_of(MESH, SNOW))
+    resolver = Resolver(shared_analyser(READER_MODEL), lexicon)
+    compound = resolver.fall_back(resolved_unit(lexicon, "눈사람", "NNG"))
+    assert (compound.match, compound.lemma) == ("compound", "눈사람")
+    assert [part.lemma for part in compound.parts] == ["눈", "사람"]
+    assert compound.word == spelled("눈사람")
+    assert compound.part_words == ("krdict:20198", spelled("사람"))
+    assert scored_words(compound) == ["krdict:20198", spelled("사람")]  # scored by its parts

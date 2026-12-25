@@ -15,6 +15,7 @@ from leveler.app.reader import BOOK, FROM_DISK
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
+from leveler.text import tags
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
 
@@ -63,7 +64,7 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     dictionary = private / "glosses" / "krdict_glosses.csv"
     dictionary.parent.mkdir()
     dictionary.write_text(
-        "lemma,pos,homonym,sense,level,equivalent\n학교,명사,0,1,초급,school\n",
+        "lemma,pos,homonym,sense,level,equivalent,krdict_id\n학교,명사,0,1,초급,school,1\n",
         encoding="utf-8",
     )
 
@@ -248,9 +249,11 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
     )
     assert all(row["baseline"] is None for row in new["words"].values() if row["kind"] != "content")
     learner = reader.learner()
-    features = [learner.source.features("학교")]
+    (school,) = learner.words_of_spellings([("학교", tags.NOUN)])
+    assert school in learner.rows  # the page's evidence is booked under the distinct word
+    features = [learner.source.features_of_word(school)]
     assert reader.learner() is learner
-    assert learner.word_reading("학교") > learner.readout(["학교"], features).recall[0]
+    assert learner.word_reading(school) > learner.readout([school], features).recall[0]
 
 
 def test_reader_removes_markup_and_does_not_score_headings_or_contents(tmp_path, lexicon_path):

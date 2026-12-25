@@ -176,7 +176,11 @@ class Resolver:
     # --- 2. fallbacks ------------------------------------------------------------
 
     def fall_back(self, r: Resolved) -> Resolved:
-        """Derived, compound or corrected resolution of an unmatched content unit, if any."""
+        """Derived, compound or corrected resolution of an unmatched content unit, if any,
+        with the distinct word of what it became."""
+        return self.lexicon.identified(self._fall_back(r))
+
+    def _fall_back(self, r: Resolved) -> Resolved:
         lemma, pos = r.lemma, _NAME_POS.get(r.pos, r.pos)
         derived = fallbacks.derive_adverb(self.lexicon, lemma, pos)
         if derived is not None:

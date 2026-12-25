@@ -6,7 +6,8 @@ from conftest import cutoff_model, first_appearance
 from leveler.learner.features import WordFeatureSource
 from leveler.text.analyser import Candidate, Morph, Unit, units_from_morphs
 from leveler.text.lexicon.table import Entry, Lexicon
-from leveler.text.scorer import score, scored_lemmas, unit_reading_probability
+from leveler.text.lexicon.words import spelled
+from leveler.text.scorer import score, scored_words, unit_reading_probability
 from occasion_simulation import parametric_model
 
 
@@ -149,11 +150,11 @@ def test_an_unmatched_hangul_word_is_scored_as_its_own_lemma_and_other_scripts_a
     interjection such as 윽 is not a sure lookup); foreign script, hanja and a partial match
     stay unknown."""
     unmatched = _group(("뷁뷁", "NNG"))
-    assert (unmatched.match, scored_lemmas(unmatched)) == ("none", ["뷁뷁"])
+    assert (unmatched.match, scored_words(unmatched)) == ("none", [spelled("뷁뷁")])
     assert unit_reading_probability(unmatched, lambda lemma, appearance: 0.4) == 0.4
     partial = _group(("불", "XPN"), ("확정", "NNG"), ("성", "XSN"))
     for unit in (_group(("Kafka", "SL")), _group(("學", "SH")), partial):
-        assert scored_lemmas(unit) == []
+        assert scored_words(unit) == []
         assert unit_reading_probability(unit, lambda lemma, appearance: 0.4) == 0.0
 
 

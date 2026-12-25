@@ -43,14 +43,15 @@ from leveler.learner.reading_evidence import PageResolver
 from leveler.learner.repeat_curve import REPEAT_COUNT_CAP, PlacedUnit, repeat_counts
 from leveler.learner.strength_models import CONTINUOUS_POINTS, Evidence, StrengthModel
 from leveler.text.lexicon.table import Lexicon, Resolved
-from leveler.text.scorer import scored_lemmas, unit_reading_probability
+from leveler.text.scorer import scored_words, unit_reading_probability
 
 # Part of every cached fit's key: bump it when the fitting code or the meaning of a fitted
 # parameter changes, so older cached fits are refitted, never read as current ones.
 # 6: the reading outcome is three-way and ordered (a check is no longer read as a no-tap).
 # 7: four-button quiz answers have emission groups of their own.
 # 8: every reading outcome enters at its own repeat count; shift and decay are fitted with it.
-MODEL_VERSION = 8
+# 9: a word is a distinct word of the dictionary (homonyms apart), no longer a spelling.
+MODEL_VERSION = 9
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 
@@ -142,18 +143,18 @@ class StrengthLearner:
         self, units: Sequence[Resolved | str], repeats: Sequence[int], book: str | None
     ) -> np.ndarray:
         """(units, 3): P(tap), P(check), P(no tap) of each content unit at its repeat count, as
-        the level scorer reads it (`unit_reading_probability`; a bare lemma is read as itself).
-        The scorer's rule is applied to both cumulative probabilities: a compound is read
-        without a tap when every part is, and without a lookup when no part is looked up. One
-        batched model call for every (lemma, repeat count) needed."""
+        the level scorer reads it (`unit_reading_probability`; a bare distinct word is read as
+        itself). The scorer's rule is applied to both cumulative probabilities: a compound is
+        read without a tap when every part is, and without a lookup when no part is looked up.
+        One batched model call for every (word, repeat count) needed."""
         needed = sorted(
             {
-                (lemma, count)
+                (word, count)
                 for unit, count in zip(units, repeats, strict=True)
-                for lemma in _scored_lemmas(unit)
+                for word in _scored_words(unit)
             }
         )
-        values = self.reading_outcomes([lemma for lemma, _ in needed], [k for _, k in needed], book)
+        values = self.reading_outcomes([word for word, _ in needed], [k for _, k in needed], book)
         no_tap = dict(zip(needed, values[:, NO_TAP_INDEX].tolist(), strict=True))
         not_looked_up = dict(zip(needed, (1 - values[:, TAP_INDEX]).tolist(), strict=True))
         outcomes = np.empty((len(units), 3))
@@ -163,7 +164,7 @@ class StrengthLearner:
                 if isinstance(unit, str)
                 else unit_reading_probability(
                     unit,
-                    lambda lemma, repeats, known=probabilities: known.get((lemma, repeats)),
+                    lambda word, repeats, known=probabilities: known.get((word, repeats)),
                     count,
                 )
                 for probabilities in (no_tap, not_looked_up)
@@ -189,7 +190,7 @@ class StrengthLearner:
         The one scorer of the reader, the rewrite plan, its check and each attempt."""
         every = [*before, *units]
         counts = repeat_counts(
-            [placed.unit.lemma for placed in every],
+            [placed.unit.word for placed in every],
             [placed.eojeol for placed in every],
             len(before),
         )
@@ -221,9 +222,21 @@ class StrengthLearner:
         """Bare-quiz pass probability."""
         return self.readout(words, features).recall
 
+    def words_of_spellings(self, spellings: Sequence[tuple[str, str]]) -> list[str]:
+        """The distinct word each (spelling, word class) stands for where only a spelling is
+        known (a bare quiz item, a word list): the most basic word it can be
+        (`WordIndex.default`; any word class when the class is empty)."""
+        index = self.source.lexicon.words
+        return [index.default(spelling, word_class) for spelling, word_class in spellings]
 
-def _scored_lemmas(unit: Resolved | str) -> list[str]:
-    return [unit] if isinstance(unit, str) else scored_lemmas(unit)
+    def spelling_readout(self, spellings: Sequence[tuple[str, str]]) -> Readout:
+        """`readout` of the distinct word each (spelling, word class) stands for."""
+        words = self.words_of_spellings(spellings)
+        return self.readout(words, [self.source.features_of_word(word) for word in words])
+
+
+def _scored_words(unit: Resolved | str) -> list[str]:
+    return [unit] if isinstance(unit, str) else scored_words(unit)
 
 
 @dataclass(frozen=True)
@@ -380,7 +393,7 @@ def current_strength(
     facts = facts_path.read_bytes() if facts_path.is_file() else b"{}"
     source = WordFeatureSource(lexicon, json.loads(facts))
     texts = book_texts(events, resolve_page) if events else {}
-    all_occasions = [*occasions([], quizzes), *reading_occasions(texts)]
+    all_occasions = [*occasions([], quizzes, lexicon.words), *reading_occasions(texts)]
     with _FIT_LOCK:
         fits = CachedStaticFits(
             source, fit_identity(facts, lexicon, source), cache_dir / "static_fits.pickle"

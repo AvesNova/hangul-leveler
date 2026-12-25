@@ -115,7 +115,7 @@ def book_texts(
         last_eojeol = 0
         for page, view in enumerate(ordered):
             shown = view.shown
-            alignment = align_occurrences(shown, resolve_page(book, shown.context_text))
+            alignment = align_occurrences(shown, resolve_page(shown))
             available = outcomes_available_at(view)
             window_start = shown.page_window[0] if shown.page_window else 0
             for outcome in sorted(unit_outcomes(view, alignment), key=lambda o: o.unit.start):
@@ -163,7 +163,7 @@ def _chapter_starts(ordered: Sequence) -> dict[int, int]:
 def window_counts(text: Sequence[BookOccurrence]) -> list[int]:
     """The repeat count k of every occurrence of a book's text (`repeat_counts`)."""
     return repeat_counts(
-        [occurrence.unit.lemma for occurrence in text],
+        [occurrence.unit.word for occurrence in text],
         [occurrence.eojeol for occurrence in text],
     )
 
@@ -214,7 +214,7 @@ def reading_occasions(texts: dict[str, list[BookOccurrence]]) -> list[Occasion]:
                 continue
             found.append(
                 Occasion(
-                    occurrence.unit.lemma,
+                    occurrence.unit.word,
                     READING,
                     occurrence.outcome_at,
                     occurrence.available_at,
@@ -322,7 +322,7 @@ def causal_forecasts(fits: PresentFits) -> list[PairForecast]:
             continue
         occurrences = [fits.occurrence(row) for row in rows]
         forecast = fits.learners[number].unit_outcomes(
-            [o.unit.resolved or o.unit.lemma for o in occurrences],
+            [o.unit.resolved or o.unit.word for o in occurrences],
             [fits.counts[row] for row in rows],
             present.book,
         )

@@ -109,7 +109,10 @@ def forecast_pages(
     """Forecast every completed page of `book` at its own page turn from the evidence (of every
     book in `events`) known then."""
     texts = book_texts(events, resolve_page)
-    all_occasions = [*occasions([], quizzes), *reading_occasions(texts)]
+    all_occasions = [
+        *occasions([], quizzes, source.lexicon.words),
+        *reading_occasions(texts),
+    ]
     fits = fits_at_presents(
         texts, all_occasions, lambda training, warm: fit_strength_learner(source, training, warm)
     )
@@ -124,7 +127,7 @@ def forecast_pages(
     for present, forecasts in groupby(own_page, key=lambda forecast: forecast.present):
         forecasts = list(forecasts)
         in_sample_outcomes = in_sample.unit_outcomes(
-            [f.occurrence.unit.resolved or f.occurrence.unit.lemma for f in forecasts],
+            [f.occurrence.unit.resolved or f.occurrence.unit.word for f in forecasts],
             [f.repeat_count for f in forecasts],
             book,
         )
@@ -138,7 +141,7 @@ def forecast_pages(
                     occurrence.surface,
                     unit.lemma,
                     unit.resolved.match if unit.resolved else UNALIGNED,
-                    unit.resolved.rank if unit.resolved else source.frequency_rank(unit.lemma),
+                    unit.resolved.rank if unit.resolved else source.rank_of_word(unit.word),
                     forecast.tap,
                     forecast.check,
                     float(fitted[TAP_INDEX]),

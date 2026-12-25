@@ -9,6 +9,7 @@ difficulty level to a (lemma, POS) the frequency lists only know under another P
 from __future__ import annotations
 
 import csv
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,6 +54,21 @@ DICTIONARY_CLASSES_OF_TAG = {
     "XSA": ("형용사",),
     "XSM": ("부사",),
 }
+
+_DERIVING_SUFFIXES = frozenset({"XSV", "XSA", "XSM"})
+
+
+def dictionary_classes(morph_tags: Sequence[str], word_class: str) -> tuple[str, ...]:
+    """The dictionary word classes a unit analysed as these morphemes can be an entry of, as
+    the coarse `word_class` it was looked up under: the class its last deriving suffix makes
+    it, else its first morpheme's. Empty when the tags say nothing that agrees with
+    `word_class` (the lookup dropped the suffix, or changed the class)."""
+    if not morph_tags:
+        return ()
+    last = tags.base_tag(morph_tags[-1])
+    tag = last if len(morph_tags) > 1 and last in _DERIVING_SUFFIXES else morph_tags[0]
+    classes = DICTIONARY_CLASSES_OF_TAG.get(tags.base_tag(tag), ())
+    return tuple(name for name in classes if WORD_CLASSES[name] == word_class)
 
 
 @dataclass

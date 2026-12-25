@@ -12,6 +12,7 @@ from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ResolvedSpan, align_occurrences, reading_evidence
 from leveler.learner.reading_pages import page_snapshot
 from leveler.learner.rolling_origin import book_texts, pairs_ahead, presents, window_counts
+from leveler.text.lexicon.words import spelled
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
@@ -109,8 +110,15 @@ def aligned(stored_span, resolved, stored_lemma="저장"):
         lemmas={"0:0": stored_lemma},
         kinds={"0:0": "content"},
     )
-    alignment = align_occurrences(event, [ResolvedSpan(*unit) for unit in resolved])
-    return alignment.lemmas.get("0:0"), alignment.unaligned, alignment.excluded
+    # a (start, end, lemma) unit is a content word; one with a kind is not
+    units = [
+        ResolvedSpan.unresolved(*unit) if len(unit) == 3 else ResolvedSpan(*unit)
+        for unit in resolved
+    ]
+    alignment = align_occurrences(event, units)
+    lemma = alignment.lemmas.get("0:0")
+    assert alignment.words.get("0:0") == (None if lemma is None else spelled(lemma))
+    return lemma, alignment.unaligned, alignment.excluded
 
 
 def test_stored_span_is_matched_exactly_then_by_first_character_then_by_overlap():
@@ -156,16 +164,17 @@ def test_evidence_uses_the_current_analysis_of_the_stored_page_text():
     shown = shown.model_copy(update=same_page)
     advance = advance.model_copy(update=same_page)
 
-    def renamed(book, page_text):
-        return [ResolvedSpan(0, 2, "학교생활"), ResolvedSpan(3, 5, "친구")]
+    def renamed(shown_page):
+        assert shown_page == shown
+        return [ResolvedSpan.unresolved(0, 2, "학교생활"), ResolvedSpan.unresolved(3, 5, "친구")]
 
     assert [row.word for row in reading_evidence([shown, advance], renamed)] == [
-        "학교생활",
-        "친구",
+        spelled("학교생활"),
+        spelled("친구"),
     ]
     assert [row.word for row in reading_evidence([shown, advance], word_per_token_resolver)] == [
-        "학교",
-        "친구",
+        spelled("학교"),
+        spelled("친구"),
     ]
 
 
@@ -190,6 +199,23 @@ def make_reader(
     book.parent.mkdir(parents=True)
     book.write_text(text, encoding="utf-8")
     return reader, book
+
+
+def shown_page(snapshot, units, book="book") -> ReadingEvent:
+    """The "shown" event the reader logs for the page `snapshot` of a chapter of `book` whose
+    analysis gave `units` (word id -> tappable unit)."""
+    kinds = {word: units[word].kind for word in snapshot.spans}
+    return shown_event(
+        book=book,
+        baseline=dict.fromkeys(snapshot.spans),
+        context_text=snapshot.context_text,
+        page_window=snapshot.page_window,
+        spans=snapshot.spans,
+        surfaces=snapshot.surfaces,
+        lemmas={word: units[word].resolved.lemma for word in snapshot.spans},
+        kinds=kinds,
+        tappable_kinds=sorted(set(kinds.values())),
+    )
 
 
 def test_server_precomputes_whole_paragraph_context_window_and_spans(tmp_path, lexicon_path):
@@ -246,15 +272,18 @@ def test_stored_context_is_analysed_by_whole_paragraphs_like_the_chapter(tmp_pat
     analysed = reader.rendered_chapter("book", 0)
     layout = analysed["layout"]
     snapshot = page_snapshot(layout, 0, len(layout.groups))
-    resolved = reader.resolve_page_in_book("book", snapshot.context_text)
-    by_span = {(unit.start, unit.end): unit.lemma for unit in resolved}
+    resolved = reader.units_of_shown_page(shown_page(snapshot, analysed["units"]))
+    by_span = {(unit.start, unit.end): (unit.lemma, unit.word) for unit in resolved}
     assert by_span == {
-        snapshot.spans[word]: row.resolved.lemma for word, row in analysed["units"].items()
+        snapshot.spans[word]: (row.resolved.lemma, row.resolved.word)
+        for word, row in analysed["units"].items()
     }
+    # every content unit names the distinct word its evidence is booked under
+    assert all(unit.word for unit in resolved if unit.kind == "content")
     # A page cut mid-paragraph resolves exactly as the whole first paragraph does.
     cut = page_snapshot(layout, 1, 2)
     first_paragraph = [unit for unit in resolved if unit.end <= len(cut.context_text)]
-    assert reader.resolve_page_in_book("book", cut.context_text) == first_paragraph
+    assert reader.units_of_shown_page(shown_page(cut, analysed["units"])) == first_paragraph
 
 
 def test_attachment_tap_alone_leaves_the_word_without_evidence():
@@ -268,15 +297,21 @@ def test_attachment_tap_alone_leaves_the_word_without_evidence():
     advance = shown_event(**after, kind="advance", elapsed_ms=5000)
 
     outcomes = reading_evidence([shown, word_tap, advance], word_per_token_resolver)
-    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "tap"), ("친구", "no_tap")]
+    assert [(row.word, row.outcome) for row in outcomes] == [
+        (spelled("학교"), "tap"),
+        (spelled("친구"), "no_tap"),
+    ]
     # An attachment tap alone leaves the word without evidence.
     outcomes = reading_evidence([shown, word_tap, attachment_tap, advance], word_per_token_resolver)
-    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "tap")]
+    assert [(row.word, row.outcome) for row in outcomes] == [(spelled("학교"), "tap")]
     # A later real tap on the same word still counts.
     outcomes = reading_evidence(
         [shown, word_tap, attachment_tap, later_tap, advance], word_per_token_resolver
     )
-    assert [(row.word, row.outcome) for row in outcomes] == [("학교", "tap"), ("친구", "tap")]
+    assert [(row.word, row.outcome) for row in outcomes] == [
+        (spelled("학교"), "tap"),
+        (spelled("친구"), "tap"),
+    ]
 
 
 def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_occurrence():
@@ -287,19 +322,19 @@ def test_a_word_shown_with_an_english_gloss_is_no_evidence_but_still_an_occurren
     tap = shown_event(**after, kind="tap", word="0:0", elapsed_ms=1000)
     advance = shown_event(**after, kind="advance", elapsed_ms=5000)
 
-    def resolve(book, text):
+    def resolve(shown_page):
         return [
-            ResolvedSpan(0, 2, "가운"),
-            ResolvedSpan(10, 12, "가운"),
-            ResolvedSpan(14, 16, "학교"),
+            ResolvedSpan.unresolved(0, 2, "가운"),
+            ResolvedSpan.unresolved(10, 12, "가운"),
+            ResolvedSpan.unresolved(14, 16, "학교"),
         ]
 
     for events in ([shown, advance], [shown, tap, advance]):
         evidence = reading_evidence(events, resolve)
         # the glossed use, tapped or not, says nothing
         assert [(row.word, row.outcome) for row in evidence] == [
-            ("가운", "no_tap"),
-            ("학교", "no_tap"),
+            (spelled("가운"), "no_tap"),
+            (spelled("학교"), "no_tap"),
         ]
         # but it is an occurrence: the plain use has it in its repeat count
         (text,) = book_texts(events, resolve).values()

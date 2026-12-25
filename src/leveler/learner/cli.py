@@ -51,7 +51,7 @@ def _page_forecast(args: argparse.Namespace) -> None:
         raise SystemExit(f"no reading events for {args.book}")
     # Use the answers recorded at the time. Later corrections cannot enter earlier forecasts.
     quizzes = read_log(args.observations, apply_corrections=False).observations
-    pages = forecast_pages(events, quizzes, reader.resolve_page_in_book, source, args.book)
+    pages = forecast_pages(events, quizzes, reader.units_of_shown_page, source, args.book)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(format_page_report(pages, args.book), encoding="utf-8")
     print(f"report written to {args.report}")
