@@ -499,13 +499,17 @@ def test_the_server_checks_at_start_then_probes_until_shutdown(settings, monkeyp
     calls = []
     preparer = main_module.Preparer
 
+    created = []
+
     def probe_due(self, last_shown):
-        calls.append("probe")
-        time.sleep(0.05)  # a probe under way when the server stops is waited for
+        if self is created[0].state.preparer:  # not a preparer of another test still running
+            calls.append("probe")
+            time.sleep(0.05)  # a probe under way when the server stops is waited for
 
     monkeypatch.setattr(preparer, "started", lambda self, last_shown: calls.append("started"))
     monkeypatch.setattr(preparer, "probe_due", probe_due)
-    with TestClient(create_app(settings, probe_look_seconds=0.01)) as client:
+    created.append(create_app(settings, probe_look_seconds=0.01))
+    with TestClient(created[0]) as client:
         deadline = time.time() + 10
         while len(calls) < 3 and time.time() < deadline:
             time.sleep(0.01)
