@@ -42,6 +42,7 @@ from leveler.preparation.states import (
     WAITING,
     WAITING_FOR_NETWORK,
     book_status,
+    offered_sections,
 )
 from leveler.rewrite.breaks import save_ratings
 from leveler.rewrite.prepared import current_fingerprint
@@ -308,6 +309,9 @@ def test_a_book_read_as_written_is_prepared_like_a_retold_one(app, tmp_path, cap
     plain.parent.mkdir(parents=True)
     plain.write_text("# 하나\n\n아침이다.\n\n# 둘\n\n밤이다.\n", encoding="utf-8")
     write_choice(plain.parent, BookChoice(AS_WRITTEN, wanted=False))
+    # records of the book itself (read chapter by chapter once): kept, never offered
+    write_code_records(app.state.reader, "plain", [0])
+    assert offered_sections(plain, reader_chapters(plain)) == 0
     status = book_status(private, "plain")
     assert (status.reader_book, status.reading) == ("plain-rewrite", AS_WRITTEN)
     assert status.ready_sections == 0

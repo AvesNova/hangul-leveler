@@ -45,6 +45,7 @@ from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.rewrite_view import load_rewrite_glossary, rewrite_stamp
 from leveler.books.glossary.store import run_stamp
 from leveler.books.rewritten import (
+    REWRITE_FILE,
     english_gloss_spans,
     rewrite_source,
     section_quiz,
@@ -60,7 +61,6 @@ from leveler.books.word_record import (
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
 from leveler.learner.reading_events import (
-    BOOK,
     BookId,
     ReadingBatch,
     ReadingEvent,
@@ -380,9 +380,11 @@ class Reader:
     def ready_sections(self, path: Path) -> int:
         """How many sections of the book at `path`, from the first, are offered to the reader
         (`preparation.states.offered_sections`, the rule the status shows). Cached on the book's
-        text and its records' files."""
+        text, its section list (whether it is a reader's book of the pipeline) and its records'
+        files."""
         chapters = self.chapters(path)
-        key = (revision(path), tuple(record_revision(path, i) for i in range(len(chapters))))
+        records = tuple(record_revision(path, i) for i in range(len(chapters)))
+        key = (revision(path), revision(path.parent / REWRITE_FILE), records)
         with self.ready_lock:
             cached = self.ready_counts.get(str(path))
             if cached is not None and cached[0] == key:
@@ -544,17 +546,17 @@ class Reader:
         }
 
     def what_follows(self, path: Path, chapter: int) -> str:
-        """What comes after section `chapter`: "written" (the next section is ready),
-        "end_of_book" (an ordinary book's last chapter), "not_written_yet" (a rewritten book
-        whose next section is not ready yet: published without its record, or not written while
-        its source has later chapters) or "unknown" (a rewritten book written up to the source's
-        last chapter; the source may still have sections of it left). Cheap: it reads the
-        section list, the records' files and the source's chapter count, and plans nothing."""
+        """What comes after section `chapter` of the reader's book at `path`: "written" (the
+        next section is ready), "not_written_yet" (the next section is not ready yet: published
+        without its record, or not written while the source has later chapters) or "unknown"
+        (written up to the source's last chapter; the source may still have sections of it
+        left). Cheap: it reads the section list, the records' files and the source's chapter
+        count, and plans nothing."""
         if chapter + 1 < self.ready_sections(path):
             return "written"
         source = rewrite_source(path)
         if source is None:
-            return "end_of_book"
+            raise ValueError(f"{path} is not a reader's book of the pipeline")
         if chapter + 1 < len(self.chapters(path)):
             return "not_written_yet"  # published, its record not written yet
         source_chapters = len(self.chapters(source))
@@ -1080,13 +1082,12 @@ def library(request: Request):
     reader = request.app.state.reader
     log = reading_log_of(request)
     dev = log is reader.dev_log
-    books = {}
+    books = {}  # the reader's books of the pipeline (retold or as written), in both views
     with log.lock:
         last_views = log.history.last_views.copy()
     for book, path in reader.books().items():
-        rewritten = rewrite_source(path) is not None
-        if not dev and not rewritten:
-            continue  # the reading view lists rewritten books only; the dev view lists all
+        if rewrite_source(path) is None:
+            continue  # a source, or a book read chapter by chapter once: never offered
         # only the sections that are ready: a section is offered once its record exists
         titles = [title for title, _ in reader.chapters(path)][: reader.ready_sections(path)]
         last_view = last_views.get(book)
@@ -1098,7 +1099,6 @@ def library(request: Request):
             # kept when beyond the sections ready now: the reader waits there, not at the start
             "resume": last_view.chapter if last_view else None,
             "first": next((i for i, title in enumerate(titles) if title.startswith("프롤로그")), 0),
-            "word_blocks": rewritten,  # the word blocks of the experiment run in rewritten books
         }
     # Prefer the later log entry when two views have the same timestamp.
     recently_read = [event for book, event in reversed(last_views.items()) if book in books]
@@ -1107,7 +1107,7 @@ def library(request: Request):
         request,
         "reader.html",
         {
-            "data": {"books": books, "active": active, "legacy": BOOK},
+            "data": {"books": books, "active": active},
             "dev": dev,
         },
         headers=PRIVATE,

@@ -1257,11 +1257,8 @@ def test_the_menu_route_opens_a_block_of_the_dev_view_and_says_when_nothing_is_d
     menu = page.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
     assert '<button type="button" id="study-now" class="choice study-now" hidden>' in menu
     data = json.loads(page.split('id="reader-data">')[1].split("</script>")[0])
-    # the menu offers the cards in a retelling only
-    assert (data["books"][BOOK]["word_blocks"], data["books"]["story"]["word_blocks"]) == (
-        True,
-        False,
-    )
+    # the reader's books only: a book the pipeline did not prepare is not offered
+    assert BOOK in data["books"] and "story" not in data["books"]
     url = f"/dev/reader/books/{BOOK}/chapters/1/word-block/study-now"
     assert client.post(url, json={"position": 0}).json()["done"] is True  # no word tracked yet
     assert [event["kind"] for event in read_events(dev.log)] == ["study_now_nothing_due"]

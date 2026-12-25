@@ -37,6 +37,18 @@ its pass `as_written` makes the section's source paragraphs the text, with no re
 facts of the questions are still checked on that text and its quiz answered (two calls), so the
 section has its quiz and its level like any other.
 
+**The old chapter-by-chapter reading.** Before this, a book read as written was read straight
+from `books/<book>/book.md`, one chapter a page. That view is gone: only a reader's book of the
+pipeline (`rewrite.json` names its source) is listed in the library, in the reading and the dev
+view, and has its chapters, quizzes and word blocks served (`states.offered_sections`: any other
+stored book offers none, so no link leads to it). Kept, unchanged, for the learner's evidence
+replay (every page shown is resolved back to its units, `Reader.units_of_shown_page`): the book's
+entry and text, its per-chapter records under `books/<book>/words/`, its `preparation.json`
+(as written, not wanted, so it is never re-cut or prepared) and its reading events (still
+accepted from a page left open). A page whose record is gone or of another text is resolved by
+analysing the text its event stored (`Reader.resolve_page`). Such a book is read again by
+preparing it: `leveler books wanted SLUG yes`.
+
 ## States
 
 `preparation/states.py` works every state out from what is stored, so it cannot go stale:

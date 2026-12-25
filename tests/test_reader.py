@@ -12,11 +12,12 @@ from fastapi.testclient import TestClient
 
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
-from leveler.app.reader import BOOK, FROM_DISK, revision
+from leveler.app.reader import FROM_DISK, revision
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
 from leveler.books.word_record import SectionRecord, record_file, save_record
+from leveler.learner.reading_events import BOOK
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.text import tags
 from private_repo import current_format_repo
@@ -75,9 +76,11 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
         encoding="utf-8",
     )
 
-    # raw books are listed in the dev view only; the reading view lists rewritten books
-    assert "Story Collection" in client.get("/dev/reader").text
-    assert "Story Collection" not in client.get("/reader").text
+    # a stored book that is not the pipeline's reader book is offered in neither view, and its
+    # chapters are not served (no broken link)
+    for view in ("/reader", "/dev/reader"):
+        assert "Story Collection" not in client.get(view).text
+    assert client.get(other_chapter_url).status_code == 404
     listed_in_reading_view(collection, app.state.reader)
     assert "Story Collection" in client.get("/reader").text
     chapter = client.get(chapter_url)
@@ -183,6 +186,15 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     waiting = json.loads(page)["books"][BOOK]
     assert (waiting["chapters"], waiting["resume"]) == ([], 0)
     write_code_records(app.state.reader, BOOK)
+    # a book read before, that is no reader's book of the pipeline now (read chapter by chapter
+    # once): not listed, its place and records kept, its chapters not served
+    reader_info = collection.parent / REWRITE_FILE
+    kept = reader_info.read_text(encoding="utf-8")
+    reader_info.unlink()
+    page = client.get("/reader").text.split('id="reader-data">', 1)[1].split("</script>", 1)[0]
+    assert "story-collection" not in json.loads(page)["books"]
+    assert client.get(other_chapter_url).status_code == 404
+    reader_info.write_text(kept, encoding="utf-8")
 
     undo = {
         **reading_event,
@@ -290,6 +302,7 @@ def test_reader_removes_markup_and_does_not_score_headings_or_contents(tmp_path,
         '# 본문\n\n본문\n\n학교에 갔다.<pagebreak /> 그리고 <img src="b.png"> 집에 왔다.',
         encoding="utf-8",
     )
+    listed_in_reading_view(book, app.state.reader)
     contents = client.get("/reader/books/markup-book/chapters/0").json()
     assert contents["words"] == {} and contents["difficulty"]["content_tokens"] == 0
     assert [group[0][0][0] for group in contents["paragraphs"]] == ["**[목차]**", "학교", "1."]
@@ -318,6 +331,7 @@ def test_decomposed_hangul_and_zero_width_text_keeps_spans_and_layout_in_agreeme
     book.parent.mkdir(parents=True)
     decomposed = unicodedata.normalize("NFD", "학교에")
     book.write_text(f"# 장\n\n집​에서 {decomposed} 갔다.", encoding="utf-8")
+    listed_in_reading_view(book, app.state.reader)
     data = client.get("/reader/books/odd-text/chapters/0").json()
     layout = data["layout"]
     text = layout["paragraphs"][0]["text"]
@@ -491,6 +505,7 @@ def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path
     book.write_text(
         "# 책\n\n## 하나\n\n민지가 학교에 갔다.\n\n## 둘\n\n아침이다.", encoding="utf-8"
     )
+    listed_in_reading_view(book, reader)
     client = TestClient(app)
     first = client.get("/dev/reader/books/story/chapters/0").json()
     assert first["chapters"] == ["하나", "둘"]
@@ -521,12 +536,14 @@ def test_the_next_section_is_built_before_it_is_asked_for(tmp_path, lexicon_path
     book.write_text(
         book.read_text(encoding="utf-8").replace("아침이다", "저녁이다"), encoding="utf-8"
     )
+    listed_in_reading_view(book, reader)  # its record made again: a changed text is not ready
     changed = TestClient(restarted).get("/dev/reader/books/story/chapters/1").json()
     assert changed["version"] != second["version"]
 
     # A section written while the book is open is listed, and built when its text changes.
     reader.prepare = lru_cache(maxsize=8)(reader._prepare)
     book.write_text(book.read_text(encoding="utf-8") + "\n\n## 셋\n\n밤이다.", encoding="utf-8")
+    listed_in_reading_view(book, reader)
     assert client.get("/dev/reader/books/story/chapters/2").json()["chapters"][-1] == "셋"
     assert client.get("/dev/reader/books/story/chapters/3").status_code == 404
 
@@ -666,10 +683,7 @@ def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
     write_code_records(reader, "story-rewrite", [2])
     assert following("story-rewrite", 1) == "written"
     assert following("story-rewrite", 2) == "unknown"
-
-    # An ordinary book's last chapter is the end of the book.
-    assert client.get("/dev/reader/books/story/chapters/2").json()["following"] == "end_of_book"
-    assert client.get("/dev/reader/books/story/chapters/0").json()["following"] == "written"
+    assert client.get("/reader/books/story/chapters/0").status_code == 404  # the source
 
 
 def test_flagged_passages_are_logged_once_and_bad_ones_are_set_aside(tmp_path, lexicon_path):

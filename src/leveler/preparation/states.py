@@ -619,10 +619,11 @@ def ready_prefix(book_path: Path, chapters: list[tuple[str, str]]) -> int:
 
 
 def offered_sections(book_path: Path, chapters: list[tuple[str, str]]) -> int:
-    """How many sections of the reader's book at `book_path` (its `chapters`), from the first,
-    are offered to the reader; the one rule of the app and the status. A retold book: those that
-    are ready (`ready_prefix`). A book read as written: every chapter (it is not prepared by the
-    pipeline yet)."""
+    """How many sections of the book at `book_path` (its `chapters`), from the first, are
+    offered to the reader; the one rule of the app and the status. The reader's book of the
+    pipeline (it has a source book): those that are ready (`ready_prefix`). Any other book (a
+    source book, or one read chapter by chapter before the pipeline prepared books as written):
+    none. Its stored records and reading events stay: the learner's evidence replay reads them."""
     if rewrite_source(book_path) is None:
-        return len(chapters)
+        return 0
     return ready_prefix(book_path, chapters)

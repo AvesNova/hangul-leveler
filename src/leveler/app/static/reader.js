@@ -170,9 +170,6 @@ function keepNextReady() {
   clearTimeout(nextRetry);
   if (!data) return;
   const { book, chapter } = data;
-  // Nothing is ever written after the last chapter of a book that is not a retelling.
-  const last = chapter + 1 >= library.books[book].chapters.length;
-  if (last && data.following === "end_of_book") return;
   fetchChapter(book, chapter + 1).then(() => {
     // The reader is waiting at the end of the written text: say that it goes on.
     if (data.book !== book || data.chapter !== chapter || element("end-of-text").hidden) return;
@@ -211,9 +208,7 @@ async function chapterToShow(book, chapter) {
 function prepareChapter(content) {
   data = content;
   storageKey = stateKey(`${data.book}:${data.chapter}:${data.version}`);
-  const legacyKey = stateKey(`${data.chapter}:${data.version}`);
-  const previous = read(storageKey, null) ??
-    (data.book === library.legacy ? read(legacyKey, {}) : {});
+  const previous = read(storageKey, {});
   if (previous.queue?.length) {
     const queuedIds = new Set(queue.map(({ id }) => id));
     queue.push(...previous.queue.filter(({ id }) => !queuedIds.has(id)));
@@ -455,12 +450,11 @@ function paginate() {
 
 // After the last written section: asks the server once whether one has been written since
 // (the section list comes with the section), then goes on to it or says there is none. The
-// server's `following` says why: the source has more text, or this is the end of the book.
+// server's `following` says why: the source has more text, or the book may be at its end.
 const endOfText = element("end-of-text");
 const NEXT_SECTION_READY = "The next section is ready.";
 const END_OF_TEXT_MESSAGES = {
   not_written_yet: "The next section is not written yet.",
-  end_of_book: "This is the end of the book.",
   unknown: "No further section is written yet. This may be the end of the book.",
 };
 
@@ -720,7 +714,7 @@ element("open-reader-menu").addEventListener("click", () => {
   // over the page, the menu offers the way back to reading in place of more cards.
   const blockOpen = wordBlockOpen();
   const sectionQuizOpen = quizOpen();
-  element("study-now").hidden = blockOpen || sectionQuizOpen || !(data && library.books[data.book]?.word_blocks);
+  element("study-now").hidden = blockOpen || sectionQuizOpen || !(data && library.books[data.book]);
   element("stop-cards").hidden = !blockOpen;
   element("stop-quiz").hidden = !sectionQuizOpen;
   element("change-last-answer").hidden = !canChangeLastAnswer();
@@ -945,8 +939,7 @@ void sendQueued();
 void sendFlags();
 function openBook(book) {
   const { chapters, resume, first } = library.books[book];
-  const last = book === library.legacy ? read("reader:resume", resume ?? first) : resume ?? first;
-  const saved = read(resumeKey(book), last);
+  const saved = read(resumeKey(book), resume ?? first);
   if (Number.isInteger(saved) && saved >= chapters.length) {
     // the reader's place is a section not ready yet: wait there rather than go back to the start
     bookSelect.value = book;
@@ -958,6 +951,6 @@ function openBook(book) {
 
 const bookIds = Object.keys(library.books);
 if (bookIds.length) {
-  const last = read(stateKey("book"), library.active ?? library.legacy);
+  const last = read(stateKey("book"), library.active);
   openBook(bookIds.includes(last) ? last : bookIds[0]);
 }
