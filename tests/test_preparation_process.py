@@ -128,7 +128,7 @@ def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(tmp_pat
             tight = {**base.ceilings_usd}
             if questions_ceiling is not None:
                 tight[QUESTIONS] = questions_ceiling
-            patch.setattr(work, "PreparationSettings", lambda: replace(base, ceilings_usd=tight))
+            patch.setattr(work, "preparation_settings", lambda: replace(base, ceilings_usd=tight))
             patch.setattr(roles, "make_provider", lambda name, m, **o: FakeProvider(m, fn=model))
             pipeline.check()
             if crash:

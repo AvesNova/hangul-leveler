@@ -85,7 +85,7 @@ from leveler.preparation.parts import (
     TOLERATED,
 )
 from leveler.preparation.retry import CEILING, network_state, waiting_providers
-from leveler.preparation.settings import PreparationSettings, book_ceiling
+from leveler.preparation.settings import PreparationSettings, book_ceiling, preparation_settings
 from leveler.preparation.spending import (
     ReaderSpending,
     Spending,
@@ -350,7 +350,7 @@ def book_status(
 ) -> BookStatus:
     """The state of every part of `book` (a source book or its rewritten copy) for its reader.
     `holding`: a part whose lock the caller holds, whose pieces are judged as if not running."""
-    settings = settings or PreparationSettings()
+    settings = settings or preparation_settings()
     moment = moment or datetime.now(UTC)
     source = source_book_of(private_repo, book)
     books_dir = private_repo / "books"

@@ -45,7 +45,7 @@ from leveler.preparation.retry import (
     schedule_from_the_start,
     waiting_providers,
 )
-from leveler.preparation.settings import PreparationSettings
+from leveler.preparation.settings import PreparationSettings, preparation_settings
 from leveler.preparation.states import STOPPED, WAITING, BookStatus, book_status
 from leveler.preparation.work import LOG_FILE, Inputs, Start, check, start_process
 
@@ -77,6 +77,8 @@ class Preparer:
             if settings.prepare_books
             else None
         )
+        if self.inputs is not None:
+            self.inputs.settings()  # settings that would keep a book waiting refuse the start
         self.start_work = start
         self.prober = prober
         self.page_probed: dict[str, float] = {}  # provider -> monotonic time of a page's probe
@@ -93,7 +95,7 @@ class Preparer:
 
     @property
     def settings(self) -> PreparationSettings:
-        return PreparationSettings() if self.inputs is None else self.inputs.settings()
+        return preparation_settings() if self.inputs is None else self.inputs.settings()
 
     def chosen(self, last_shown: dict[str, datetime]) -> list[str]:
         """The source books prepared now; `last_shown`: book shown -> when, last."""

@@ -170,6 +170,22 @@ had spent $4.70 of its $7.60. What
 was spent comes from the ledgers, plus the possibly paid failures. These replace milestone 1's
 rule of at most 3 paid stale records per run.
 
+**Settings that fit together** (`settings.check_settings`). A piece starts only when its whole
+ceiling fits in the money left, so settings alone could keep a new book waiting for ever (a
+retelling ceiling of $1 never fits a $1 base once the term list, breaks and questions are paid).
+The settings are refused, with the numbers that clash, when they are loaded for the preparation
+(`preparation_settings`: every `prepare` command, every work process) and when the server starts
+with `--prepare`, unless for either reading:
+
+- every piece's ceiling fits in the reader's window (`reader_usd_per_window`);
+- `book_base_usd` >= a first section with its chapter at the parts' median direct costs (`parts`:
+  $0.264) + the largest piece ceiling ($0.50, the breaks): $0.76 <= $1.00;
+- `book_usd_per_section` >= a section without its chapter's parts at median costs ($0.153):
+  $0.15 <= $0.20, so at median costs the room does not shrink from section to section.
+
+The rule holds at median costs, not at every ceiling: a book whose pieces keep costing far more
+than their medians still reaches the book's ceiling, which is what the ceiling is for.
+
 One account: a piece's work is given its ceiling minus its possibly paid charges only (what
 has no stored reply). Its ledger lines have stored replies, which the work replays and charges
 at their recorded cost, so a run started again spends, decides (the retelling's soft cost limit

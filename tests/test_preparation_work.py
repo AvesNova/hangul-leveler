@@ -20,6 +20,8 @@ from leveler.books.word_record import SectionRecord, save_record
 from leveler.cli import main
 from leveler.preparation import work
 from leveler.preparation.books import AS_WRITTEN, RETOLD, BookChoice, read_choice, write_choice
+from leveler.preparation.ledger import ledger_path
+from leveler.preparation.ledger import now as ledger_now
 from leveler.preparation.outcomes import (
     FAILED,
     NETWORK_BACK,
@@ -28,8 +30,9 @@ from leveler.preparation.outcomes import (
     note_outcome,
     read_outcomes,
 )
-from leveler.preparation.parts import AMBIGUITY, QUESTIONS, RECORD, RETELLING
+from leveler.preparation.parts import AMBIGUITY, BREAKS, QUESTIONS, RECORD, RETELLING, TERM_LIST
 from leveler.preparation.retry import network_state
+from leveler.preparation.settings import check_settings
 from leveler.preparation.states import (
     DONE,
     FAILED_STATE,
@@ -287,6 +290,44 @@ def test_a_book_read_as_written_is_prepared_alike_with_its_text_as_it_is(pipelin
     assert shown and set(shown) <= source  # word for word
     info = json.loads((pipeline.repo / "books" / READER_BOOK / "rewrite.json").read_text())
     assert all(section["quiz"] for section in info["sections"])  # its quiz, as any section's
+
+
+@pytest.mark.parametrize("reading", [RETOLD, AS_WRITTEN])
+def test_a_new_book_gets_through_its_first_sections_under_the_settings(pipeline, reading):
+    """Its chapter's parts and first questions already cost what they cost at median (paid
+    before the retelling): the first retelling still fits in the book's base, of either
+    reading. With the service's old $1 retelling ceiling it never started."""
+    write_choice(pipeline.source.parent, BookChoice(reading, wanted=True))
+    settings = pipeline.inputs.settings()
+    before = sum(settings.parts[part].direct_usd for part in (TERM_LIST, BREAKS, QUESTIONS))
+    ledger = ledger_path(pipeline.repo, BOOK)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    line = {"part": QUESTIONS, "label": "earlier/fact_writer", "started": ledger_now(),
+            "cost_usd": before}  # fmt: skip
+    ledger.write_text(json.dumps(line) + "\n", encoding="utf-8")
+    assert pipeline.status().money_left == pytest.approx(settings.book_base_usd - before)
+    pipeline.preparer.started({})
+    pipeline.run()
+    assert pipeline.ready() == 7
+
+
+def test_settings_that_would_keep_a_new_book_waiting_are_refused(pipeline, monkeypatch):
+    from dataclasses import replace
+
+    from leveler.preparation import settings as settings_module
+
+    base = settings_module.PreparationSettings()
+    check_settings(base)  # the settings as they are
+    old = replace(base, ceilings_usd={**base.ceilings_usd, RETELLING: 1.0})  # the old service's
+    with pytest.raises(ValueError, match=r"book_base_usd \$1.00 is less than a first section"):
+        check_settings(old)
+    with pytest.raises(ValueError, match=r"book_usd_per_section \$0.10 is less than"):
+        check_settings(replace(base, book_usd_per_section=0.10))
+    with pytest.raises(ValueError, match=r"more than the reader's \$0.30 per 24 hours"):
+        check_settings(replace(base, reader_usd_per_window=0.30))
+    monkeypatch.setattr(settings_module, "PreparationSettings", lambda: old)
+    with pytest.raises(ValueError, match="would keep a new book waiting for ever"):
+        Preparer(pipeline.settings)  # the server does not start with them
 
 
 def test_each_piece_calls_by_the_route_its_own_distance_gives(pipeline, monkeypatch):

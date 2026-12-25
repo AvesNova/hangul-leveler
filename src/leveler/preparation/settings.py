@@ -17,10 +17,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from leveler.lanes.settings import LaneSettings
-from leveler.preparation.books import AS_WRITTEN
+from leveler.preparation.books import AS_WRITTEN, RETOLD
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
+    CHAPTER_PARTS,
+    PARTS,
     QUESTIONS,
     RECORD,
     RETELLING,
@@ -121,3 +123,57 @@ def book_ceiling(settings: PreparationSettings, prepared_sections: int) -> float
     is done (published), or, of a book read as written, whose record is done (its retelling
     costs almost nothing)."""
     return settings.book_base_usd + settings.book_usd_per_section * prepared_sections
+
+
+def section_cost_usd(settings: PreparationSettings, with_chapter: bool) -> float:
+    """What one section of a retold book costs at the parts' median direct costs (`parts`),
+    with its chapter's parts (term list, breaks) or not. A book read as written costs less."""
+    parts = [part for part in PARTS if with_chapter or part not in CHAPTER_PARTS]
+    return sum(settings.parts[part].direct_usd for part in parts)
+
+
+def check_settings(settings: PreparationSettings) -> PreparationSettings:
+    """`settings`, or ValueError naming the numbers that clash: settings under which a new book
+    could not get through its sections at the parts' median costs, so that work would wait for
+    ever (docs/preparation.md, "Ceilings and failures"). The rule, for either reading:
+
+    - every piece's ceiling fits in the reader's window (else it never starts);
+    - the book's base holds a first section with its chapter at median costs plus the largest
+      piece ceiling (so every piece of the first section fits after what came before it);
+    - the book's ceiling grows per prepared section by at least what a section costs at median
+      costs without its chapter's parts (so the room does not shrink section by section)."""
+    clashes = []
+    largest = max(
+        (value, part, reading)
+        for reading in (RETOLD, AS_WRITTEN)
+        for part, value in settings.ceilings(reading).items()
+    )
+    if largest[0] > settings.reader_usd_per_window:
+        clashes.append(
+            f"the {largest[1]} ceiling of ${largest[0]:.2f} ({largest[2]}) is more than the "
+            f"reader's ${settings.reader_usd_per_window:.2f} per {settings.reader_window_hours:g} "
+            "hours"
+        )
+    first = section_cost_usd(settings, with_chapter=True)
+    if settings.book_base_usd < first + largest[0]:
+        clashes.append(
+            f"book_base_usd ${settings.book_base_usd:.2f} is less than a first section with its "
+            f"chapter at median costs (${first:.3f}) plus the largest piece ceiling "
+            f"(${largest[0]:.2f}, the {largest[1]} of a book {largest[2]})"
+        )
+    each = section_cost_usd(settings, with_chapter=False)
+    if settings.book_usd_per_section < each:
+        clashes.append(
+            f"book_usd_per_section ${settings.book_usd_per_section:.2f} is less than a section "
+            f"costs at median costs without its chapter's parts (${each:.3f})"
+        )
+    if clashes:
+        raise ValueError(
+            "the preparation settings would keep a new book waiting for ever: " + "; ".join(clashes)
+        )
+    return settings
+
+
+def preparation_settings() -> PreparationSettings:
+    """The settings the preparation runs with, checked (`check_settings`)."""
+    return check_settings(PreparationSettings())

@@ -38,7 +38,12 @@ from leveler.preparation.parts import (
     TERM_LIST,
 )
 from leveler.preparation.retry import CEILING, causes, failure_kind, network_failed
-from leveler.preparation.settings import BATCH, DIRECT, PreparationSettings
+from leveler.preparation.settings import (
+    BATCH,
+    DIRECT,
+    PreparationSettings,
+    preparation_settings,
+)
 from leveler.preparation.spending import next_term_step, spending
 from leveler.preparation.states import (
     FINISHED,
@@ -64,7 +69,7 @@ class Inputs:
     facts: Path
 
     def settings(self) -> PreparationSettings:
-        return PreparationSettings()
+        return preparation_settings()
 
     def model_arguments(self) -> list[str]:
         return [
