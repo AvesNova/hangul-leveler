@@ -145,7 +145,11 @@ reader; a separate `books/` package is part of the target structure.
   for a retold section and a section read as the book has it by the same code. The page, the
   popups, the reading evidence and the cards read it and nothing else; the analyser does not run
   again for a recorded text. `leveler rewrite meanings --remake` (development) writes a record
-  again and prints what changed.
+  again and prints what changed. A word made up for the book's world keeps the kind `invented`,
+  apart from `name`, whether the term list or the model found it, and is named by its dictionary
+  form. It is no distinct word of the learner today (no evidence, no card, no quiz item); the
+  kind is kept apart so that the scorer can later count it in a category of its own (owner,
+  2026-12-25).
 - **An answer names its distinct word or none.** `distinct_word` of an observation is the
   identity the answer is about when the asker knew it (a card of a word of a text), else null: a
   spelling shown alone (the bare quiz) counts for the most basic word of that spelling.

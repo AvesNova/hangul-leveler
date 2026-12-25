@@ -11,6 +11,7 @@ import pytest
 from glossary_runs import activate_for_whole_book, write_active_run
 from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
+from leveler.app.word_candidates import WordCandidates
 from leveler.books.glossary.store import RunStore, glossary_dir
 from leveler.books.glossary.terms import KIND_INVENTED as TERM_INVENTED
 from leveler.books.glossary.terms import Term, TermList
@@ -497,6 +498,12 @@ def test_a_listed_invented_term_keeps_its_gloss_in_the_record_and_on_the_page(
     assert without_identity(page["words"]) == without_identity(before["words"])
     assert moth not in page["context"]
     assert reader.rendered_chapter("book", 0)["units"][moth].gloss == "glow moth"
+    # an invented word is no distinct word of the learner: no card can be made of it
+    index = reader.lexicon(revision(reader.settings.lexicon)).words
+    card_words = WordCandidates(reader, lambda: None).words_of_sections(path, 0, 1)
+    assert "눈" in {index.headword(word) for word in card_words}
+    assert "루미나크" not in {index.headword(word) for word in card_words}
+    assert record.words() == card_words
 
 
 def word_of_snow(reader: Reader, events: list[ReadingEvent]) -> list[str]:
