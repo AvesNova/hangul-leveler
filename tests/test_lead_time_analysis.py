@@ -30,11 +30,13 @@ from leveler.lanes.lead_time_analysis import (
     stopping_bound,
     stratum_of,
     wilson_interval,
+    words_not_in_their_record,
 )
 from leveler.lanes.memory import review
 from leveler.lanes.settings import LaneSettings
 from leveler.learner.reading_events import BOOK
 from leveler.scheduling.fsrs7 import Grade
+from leveler.text.lexicon.words import WordIndex, spelled
 from reading_snapshots import page_snapshot_fields
 from test_reading_log import _SNAPSHOT_FIELDS, shown_event
 
@@ -53,7 +55,13 @@ def section_events(chapter: int, before: int, seed: int) -> tuple[list[dict], li
 
     def pool(prefix: str) -> list[Candidate]:
         return [
-            Candidate(f"c{chapter}{prefix}{n}", None, n + 1, float(rng.uniform(0.15, 0.65)), "g")
+            Candidate(
+                spelled(f"c{chapter}{prefix}{n}"),
+                None,
+                n + 1,
+                float(rng.uniform(0.15, 0.65)),
+                "g",
+            )
             for n in range(30)
         ]
 
@@ -91,8 +99,8 @@ def section_events(chapter: int, before: int, seed: int) -> tuple[list[dict], li
 
 
 def reading_events_of(chapter: int, opened: dict[str, bool]) -> list:
-    """One page of a section holding the given words: the opened ones are tapped, then the
-    page is turned."""
+    """One page of a section holding the given words (each written in its dictionary form):
+    the opened ones are tapped, then the page is turned."""
     words = list(opened)
     ids = {}
     offset = 0
@@ -138,6 +146,17 @@ def reading_events_of(chapter: int, opened: dict[str, bool]) -> list:
     return events
 
 
+def words_of_made_up_page(shown) -> dict[str, str]:
+    """word id -> the distinct word of each occurrence of a made-up page: the word spelled as
+    the page's stored dictionary form (the made-up words are in no dictionary)."""
+    return {occurrence: spelled(lemma) for occurrence, lemma in shown.lemmas.items()}
+
+
+def first_meetings(reading: list) -> dict:
+    """The first meetings of made-up reading events."""
+    return first_meetings_from_reading(reading, words_of_made_up_page)
+
+
 def made_up_experiment(
     sections: int, lead_effect: float, seed: int = 1, inverted: frozenset[int] = frozenset()
 ) -> tuple[list[dict], list]:
@@ -154,9 +173,29 @@ def made_up_experiment(
             lead = word.lead_sections or 0
             forecast = word.candidate.tap_chance
             chance = expit(np.log(forecast / (1 - forecast)) + 0.2 + lead_effect * lead)
-            opened[word.candidate.word] = bool(rng.random() < chance) != (chapter in inverted)
+            spelling = WordIndex().headword(word.candidate.word)
+            opened[spelling] = bool(rng.random() < chance) != (chapter in inverted)
         reading_events += reading_events_of(chapter, opened)
     return lane_events, reading_events
+
+
+def test_a_meeting_with_another_word_of_the_same_spelling_is_no_first_meeting():
+    reading = reading_events_of(1, {"눈": True, "가": False})  # 눈 is looked up
+    eye, snow = "krdict:101", "krdict:102"
+
+    def the_page_holds(word_of_the_spelling: str):
+        """A page resolver's answer: the page's 눈 is `word_of_the_spelling`."""
+        return lambda shown: {
+            occurrence: word_of_the_spelling if lemma == "눈" else spelled(lemma)
+            for occurrence, lemma in shown.lemmas.items()
+        }
+
+    meetings = first_meetings_from_reading(reading, the_page_holds(eye))
+    assert set(meetings) == {(BOOK, 1, eye), (BOOK, 1, spelled("가"))}  # the snow was not met
+    assert meetings[BOOK, 1, eye].opened and not meetings[BOOK, 1, spelled("가")].opened
+    assert (BOOK, 1, eye) not in first_meetings_from_reading(reading, the_page_holds(snow))
+    # an occurrence the page's units do not hold as a content word is no meeting
+    assert first_meetings_from_reading(reading, lambda shown: {}) == {}
 
 
 def never_read():
@@ -219,10 +258,15 @@ def test_strata_follow_sections_before():
     assert possible_leads(40) == (0, 2, 4, 6)
 
 
+def no_records(book: str, chapter: int) -> None:
+    """No section has a per-word record: no word is left out for not being in one."""
+    return None
+
+
 def word(**changes) -> AssignedWord:
     fields = dict(
         book="b", chapter=1, word="w", lane="B", first_card="lead", lead_sections=2,
-        forecast=0.4, sections_before=3,
+        forecast=0.4, sections_before=3, in_text=True,
     )  # fmt: skip
     return AssignedWord(**{**fields, **changes})
 
@@ -240,7 +284,7 @@ def test_an_impossible_lead_in_the_log_raises():
     lane_events, _ = made_up_experiment(15, 0.0)
     lane_events[0]["words"][0].update(lane="B", first_card="lead", lead_sections=6)
     with pytest.raises(ValueError, match="not possible"):
-        lead_time_look(lane_events, never_read)
+        lead_time_look(lane_events, never_read, no_records)
 
 
 def test_separation_is_not_estimable_and_continues():
@@ -284,6 +328,7 @@ def test_a_stratum_with_one_outcome_is_left_out_of_the_fit_and_named():
                 "units_per_stratum": {},
                 "units_per_lead": {},
                 "words_per_lane_and_first_card": {},
+                "words_left_out_not_in_their_sections_record": 0,
             },
             "health": {},
             "primary": result,
@@ -343,7 +388,7 @@ def test_wilson_interval():
 
 def test_before_the_first_look_no_outcome_is_read_and_nothing_is_computed_from_one():
     lane_events, _ = made_up_experiment(14, 0.0)
-    report = lead_time_look(lane_events, never_read)
+    report = lead_time_look(lane_events, never_read, no_records)
     assert report["look"] == 0 and report["counted_sections"] == 14
     assert report["primary"] is None and report["secondary"] is None
     assert sum(report["counts"]["units_per_stratum"].values()) == sum(
@@ -364,7 +409,7 @@ def test_sections_assigned_before_the_experiment_never_count():
     for word in earlier[0]["words"]:  # their first cards were drawn half and half
         if word["first_card"] is not None:
             word["first_card_probability"] = 0.5
-    report = lead_time_look(earlier + lane_events, never_read)
+    report = lead_time_look(earlier + lane_events, never_read, no_records)
     assert report["counted_sections"] == 14 and report["look"] == 0
     assert report["health"]["assignments"] == 15
     assert report["health"]["assignments_of_an_earlier_design"] == 1
@@ -375,11 +420,9 @@ def test_sections_assigned_before_the_experiment_never_count():
 def test_a_look_uses_exactly_its_first_sections_and_reruns_are_not_new_looks():
     lane_events, reading = made_up_experiment(17, 0.15)
     _, flipped_reading = made_up_experiment(17, 0.15, inverted=frozenset({16, 17}))
-    at_15 = lead_time_look(lane_events[: 2 * 15], lambda: first_meetings_from_reading(reading))
-    at_17 = lead_time_look(lane_events, lambda: first_meetings_from_reading(reading))
-    at_17_changed = lead_time_look(
-        lane_events, lambda: first_meetings_from_reading(flipped_reading)
-    )
+    at_15 = lead_time_look(lane_events[: 2 * 15], lambda: first_meetings(reading), no_records)
+    at_17 = lead_time_look(lane_events, lambda: first_meetings(reading), no_records)
+    at_17_changed = lead_time_look(lane_events, lambda: first_meetings(flipped_reading), no_records)
     assert at_15["look"] == at_17["look"] == 1
     assert at_15["primary"] == at_17["primary"] == at_17_changed["primary"]
     assert at_15["secondary"] == at_17["secondary"] == at_17_changed["secondary"]
@@ -394,8 +437,8 @@ def test_flag_events_are_in_the_log_and_change_nothing_in_the_look():
     flag = {"kind": "item_flag", "block": "b", "showing": "s", "flag": "s-flag-1", "flagged": True}
     flags = [{"id": f"flag{i}", "time": lane_events[i]["time"], **flag} for i in range(0, 30, 3)]
     flagged_log = sorted([*lane_events, *flags], key=lambda e: e["time"])
-    plain = lead_time_look(lane_events, lambda: first_meetings_from_reading(reading))
-    with_flags = lead_time_look(flagged_log, lambda: first_meetings_from_reading(reading))
+    plain = lead_time_look(lane_events, lambda: first_meetings(reading), no_records)
+    with_flags = lead_time_look(flagged_log, lambda: first_meetings(reading), no_records)
     assert with_flags["health"]["events_by_kind"]["item_flag"] == len(flags)
     del with_flags["health"]["events_by_kind"]["item_flag"]
     with_flags["health"]["events"] -= len(flags)
@@ -404,7 +447,7 @@ def test_flag_events_are_in_the_log_and_change_nothing_in_the_look():
 
 def test_the_whole_pipeline_reads_a_made_up_log_with_a_known_effect():
     lane_events, reading = made_up_experiment(30, 0.3, seed=7)
-    report = lead_time_look(lane_events, lambda: first_meetings_from_reading(reading))
+    report = lead_time_look(lane_events, lambda: first_meetings(reading), no_records)
     primary = report["primary"]
     assert report["look"] == 2 and primary["estimable"]
     assert primary["g_hat"] == pytest.approx(0.3, abs=4 * primary["g_se"])
@@ -509,7 +552,7 @@ def rows_of(table: list[dict]) -> dict[str, tuple[int, int]]:
 
 def test_secondary_tables_on_a_hand_built_log():
     events, meetings = hand_built_log()
-    report = lead_time_look(events, lambda: meetings)
+    report = lead_time_look(events, lambda: meetings, no_records)
     assert report["look"] == 1 and report["primary"]["units"] == 30
     secondary = report["secondary"]
     assert rows_of(secondary["opened_by_card_before_the_meeting"]) == {
@@ -537,8 +580,44 @@ def test_secondary_tables_on_a_hand_built_log():
     assert "Delayed probe" in format_report(report)
 
 
+def test_a_word_that_is_not_in_its_sections_record_is_left_out_of_the_look_and_counted():
+    def recorded_words(book: str, chapter: int) -> frozenset[str]:
+        """Every section's record holds its four words, but section 3's does not hold a2."""
+        return frozenset(f"{letter}{chapter - 1}" for letter in "abcd") - {"a2"}
+
+    events, meetings = hand_built_log()
+    with_its_meeting = lead_time_look(events, lambda: meetings, recorded_words)
+    del meetings[BOOK, 3, "a2"]  # what the reading log has of such a word: nothing
+    report = lead_time_look(events, lambda: meetings, recorded_words)
+    assert report["counts"]["words_left_out_not_in_their_sections_record"] == 1
+    assert report["primary"]["units"] == 29
+    assert rows_of(report["secondary"]["opened_by_arm"]) == {
+        "lead 0": (12, 29), "after": (3, 15), "none": (0, 15),
+    }  # fmt: skip
+    assert "all counted sections: 1 (drawn from their section's text" in format_report(report)
+    # the rule reads the record and the assignment only: whatever the reading log holds of the
+    # word, it is left out the same
+    assert with_its_meeting == report
+    # a word that is in its section's record and has no meeting still raises
+    del meetings[BOOK, 4, "b3"]
+    with pytest.raises(ValueError, match="no determinable outcome"):
+        lead_time_look(events, lambda: meetings, recorded_words)
+
+
+def test_only_a_word_of_a_recorded_sections_text_can_be_left_out_for_not_being_in_its_record():
+    def absent(book: str, chapter: int) -> frozenset[str]:
+        return frozenset()
+
+    assert words_not_in_their_record([word()], absent) == {("b", 1, "w")}
+    assert words_not_in_their_record([word()], lambda book, chapter: frozenset({"w"})) == set()
+    # a word from outside the book is in no section's text, and a section without a record
+    # says nothing of its words
+    assert words_not_in_their_record([word(in_text=False)], absent) == set()
+    assert words_not_in_their_record([word()], no_records) == set()
+
+
 def test_a_unit_without_a_determinable_outcome_raises():
     events, meetings = hand_built_log()
     del meetings[BOOK, 3, "a2"]
     with pytest.raises(ValueError, match="no determinable outcome"):
-        lead_time_look(events, lambda: meetings)
+        lead_time_look(events, lambda: meetings, no_records)

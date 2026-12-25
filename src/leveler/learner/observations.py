@@ -290,7 +290,14 @@ class Observation:
     @classmethod
     def from_dict(cls, data: dict) -> Observation:
         data = dict(data)
-        for key in ("answer_scale", "purpose", "selection", "follow_up", "screen_times"):
+        for key in (
+            "answer_scale",
+            "purpose",
+            "selection",
+            "follow_up",
+            "screen_times",
+            "distinct_word",
+        ):
             if key not in data:
                 raise ValueError(f"missing required key {key!r}")
         data["follow_up"] = FollowUp.from_dict(data["follow_up"])

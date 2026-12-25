@@ -12,8 +12,8 @@ record that changes no state (`RECORD_ONLY_KINDS`): a request for the cards due 
 nothing to show. An item flag (`item_flag`: a note for the developers) carries nothing for
 scheduling, cards or evidence; the state only keeps its key so that a resent flag is taken
 once. A section whose words were not assigned (`assignment_skipped`) changes one thing: a
-section that was not written yet is awaited (`LaneState.sections_awaited`), so that its words
-are assigned once it is.
+section that was not written yet, or whose text had no per-word record yet, is awaited
+(`LaneState.sections_awaited`), so that its words are assigned once it is ready.
 
 Every line about an item (`item_shown`, the three answer kinds, `answer_correction`) names its
 `answer_scale`. An item of today is on the four buttons (`observations.FOUR_BUTTON_SCALE`):
@@ -68,6 +68,10 @@ KIND_ITEM_FLAG = "item_flag"
 RECORD_ONLY_KINDS = frozenset({KIND_STUDY_NOW_NOTHING_DUE})
 # Why a section's assignment was skipped: the reader reached the end of the written text
 SKIPPED_NOT_WRITTEN_YET = "section_not_written_yet"
+# ... or the section is written but its text has no per-word record yet (`books/word_record.py`):
+# which word a position is, is not settled, so the section offers no card words
+SKIPPED_NO_WORD_RECORD = "section_has_no_word_record"
+SKIPPED_NOT_READY = frozenset({SKIPPED_NOT_WRITTEN_YET, SKIPPED_NO_WORD_RECORD})
 
 ITEM_CARD = "card"
 ITEM_PROBE = "probe"
@@ -222,8 +226,8 @@ class LaneState:
     def __init__(self) -> None:
         self.words: dict[str, TrackedWord] = {}
         self.assigned_sections: set[tuple[str, int]] = set()
-        # The sections that were not written yet when their words were to be assigned, and
-        # for which no assignment has been tried since.
+        # The sections that were not written yet, or had no per-word record yet, when their
+        # words were to be assigned, and for which no assignment has been tried since.
         self.sections_awaited: set[tuple[str, int]] = set()
         self.blocks: dict[str, Block] = {}
         self.block_of_section: dict[tuple[str, int], str] = {}
@@ -254,7 +258,7 @@ class LaneState:
 
     def _apply_assignment_skipped(self, event: dict) -> None:
         section = (event["book"], event["chapter"])
-        if event["reason"] == SKIPPED_NOT_WRITTEN_YET:
+        if event["reason"] in SKIPPED_NOT_READY:
             self.sections_awaited.add(section)
         else:
             self.sections_awaited.discard(section)

@@ -364,6 +364,13 @@ class Reader:
             self.record_key(path, chapter),
         )
 
+    def has_record(self, path: Path, chapter: int) -> bool:
+        """Whether the present text of section `chapter` of the book at `path` has its
+        per-word record (`books/word_record.py`)."""
+        title, body = self.chapters(path)[chapter]
+        paragraphs = [block.text for block in split_blocks(body, title) if not block.image]
+        return load_record(path, chapter, section_version(title, paragraphs)) is not None
+
     def record_key(self, path: Path, chapter: int) -> RecordKey | None:
         """Names the per-word record stored for section `chapter` of the book at `path`, as it
         is now (None without one)."""

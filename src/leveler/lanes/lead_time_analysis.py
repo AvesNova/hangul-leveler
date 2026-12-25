@@ -1,7 +1,14 @@
 """The look analysis of the card lead-time experiment (`docs/card_lead_time_plan.md`).
 
-Inputs: the lanes log (`word_lanes.jsonl` events) and, as a function that is called only at a
-look, where each word's first meeting in its own section is read from the reading log.
+Inputs: the lanes log (`word_lanes.jsonl` events), the distinct words of each section's per-word
+record and, as a function that is called only at a look, where each word's first meeting in its
+own section is read from the reading log.
+
+A word of a section's text that stands at no position of its section's record is left out of
+the primary analysis and of every secondary table, and counted (`words_not_in_their_record`):
+its card taught a word that does not stand in its section, so there is no meeting to measure.
+That is decided from the record and the assignment alone, never from an answer, a tap or any
+other outcome (owner's decision of 2026-12-25, before any look).
 
 A section counts once it was assigned under this design (its assignment's settings hold
 `lead_sections`; the assignments before the experiment do not) with a lead possible
@@ -39,6 +46,7 @@ from leveler.lanes.settings import (
     LANE_B,
     LANE_C,
     LANE_D,
+    POOL_IN_TEXT,
     TIMED_LANES,
 )
 from leveler.lanes.state import (
@@ -108,6 +116,7 @@ class AssignedWord:
     lead_sections: int | None
     forecast: float  # the logged chance its gloss is opened at a first meeting
     sections_before: int
+    in_text: bool  # drawn from the section's text (not from outside the book)
 
     @property
     def key(self) -> WordKey:
@@ -292,6 +301,7 @@ def assigned_words(
                     word["lead_sections"],
                     float(word["tap_chance"]),
                     section.sections_before,
+                    word["pool"] == POOL_IN_TEXT,
                 )
             )
     return words
@@ -314,16 +324,20 @@ def check_units(words: Sequence[AssignedWord]) -> list[AssignedWord]:
 
 def first_meetings_from_reading(
     reading_events: Sequence[ReadingEvent],
+    words_of_page: Callable[[ReadingEvent], Mapping[str, str]],
 ) -> dict[WordKey, FirstMeeting]:
     """Each word's first meeting in its own section, from the reviews the reading gives the
     scheduler (`page_reading_reviews`: glossed words and grammar-point members yield none).
+    `words_of_page`: a page's "shown" event -> word id -> the distinct word of each content
+    occurrence (`reading_evidence.page_words`): a word is the distinct word its card teaches,
+    so a meeting with another word of the same spelling is no meeting with it.
     The first meeting is the occurrence whose earliest review is first; it is opened when
     any of its reviews is a tap or a check."""
     from leveler.lanes.reading_reviews import page_reading_reviews
 
     occurrences: dict[WordKey, dict[tuple[str, str], list]] = {}
     for view in page_views(reading_events):
-        for review in page_reading_reviews(view):
+        for review in page_reading_reviews(view, words_of_page(view.shown)):
             key = review.book, review.chapter, review.word
             occurrences.setdefault(key, {}).setdefault(
                 (review.page_view, review.occurrence), []
@@ -335,6 +349,30 @@ def first_meetings_from_reading(
             any(review.outcome != NO_TAP for review in first), min(r.time for r in first)
         )
     return meetings
+
+
+def words_not_in_their_record(
+    words: Sequence[AssignedWord],
+    recorded_words: Callable[[str, int], frozenset[str] | None],
+) -> set[WordKey]:
+    """The words drawn from a section's text that stand at no position of that section's
+    per-word record: the code's analysis at the assignment read a word there that the record
+    says is another (or cut the text otherwise), so the card taught a word the section does not
+    hold and there is no meeting with it to measure. They are left out of every analysis of a
+    look and counted (owner's decision of 2026-12-25, before any look).
+
+    `recorded_words(book, chapter)`: the distinct words of the section's per-word records, of
+    its present text and of every earlier text it has had; None for a section without a record,
+    of which nothing is said here (its words stay in, and a word without a meeting raises).
+
+    The rule reads the record and the assignment only. It never reads an answer, a tap, a
+    reading or any other outcome, so it cannot select on what it is used to measure."""
+    left_out = set()
+    for word in words:
+        recorded = recorded_words(word.book, word.chapter) if word.in_text else None
+        if recorded is not None and word.word not in recorded:
+            left_out.add(word.key)
+    return left_out
 
 
 def _meetings_of(
@@ -606,13 +644,17 @@ def _seconds_rows(
 def lead_time_look(
     lane_events: Sequence[dict],
     read_first_meetings: Callable[[], Mapping[WordKey, FirstMeeting]],
+    recorded_words: Callable[[str, int], frozenset[str] | None],
 ) -> dict:
     """The report of the experiment as it stands. `read_first_meetings` is called only when
-    the look number is at least 1, never for the counts and health checks of look 0."""
+    the look number is at least 1, never for the counts and health checks of look 0.
+    `recorded_words`: see `words_not_in_their_record`; the words it leaves out are in none of
+    the look's analyses, and the report says how many they are over all counted sections."""
     health = check_log(lane_events)
     sections = counted_sections(lane_events)
     look = look_number(len(sections))
     everything = assigned_words(lane_events, sections)
+    left_out = words_not_in_their_record(everything, recorded_words)
     units_everywhere = check_units(everything)
     counts = {
         "units_per_stratum": dict(
@@ -624,6 +666,7 @@ def lead_time_look(
         "words_per_lane_and_first_card": dict(
             sorted(Counter(f"{word.lane}/{word.first_card}" for word in everything).items())
         ),
+        "words_left_out_not_in_their_sections_record": len(left_out),
     }
     report: dict = {
         "counted_sections": len(sections),
@@ -637,7 +680,7 @@ def lead_time_look(
     if look == 0:
         return report
     looked_at = sections[: SECTIONS_PER_LOOK * look]
-    words = assigned_words(lane_events, looked_at)
+    words = [word for word in assigned_words(lane_events, looked_at) if word.key not in left_out]
     units = check_units(words)
     meetings = read_first_meetings()
     unit_meetings = _meetings_of(units, meetings)
@@ -719,6 +762,11 @@ def format_report(report: dict) -> str:
             ["lane/first_card", "words"],
             [[k, str(n)] for k, n in counts["words_per_lane_and_first_card"].items()],
         ),
+        "",
+        "Words left out of every analysis of a look, all counted sections: "
+        f"{counts['words_left_out_not_in_their_sections_record']} (drawn from their section's "
+        "text but at no position of its per-word record: no meeting to measure; decided from "
+        "the record and the assignment alone)",
         "",
         "Health checks of the lanes log (all passed; a failure raises)",
         _table(

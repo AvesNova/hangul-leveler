@@ -85,7 +85,7 @@ def test_four_button_answers_round_trip_with_and_without_a_second_tap(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "key", ["answer_scale", "purpose", "selection", "follow_up", "screen_times"]
+    "key", ["answer_scale", "purpose", "selection", "follow_up", "screen_times", "distinct_word"]
 )
 def test_old_line_without_a_required_key_is_refused(tmp_path, key):
     data = make_observation().to_dict()
@@ -94,6 +94,17 @@ def test_old_line_without_a_required_key_is_refused(tmp_path, key):
     log.write_text(json.dumps(data) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match=f"missing required key '{key}'"):
         read_observations(log)
+
+
+def test_a_line_names_its_distinct_word_or_null_and_a_line_without_the_key_is_refused():
+    data = make_observation().to_dict()
+    assert data["distinct_word"] is None  # a spelling asked alone: no distinct word is named
+    assert Observation.from_dict(data).distinct_word is None
+    of_a_card = make_observation(distinct_word="krdict:102")
+    assert Observation.from_dict(json.loads(json.dumps(of_a_card.to_dict()))) == of_a_card
+    del data["distinct_word"]
+    with pytest.raises(ValueError, match="missing required key 'distinct_word'"):
+        Observation.from_dict(data)
 
 
 def test_duplicate_id_refused(tmp_path):

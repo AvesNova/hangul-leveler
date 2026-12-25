@@ -5,7 +5,8 @@ the section being read. Its back shows what the reader's popup will show for the
 is met there: the meaning the text's per-word record (`books/word_record.py`) holds for that
 position, as written. No model is called.
 
-The coming uses of a word are its content units, by lemma (as cards are keyed), in the sections
+The coming uses of a word are the content units that are that distinct word (as cards are
+keyed: another word of the same spelling is not a use of it), in the sections
 of the book that are written and lie after the reading point, in reading order. The back shows
 the stored meaning of the next coming use that has one. When a later coming use carries a
 clearly different meaning (`clearly_different`), the first such meaning is shown after it, and
@@ -144,7 +145,7 @@ class CardBacks:
         # card is shown often and a section is analysed slowly: the uses of a section are made
         # once for its text, its analysis and its stored meanings as they stand.
         self.sections: dict[tuple[Path, int], tuple[tuple, dict[str, tuple[WordUse, ...]]]] = {}
-        # (book file, section) -> (the revision of its stored meanings, the lemmas they hold)
+        # (book file, section) -> (the revision of its record, the distinct words with a meaning)
         self.stored: dict[tuple[Path, int], tuple[int | None, frozenset[str]]] = {}
 
     def back(
@@ -194,7 +195,7 @@ class CardBacks:
         the book costs one look at each section's stored lemmas."""
         written = len(self.reader.chapters(book_path))
         for chapter in range(min(first_section, written - 1), -1, -1):
-            if word not in self.stored_lemmas(book_path, chapter):
+            if word not in self.recorded_words(book_path, chapter):
                 continue
             for use in reversed(self.section_uses(book_path, chapter).get(word, ())):
                 behind = chapter < first_section or use.eojeol < first_eojeol
@@ -202,26 +203,27 @@ class CardBacks:
                     return use
         return None
 
-    def stored_lemmas(self, book_path: Path, chapter: int) -> frozenset[str]:
-        """The lemmas the section's stored word meanings hold, read once per revision of
-        their file."""
+    def recorded_words(self, book_path: Path, chapter: int) -> frozenset[str]:
+        """The distinct words the section's record holds a meaning of, read once per revision
+        of its file."""
         modified = record_revision(book_path, chapter)
         kept = self.stored.get((book_path, chapter))
         if kept is None or kept[0] != modified:
             record = stored_record(book_path, chapter)
             units = record.units.values() if record is not None else ()
-            lemmas = frozenset(
-                unit.dictionary_form
+            index = self.reader.lexicon(revision(self.reader.settings.lexicon)).words
+            words = frozenset(
+                index.canonical(unit.word)
                 for unit in units
                 if unit.word is not None and unit.meaning is not None
             )
-            kept = (modified, lemmas)
+            kept = (modified, words)
             self.stored[book_path, chapter] = kept
         return kept[1]
 
     def section_uses(self, book_path: Path, chapter: int) -> dict[str, tuple[WordUse, ...]]:
-        """lemma -> the content units with that lemma in section `chapter`, in reading order,
-        each with its stored meaning in context where the popup would show one."""
+        """distinct word -> the content units that are it in section `chapter`, in reading
+        order, each with its stored meaning in context where the popup would show one."""
         reader = self.reader
         title, body = reader.chapters(book_path)[chapter]
         made_from = (
@@ -243,7 +245,7 @@ class CardBacks:
                 place = layout.word_places[word_id]
                 surface = layout.paragraph_texts[place.paragraph][place.start : place.end]
                 use = WordUse(chapter, word_id, eojeol_of[word_id], surface, unit.meaning)
-                found.setdefault(unit.resolved.lemma, []).append(use)
-        uses = {lemma: tuple(of_lemma) for lemma, of_lemma in found.items()}
+                found.setdefault(unit.resolved.word, []).append(use)
+        uses = {word: tuple(of_word) for word, of_word in found.items()}
         self.sections[book_path, chapter] = (made_from, uses)
         return uses

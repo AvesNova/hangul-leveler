@@ -62,7 +62,7 @@ from threading import RLock, Thread
 from uuid import uuid4
 
 from leveler.app.card_back import SOURCE_DICTIONARY, CardBack, CardBacks
-from leveler.app.reader import Reader, ReadingLog
+from leveler.app.reader import Reader, ReadingLog, revision
 from leveler.app.word_candidates import WordCandidates
 from leveler.books.blocks import page_group_count
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, section_quiz
@@ -90,6 +90,7 @@ from leveler.lanes.settings import POOL_OUT_OF_TEXT, READING_REVIEW_LANE, LaneSe
 from leveler.lanes.state import (
     ITEM_CARD,
     ITEM_EXTRA,
+    SKIPPED_NO_WORD_RECORD,
     SKIPPED_NOT_WRITTEN_YET,
     TRIGGER_MENU,
     TRIGGER_SECTION_END,
@@ -115,7 +116,7 @@ from leveler.learner.observations import (
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.quiz_types import SCREENS_WITH_REVEAL, SCREENS_WITHOUT_REVEAL
 from leveler.learner.reading_events import read_reading_events
-from leveler.learner.reading_evidence import PageView, page_views
+from leveler.learner.reading_evidence import PageView, page_views, page_words
 from leveler.learner.screen_times import ScreenTimes, check_local_time
 from leveler.scheduling.fsrs7 import Grade
 from leveler.text.tags import KIND_CONTENT
@@ -242,14 +243,23 @@ class WordBlocks:
         """The state, rebuilt from the log the first time it is needed."""
         with self.lock:
             if self.loaded is None:
-                self.loaded = LaneState.from_log(self.log)
+                state = LaneState.from_log(self.log)
+                # a card word is compared as stored with the words of the texts that are read
+                index = self.reader.lexicon(revision(self.reader.settings.lexicon)).words
+                index.require_canonical([*state.words, *state.extra_words], str(self.log))
+                self.loaded = state
             return self.loaded
 
     def tracked_words(self) -> frozenset[str]:
-        """The words assigned to a lane. They are shown in word blocks only: no quiz draws
-        them."""
+        """The spellings of the words assigned to a lane. They are shown in word blocks only:
+        no quiz, which shows a spelling alone, draws them."""
         with self.lock:
-            return frozenset(self.state.words)
+            return frozenset(self.spelling(word) for word in self.state.words)
+
+    def spelling(self, word: str) -> str:
+        """The dictionary form of a tracked or extra word (the log names it by its distinct
+        word's identity): what a card shows."""
+        return self.reader.lexicon(revision(self.reader.settings.lexicon)).words.headword(word)
 
     def write(self, kind: str, time: datetime, **fields) -> dict:
         """Append one event to the log and take it into the state."""
@@ -527,7 +537,7 @@ class WordBlocks:
         if showing.answer_scale != FOUR_BUTTON_SCALE:
             raise ValueError("an item in a format that is no longer shown")
         if not showing.with_reveal:
-            return ShownItem(showing.id, showing.word, SCREENS_WITHOUT_REVEAL, None)
+            return ShownItem(showing.id, self.spelling(showing.word), SCREENS_WITHOUT_REVEAL, None)
         if showing.item == ITEM_EXTRA:
             meaning, dictionary_meaning = self.state.extra_items[showing.id].gloss, None
         else:  # a card: its back is what its line logged, whatever the text ahead is by now
@@ -538,7 +548,13 @@ class WordBlocks:
             else:
                 from_text = back["source"] != SOURCE_DICTIONARY
                 meaning, dictionary_meaning = back["meaning"], gloss if from_text else None
-        return ShownItem(showing.id, showing.word, SCREENS_WITH_REVEAL, meaning, dictionary_meaning)
+        return ShownItem(
+            showing.id,
+            self.spelling(showing.word),
+            SCREENS_WITH_REVEAL,
+            meaning,
+            dictionary_meaning,
+        )
 
     def step(self, block: Block, showing: Showing) -> Step:
         """The step that shows `showing`, with the item finished last before it in the block."""
@@ -789,8 +805,9 @@ class WordBlocks:
                 time=now.isoformat(timespec="milliseconds"),
                 source=f"{OBSERVATION_SOURCE}/{block.id}",
                 kind=KIND_VOCABULARY_ANSWER,
-                word=word.word,
+                word=self.spelling(word.word),
                 part_of_speech=word.part_of_speech,
+                distinct_word=word.word,
                 is_real_word=True,
                 answer_scale=FOUR_BUTTON_SCALE,
                 answer=answer,
@@ -886,7 +903,9 @@ class WordBlocks:
         extra = self.state.extra_items[showing.id]
         observation = None
         if self.record_evidence is not None:
-            observation = extra_observation(showing, block, extra, answer, self_grade, times, now)
+            observation = extra_observation(
+                showing, block, extra, self.spelling(extra.word), answer, self_grade, times, now
+            )
             self.record_evidence(observation)
         self.write(
             events.KIND_EXTRA_ANSWER,
@@ -987,8 +1006,10 @@ class WordBlocks:
             if not view.first_reading:
                 continue
             shown = view.shown
-            for occurrence, lemma in shown.lemmas.items():
-                word = state.words.get(lemma)
+            # the distinct word of each content occurrence, as the reading evidence reads it
+            words = page_words(shown, self.reader.units_of_shown_page)
+            for occurrence, identity in words.items():
+                word = state.words.get(identity)
                 if (
                     occurrence in view.counted_words
                     and word is not None
@@ -1000,7 +1021,7 @@ class WordBlocks:
                     self.write(
                         events.KIND_OUT_OF_TEXT_WORD_SEEN,
                         now,
-                        word=lemma,
+                        word=identity,
                         lane=word.lane,
                         book=shown.book,
                         chapter=shown.chapter,
@@ -1009,11 +1030,11 @@ class WordBlocks:
                         page_turned=view.completed_at.isoformat(),
                     )
             if not any(
-                lemma in state.words and state.words[lemma].lane == READING_REVIEW_LANE
-                for lemma in shown.lemmas.values()
+                identity in state.words and state.words[identity].lane == READING_REVIEW_LANE
+                for identity in words.values()
             ):
                 continue
-            for reading in page_reading_reviews(view):
+            for reading in page_reading_reviews(view, words):
                 word = state.words.get(reading.word)
                 if (
                     word is not None
@@ -1077,10 +1098,11 @@ class WordBlocks:
     # ---- assignment -----------------------------------------------------------------------
 
     def next_section_arrived(self, book_path: Path, chapter: int) -> bool:
-        """Whether the section after `chapter` was not written yet when its words were to be
-        assigned and is written now."""
+        """Whether the section after `chapter` was not ready (not written, or without its
+        per-word record) when its words were to be assigned and is ready now."""
         awaited = (book_path.parent.name, chapter + 1) in self.state.sections_awaited
-        return awaited and chapter + 1 < len(self.reader.chapters(book_path))
+        written = chapter + 1 < len(self.reader.chapters(book_path))
+        return awaited and written and self.candidates.has_record(book_path, chapter + 1)
 
     def assign_sections(
         self, book_path: Path, chapter: int, views: list[PageView], now: datetime
@@ -1090,7 +1112,10 @@ class WordBlocks:
         to the longest lead after it, each with the sections the reader still reads before it
         (`sections_before`). A section at or before `chapter` or one the reader has already
         been shown a page of has None: no lead is possible. The section right after `chapter`
-        not being written yet is logged as skipped; further ones are left for a later block."""
+        not being written yet is logged as skipped; further ones are left for a later block.
+        A written section whose text has no per-word record yet offers no words (which word a
+        position is, is not settled: `WordCandidates.has_record`): it is logged as skipped,
+        whichever section it is, and assigned by a later block once it has its record."""
         book = book_path.parent.name
         written = len(self.reader.chapters(book_path))
         opened = {view.shown.chapter for view in views if view.shown.book == book}
@@ -1101,6 +1126,9 @@ class WordBlocks:
             if section >= written:
                 if section <= chapter + 1:
                     self.skip_assignment(book, section, SKIPPED_NOT_WRITTEN_YET, now)
+                continue
+            if not self.candidates.has_record(book_path, section):
+                self.skip_assignment(book, section, SKIPPED_NO_WORD_RECORD, now)
                 continue
             late = section <= chapter or section in opened
             self.assign_section(book_path, section, None if late else section - chapter - 1, now)
@@ -1147,6 +1175,7 @@ def extra_observation(
     showing: Showing,
     block: Block,
     extra: ExtraItem,
+    spelling: str,
     answer: str,
     self_grade: str | None,
     times: ScreenTimes,
@@ -1164,8 +1193,9 @@ def extra_observation(
         time=now.isoformat(timespec="milliseconds"),
         source=f"{EXTRA_OBSERVATION_SOURCE}/{block.id}",
         kind=KIND_VOCABULARY_ANSWER,
-        word=extra.word,
+        word=spelling,
         part_of_speech=extra.part_of_speech,
+        distinct_word=extra.word,
         is_real_word=True,
         answer_scale=FOUR_BUTTON_SCALE,
         answer=answer,

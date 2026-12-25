@@ -18,9 +18,11 @@ from fastapi.testclient import TestClient
 
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
+from leveler.app.reader import revision
 from leveler.app.settings import AppSettings
 from leveler.app.word_block import Step, WordBlocks
 from leveler.books.blocks import page_group_count
+from leveler.books.word_record import SectionRecord, save_record
 from leveler.lanes.assignment import Candidate
 from leveler.lanes.block import block_generator, draw_next_item, recall_at
 from leveler.lanes.lead_time_analysis import check_log
@@ -32,10 +34,12 @@ from leveler.learner.observations import read_log
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.reading_events import ReadingEvent, read_reading_events
 from leveler.learner.screen_times import ScreenAction, ScreenTime, ScreenTimes
+from leveler.rewrite.meanings import DEFAULT_LANGUAGES, recorded_units
 from leveler.rewrite.run import write_book
 from leveler.scheduling.fsrs7 import STABILITY_MAX, Grade
+from leveler.text.lexicon.words import spelled
 from private_repo import current_format_repo
-from reading_snapshots import page_snapshot_fields
+from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 START = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
 BOOK = "story-rewrite"
@@ -64,8 +68,8 @@ class Clock:
 
 
 class FakeCandidates:
-    """Candidates from the test lexicon's ranked lemmas: forty a section, and four hundred
-    that are in no section."""
+    """Candidates from the test lexicon's ranked lemmas, each the word spelled so (the app of
+    these tests has no dictionary): forty a section, and four hundred that are in no section."""
 
     def __init__(self, lexicon) -> None:
         ranked = sorted(
@@ -74,15 +78,23 @@ class FakeCandidates:
             if any(entry.rank for entry in entries)
         )
         self.ranked = ranked[:2000]
-        # lemma -> eojeol position of its first occurrence in the next section, set by tests
+        # distinct word -> eojeol position of its first occurrence in the next section, set by
+        # tests
         self.first_occurrence_of: dict[str, int] = {}
         self.sections_before_of: dict[int, int] = {}  # chapter -> what in_text was asked with
+        # the sections whose text has no per-word record yet, set by tests
+        self.sections_without_record: set[int] = set()
 
     def candidate(self, number: int) -> Candidate:
         rank, lemma = self.ranked[number]
-        return Candidate(lemma, "NOUN", rank, 0.10 + 0.6 * ((number * 7) % 40) / 39, f"({lemma})")
+        tap_chance = 0.10 + 0.6 * ((number * 7) % 40) / 39
+        return Candidate(spelled(lemma), "NOUN", rank, tap_chance, f"({lemma})")
+
+    def has_record(self, book_path, chapter):
+        return chapter not in self.sections_without_record
 
     def in_text(self, book_path, chapter, tracked, sections_before=0):
+        assert self.has_record(book_path, chapter)
         self.sections_before_of[chapter] = sections_before
         numbers = range(40 * chapter, 40 * chapter + 40)
         found = [self.candidate(number) for number in numbers]
@@ -92,8 +104,8 @@ class FakeCandidates:
         found = [self.candidate(number) for number in range(1000, 1400)]
         return [c for c in found if c.word not in tracked]
 
-    def first_occurrences(self, book_path, chapter, lemmas, start=0):
-        return {w: at for w, at in self.first_occurrence_of.items() if w in lemmas and at >= start}
+    def first_occurrences(self, book_path, chapter, words, start=0):
+        return {w: at for w, at in self.first_occurrence_of.items() if w in words and at >= start}
 
     def book_lemmas(self, book_path):
         return set()
@@ -126,6 +138,20 @@ def write_sections(private: Path, sections: int) -> None:
     write_book(private / "books", "story", private / "run", records)
 
 
+def record_as_code_reads_it(reader, book: str) -> None:
+    """Write the per-word record of every section of `book` from the code's analysis alone,
+    with no model's answers: every position is what code reads it as."""
+    path = reader.books()[book]
+    lexicon = reader.lexicon(revision(reader.settings.lexicon))
+    for chapter in range(len(reader.chapters(path))):
+        analysed = reader.rendered_chapter(book, chapter, from_record=False)
+        entries = recorded_units(
+            analysed["layout"].paragraph_texts, analysed["units"], lexicon, {}, {}, Counter()
+        )
+        record = SectionRecord(analysed["version"], DEFAULT_LANGUAGES, None, None, entries)
+        save_record(path, chapter, record)
+
+
 def build_app(tmp_path, lexicon_path):
     private = current_format_repo(tmp_path / "external")
     settings = AppSettings(
@@ -148,10 +174,14 @@ def app(tmp_path, lexicon_path):
     return build_app(tmp_path, lexicon_path)
 
 
-def fake_blocks(app, lexicon) -> WordBlocks:
+def fake_blocks(app, lexicon, made_up_pages: bool = True) -> WordBlocks:
     """The real reading's word blocks with fake candidates, a clock the test moves, and no
-    fuzz (the draw that leaves an interval as it is)."""
+    fuzz (the draw that leaves an interval as it is). `made_up_pages`: the pages the tests log
+    (`read_page`) are no text of the book, and each word of one is read as the word spelled
+    so; without it a logged page is read as the reader reads it (from its text's record)."""
     blocks = app.state.word_blocks
+    if made_up_pages:
+        blocks.reader.units_of_shown_page = word_per_token_resolver
     blocks.candidates = FakeCandidates(lexicon)
     blocks.now = Clock()
     blocks.fuzz_draw = lambda: 0.5
@@ -196,14 +226,21 @@ def give(
     return blocks.answer(item.showing, answer, second, times)
 
 
+def word_on_show(blocks: WordBlocks, step: Step) -> str:
+    """The distinct word of the item a step shows, as the log names it (the page gets its
+    spelling alone)."""
+    return blocks.state.showings[step.item.showing].word
+
+
 def run_block(blocks: WordBlocks, step: Step, policy, seconds_per_item: float = 0.0) -> list[str]:
-    """Answer every item until the block is done; `policy(word)` gives (answer, self-grade).
-    Returns the words in the order shown."""
+    """Answer every item until the block is done; `policy(word)` gives (answer, self-grade)
+    for the distinct word on show. Returns the distinct words in the order shown."""
     shown = []
     while not step.done:
-        shown.append(step.item.word)
+        word = word_on_show(blocks, step)
+        shown.append(word)
         blocks.now.tick(seconds=seconds_per_item)
-        step = give(blocks, step, *policy(step.item.word))
+        step = give(blocks, step, *policy(word))
     return shown
 
 
@@ -216,10 +253,10 @@ def read_page(
     first_group=0,
     turned=True,
 ):
-    """Log a view of a page of `lemmas` (space-separated) shown now and turned `seconds` later
-    (not `turned`: left then, the app going to the background), with (seconds, kind, index of
-    the word) marks; the clock ends when the view does. Pages of one section must start at
-    different groups to be different text."""
+    """Log a view of a page of `lemmas` (the spellings of its words, space-separated) shown now
+    and turned `seconds` later (not `turned`: left then, the app going to the background),
+    with (seconds, kind, index of the word) marks; the clock ends when the view does. Pages of
+    one section must start at different groups to be different text."""
     words = {f"0:{index}": lemma for index, lemma in enumerate(lemmas)}
     common = dict(visit=uuid4(), page_view=uuid4(), book=BOOK, chapter=chapter, version="a" * 16)
     common |= dict(start=first_group, end=first_group + len(lemmas))
@@ -246,7 +283,7 @@ def block_with_cards_of(blocks: WordBlocks, count: int) -> tuple[Step, list[str]
     for word in blocks.state.words.values():
         if word.word not in keep:
             word.lane = "E"
-    if step.item.word not in keep:  # the item on screen when the others were taken away
+    if word_on_show(blocks, step) not in keep:  # the item on screen when the others were taken away
         step = give(blocks, step, *GOOD)
     return step, keep
 
@@ -314,6 +351,25 @@ def test_a_section_written_after_the_block_before_it_gets_a_block_for_its_words(
     run_block(blocks, step, lambda word: GOOD)
     assert blocks.start(BOOK, 2).done  # once: the section's words are assigned now
     assert len(logged(blocks, "block_start")) == 4
+
+
+def test_a_section_whose_text_has_no_per_word_record_yet_offers_no_card_words(blocks):
+    blocks.candidates.sections_without_record.add(1)
+    step = blocks.start(BOOK, 0)
+    assert [assignment["chapter"] for assignment in logged(blocks, "assignment")] == [0, 2]
+    skipped = logged(blocks, "assignment_skipped")
+    assert [(e["chapter"], e["reason"]) for e in skipped] == [(1, "section_has_no_word_record")]
+    assert blocks.state.sections_awaited == {(BOOK, 1)}
+    run_block(blocks, step, lambda word: GOOD)
+    assert blocks.start(BOOK, 0).done  # while it has no record: nothing more
+    blocks.candidates.sections_without_record.clear()  # its record is written
+    blocks.now.tick(hours=2)
+    assert not blocks.start(BOOK, 0).done  # the reader goes on: the section's words are assigned
+    assignment = logged(blocks, "assignment")[-1]
+    assert (assignment["chapter"], assignment["sections_before"]) == (1, 0)
+    assert not blocks.state.sections_awaited
+    assert len(logged(blocks, "assignment_skipped")) == 1
+    assert comparable(LaneState.from_log(blocks.log)) == comparable(blocks.state)
 
 
 def test_a_section_the_reader_has_already_opened_has_no_lead(blocks, app):
@@ -502,14 +558,14 @@ def test_a_card_failed_seven_times_keeps_coming_back_and_the_eighth_failure_sets
     before = len(logged(blocks, "item_shown")) - 1
     shown = []
     for failures in range(1, 8):
-        while step.item.word != keep:  # the fillers: nothing else is left in the block
-            shown.append(step.item.word)
+        while word_on_show(blocks, step) != keep:  # the fillers: nothing else is left
+            shown.append(word_on_show(blocks, step))
             blocks.now.tick(seconds=20)
             step = give(blocks, step, *FAMILIAR)
         shown.append(keep)
         blocks.now.tick(seconds=20)
         step = give(blocks, step, *AGAIN)
-        assert not step.done and step.item.word != keep
+        assert not step.done and word_on_show(blocks, step) != keep
         assert block.card_failures(keep) == failures
     assert shown.count(keep) == 7 and not logged(blocks, "card_set_aside")
     # two extra items between any two showings, each a word of its own
@@ -534,7 +590,7 @@ def test_a_card_failed_seven_times_keeps_coming_back_and_the_eighth_failure_sets
     for _ in range(2):  # the two fillers before the eighth showing
         blocks.now.tick(seconds=20)
         step = give(blocks, step, *FAMILIAR)
-    assert step.item.word == keep
+    assert word_on_show(blocks, step) == keep and step.item.word == blocks.spelling(keep)
     memory_before = blocks.state.words[keep].memory
     blocks.now.tick(seconds=20)
     failed_at = blocks.now()
@@ -584,7 +640,7 @@ def answers_in_turn(word: str, answers: list) -> callable:
 
 def test_a_typical_new_card_fails_comes_back_when_due_and_then_waits_for_hours(blocks):
     step, keep = block_with_cards_of(blocks, 3)
-    failed = step.item.word
+    failed = word_on_show(blocks, step)
     policy = answers_in_turn(failed, [AGAIN, GOOD])
     shown = run_block(blocks, step, policy, seconds_per_item=20.0)
     # two other items, forty seconds: the failed card (interval 36 seconds) is due
@@ -617,7 +673,7 @@ def test_a_typical_new_card_fails_comes_back_when_due_and_then_waits_for_hours(b
 
 def test_a_card_that_falls_due_during_the_reading_is_left_when_the_return_is_closer(blocks):
     step, _ = block_with_cards_of(blocks, 3)
-    failed = step.item.word
+    failed = word_on_show(blocks, step)
     run_block(blocks, step, answers_in_turn(failed, [AGAIN, GOOD]), seconds_per_item=20.0)
     memory = blocks.state.words[failed].memory
     # the next block starts 20 minutes before the card is due; the return is 30 minutes away
@@ -667,10 +723,10 @@ def test_a_single_failed_card_gets_extra_items_until_it_can_be_shown_again(block
     step = give(blocks, step, *AGAIN)  # due 36 seconds later; no probe is due
     shown = [keep]
     for _ in range(2):  # two other items, forty seconds: spaced, and due
-        shown.append(step.item.word)
+        shown.append(word_on_show(blocks, step))
         blocks.now.tick(seconds=20)
         step = give(blocks, step, *FAMILIAR)
-    shown.append(step.item.word)
+    shown.append(word_on_show(blocks, step))
     assert shown[3] == keep and len(set(shown)) == 3  # never the same word twice running
     assert shown_lines(blocks, before) == [("extra", "extra")] * 2 + [("card", "due")]
     first, second = logged(blocks, "item_shown")[before : before + 2]
@@ -690,7 +746,8 @@ def test_a_single_failed_card_gets_extra_items_until_it_can_be_shown_again(block
         assert extra["word"] == line["word"] and line["word"] not in blocks.state.words
         assert extra["pool_size"] == len(pool) - number
         assert extra["selection_probability"] == 1 / extra["pool_size"]
-        assert extra["gloss"] == f"({line['word']})" and extra["part_of_speech"] == "NOUN"
+        assert extra["gloss"] == f"({blocks.spelling(line['word'])})"
+        assert extra["part_of_speech"] == "NOUN"
         # whether it has a reveal was drawn when it was shown, with the chance logged
         assert extra["with_reveal_probability"] == (0.30 if line["with_reveal"] else 0.70)
         assert "verified" not in extra and "with_reveal" not in extra
@@ -706,7 +763,9 @@ def test_a_single_failed_card_gets_extra_items_until_it_can_be_shown_again(block
     # its answers are quiz evidence like any other, and say where they come from
     evidence = read_log(app.state.settings.observations).observations
     extras = [o for o in evidence if o.source.startswith("word-block-extra/")]
-    assert [o.word for o in extras] == shown[1:3]
+    # each names the spelling that was shown and the distinct word it is evidence about
+    assert [o.word for o in extras] == [blocks.spelling(word) for word in shown[1:3]]
+    assert [o.distinct_word for o in extras] == shown[1:3]
     for observation, answer, line in zip(extras, answers, (first, second), strict=True):
         assert observation.id == answer["observation"] == f"word-block-extra-{line['showing']}"
         assert observation.kind == "vocabulary_answer" and observation.answer == "familiar"
@@ -754,7 +813,7 @@ def test_extra_items_have_no_limit_and_about_three_in_ten_have_a_reveal(blocks):
     step = give(blocks, step, *AGAIN)
     sent = []
     for _ in range(45):
-        assert not step.done and step.item.word != keep
+        assert not step.done and word_on_show(blocks, step) != keep
         sent.append(step.to_dict()["item"])
         step = give(blocks, step, *GOOD)
     lines = logged(blocks, "item_shown")[before:-1]
@@ -768,7 +827,7 @@ def test_extra_items_have_no_limit_and_about_three_in_ten_have_a_reveal(blocks):
     # time passes: after one more filler the card is due, and shown
     blocks.now.tick(seconds=40)
     step = give(blocks, step, *GOOD)
-    assert step.item.word == keep and step.item.screens == WITH_REVEAL
+    assert word_on_show(blocks, step) == keep and step.item.screens == WITH_REVEAL
     assert give(blocks, step, *GOOD).done
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "nothing_left" and end["showings"] == before + 47
@@ -884,7 +943,9 @@ def test_an_extra_item_can_be_corrected_and_the_correction_reaches_the_evidence(
     memories = {word.word: word.memory for word in blocks.state.words.values()}
     blocks.correct(showing, "answer", "known", 1, CORRECTED_AT)
     (line,) = logged(blocks, "answer_correction")
-    assert (line["item"], line["lane"], line["word"]) == ("extra", None, extra_step.item.word)
+    extra_word = blocks.state.showings[showing].word
+    assert (line["item"], line["lane"], line["word"]) == ("extra", None, extra_word)
+    assert extra_step.item.word == blocks.spelling(extra_word)
     assert (line["old"], line["new"], line["answer"]) == ("unknown", "known", "known")
     assert line["answer_scale"] == FOUR_BUTTONS and "format" not in line
     assert blocks.state.showings[showing].answer == "known"
@@ -926,7 +987,7 @@ def test_a_word_read_early_in_the_next_section_is_left_for_the_reading(
     blocks, lane, first_occurrence, outcome
 ):
     step, _ = block_with_cards_of(blocks, 3)
-    failed = step.item.word
+    failed = word_on_show(blocks, step)
     run_block(blocks, step, answers_in_turn(failed, [AGAIN, GOOD]), seconds_per_item=20.0)
     memory = blocks.state.words[failed].memory  # the same memory state in every case
     blocks.state.words[failed].lane = lane
@@ -1013,7 +1074,7 @@ def test_no_amount_of_time_ends_a_block(blocks):
     expected = logged(blocks, "block_start")[0]
     shown = []
     while not step.done:
-        shown.append(step.item.word)
+        shown.append(word_on_show(blocks, step))
         blocks.now.tick(minutes=20)  # twenty minutes pass before every answer
         step = give(blocks, step, *GOOD, milliseconds_per_screen=300_000)  # five minutes a screen
     state = blocks.state
@@ -1048,7 +1109,7 @@ def test_the_reader_can_leave_a_block_and_what_is_left_stays_due(blocks):
     assert end["reason"] == "left_by_reader" and end["left"]["new_cards"] > 10
     # the cards the block had shown: the failed one, and the one left on show
     reasons = {card["word"]: card["reason"] for card in end["cards_left"]}
-    assert reasons == {failed: "spacing", step.item.word: "on_show_unanswered"}
+    assert reasons == {failed: "spacing", word_on_show(blocks, step): "on_show_unanswered"}
     assert blocks.start(BOOK, 0).done
     assert not blocks.start(BOOK, 1).done
 
@@ -1230,7 +1291,7 @@ def test_lane_c_readings_are_reviews_and_lane_b_never_hears_of_reading(blocks):
     blocks.now.tick(hours=2)
     page_start = blocks.now()
     # the lane C word twice (the second time tapped, 45 seconds in), lane B's once
-    lemmas = [reviewed, untold, waiting, reviewed, "끝"]
+    lemmas = [*map(blocks.spelling, (reviewed, untold, waiting, reviewed)), "끝"]
     shown = read_page(blocks, 1, lemmas, marks=[(45.0, "tap", 3)], seconds=60.0)
     blocks.now.tick(days=1)  # the block is taken the next day: the lapsed word is due by then
     run_block(blocks, blocks.start(BOOK, 1), lambda word: GOOD)
@@ -1269,8 +1330,8 @@ def test_two_reading_reviews_never_share_a_time(blocks):
     reviewed = words_of(blocks, "C", chapter=0)[0]
     blocks.now.tick(hours=1)
     # read with the page left open, then turned at once on coming back: one moment for all
-    read_page(blocks, 1, [reviewed, reviewed, reviewed], seconds=6.0, turned=False)
-    read_page(blocks, 1, [reviewed, reviewed, reviewed], seconds=0.0)
+    read_page(blocks, 1, [blocks.spelling(reviewed)] * 3, seconds=6.0, turned=False)
+    read_page(blocks, 1, [blocks.spelling(reviewed)] * 3, seconds=0.0)
     blocks.start(BOOK, 1)
     reviews = logged(blocks, "reading_review")
     times = [datetime.fromisoformat(review["review_time"]) for review in reviews]
@@ -1288,7 +1349,7 @@ def test_an_out_of_text_word_that_turns_up_in_a_read_page_is_logged_and_keeps_it
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     stray = words_of(blocks, "E")[0]
     blocks.now.tick(hours=1)
-    read_page(blocks, 1, [stray, "끝", stray])
+    read_page(blocks, 1, [blocks.spelling(stray), "끝", blocks.spelling(stray)])
     blocks.start(BOOK, 1)
     (seen,) = logged(blocks, "out_of_text_word_seen")
     assert (seen["word"], seen["lane"], seen["chapter"]) == (stray, "E", 1)
@@ -1327,7 +1388,7 @@ def test_every_word_is_probed_once_a_card_by_a_review_and_a_probe_item_reaches_n
     step = blocks.start(BOOK, 1)
     policy = first_time_then_good(FAMILIAR)
     while not step.done:
-        word = state.words[step.item.word]
+        word = state.words[word_on_show(blocks, step)]
         showing = state.showings[step.item.showing]
         if word.lane in "DE":  # a probe item: the first tap alone, straight to the next item
             assert (showing.item, showing.with_reveal, showing.probe) == ("probe", False, False)
@@ -1339,7 +1400,7 @@ def test_every_word_is_probed_once_a_card_by_a_review_and_a_probe_item_reaches_n
             assert (showing.item, showing.with_reveal) == ("card", True)
             assert step.item.screens == WITH_REVEAL and step.item.meaning == word.gloss
         blocks.now.tick(seconds=5)
-        step = give(blocks, step, *policy(step.item.word))
+        step = give(blocks, step, *policy(word.word))
     assert all(state.words[word].probe_done for word in first_forty)  # every started word
     probes = logged(blocks, "probe_answer")
     assert len(probes) == 36 and {probe["answer"] for probe in probes} == {"familiar"}
@@ -1411,7 +1472,8 @@ def test_the_state_is_rebuilt_from_the_log_and_a_block_goes_on_after_a_restart(b
     run_block(blocks, blocks.start(BOOK, 0), lambda word: AGAIN if hash(word) % 2 else GOOD)
     reviewed = words_of(blocks, "C", chapter=0)[0]
     blocks.now.tick(hours=3)
-    read_page(blocks, 1, [reviewed, "끝"], marks=[(10.0, "tap", 0), (12.0, "check", 0)])
+    page = [blocks.spelling(reviewed), "끝"]
+    read_page(blocks, 1, page, marks=[(10.0, "tap", 0), (12.0, "check", 0)])
     step = blocks.start(BOOK, 1)  # the server stops with an item on show
     assert comparable(LaneState.from_log(blocks.log)) == comparable(blocks.state)
 
@@ -1533,8 +1595,8 @@ def test_time_with_the_page_hidden_is_logged_and_not_counted_as_time_on_the_card
 
 
 def until_on_show(blocks: WordBlocks, step: Step, word: str, seconds_per_item=20.0) -> Step:
-    """Answer the items on show (Good) until `word` is the one on show."""
-    while step.item.word != word:
+    """Answer the items on show (Good) until the distinct word `word` is the one on show."""
+    while word_on_show(blocks, step) != word:
         blocks.now.tick(seconds=seconds_per_item)
         step = give(blocks, step, *GOOD)
     return step
@@ -1554,7 +1616,7 @@ def test_a_later_showing_of_a_card_is_the_same_item_graded_by_its_two_taps(
     blocks, app, taps, grade, other, other_grade
 ):
     step, keep = block_with_cards_of(blocks, 3)
-    word, first_showing = step.item.word, step.item.showing
+    word, first_showing = word_on_show(blocks, step), step.item.showing
     first_item = step.item
     assert first_item.screens == WITH_REVEAL
     blocks.now.tick(seconds=5)
@@ -1562,7 +1624,11 @@ def test_a_later_showing_of_a_card_is_the_same_item_graded_by_its_two_taps(
     make_probes_due(blocks, 2, keep)  # so that the block goes on after the card
     # the word's second showing: the same item as the first, but for its id
     item = step.item
-    assert (item.word, item.screens, item.meaning) == (word, WITH_REVEAL, first_item.meaning)
+    assert (item.word, item.screens, item.meaning) == (
+        blocks.spelling(word),
+        WITH_REVEAL,
+        first_item.meaning,
+    )
     assert item.meaning == blocks.state.words[word].gloss
     before = blocks.state.words[word].memory
     evidence_before = read_log(app.state.settings.observations).observations
@@ -1701,12 +1767,12 @@ def test_a_corrected_card_is_reviewed_again_as_if_the_new_grade_was_given_then(
     blocks, app, first, field, new, grade
 ):
     step, keep = block_with_cards_of(blocks, 4)
-    word = step.item.word
+    word = word_on_show(blocks, step)
     others = set(keep) - {word}
     blocks.now.tick(seconds=5)
     answered_at = blocks.now()
     following = give(blocks, step, *first)
-    assert following.item.word in others
+    assert word_on_show(blocks, following) in others
     uncorrected = blocks.state.words[word].memory
     blocks.now.tick(seconds=20)  # the correction comes later; the review keeps its own time
     for _ in range(2):  # sent twice: taken once
@@ -1767,10 +1833,10 @@ def test_a_corrected_card_is_reviewed_again_as_if_the_new_grade_was_given_then(
 
 def test_a_correction_of_a_later_review_starts_from_the_memory_before_it(blocks):
     step, _ = block_with_cards_of(blocks, 3)
-    keep = step.item.word
+    keep = word_on_show(blocks, step)
     blocks.now.tick(seconds=5)
     second = give(blocks, step, *AGAIN)
-    while second.item.word != keep:  # the two other cards, then the failed one comes back
+    while word_on_show(blocks, second) != keep:  # the two other cards, then the failed one
         blocks.now.tick(seconds=5)
         second = give(blocks, second, *GOOD)
     before = blocks.state.words[keep].memory
@@ -1786,7 +1852,7 @@ def test_a_correction_of_a_later_review_starts_from_the_memory_before_it(blocks)
     assert elapsed_days == pytest.approx((answered_at - before.last_review).total_seconds() / 86400)
     assert elapsed_days > 36 / 86400  # it came back when it was due
     # the first showing can no longer be changed: the word was reviewed again since
-    assert third.item.word != keep
+    assert word_on_show(blocks, third) != keep
     with pytest.raises(ValueError, match="reviewed again"):
         blocks.correct(step.item.showing, "answer", "known", 2, CORRECTED_AT)
     assert len(logged(blocks, "answer_correction")) == 1
@@ -1821,7 +1887,7 @@ def test_both_taps_of_the_last_item_can_be_changed_to_any_of_their_buttons(block
     is still Again (the second tap holds the grade down); with the second changed too the
     card is Good, as if that had been tapped at first."""
     step, _ = block_with_cards_of(blocks, 2)
-    showing, word = step.item.showing, step.item.word
+    showing, word = step.item.showing, word_on_show(blocks, step)
     blocks.now.tick(seconds=5)
     answered_at = blocks.now()
     give(blocks, step, *AGAIN)
@@ -1838,7 +1904,7 @@ def test_both_taps_of_the_last_item_can_be_changed_to_any_of_their_buttons(block
     assert LaneState.from_log(blocks.log).words[word].memory == expected
     # the learner's evidence reads the same: known, and known after the meaning
     evidence = read_log(app.state.settings.observations)
-    observation = next(o for o in evidence.observations if o.word == word)
+    observation = next(o for o in evidence.observations if o.distinct_word == word)
     assert (observation.answer, observation.follow_up.self_grade) == GOOD
     # any button of either tap: a guess that was right is Hard, and wrong after all is Again
     blocks.correct(showing, "answer", "guess", 3, CORRECTED_AT)
@@ -1850,7 +1916,7 @@ def test_both_taps_of_the_last_item_can_be_changed_to_any_of_their_buttons(block
     with pytest.raises(ValueError):  # no second tap outside its two buttons
         blocks.correct(showing, "self_grade", "maybe", 5, CORRECTED_AT)
     observation = next(
-        o for o in read_log(app.state.settings.observations).observations if o.word == word
+        o for o in read_log(app.state.settings.observations).observations if o.distinct_word == word
     )
     assert (observation.answer, observation.follow_up.self_grade) == ("guess", "unknown")
 
@@ -1864,10 +1930,10 @@ def test_a_corrected_probe_item_changes_its_logged_tap_and_a_card_probe_its_revi
     policy = first_time_then_good(FAMILIAR)
     corrected = {}  # the kind of item -> a showing of it that was a probe
     while not step.done:
-        word = state.words[step.item.word]
+        word = state.words[word_on_show(blocks, step)]
         showing = state.showings[step.item.showing]
         blocks.now.tick(seconds=5)
-        step = give(blocks, step, *policy(step.item.word))
+        step = give(blocks, step, *policy(word.word))
         is_probe = showing.item == "probe" or showing.probe
         if not is_probe or showing.item in corrected:
             continue
@@ -1958,10 +2024,11 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
     # reveal and one without, whatever the item is (a new card, a card that is a probe, ...)
     bare = Counter()
     for showing, item in items.items():
-        word = blocks.state.words[item["word"]]
+        word = blocks.state.words[shown[showing]["word"]]
+        assert item["word"] == blocks.spelling(word.word)  # the page gets the spelling
         text = json.dumps(item, ensure_ascii=False).replace(showing, "ID")
         text = text.replace(json.dumps(word.gloss, ensure_ascii=False), '"MEANING"')
-        bare[text.replace(word.word, "WORD")] += 1
+        bare[text.replace(item["word"], "WORD")] += 1
         reveals = shown[showing]["with_reveal"]
         assert reveals == (shown[showing]["item"] == "card")
         assert item["follow_up"]["screens"] == (list(WITH_REVEAL) if reveals else ["answer"])
@@ -2008,7 +2075,8 @@ def test_every_item_is_one_of_two_shapes_and_never_says_what_kind_it_is(blocks, 
         return reply.json()["item"]
 
     first = client.get(url).json()["item"]
-    assert first == step.to_dict()["item"] and first["word"] == keep
+    front = blocks.spelling(keep)  # what the card shows of the word
+    assert first == step.to_dict()["item"] and first["word"] == front
     gloss = blocks.state.words[keep].gloss
     assert first["follow_up"] == {
         "screens": ["answer", "reveal"],
@@ -2020,7 +2088,7 @@ def test_every_item_is_one_of_two_shapes_and_never_says_what_kind_it_is(blocks, 
     # extra items, until an extra item was seen with and without a reveal
     kinds = Counter()
     while len(kinds) < 3 or min(kinds.values()) < 4:
-        assert item["word"] != keep
+        assert item["word"] != front
         showing = blocks.state.showings[item["showing"]]
         kinds[showing.item, item["follow_up"]["meaning"] is not None] += 1
         item = answer(item, *FAMILIAR)
@@ -2029,7 +2097,7 @@ def test_every_item_is_one_of_two_shapes_and_never_says_what_kind_it_is(blocks, 
     blocks.now.tick(seconds=40)
     item = answer(item, *FAMILIAR)
     # the same card again: the same item as its first showing, but for the id
-    assert item["word"] == keep and item["follow_up"] == first["follow_up"]
+    assert item["word"] == front and item["follow_up"] == first["follow_up"]
     assert bare_item(item, gloss) == bare_item(first, gloss)
     assert answer(item, *GOOD) is None  # known: due after the reading, the block is over
 
@@ -2065,7 +2133,7 @@ def test_a_card_looks_the_same_whatever_its_lane_its_timing_arm_and_its_showing(
             arms[word.memory is None].add((word.lane, word.first_card))
             assert not HIDDEN.search(json.dumps(item, ensure_ascii=False))
         blocks.now.tick(seconds=5)
-        step = give(blocks, step, *policy(step.item.word))
+        step = give(blocks, step, *policy(showing.word))
     # every lane with cards, pre-taught and not, first showing and later ones: one JSON
     expected = {("A", None), ("B", "after"), ("C", "after"), ("B", "lead")}
     assert expected <= arms[True] == arms[False]
@@ -2079,7 +2147,7 @@ def test_the_page_posts_both_taps_of_a_repeated_card_and_a_correction_of_them(bl
     item = client.get(url).json()["item"]
     cards_before = len(logged(blocks, "card_answer"))
     reply = client.post("/reader/word-block/answer", json=posted_answer(item, *AGAIN))
-    while reply.json()["item"]["word"] != keep:
+    while reply.json()["item"]["word"] != blocks.spelling(keep):
         blocks.now.tick(seconds=20)
         body = posted_answer(reply.json()["item"], *FAMILIAR)
         reply = client.post("/reader/word-block/answer", json=body)
@@ -2170,9 +2238,11 @@ def test_the_page_flags_an_item_on_show_and_the_one_before_and_a_flag_is_a_note_
     assert response.headers["cache-control"] == "no-store"
     client.post("/reader/word-block/flag", json=flag_body(first, 1))  # sent twice: logged once
     (line,) = logged(blocks, "item_flag")
+    flagged_word = blocks.state.showings[first["showing"]].word
+    assert first["word"] == blocks.spelling(flagged_word)
     assert (line["showing"], line["word"], line["flagged"], line["note"]) == (
         first["showing"],
-        first["word"],
+        flagged_word,
         True,
         None,
     )
@@ -2403,7 +2473,7 @@ def test_card_answers_are_quiz_evidence_and_the_fit_takes_nothing_else(blocks, a
     without_extra_items(blocks)  # cards and probes only
     run_block(blocks, blocks.start(BOOK, 0), mixed)
     blocks.now.tick(days=7, minutes=1)
-    read_page(blocks, 1, [words_of(blocks, "C", chapter=0)[0], "끝"])
+    read_page(blocks, 1, [blocks.spelling(words_of(blocks, "C", chapter=0)[0]), "끝"])
     run_block(blocks, blocks.start(BOOK, 1), mixed)
     kinds = Counter(event["kind"] for event in read_events(blocks.log))
     assert kinds["probe_answer"] and kinds["reading_review"] and kinds["assignment"] == 3
@@ -2421,7 +2491,8 @@ def test_card_answers_are_quiz_evidence_and_the_fit_takes_nothing_else(blocks, a
     assert [o.id for o in log.observations] == [card["observation"] for card in cards]
     for observation, card in zip(log.observations, cards, strict=True):
         assert observation.kind == "vocabulary_answer" and observation.purpose == "general"
-        assert (observation.word, observation.answer) == (card["word"], card["answer"])
+        assert (observation.distinct_word, observation.answer) == (card["word"], card["answer"])
+        assert observation.word == blocks.spelling(card["word"])  # the spelling that was shown
         assert observation.answer_scale == FOUR_BUTTONS
         assert observation.follow_up.self_grade == card["self_grade"]
         assert observation.follow_up.path == "self_test" and observation.is_real_word
@@ -2440,8 +2511,8 @@ def test_card_answers_are_quiz_evidence_and_the_fit_takes_nothing_else(blocks, a
     assert len(quiz) == len(cards)
     carded = {card["word"] for card in every_card}
     probed_only = {e["word"] for e in logged(blocks, "probe_answer")} - carded
-    with_evidence = {index.headword(word) for word in learner.rows}
-    assert carded & with_evidence  # the fit's words are compared by their spelling
+    with_evidence = set(learner.rows)  # the fit books a card under the distinct word it names
+    assert carded & with_evidence
     assert probed_only and not probed_only & with_evidence
 
 
@@ -2505,19 +2576,32 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     )
     app = create_app(settings, load_quiz_bank=lambda: bank)
     candidates = app.state.word_blocks.candidates
+    assert not candidates.has_record(path, 0)
+    record_as_code_reads_it(app.state.reader, BOOK)  # a section offers words once it has one
+    assert candidates.has_record(path, 0)
 
-    found, excluded = candidates.in_text(path, 0, tracked={"읽다"})
+    index = app.state.reader.lexicon(revision(settings.lexicon)).words
+
+    def identity(spelling: str) -> str:
+        """The distinct word of a spelling the test's dictionary has (one word each)."""
+        (word,) = index.words(spelling)
+        return word.identity
+
+    school, friend, meet, wear, read = map(identity, ("학교", "친구", "만나다", "입다", "읽다"))
+    assert school == "krdict:1"  # named by the dictionary's own id of its entry
+    found, excluded = candidates.in_text(path, 0, tracked={read})
     by_word = {candidate.word: candidate for candidate in found}
-    assert {"학교", "친구", "만나다", "입다"} <= set(by_word)
-    assert "민지" not in by_word  # a name
-    assert "가운" not in by_word  # shown with an English gloss
-    assert "읽다" not in by_word  # tracked already
-    assert "책" not in by_word  # no dictionary meaning in the test's dictionary
+    spellings = {index.headword(word) for word in by_word}
+    assert {school, friend, meet, wear} <= set(by_word)
+    assert "민지" not in spellings  # a name
+    assert "가운" not in spellings  # shown with an English gloss
+    assert "읽다" not in spellings and read not in by_word  # tracked already
+    assert "책" not in spellings  # no dictionary meaning in the test's dictionary
     assert excluded["already_tracked"] == 1 and excluded["shown_with_english_gloss"] == 1
     assert excluded["no_dictionary_meaning"] >= 1
-    assert by_word["친구"].plan_group == "kept" and by_word["학교"].plan_group is None
-    assert by_word["학교"].gloss == "school"
-    assert by_word["학교"].frequency_rank == candidates.frequency_rank("학교")
+    assert by_word[friend].plan_group == "kept" and by_word[school].plan_group is None
+    assert by_word[school].gloss == "school"
+    assert by_word[school].frequency_rank == candidates.frequency_rank("학교")
     assert all(0.0 <= candidate.tap_chance <= 1.0 for candidate in found)
     # the word block and the reader page give the same number for the same word: one scoring,
     # the word's first use in the section, after the sections before it
@@ -2529,7 +2613,7 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
         first_baseline: dict[str, float] = {}
         for word in page["words"].values():
             if word["baseline"] is not None:
-                first_baseline.setdefault(word["lemma"], word["baseline"])
+                first_baseline.setdefault(word["word"], word["baseline"])
         in_chapter, _ = candidates.in_text(path, chapter, tracked=set())
         for candidate in in_chapter:
             assert candidate.tap_chance == pytest.approx(1 - first_baseline[candidate.word])
@@ -2540,23 +2624,23 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     # next meeting of a word is then in its own section
     next_now, _ = candidates.in_text(path, 1, tracked=set(), sections_before=0)
     next_later, left_out = candidates.in_text(path, 1, tracked=set(), sections_before=1)
-    assert "학교" in {candidate.word for candidate in next_now}
-    assert "학교" not in {candidate.word for candidate in next_later}
+    assert school in {candidate.word for candidate in next_now}
+    assert school not in {candidate.word for candidate in next_later}
     assert left_out["occurs_in_a_section_read_before"] >= 1
     assert "occurs_in_a_section_read_before" not in candidates.in_text(path, 1, set())[1]
 
     outside = candidates.out_of_text(path, tracked=set())
-    assert [candidate.word for candidate in outside] == ["하늘"]
+    assert [candidate.word for candidate in outside] == [spelled("하늘")]  # in no dictionary
     assert outside[0].gloss == "sky" and 0.0 <= outside[0].tap_chance <= 1.0
     assert {"바다", "나무", "학교"} <= candidates.book_lemmas(path)
 
     # where a word is first read in a section, in eojeol as the reader pages the section
-    wanted = {"학교", "친구", "읽다", "가운", "하늘"}
+    wanted = {school, friend, read, identity("가운"), spelled("하늘")}
     positions = candidates.first_occurrences(path, 0, wanted)
-    assert set(positions) == {"학교", "친구", "읽다"}  # not the glossed word, not an absent one
-    assert positions["친구"] == positions["학교"] + 1  # its first use, not the second
+    assert set(positions) == {school, friend, read}  # not the glossed word, not an absent one
+    assert positions[friend] == positions[school] + 1  # its first use, not the second
     title, body = app.state.reader.chapters(path)[0]
-    assert positions["읽다"] == page_group_count(body, title) - 1  # the section's last eojeol
+    assert positions[read] == page_group_count(body, title) - 1  # the section's last eojeol
     assert candidates.first_occurrences(path, 5, wanted) == {}  # no such section
     assert (settings.cache_dir / "word-block" / "chapter-lemmas.json").is_file()
 

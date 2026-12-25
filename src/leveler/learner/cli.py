@@ -93,21 +93,49 @@ def _reading_summary(args: argparse.Namespace) -> None:
 
 
 def _lead_time_look(args: argparse.Namespace) -> None:
+    from leveler.app.reader import Reader, revision
+    from leveler.app.settings import AppSettings
     from leveler.app.word_block import LOG_FILE
+    from leveler.books.word_record import section_words
     from leveler.lanes.lead_time_analysis import (
         first_meetings_from_reading,
         format_report,
         lead_time_look,
     )
-    from leveler.lanes.state import read_events
+    from leveler.lanes.state import KIND_ASSIGNMENT, read_events
     from leveler.learner.reading_events import read_reading_events
+    from leveler.learner.reading_evidence import page_words
 
     reader_directory = args.private_repo / "reader"
     lane_log = args.lane_log or reader_directory / LOG_FILE
     reading_log = args.reading_log or reader_directory / "events.jsonl"
-    report = lead_time_look(
-        read_events(lane_log), lambda: first_meetings_from_reading(read_reading_events(reading_log))
+    reader = Reader(AppSettings(private_repo=args.private_repo))
+
+    def first_meetings():
+        return first_meetings_from_reading(
+            read_reading_events(reading_log),
+            lambda shown: page_words(shown, reader.units_of_shown_page),
+        )
+
+    lane_events = read_events(lane_log)
+    index = reader.lexicon(revision(reader.settings.lexicon)).words
+    # a card word is compared as stored with the words of the records and of the pages read
+    index.require_canonical(
+        [
+            word["word"]
+            for event in lane_events
+            if event["kind"] == KIND_ASSIGNMENT
+            for word in event["words"]
+        ],
+        str(lane_log),
     )
+
+    def recorded_words(book: str, chapter: int) -> frozenset[str] | None:
+        path = reader.books().get(book)
+        words = section_words(path, chapter) if path else None
+        return None if words is None else frozenset(map(index.canonical, words))
+
+    report = lead_time_look(lane_events, first_meetings, recorded_words)
     print(format_report(report))
     if args.json:
         args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")

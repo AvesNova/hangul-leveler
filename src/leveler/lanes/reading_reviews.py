@@ -22,7 +22,7 @@ English gloss, and content words looked up only as part of a grammar point, yiel
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -112,8 +112,10 @@ def _tap_reviews(marks: Sequence[ReadingEvent]) -> list[tuple[ReadingEvent, str]
     return reviews
 
 
-def page_reading_reviews(view: PageView) -> list[ReadingReview]:
-    """Every review the words a view counts give (`PageView.counted_words`), in time order."""
+def page_reading_reviews(view: PageView, words: Mapping[str, str]) -> list[ReadingReview]:
+    """Every review the words a view counts give (`PageView.counted_words`), in time order.
+    `words`: word id -> the distinct word each content occurrence of the page is
+    (`reading_evidence.page_words`); an occurrence it does not hold gives no review."""
     if not view.first_reading:
         return []
     shown = view.shown
@@ -127,6 +129,8 @@ def page_reading_reviews(view: PageView) -> list[ReadingReview]:
     for occurrence, (start, _end) in shown.spans.items():
         if occurrence not in view.counted_words or shown.kinds[occurrence] != KIND_CONTENT:
             continue
+        if occurrence not in words:
+            continue
         if any(gloss_start <= start < gloss_end for gloss_start, gloss_end in glossed):
             continue
         marks = [mark for mark in view.marks_events if mark.word == occurrence]
@@ -136,7 +140,7 @@ def page_reading_reviews(view: PageView) -> list[ReadingReview]:
         if taps is None:
             continue
         base = ReadingReview(
-            shown.lemmas[occurrence],
+            words[occurrence],
             occurrence,
             str(shown.page_view),
             shown.book,
