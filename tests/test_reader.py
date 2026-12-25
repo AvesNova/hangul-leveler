@@ -2,6 +2,7 @@
 
 import json
 import unicodedata
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from threading import Event
@@ -11,10 +12,12 @@ from fastapi.testclient import TestClient
 
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
-from leveler.app.reader import BOOK, FROM_DISK
+from leveler.app.reader import BOOK, FROM_DISK, revision
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
+from leveler.books.word_record import SectionRecord, save_record
+from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.text import tags
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
@@ -64,7 +67,8 @@ def test_reader_chapter_and_retryable_private_event_log(tmp_path, lexicon_path):
     dictionary = private / "glosses" / "krdict_glosses.csv"
     dictionary.parent.mkdir()
     dictionary.write_text(
-        "lemma,pos,homonym,sense,level,equivalent,krdict_id\n학교,명사,0,1,초급,school,1\n",
+        "lemma,pos,homonym,sense,level,equivalent,definition,krdict_id\n"
+        "학교,명사,0,1,초급,school,A place of learning.,1\n",
         encoding="utf-8",
     )
 
@@ -318,17 +322,16 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     from leveler.rewrite.run import write_book
 
     private = current_format_repo(tmp_path / "external")
-    client = TestClient(
-        create_app(
-            AppSettings(
-                lexicon=lexicon_path,
-                private_repo=private,
-                data_dir=tmp_path,
-                observations=tmp_path / "no-observations.jsonl",
-                prepare_plans_on_startup=False,
-            )
+    app = create_app(
+        AppSettings(
+            lexicon=lexicon_path,
+            private_repo=private,
+            data_dir=tmp_path,
+            observations=tmp_path / "no-observations.jsonl",
+            prepare_plans_on_startup=False,
         )
     )
+    client = TestClient(app)
     source = private / "books" / "story" / "book.md"
     source.parent.mkdir(parents=True)
     source.write_text("# 장\n\n민지가 학교에 갔다.", encoding="utf-8")
@@ -354,35 +357,56 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     pieces = [piece for group in data["paragraphs"][0] for piece in group]
     assert ["(gown)", None, True] in pieces
 
-    # Meanings in context, written for this chapter version, reach the popup by word id
-    from leveler.rewrite.meanings import save_meanings
+    # Meanings in context reach the popup by word id, from the per-word record of the text
+    reader = app.state.reader
+    book = reader.books()["story-rewrite"]
+    analysed = reader.rendered_chapter("story-rewrite", 0, from_record=False)
+    lexicon = reader.lexicon(revision(reader.settings.lexicon))
+
+    def record_of(text_version, words=(), grammar=()) -> SectionRecord:
+        """The section's record as the meanings step makes it from these answers."""
+        entries = recorded_units(
+            analysed["layout"].paragraph_texts,
+            analysed["units"],
+            lexicon,
+            {
+                word_id: WordAnswer(meaning, None, None, None)
+                for word_id, meaning in dict(words).items()
+            },
+            dict(grammar),
+            Counter(),
+        )
+        return SectionRecord(text_version, DEFAULT_LANGUAGES, "m", None, entries)
 
     school = next(key for key, word in data["words"].items() if word["lemma"] == "학교")
-    meanings_dir = private / "books" / "story-rewrite" / "meanings"
-    entry = {"lemma": "학교", "surface": "학교", "meaning": "school"}
-    save_meanings(meanings_dir, 0, "words", data["version"], "m", {school: entry})
-    assert client.get(url).json()["context"] == {school: "school"}
-    save_meanings(meanings_dir, 0, "words", "0" * 16, "m", {school: entry})
-    assert client.get(url).json()["context"] == {}  # written for another version
-    # A meaning is shown only where the unit it was written for is still that unit, and a
-    # grammar point only when every unit of it is.
     particle = next(key for key, word in data["words"].items() if word["lemma"] == "에")
-    meanings = {
-        school: {**entry, "lemma": "학"},  # the lemma of another analysis
-        "9:9": entry,  # no unit there now
+    assert data["context"] == {} and data["constructions"] == {}  # no record yet
+    # A record of another text of the section is not used: the chapter is analysed by code
+    # and has no meanings in context.
+    save_record(book, 0, record_of("0" * 16, {school: "school"}))
+    other_text = client.get(url).json()
+    assert other_text["context"] == {} and other_text["words"] == data["words"]
+    save_record(book, 0, record_of(data["version"], {school: "school"}))
+    shown = client.get(url).json()
+    assert shown["context"] == {school: "school"} and shown["constructions"] == {}
+    # the page is the record's: every position, its kind and its distinct word
+    assert {key: (word["lemma"], word["kind"]) for key, word in shown["words"].items()} == {
+        key: (word["lemma"], word["kind"]) for key, word in data["words"].items()
     }
-    save_meanings(meanings_dir, 0, "words", data["version"], "m", meanings)
-    point = {"lemma": "에", "surface": "에", "form": "에", "meaning": "to"}
+    assert shown["words"][school]["word"] == analysed["units"][school].resolved.word
+    assert shown["words"][particle]["word"] is None
+    assert shown["paragraphs"] == data["paragraphs"] and shown["layout"] == data["layout"]
+    # A grammar point is shown only when every piece of it is on the page.
+    point = {"form": "에", "meaning": "to"}
     grammar = {particle: {**point, "group": [particle, "9:9"]}}
-    save_meanings(meanings_dir, 0, "grammar", data["version"], "m", grammar)
+    save_record(book, 0, record_of(data["version"], grammar=grammar), remake=True)
     shown = client.get(url).json()
     assert shown["context"] == {} and shown["constructions"] == {}
     grammar = {particle: {**point, "group": [particle]}}
-    save_meanings(meanings_dir, 0, "grammar", data["version"], "m", grammar)
+    save_record(book, 0, record_of(data["version"], grammar=grammar), remake=True)
     shown = client.get(url).json()
     assert shown["context"] == {particle: "to"}
     assert shown["constructions"] == {particle: {"form": "에", "group": [particle]}}
-    (meanings_dir / "00.grammar.json").unlink()
     quiz = data["quiz"]
     assert quiz["section"] == "ch00-s01-x" and quiz["answered"] == {}
     assert "answer" not in quiz["questions"][0]

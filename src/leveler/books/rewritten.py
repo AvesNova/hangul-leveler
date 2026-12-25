@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
 from pathlib import Path
 
 REWRITE_FILE = "rewrite.json"
@@ -80,54 +79,3 @@ def section_source_chapter(book_path: Path, chapter: int) -> int | None:
         return None
     sections = json.loads(info.read_text(encoding="utf-8"))["sections"]
     return int(re.match(r"ch(\d+)-", sections[chapter]["id"]).group(1))
-
-
-MEANINGS_DIR = "meanings"
-# The two kinds of meanings in context stored per chapter (`rewrite/meanings.py` writes them).
-WORD_MEANINGS = "words"
-GRAMMAR_MEANINGS = "grammar"
-
-
-def meanings_file(directory: Path, chapter: int, kind: str) -> Path:
-    """Where a chapter's meanings in context of one kind (words, grammar) are stored."""
-    return directory / f"{chapter:02d}.{kind}.json"
-
-
-def chapter_meanings(book_path: Path, chapter: int, version: str, kind: str) -> dict[str, dict]:
-    """word id -> the entry written for this chapter version (the unit's lemma and written form,
-    its meaning; for grammar also the construction's form and group); empty when there are
-    none, or they were written for another text of the chapter (`blocks.section_version`; the
-    ids would not match)."""
-    path = meanings_file(book_path.parent / MEANINGS_DIR, chapter, kind)
-    if not path.is_file():
-        return {}
-    record = json.loads(path.read_text(encoding="utf-8"))
-    if record["chapter_version"] != version:
-        return {}
-    return record["meanings"]
-
-
-def stored_lemmas(book_path: Path, chapter: int, kind: str) -> frozenset[str]:
-    """The lemmas that have a stored entry of `kind` for the chapter, whichever text of the
-    chapter the entries were written for (empty when there are none): which chapters can hold
-    a stored meaning of a word at all, without analysing them."""
-    path = meanings_file(book_path.parent / MEANINGS_DIR, chapter, kind)
-    if not path.is_file():
-        return frozenset()
-    record = json.loads(path.read_text(encoding="utf-8"))
-    return frozenset(entry["lemma"] for entry in record["meanings"].values())
-
-
-def current_meanings(
-    book_path: Path, chapter: int, version: str, kind: str, units: Mapping[str, tuple[str, str]]
-) -> dict[str, dict]:
-    """word id -> the stored entry (`chapter_meanings`) of each unit that is still the unit the
-    entry was written for. `units`: word id -> (lemma, written form) of the chapter's units as
-    they are analysed today. The meanings were written for the units of their day: one is used
-    only where that unit is still there, with the same lemma and written form. The one rule for
-    reading a stored meaning: the reader's popup and the back of a card both read through it."""
-    return {
-        word_id: entry
-        for word_id, entry in chapter_meanings(book_path, chapter, version, kind).items()
-        if units.get(word_id) == (entry["lemma"], entry["surface"])
-    }

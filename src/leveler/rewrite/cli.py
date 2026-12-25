@@ -699,8 +699,7 @@ def _write_meanings(args: argparse.Namespace, chapters: list[int]) -> None:
     for chapter in chapters:
         _run_step(
             args,
-            *("meanings", slug, "--chapter", str(chapter)),
-            *("--kind", "words", "--kind", "grammar", "--max-cost", "0.5"),
+            *("meanings", slug, "--chapter", str(chapter), "--max-cost", "0.5"),
         )
 
 
@@ -709,10 +708,10 @@ def _catch_up_meanings(args: argparse.Namespace, library, run_dir: Path) -> None
     have written them failed or was stopped), when no other process is writing meanings: the
     meanings lock is taken for the work, or the work is left to its holder. An error is written
     to stderr and does not stop the section being retold."""
-    from leveler.books.rewritten import MEANINGS_DIR, REWRITE_FILE, meanings_file, rewritten_slug
+    from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
+    from leveler.books.word_record import record_file
 
     from .ahead import meanings_lock
-    from .meanings import GRAMMAR, WORDS
 
     try:
         with meanings_lock(run_dir) as held:
@@ -726,10 +725,7 @@ def _catch_up_meanings(args: argparse.Namespace, library, run_dir: Path) -> None
             missing = [
                 chapter
                 for chapter in range(count)
-                if not all(
-                    meanings_file(book_dir / MEANINGS_DIR, chapter, kind).is_file()
-                    for kind in (WORDS, GRAMMAR)
-                )
+                if not record_file(book_dir / "book.md", chapter).is_file()
             ]
             if missing:
                 print(f"writing the missing meanings of sections {missing}", file=sys.stderr)
@@ -747,9 +743,7 @@ def _write_mended_meanings(args: argparse.Namespace, run_dir: Path, chapters: li
     whose marks changed (keyed by the sentence's text) are therefore not redone."""
     from .ahead import meanings_lock
 
-    command = (
-        f"leveler rewrite meanings {args.book}-rewrite --chapter N --kind words --kind grammar"
-    )
+    command = f"leveler rewrite meanings {args.book}-rewrite --chapter N"
     with meanings_lock(run_dir) as held:
         if not held:
             print(
@@ -911,38 +905,79 @@ def _quiz_filter(args: argparse.Namespace) -> None:
 
 
 def _meanings(args: argparse.Namespace) -> None:
+    """Write the per-word record of each named chapter's text (`books/word_record.py`) from the
+    code's analysis and the model's answers. A text that has its record is left alone, and
+    nothing is asked, unless `--remake`: then the named calls are made again and what the new
+    record says differently is printed."""
+    from leveler.app.reader import revision
     from leveler.books.glossary.calls import Budget as SpendCeiling
+    from leveler.books.word_record import (
+        RECORDS_DIR,
+        Languages,
+        changes,
+        load_record,
+        save_record,
+        stored_record,
+    )
 
     from .library import Library
     from .meanings import (
         DEFAULT_GLOSSER,
+        DEFAULT_LANGUAGES,
         GLOSSER,
-        save_meanings,
-        write_both,
+        GRAMMAR,
+        WORDS,
+        write_section_record,
     )
     from .roles import Calls, roles_with
 
     library = Library(library_settings(args))
+    reader = library.reader
     path = library.book_path(args.book)
-    chapter = library.reader.rendered_chapter(args.book, args.chapter)
-    if chapter is None:
-        raise SystemExit(f"{args.book} has no chapter {args.chapter}")
     roles = roles_with(role_overrides(args.role), {GLOSSER: DEFAULT_GLOSSER})
-    out = args.out or path.parent / "meanings"
-    calls = Calls(roles, out / "calls", SpendCeiling(args.max_cost))
-    (out / "calls").mkdir(parents=True, exist_ok=True)
-    results = write_both(
-        calls,
-        chapter["layout"].paragraph_texts,
-        chapter["units"],
-        f"{args.book}/{args.chapter}",
-        args.kind,
+    languages = Languages(
+        args.book_language or DEFAULT_LANGUAGES.book,
+        args.reading_language or DEFAULT_LANGUAGES.reading,
+        args.explaining_language or DEFAULT_LANGUAGES.explaining,
     )
-    for kind, meanings in results.items():
-        saved = save_meanings(
-            out, args.chapter, kind, chapter["version"], roles[GLOSSER].model, meanings
+    calls_dir = path.parent / RECORDS_DIR / "calls"
+    calls_dir.mkdir(parents=True, exist_ok=True)
+    calls = Calls(roles, calls_dir, SpendCeiling(args.max_cost))
+    lexicon_revision = revision(reader.settings.lexicon)
+    kinds = args.kind or [WORDS, GRAMMAR]
+    for index in args.chapter:
+        analysed = reader.rendered_chapter(args.book, index, from_record=False)
+        if analysed is None:
+            raise SystemExit(f"{args.book} has no chapter {index}")
+        version = analysed["version"]
+        stored = stored_record(path, index)
+        kept = stored if stored is not None and stored.text_version == version else None
+        if kept is not None and not args.remake:
+            print(f"chapter {index}: its text has its record (written once; --remake to redo)")
+            continue
+        if kept is None and load_record(path, index, version) is not None:
+            raise SystemExit(f"chapter {index}: this text's record was replaced by a later text's")
+        units = analysed["units"]
+        if kept is not None and kinds == [GRAMMAR]:
+            units = reader.units_of_record(kept, lexicon_revision)
+        record = write_section_record(
+            calls,
+            reader.lexicon(lexicon_revision),
+            languages,
+            version,
+            analysed["layout"].paragraph_texts,
+            units,
+            f"{args.book}/{index}",
+            kinds if kept is not None else [WORDS, GRAMMAR],
+            kept,
         )
-        print(f"{kind}: {len(meanings)} meanings -> {saved}")
+        saved = save_record(path, index, record, remake=args.remake)
+        decided = ", ".join(f"{name} {count}" for name, count in record.counts.items())
+        print(f"chapter {index}: {len(record.units)} positions -> {saved}\n  {decided}")
+        if kept is not None:
+            changed = changes(kept, record)
+            print("\n".join(f"  {line}" for line in changed))
+            print(f"  {len(changed)} changes to the record of chapter {index}")
     print(f"spent ${calls.budget.spent:.3f}{calls.reuse_note()}")
 
 
@@ -997,15 +1032,28 @@ def add_parser(sub) -> None:
     p.set_defaults(handler=_plan)
 
     p = rewrite_sub.add_parser(
-        "meanings", help="Write the popup meanings of a chapter's words and grammar (model calls)"
+        "meanings",
+        help="Write the per-word record of chapters: what each word is and means (model calls)",
     )
     p.add_argument("book", help="Book slug under the private repo's books/")
-    p.add_argument("--chapter", type=int, required=True, help="Chapter index")
     p.add_argument(
-        "--kind", choices=("words", "grammar"), action="append", required=True, help="Repeatable"
+        "--chapter", type=int, action="append", required=True, help="Chapter index; repeatable"
     )
+    p.add_argument(
+        "--remake",
+        action="store_true",
+        help="Development: write the record again of a text that has one, and say what changed",
+    )
+    p.add_argument(
+        "--kind",
+        choices=("words", "grammar"),
+        action="append",
+        help="With --remake: the call to make again (repeatable; default both); the other "
+        "call's answers are kept",
+    )
+    for name in ("book", "reading", "explaining"):
+        p.add_argument(f"--{name}-language", help="Default: that of `meanings.DEFAULT_LANGUAGES`")
     role_argument(p, "glosser", "anthropic claude-haiku-5-5, 32000 tokens")
-    p.add_argument("--out", type=Path, help="Directory for the meanings (default: the book's)")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
     model_arguments(p)

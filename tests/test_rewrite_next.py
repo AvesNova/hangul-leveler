@@ -11,6 +11,7 @@ import pytest
 from leveler.books.glossary import rewrite_view
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.rewritten import REWRITE_FILE
+from leveler.books.word_record import RECORDS_DIR, record_file
 from leveler.rewrite import ahead, cli, roles
 from leveler.rewrite import library as library_module
 from leveler.rewrite.breaks import has_ratings, save_ratings
@@ -146,11 +147,12 @@ class Setup:
         chapters = [int(arguments[i + 1]) for i, a in enumerate(arguments) if a == "--chapter"]
         self.meanings_steps.append((arguments[0], chapters))
         self.on_meanings(arguments[0], chapters)
-        if arguments[0] == "meanings":
-            directory = self.repo / "books" / f"{BOOK}-rewrite" / "meanings"
-            directory.mkdir(exist_ok=True)
-            for kind in ("words", "grammar"):
-                (directory / f"{chapters[0]:02d}.{kind}.json").write_text("{}")
+        if arguments[0] == "meanings":  # the step writes each section's per-word record
+            book = self.repo / "books" / f"{BOOK}-rewrite" / "book.md"
+            for chapter in chapters:
+                record = record_file(book, chapter)
+                record.parent.mkdir(exist_ok=True)
+                record.write_text("{}")
 
     def sections(self, finished: dict | None = None, sizes: str = SIZES) -> list:
         """The book's sections planned around `finished` records (all chapters)."""
@@ -177,10 +179,9 @@ class Setup:
         args.handler(args)
 
     def meanings_chapters(self) -> list[int]:
-        return sorted(
-            int(p.name[:2])
-            for p in (self.repo / "books" / f"{BOOK}-rewrite").glob("meanings/*.words.json")
-        )
+        """The sections of the retold book whose per-word record is written."""
+        records = (self.repo / "books" / f"{BOOK}-rewrite").glob(f"{RECORDS_DIR}/*.json")
+        return sorted(int(path.stem) for path in records)
 
     def records(self) -> dict[str, dict]:
         return read_records(self.run_dir / SECTIONS_FILE)

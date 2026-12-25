@@ -20,6 +20,14 @@ adverb "today"), and an auxiliary entry belongs to the headword's main verb or a
 there is exactly one. Entries of the same word class are always distinct words. Which entries
 form a word is worked out when the table is loaded, never stored: a stored identity names an
 entry, and `canonical` gives the identity of the word that entry belongs to now.
+
+A known tie to the explaining language: "share an equivalent word" compares the dictionary's
+equivalents in that language, so a dictionary explained in another language could join or
+split a few cross-class entries differently. The dictionary's own tables offer one
+language-independent signal for part of this, the origin (the Chinese characters or the foreign
+word a headword comes from: two entries with the same origin are one word); our tables hold it
+per headword only, not per entry, and native words have none, so it cannot replace the
+equivalents today. Identities are unaffected either way: each names an entry.
 """
 
 from __future__ import annotations
@@ -68,6 +76,7 @@ class DictionaryEntry:
     homonym: int  # the dictionary's number of the entry among those of its headword
     level: str  # the dictionary's learner level, one of `LEVEL_ORDER`
     equivalents: tuple[str, ...]  # in the explaining language, in sense order, each once
+    definition: str = ""  # of its first sense, in the explaining language
 
     @property
     def identity(self) -> str:
@@ -105,6 +114,11 @@ class DistinctWord:
     @property
     def equivalents(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(e for entry in self.entries for e in entry.equivalents))
+
+    @property
+    def definition(self) -> str:
+        """The definition of the first sense of its first entry."""
+        return self.entries[0].definition
 
     def gloss(self, limit: int = GLOSS_EQUIVALENTS) -> str:
         """A few equivalents, enough to tell the word from the others of its spelling."""
@@ -202,7 +216,7 @@ class WordIndex:
         """The identity code alone gives a form: of its `candidates`, the word of the most
         basic learner level, then the first in the dictionary; `spelled` when the dictionary
         has no such headword. Text nobody reads is scored with this; in text that is read a
-        model checks it (`reading/word_record.py`)."""
+        model checks it (the per-word record, `books/word_record.py`)."""
         found = self.candidates(headword, word_class, dictionary_classes)
         if not found:
             return spelled(headword)
@@ -255,6 +269,7 @@ def _index_of_revision(path: Path, _signature: FileSignature) -> WordIndex:
         for row in csv.DictReader(file):
             if row["pos"] not in WORD_CLASSES:
                 continue
+            # the first row of an entry is its first sense: its definition describes the entry
             entry = by_id.setdefault(row["krdict_id"], {"row": row, "equivalents": {}})
             for part in parts(row["equivalent"]):
                 entry["equivalents"].setdefault(part)
@@ -266,6 +281,7 @@ def _index_of_revision(path: Path, _signature: FileSignature) -> WordIndex:
             int(found["row"]["homonym"] or 0),
             found["row"]["level"] if found["row"]["level"] in LEVEL_ORDER else LEVEL_ORDER[-1],
             tuple(found["equivalents"]),
+            found["row"]["definition"],
         )
         for entry_id, found in by_id.items()
     )

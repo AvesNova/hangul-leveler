@@ -43,15 +43,18 @@ from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.rewrite_view import load_rewrite_glossary, rewrite_stamp
 from leveler.books.glossary.store import run_stamp
 from leveler.books.rewritten import (
-    GRAMMAR_MEANINGS,
-    WORD_MEANINGS,
-    current_meanings,
     english_gloss_spans,
     rewrite_source,
     section_quiz,
     section_source_chapter,
 )
 from leveler.books.slug import is_valid_slug
+from leveler.books.word_record import (
+    Construction,
+    SectionRecord,
+    load_record,
+    record_revision,
+)
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
 from leveler.learner.reading_events import (
@@ -97,6 +100,10 @@ def revision(path: Path) -> int | None:
         return None
 
 
+# A section's stored per-word record: (the book's file, the section, the record's revision).
+type RecordKey = tuple[str, int, int]
+
+
 class TappableUnit(NamedTuple):
     """An analysed unit the learner can tap: its span in the block, resolution and kind."""
 
@@ -104,7 +111,10 @@ class TappableUnit(NamedTuple):
     end: int
     resolved: Resolved
     kind: str  # one of `tags.TAPPABLE_KINDS`
-    gloss: str | None = None  # the glossary's meaning of an invented term
+    gloss: str | None = None  # the meaning of an invented term
+    # from the per-word record of the text (None in a text without one):
+    meaning: str | None = None  # its meaning here, or the job of a grammar piece
+    construction: Construction | None = None  # the grammar point a grammar piece belongs to
 
 
 class PageText(NamedTuple):
@@ -112,16 +122,24 @@ class PageText(NamedTuple):
 
     title: str
     body: str
-    # (index, title, body) of the chapters before it its words' repeat counts reach into
-    before: tuple[tuple[int, str, str], ...]
+    # (index, title, body, record) of the chapters before it its words' repeat counts reach into
+    before: tuple[tuple[int, str, str, RecordKey | None], ...]
     glossary: GlossaryRun | None
     lexicon_revision: int | None
     # `run_stamp` of the glossary files when `glossary` was loaded: names it across restarts
     glossary_stamp: tuple[int | None, ...]
+    record: RecordKey | None  # the section's per-word record as stored (`Reader.record_key`)
 
     def digest(self) -> str:
         """Identifies the text a page was built from across restarts of the server."""
-        identity = [self.title, self.body, self.before, self.glossary_stamp, self.lexicon_revision]
+        identity = [
+            self.title,
+            self.body,
+            self.before,
+            self.glossary_stamp,
+            self.lexicon_revision,
+            self.record,
+        ]
         return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
@@ -195,6 +213,7 @@ class Reader:
         self.resolver = lru_cache(maxsize=4)(self._resolver)
         self.load_glossary = lru_cache(maxsize=4)(self._load_glossary)
         self.resolve_page = lru_cache(maxsize=512)(self._resolve_page)
+        self.record_units = lru_cache(maxsize=64)(self._record_units)
         # A section is shown from the copy last built, at once; refitting the learner model on
         # new evidence and building pages with it happen here, behind the reader's back.
         self.background = BackgroundWork()
@@ -331,11 +350,51 @@ class Reader:
             if length >= REPEAT_WINDOW_EOJEOL:
                 break
             earlier_title, earlier_body = chapters[index]
-            before.insert(0, (index, earlier_title, earlier_body))
+            before.insert(0, (index, earlier_title, earlier_body, self.record_key(path, index)))
             length += page_group_count(earlier_body, earlier_title)
         glossary, glossary_stamp = self.stamped_glossary(path)
         lexicon_revision = revision(self.settings.lexicon)
-        return PageText(title, body, tuple(before), glossary, lexicon_revision, glossary_stamp)
+        return PageText(
+            title,
+            body,
+            tuple(before),
+            glossary,
+            lexicon_revision,
+            glossary_stamp,
+            self.record_key(path, chapter),
+        )
+
+    def record_key(self, path: Path, chapter: int) -> RecordKey | None:
+        """Names the per-word record stored for section `chapter` of the book at `path`, as it
+        is now (None without one)."""
+        stored = record_revision(path, chapter)
+        return None if stored is None else (str(path), chapter, stored)
+
+    def _record_units(
+        self, record: RecordKey, text_version: str, lexicon_revision
+    ) -> dict[str, TappableUnit] | None:
+        """word id -> the tappable unit of each position of the record `record` names, when it
+        (or a record kept from an earlier text of the section) is of the text `text_version`;
+        None when that text has no record. No analyser runs."""
+        path, chapter, _ = record
+        found = load_record(Path(path), chapter, text_version)
+        return None if found is None else self.units_of_record(found, lexicon_revision)
+
+    def units_of_record(self, record: SectionRecord, lexicon_revision) -> dict[str, TappableUnit]:
+        """word id -> the tappable unit of each position of a per-word record."""
+        lexicon = self.lexicon(lexicon_revision)
+        return {
+            word_id: TappableUnit(
+                int(word_id.split(":")[1]),
+                unit.end,
+                unit.resolved(lexicon),
+                unit.tappable_kind,
+                unit.gloss,
+                unit.meaning,
+                unit.construction,
+            )
+            for word_id, unit in record.units.items()
+        }
 
     def page_file(self, book: str, chapter: int) -> Path:
         return self.settings.cache_dir / "reader-pages" / f"{book}-{chapter}.json"
@@ -396,6 +455,7 @@ class Reader:
                 text.glossary,
                 text.lexicon_revision,
                 learner,
+                text.record,
             )
             built = BuiltPage(text, learner, data)
             self.pages[book, chapter] = built
@@ -446,7 +506,6 @@ class Reader:
             )
         return {
             **data,
-            **_context(path, chapter, data),
             "book": book,
             "chapter": chapter,
             "position": position,
@@ -491,8 +550,14 @@ class Reader:
         reading evidence): its stored context resolved with the current analysis, excluding
         the book's names."""
         path = self.books().get(shown.book)
+        lexicon_revision = revision(self.settings.lexicon)
+        record = self.record_key(path, shown.chapter) if path else None
+        if record is not None:
+            units = self.record_units(record, shown.version, lexicon_revision)
+            if units is not None:
+                return recorded_spans(shown, units)
         glossary = self.glossary(path) if path else None
-        return self.resolve_page(shown.context_text, glossary, revision(self.settings.lexicon))
+        return self.resolve_page(shown.context_text, glossary, lexicon_revision)
 
     def _resolve_page(self, context_text: str, glossary, lexicon_revision) -> list[ResolvedSpan]:
         """Analyse a stored page context paragraph by paragraph, as the chapter analysis does
@@ -520,16 +585,19 @@ class Reader:
             offset += len(paragraph) + len(PARAGRAPH_SEPARATOR)
         return resolved
 
-    def rendered_chapter(self, book: str, chapter: int):
-        """The analysed rendering of a chapter of the current book file, if it exists."""
+    def rendered_chapter(self, book: str, chapter: int, from_record: bool = True):
+        """The analysed rendering of a chapter of the current book file, if it exists: its
+        units from the text's per-word record when it has one; with `from_record` false, as
+        code alone analyses the text (what a record is made from)."""
         path = self.books().get(book)
         chapters = self.chapters(path) if path else []
         if not 0 <= chapter < len(chapters):
             return None
         title, body = chapters[chapter]
+        record = self.record_key(path, chapter) if from_record else None
         with self.preparation_lock:
             return self.analyse_chapter(
-                chapter, title, body, self.glossary(path), revision(self.settings.lexicon)
+                chapter, title, body, self.glossary(path), revision(self.settings.lexicon), record
             )
 
     def chapter_forecasts(
@@ -552,6 +620,7 @@ class Reader:
                 text.glossary,
                 text.lexicon_revision,
                 learner,
+                text.record,
             )
 
     def content_forecasts(
@@ -564,20 +633,26 @@ class Reader:
         glossary,
         lexicon_revision,
         learner: StrengthLearner,
+        record: RecordKey | None = None,
     ) -> dict[str, float]:
         """The no-tap forecast of each content unit of a chapter (word id -> probability): the
         one scoring of the reader page and the word block. No tap means the gloss stays closed
         (neither a lookup nor a check), so 1 - forecast is the chance of a gloss opening. A
         unit's repeat count counts its
-        lemma's uses within one section's length before it, read or not, in this chapter and
-        the ones before it (`before`, from `page_text`)."""
+        distinct word's uses within one section's length before it, read or not, in this chapter
+        and the ones before it (`before`, from `page_text`). `record` and the fourth item of
+        each of `before`: the section's stored per-word record (`record_key`)."""
         earlier = [
-            self.placed_content(index, earlier_title, earlier_body, glossary, lexicon_revision)
-            for index, earlier_title, earlier_body in before
+            self.placed_content(
+                index, earlier_title, earlier_body, glossary, lexicon_revision, earlier_record
+            )
+            for index, earlier_title, earlier_body, earlier_record in before
         ]
-        chapter = self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision)
+        chapter = self.analyse_chapter(
+            chapter_index, title, body, glossary, lexicon_revision, record
+        )
         keys = [key for key, unit in chapter["units"].items() if unit.kind == tags.KIND_CONTENT]
-        own = self.placed_content(chapter_index, title, body, glossary, lexicon_revision)
+        own = self.placed_content(chapter_index, title, body, glossary, lexicon_revision, record)
         no_tap = learner.forecast_reading(units_before(earlier), own.units, book)
         return dict(zip(keys, no_tap, strict=True))
 
@@ -591,8 +666,11 @@ class Reader:
         glossary,
         lexicon_revision,
         learner: StrengthLearner | None,
+        record: RecordKey | None = None,
     ):
-        chapter = self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision)
+        chapter = self.analyse_chapter(
+            chapter_index, title, body, glossary, lexicon_revision, record
+        )
         units = chapter["units"]
         content = {
             key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
@@ -600,7 +678,15 @@ class Reader:
         baselines = {}
         if learner is not None:
             baselines = self.content_forecasts(
-                book, chapter_index, title, body, before, glossary, lexicon_revision, learner
+                book,
+                chapter_index,
+                title,
+                body,
+                before,
+                glossary,
+                lexicon_revision,
+                learner,
+                record,
             )
         words = {}
         for key, unit in units.items():
@@ -608,6 +694,7 @@ class Reader:
             baseline = baselines.get(key)
             words[key] = {
                 "lemma": unit.resolved.lemma,
+                "word": unit.resolved.word or None,
                 "kind": unit.kind,
                 "label": popup.label,
                 "meanings": popup.meanings,
@@ -648,19 +735,39 @@ class Reader:
                 for word, place in word_places.items()
             },
         }
+        constructions = {
+            key: {"form": unit.construction.form, "group": list(unit.construction.group)}
+            for key, unit in units.items()
+            if unit.construction is not None
+            and all(member in units for member in unit.construction.group)
+        }
         return {
             "version": chapter["version"],
             "paragraphs": chapter["paragraphs"],
             "words": words,
+            # what the per-word record says of each position in this passage: `context`, word
+            # id -> the meaning of a word or the job of a grammar piece here; `constructions`,
+            # grammar word id -> the form and the word ids of the grammar point it belongs to
+            # (tapped and shown as one), when every piece of it is on the page
+            "context": {
+                key: unit.meaning
+                for key, unit in units.items()
+                if unit.meaning is not None and (unit.construction is None or key in constructions)
+            },
+            "constructions": constructions,
             "layout": layout,
             "analysis_version": self.analysis_version,
             "difficulty": difficulty,
             "baseline_model": "shared_continuous_strength" if learner else None,
         }
 
-    def placed_content(self, chapter_index, title, body, glossary, lexicon_revision) -> TextUnits:
+    def placed_content(
+        self, chapter_index, title, body, glossary, lexicon_revision, record=None
+    ) -> TextUnits:
         """The content units of a chapter in reading order, each on its page group."""
-        chapter = self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision)
+        chapter = self.analyse_chapter(
+            chapter_index, title, body, glossary, lexicon_revision, record
+        )
         layout = chapter["layout"]
         units = tuple(
             PlacedUnit(unit.resolved, layout.group_of[key])
@@ -702,22 +809,32 @@ class Reader:
             analysed.append(units)
         return analysed
 
-    def _analyse_chapter(self, chapter_index, title, body, glossary, lexicon_revision):
+    def _analyse_chapter(self, chapter_index, title, body, glossary, lexicon_revision, record=None):
+        """The units, layout and rendering of a chapter's text: from its per-word record when
+        `record` names one of this text (`record_units`), else by analysing it."""
         blocks = [block for block in split_blocks(body, title) if not block.image]
-        steps = [
-            glossary.step_of_scored_block(chapter_index, number)
-            if glossary and block.scored
-            else None
-            for number, block in enumerate(blocks)
-        ]
         paragraphs = [block.text for block in blocks]
+        version = section_version(title, paragraphs)
+        recorded = None
+        if record is not None:
+            recorded = self.record_units(record, version, lexicon_revision)
+        if recorded is not None:
+            analysed = [[] for _ in blocks]
+            for word_id, unit in recorded.items():
+                analysed[int(word_id.split(":")[0])].append(unit)
+        else:
+            steps = [
+                glossary.step_of_scored_block(chapter_index, number)
+                if glossary and block.scored
+                else None
+                for number, block in enumerate(blocks)
+            ]
+            analysed = self.analyse_blocks(blocks, glossary, steps, lexicon_revision)
         units = {}
         places = {}
         rendered = []
         groups = []
-        for number, block_units in enumerate(
-            self.analyse_blocks(blocks, glossary, steps, lexicon_revision)
-        ):
+        for number, block_units in enumerate(analysed):
             paragraph = paragraphs[number]
             spans = {}
             for unit in block_units:
@@ -738,7 +855,7 @@ class Reader:
                 )
             rendered.append(paragraph_groups)
         return {
-            "version": section_version(title, paragraphs),
+            "version": version,
             "paragraphs": rendered,
             "units": units,
             "layout": ChapterLayout(paragraphs, groups, places),
@@ -886,34 +1003,30 @@ def marks_on_current_units(
     return sorted(tapped), sorted(units(checked) - tapped)
 
 
-def _context(path: Path, chapter: int, data: dict) -> dict:
-    """What a model wrote for the popups of the chapter `data` (its prepared page): `context`,
-    word id -> the meaning of a word or the job of a grammar piece in this passage;
-    `constructions`, grammar word id -> the form and the word ids of the grammar point it
-    belongs to (tapped and shown as one).
-
-    A meaning is shown only where the unit it was written for is still that unit
-    (`rewritten.current_meanings`); a grammar point only when that holds for every unit of it."""
-    units = {
-        key: (unit["lemma"], data["layout"]["words"][key]["surface"])
-        for key, unit in data["words"].items()
-    }
-    words = current_meanings(path, chapter, data["version"], WORD_MEANINGS, units)
-    grammar = current_meanings(path, chapter, data["version"], GRAMMAR_MEANINGS, units)
-    grammar = {
-        key: entry
-        for key, entry in grammar.items()
-        if all(
-            member in data["words"] and (member in grammar or member in words)
-            for member in entry["group"]
-        )
-    }
-    return {
-        "context": {key: entry["meaning"] for key, entry in {**words, **grammar}.items()},
-        "constructions": {
-            key: {"form": entry["form"], "group": entry["group"]} for key, entry in grammar.items()
-        },
-    }
+def recorded_spans(shown: ReadingEvent, units: dict[str, TappableUnit]) -> list[ResolvedSpan]:
+    """The units of the per-word record of the text a page showed, as spans in the page's
+    stored context: every recorded unit of each paragraph the page logged a word of. A logged
+    word id is "<paragraph>:<offset>", so its logged span says where its paragraph starts in
+    the context."""
+    starts: dict[int, int] = {}
+    for word_id, (start, _) in shown.spans.items():
+        paragraph, offset = (int(part) for part in word_id.split(":"))
+        starts.setdefault(paragraph, start - offset)
+    spans = []
+    for word_id, unit in units.items():
+        start = starts.get(int(word_id.split(":")[0]))
+        if start is not None:
+            spans.append(
+                ResolvedSpan(
+                    start + unit.start,
+                    start + unit.end,
+                    unit.resolved.lemma,
+                    unit.kind,
+                    unit.resolved,
+                    unit.resolved.word,
+                )
+            )
+    return spans
 
 
 def book_title(book: str) -> str:

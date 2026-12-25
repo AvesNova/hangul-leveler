@@ -67,7 +67,7 @@ class Resolved:
     parts: tuple[Entry, ...] = ()  # compound: the entry of each part
     matched_from: str | None = None  # the text's own lemma when `lemma` was derived or corrected
     # The distinct word the unit is (`lexicon/words.py`): what evidence about it is booked
-    # under and what a card of it teaches. Empty for units that are never looked up. Set by
+    # under and what a card of it teaches. Empty for units that are not content. Set by
     # `Lexicon.identified` from the dictionary form and word class alone; the per-word record
     # of a text that is read replaces it with the word the use was checked to be.
     word: str = ""
@@ -185,9 +185,9 @@ class Lexicon:
     def identified(self, resolved: Resolved) -> Resolved:
         """`resolved` with the distinct word code alone gives it (`WordIndex.default`): of the
         words its dictionary form can be in its word class, the most basic. A compound is
-        its own word, spelled as written, and its parts are identified too. Units that are
-        never looked up have none."""
-        if resolved.match == "n/a":
+        its own word, spelled as written, and its parts are identified too. Only content units
+        are a distinct word: grammar and names have none."""
+        if resolved.unit.category != tags.CONTENT:
             return resolved
         if resolved.parts:
             return replace(

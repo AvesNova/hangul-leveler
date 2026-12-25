@@ -2489,10 +2489,10 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     path = write_book(private / "books", "story", run, records)
     dictionary = private / "glosses" / "krdict_glosses.csv"
     dictionary.parent.mkdir()
-    rows = ["학교,명사,0,1,초급,school,1", "친구,명사,0,1,초급,friend,2"]
-    rows += ["가운,명사,0,1,초급,gown,3", "만나다,동사,0,1,초급,meet,4"]
-    rows += ["읽다,동사,0,1,초급,read,5", "입다,동사,0,1,초급,wear,6"]
-    header = "lemma,pos,homonym,sense,level,equivalent,krdict_id\n"
+    rows = ["학교,명사,0,1,초급,school,,1", "친구,명사,0,1,초급,friend,,2"]
+    rows += ["가운,명사,0,1,초급,gown,,3", "만나다,동사,0,1,초급,meet,,4"]
+    rows += ["읽다,동사,0,1,초급,read,,5", "입다,동사,0,1,초급,wear,,6"]
+    header = "lemma,pos,homonym,sense,level,equivalent,definition,krdict_id\n"
     dictionary.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
     bank = QuizBank(
         [

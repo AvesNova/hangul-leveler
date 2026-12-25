@@ -135,7 +135,7 @@ def test_only_the_chapters_within_one_sections_length_are_part_of_a_page(tmp_pat
     title, body = reader.chapters(rewrite)[2]
     before = reader.page_text(rewrite, 2, title, body).before
     # section 1 alone fills the window: section 0, and its 학교, are too far back
-    assert [index for index, _, _ in before] == [1]
+    assert [index for index, *_ in before] == [1]
     assert _school(_page(reader, rewrite, 2)) == 0.5
 
 

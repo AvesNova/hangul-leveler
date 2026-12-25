@@ -1,9 +1,10 @@
-"""The back of a card: the meaning in context of the word's next coming use, read as the
-reader's popup reads it; that of its last use when none is ahead; the dictionary meaning when
-the text gives none; and what the log and the page are told. On a made-up rewritten book of
-three sections."""
+"""The back of a card: the meaning in context of the word's next coming use, read from the
+text's per-word record as the reader's popup reads it; that of its last use when none is ahead;
+the dictionary meaning when the text gives none; and what the log and the page are told. On a
+made-up rewritten book of three sections."""
 
 import json
+from collections import Counter
 from dataclasses import replace
 
 import pytest
@@ -19,11 +20,13 @@ from leveler.app.card_back import (
     clearly_different,
     meanings_to_show,
 )
+from leveler.app.reader import revision
 from leveler.app.word_block import WordBlocks
+from leveler.books.word_record import SectionRecord, record_file, save_record
 from leveler.lanes.assignment import Candidate
 from leveler.lanes.state import LaneState, read_events
 from leveler.learner.quiz_session import QuizBank
-from leveler.rewrite.meanings import save_meanings
+from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.rewrite.run import write_book
 from test_word_block import BOOK, GOOD, FakeCandidates, build_app, fake_blocks, give, logged
 
@@ -69,27 +72,37 @@ def content_units(app, chapter: int) -> dict[str, list[str]]:
     return found
 
 
-def store(app, chapter: int, meanings: dict[str, list[str | None]], **changes) -> None:
-    """Write the section's stored word meanings as the meanings step does. `changes`: fields
-    every entry gets instead of its own (a lemma of another analysis, say)."""
-    analysed = app.state.reader.rendered_chapter(BOOK, chapter)
-    layout = analysed["layout"]
+def store(
+    app, chapter: int, meanings: dict[str, list[str | None]], text_version: str | None = None
+) -> None:
+    """Write the section's per-word record as the meanings step does, from the code's analysis
+    and the meanings a model gave (a section written again replaces its record).
+    `text_version`: the text the record says it is of, when not the section's text."""
+    reader = app.state.reader
+    analysed = reader.rendered_chapter(BOOK, chapter, from_record=False)
     units = content_units(app, chapter)
-    entries = {}
-    for lemma, of_uses in meanings.items():
-        for word_id, meaning in zip(units[lemma], of_uses, strict=True):
-            if meaning is not None:
-                place = layout.word_places[word_id]
-                surface = layout.paragraph_texts[place.paragraph][place.start : place.end]
-                entry = {"lemma": lemma, "surface": surface, "meaning": meaning}
-                entries[word_id] = entry | changes
-    directory = app.state.reader.settings.private_repo / "books" / BOOK / "meanings"
-    save_meanings(directory, chapter, "words", analysed["version"], "a-model", entries)
+    words = {
+        word_id: WordAnswer(meaning, None, None, None)
+        for lemma, of_uses in meanings.items()
+        for word_id, meaning in zip(units[lemma], of_uses, strict=True)
+    }
+    entries = recorded_units(
+        analysed["layout"].paragraph_texts,
+        analysed["units"],
+        reader.lexicon(revision(reader.settings.lexicon)),
+        words,
+        {},
+        Counter(),
+    )
+    record = SectionRecord(
+        text_version or analysed["version"], DEFAULT_LANGUAGES, "a-model", None, entries
+    )
+    save_record(book_path(app), chapter, record, remake=True)
 
 
 @pytest.fixture
 def story(tmp_path, lexicon_path):
-    """The app with the three-section book and its stored meanings."""
+    """The app with the three-section book and the record of each section."""
     app = build_app(tmp_path, lexicon_path)
     write_story(app.state.reader.settings.private_repo)
     for chapter, meanings in enumerate(STORED):
@@ -259,45 +272,44 @@ def test_with_no_stored_meaning_in_the_written_text_the_back_is_the_dictionary_m
     assert backs.sections == {}
 
 
-def test_a_stored_meaning_is_used_only_where_the_popup_would_show_it(story):
+def test_a_meaning_is_used_only_from_the_record_of_the_text_the_section_has(story):
     backs = story.state.word_blocks.card_backs
     path = book_path(story)
     client = TestClient(story)
     url = f"/reader/books/{BOOK}/chapters/2"
+    unit = content_units(story, 2)["친구"][0]
     assert backs.back(path, "친구", "friend; pal", 2).meaning == "friends"
+    assert client.get(url).json()["context"][unit] == "friends"
 
-    # written for a unit with another lemma (an analysis of another day): not this word's;
-    # the back is then the meaning of the last use the popup showed one for
-    store(story, 2, STORED[2], lemma="벗")
+    # the section has no record: it is analysed by code and has no meanings in context; the
+    # back is then the meaning of the last use that has one
+    record_file(path, 2).unlink()
     assert client.get(url).json()["context"] == {}
-    other_lemma = backs.back(path, "친구", "friend; pal", 2)
-    assert (other_lemma.meaning, other_lemma.source, other_lemma.fallback) == (
+    no_record = backs.back(path, "친구", "friend; pal", 2)
+    assert (no_record.meaning, no_record.source, no_record.fallback) == (
         "friend",
         SOURCE_MEANING_OF_LAST_USE,
         FALLBACK_NO_STORED_MEANING,
     )
-    assert other_lemma.uses[0].chapter == 1
+    assert no_record.uses[0].chapter == 1
     assert backs.back(path, "친구", "friend; pal", 3).meaning == "friend"  # nor as a last use
-    # written for another text of the section
-    directory = story.state.reader.settings.private_repo / "books" / BOOK / "meanings"
-    entry = {"lemma": "친구", "surface": "친구", "meaning": "companion"}
-    unit = content_units(story, 2)["친구"][0]
-    save_meanings(directory, 2, "words", "0" * 16, "a-model", {unit: entry})
+    # the stored record is of another text of the section: the same
+    store(story, 2, {"친구": ["companion"]}, text_version="0" * 16)
     assert client.get(url).json()["context"] == {}
-    assert backs.back(path, "친구", "friend; pal", 2).fallback == FALLBACK_NO_STORED_MEANING
+    assert backs.back(path, "친구", "friend; pal", 2) == no_record
     assert backs.back(path, "친구", "friend; pal", 3).meaning == "friend"
-    # the file is gone: the same; and a file written later is read
-    (directory / "02.words.json").unlink()
-    assert backs.back(path, "친구", "friend; pal", 2).fallback == FALLBACK_NO_STORED_MEANING
     assert backs.back(path, "친구", "friend; pal", 1).source == SOURCE_MEANING_IN_CONTEXT
-    (directory / "01.words.json").rename(directory / "kept.json")
+    # no record in the book holds the word: the dictionary meaning
+    kept = record_file(path, 1).with_name("kept.json")
+    record_file(path, 1).rename(kept)
     nowhere = backs.back(path, "친구", "friend; pal", 1)  # no stored meaning in the book now
     assert (nowhere.meaning, nowhere.source) == ("friend; pal", SOURCE_DICTIONARY)
-    (directory / "kept.json").rename(directory / "01.words.json")
+    kept.rename(record_file(path, 1))
+    # a record of the section's text, written later, is read
     store(story, 2, {"친구": ["companion"]})
     assert client.get(url).json()["context"] == {unit: "companion"}
     assert backs.back(path, "친구", "friend; pal", 2).meaning == "companion"
-    # a section of the first block is still read from its own file
+    # a section of the first block is still read from its own record
     assert backs.back(path, "친구", "friend; pal", 1).meaning == "friend; companion"
 
 

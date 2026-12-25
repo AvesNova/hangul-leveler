@@ -51,7 +51,10 @@ def scored_words(r: Resolved) -> list[str]:
     """The distinct words whose word probabilities make the unit's reading probability: the
     word of its usable lexical entry (a compound: of each part); with no lexicon match at all,
     a Hangul unit's own word (the learner model's estimate for a word without a rank); none
-    for a partial match (its lemma is only part of the word), foreign script or hanja."""
+    for a partial match (its lemma is only part of the word), foreign script or hanja, and
+    none for a unit that is no distinct word (a name, grammar)."""
+    if not r.word:
+        return []
     if r.parts:
         return list(r.part_words)
     if r.scored_entry:
