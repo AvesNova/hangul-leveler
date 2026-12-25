@@ -47,10 +47,12 @@ So:
 | 1. Terms pass (model) | per step: new names and invented terms, with a gloss or a short description, as constrained JSON | in order, with the running list as input |
 | 1b. Recall check (model) | once the terms pass covers the book: a verdict for every written form that recurs and that nothing explains, so a miss of the terms pass is caught | rounds of batches of forms |
 | 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs; join rule | – |
-| 3. Ambiguity pass (model, low reasoning) | for flagged sentences only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | any order, parallel batches |
+| 3. Ambiguity questions (model) | for flagged sentences of the retold sections only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | per published section, parallel batches |
 | 4. Words pass (model, no reasoning) | reader corrections (wrong readings, typos, slang, dialect, missed names), with the ambiguity decisions already applied | any order, parallel pieces |
 
-The passes run in this order: terms, recall check, ambiguity, words.
+Making a book's term list is stages 1 and 1b. The ambiguity questions are asked of the text the
+reader reads, the retold sections (section 3.3); they were asked of the original text too until
+2026-12-25, when that pass left list-making (section 3.3, "History").
 
 Steps are the existing 8,000-character steps (`book_steps`).
 
@@ -186,20 +188,19 @@ Passage:
   (`first`, `retry`, `part 1 of 2`, `part 1 of 2 retry`, ...). If a half fails twice too, the
   record has status `failed` and nothing accepted (a step is taken whole or not at all), its paid
   attempts stay in the run, `run.json` says which step failed and why under `stopped`, the report
-  is written, and the command exits non-zero without activating the run or starting the
-  ambiguity pass. `--resume` asks that step again (a step is done only with an `ok` record;
+  is written, and the command exits non-zero without activating the run. `--resume` asks that step again (a step is done only with an `ok` record;
   the failed record stays, and its cost stays in the totals). A run made before this rule, in
   which a failed step was followed by later steps, cannot be continued: a new run is needed.
   The cost ceiling is checked before every half as before every step.
 
-**Hosting and rate limits.** The passes run from role settings (`terms`, `ambiguity` and `words`,
+**Hosting and rate limits.** The passes run from role settings (`terms`, `recall` and `words`,
 `RoleSettings` in `rewrite/roles.py`, changed with `--role ROLE.SETTING=VALUE` like the rewrite
 loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at
 extra-high effort (`xhigh`, measured on the fixed test, section 5) with a 32,000-token limit, the
 words pass does not think (4,000 tokens, not yet measured with this model), and `ambiguity` is as
 in section 3.3. Another endpoint is
 `--role terms.provider=openrouter --role terms.model=MODEL` (`run` takes `terms.*` and
-`ambiguity.*`, `ambiguity` takes `ambiguity.*`, `words` takes `words.*`). The routing options
+`recall.*`, `words` takes `words.*`; `leveler rewrite ambiguity` takes `ambiguity.*`). The routing options
 the commands once had for OpenRouter (a precision filter, hosts to avoid) are gone: on OpenRouter
 a call now goes to any eligible host. What section 5 measured about hosts and precisions
 (fp4 against fp8) is history of the first trial. What stays:
@@ -359,15 +360,23 @@ such a word gets its meaning is an open question.
 - **Homograph flag:** a term that is also a word (`is_word`: 하늘, 별) is flagged; the ambiguity
   pass asks about each flagged occurrence. Unflagged terms are names at every occurrence.
 
-### 3.3 Ambiguity pass
+### 3.3 Ambiguity questions
 
-`leveler books glossary run` runs it after the terms pass, over the steps listed so far
-(`--no-ambiguity` to skip; `--max-cost` covers both passes; `--role ambiguity.SETTING=VALUE`
-on `run` changes the chained pass's model). On its own:
-`leveler books glossary ambiguity BOOK [--run R] [--steps 1-4] [--concurrency 8] ...`, code in
-`ambiguity.py` (flags and items), `ambiguity_prompt.py` (system prompt, version
-`glossary-v0-ambiguity`, strict schema, user message), `ambiguity_reply.py` (parse and answer
-handling), `ambiguity_run.py` (the loop).
+Asked of the retold sections of a book (`leveler rewrite ambiguity`, and so `rewrite next`; "On a
+rewritten book" below). Code in `ambiguity.py` (flags and items), `ambiguity_prompt.py` (system
+prompt, version `glossary-v0-ambiguity`, strict schema, user message), `ambiguity_reply.py`
+(parse and answer handling), `ambiguity_run.py` (the batches), `rewrite_ambiguity.py` (the pass
+over a retold book).
+
+**History: the pass over the original text.** Built on 2026-12-09, when the original text was
+what was read, as a step of `books glossary run` and a command of its own
+(`books glossary ambiguity`), with records in the run's `ambiguity.jsonl`. The retold sections
+got their own pass on 2026-12-17. A decision is keyed by the exact text of its sentence, and a
+retelling changes almost every sentence, so the original text's decisions reached the reader in
+1 word position of 20,408 (measured 2026-12-25); none of the four active lists has such records.
+The pass over the original text, its command and the `--no-ambiguity` switch were removed on
+2026-12-25. A run that holds `ambiguity.jsonl` from then is still read: its decisions apply to
+the original text's sentences, and its report has the section below.
 
 **Why a pass of its own.** Reasoning off misses ㄹ-irregular misreadings: the analyser shows 사는
 as 사다 when it is 살다, or 파는 as 파다 when it is 팔다. Low reasoning finds them, but over whole
@@ -404,16 +413,14 @@ on accuracy (section 5).
 
 **Request.** `BATCH_SIZE = 7` items per call, the items of one step in reading order (a batch is
 identified by its step and its number in the step, so the batches are the same on every
-resume). Each item is `Item I1. Choices: A = ...; B = ...`, the `(context)` lines, the `TARGET:`
+call). Each item is `Item I1. Choices: A = ...; B = ...`, the `(context)` lines, the `TARGET:`
 line with the marked word, and the `(context)` line after. The system prompt tells the model to
 judge only the marked word and to answer `A`, `B` or `neither` (then with a dictionary form in
 `lemma`). The reply is constrained JSON, `{"answers": [{"item", "choice", "lemma"}]}`. Defaults:
 the `ambiguity` role's defaults (below, `--role ambiguity.SETTING=VALUE`). A thread pool
 (`--concurrency`, default 8), any order, resumable (a batch with a record is skipped), every
-request and reply stored whole in the run's `ambiguity.jsonl` with the fields of the other
-passes' records. One retry for a cut-off, unparseable or failed reply; then the batch is marked
-failed. The pass has its own identity in `run.json` (`ambiguity`) and refuses to continue with
-other settings, prompt or book.
+request and reply stored whole with the fields of the other passes' records. One retry for a
+cut-off, unparseable or failed reply; then the batch is marked failed.
 
 **Answers.** Each answer is checked and turned into a decision, or dropped and logged with its
 reason; the rest of the batch is kept.

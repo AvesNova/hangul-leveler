@@ -1,4 +1,4 @@
-"""`leveler books glossary run | recall | ambiguity | words | report | activate`, registered from
+"""`leveler books glossary run | recall | words | report | activate`, registered from
 `leveler.books.cli`.
 
 The book is a slug in the books directory or the path of any book markdown file; runs are
@@ -9,17 +9,16 @@ stored in `glossary/` next to it.
     leveler books glossary run my-book --resume RUN_ID                  # continue it
     leveler books glossary run my-book --role terms.provider=openrouter --role terms.model=MODEL
     leveler books glossary recall my-book                               # the recall check alone
-    leveler books glossary ambiguity my-book --steps 1-4                # the ambiguity pass alone
     leveler books glossary words my-book --steps 1-4                    # the words pass
     leveler books glossary report my-book                               # the active run
 
-Each pass takes its model from role settings (`terms`, `recall`, `ambiguity`, `words`; defaults
-in `leveler.rewrite.roles`), changed with `--role ROLE.SETTING=VALUE` (provider, model, effort,
+Each pass takes its model from role settings (`terms`, `recall`, `words`; defaults in
+`leveler.rewrite.roles`), changed with `--role ROLE.SETTING=VALUE` (provider, model, effort,
 thinking, max_tokens). `run` makes a book's term list (`listing.list_book_terms`): the terms pass,
 then the recall check once the list covers the book, then acceptance and activation; it accepts
-`terms.*`, `recall.*` and `ambiguity.*`, and then runs the ambiguity pass (name or word,
-ㄹ-irregular readings) over the steps listed so far, unless `--no-ambiguity`. `recall` runs the
-recall check alone on a run that covers the book and judges the run; `activate` activates it.
+`terms.*` and `recall.*`. `recall` runs the recall check alone on a run that covers the book and
+judges the run; `activate` activates it. The ambiguity questions (name or word, ㄹ-irregular
+readings) are asked of the retold sections, not of the book (`leveler rewrite ambiguity`).
 """
 
 from __future__ import annotations
@@ -30,12 +29,6 @@ from pathlib import Path
 
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
 from leveler.books.glossary.acceptance import RunNotAccepted, acceptance_line, judge_run
-from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_SCHEMA
-from leveler.books.glossary.ambiguity_run import (
-    AmbiguityRequest,
-    run_ambiguity_pass,
-    steps_with_terms,
-)
 from leveler.books.glossary.calls import Prices
 from leveler.books.glossary.listing import RecallModel, list_book_terms
 from leveler.books.glossary.prompt import SCHEMA
@@ -52,15 +45,12 @@ from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set
 from leveler.books.glossary.words_prompt import WORDS_SCHEMA
 from leveler.books.glossary.words_run import DEFAULT_CONCURRENCY, WordsRequest, run_words_pass
 from leveler.rewrite.roles import (
-    AMBIGUITY,
-    AMBIGUITY_DEFAULT,
     RECALL,
     RECALL_DEFAULT,
     TERMS,
     TERMS_DEFAULT,
     WORDS,
     WORDS_DEFAULT,
-    RoleSettings,
     call_params,
     provider_for,
     role_argument,
@@ -70,7 +60,6 @@ from leveler.rewrite.roles import (
 
 TERMS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, xhigh effort, 32000 tokens"
 RECALL_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens"
-AMBIGUITY_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens"
 WORDS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, no thinking, 4000 tokens"
 
 
@@ -111,10 +100,7 @@ def step_range(text: str) -> tuple[int, int]:
 
 def _run(args: argparse.Namespace) -> None:
     book_path = _book_path(args)
-    roles = roles_with(
-        role_overrides(args.role),
-        {TERMS: TERMS_DEFAULT, RECALL: RECALL_DEFAULT, AMBIGUITY: AMBIGUITY_DEFAULT},
-    )
+    roles = roles_with(role_overrides(args.role), {TERMS: TERMS_DEFAULT, RECALL: RECALL_DEFAULT})
     settings = roles[TERMS]
     provider = provider_for(settings)
     recall_provider = provider_for(roles[RECALL])
@@ -155,14 +141,6 @@ def _run(args: argparse.Namespace) -> None:
     else:
         print(acceptance_line(listing.acceptance))
         print("now the book's active run" if listing.activated else "not the book's active run")
-    if args.ambiguity:
-        # the name-or-word questions of the steps listed so far, as part of every run
-        store = RunStore(glossary_dir(book_path) / outcome.run_id)
-        steps = steps_with_terms(store)
-        spent = outcome.spent + (listing.recall.spent if listing.recall else 0.0)
-        left = None if args.max_cost is None else args.max_cost - spent
-        if steps is not None:
-            _run_ambiguity(args, book_path, outcome.run_id, steps, left, resolver, roles[AMBIGUITY])
 
 
 def _recall_line(outcome: RecallOutcome) -> str:
@@ -229,47 +207,6 @@ def _words(args: argparse.Namespace) -> None:
         raise SystemExit(f"stopped: {outcome.stopped}")
 
 
-def _ambiguity(args: argparse.Namespace) -> None:
-    settings = roles_with(role_overrides(args.role), {AMBIGUITY: AMBIGUITY_DEFAULT})[AMBIGUITY]
-    _run_ambiguity(
-        args, _book_path(args), args.run, args.steps, args.max_cost, _resolver(args), settings
-    )
-
-
-def _run_ambiguity(
-    args: argparse.Namespace,
-    book_path: Path,
-    run: str | None,
-    steps: tuple[int, int] | None,
-    max_cost: float | None,
-    resolver,
-    settings: RoleSettings,
-) -> None:
-    """The ambiguity pass over `steps` of run `run`, with the model of `settings`."""
-    provider = provider_for(settings)
-    request = AmbiguityRequest(
-        book_path=book_path,
-        model=provider.model,
-        settings=asdict(settings),
-        params=call_params(settings, AMBIGUITY_SCHEMA),
-        concurrency=args.concurrency,
-        prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
-        max_cost=max_cost,
-        steps=steps,
-        run=run,
-    )
-    try:
-        outcome = run_ambiguity_pass(request, resolver, provider)
-    except ResumeRefused as refused:
-        raise SystemExit(str(refused)) from None
-    print(
-        f"ambiguity pass of run {outcome.run_id}: {outcome.batches_done} batches recorded, "
-        f"{len(outcome.failed_batches)} failed {outcome.failed_batches or ''}".rstrip()
-    )
-    if outcome.stopped:
-        raise SystemExit(f"stopped: {outcome.stopped}")
-
-
 def _store(args: argparse.Namespace) -> RunStore:
     directory = glossary_dir(_book_path(args))
     run_id = getattr(args, "run", None) or active_run(directory)
@@ -312,7 +249,7 @@ def add_parser(books_sub) -> None:
 
     p = sub.add_parser("run", help="Run the terms pass over a book, or continue a run")
     _book_options(p)
-    # and recall.SETTING and ambiguity.SETTING, for the passes that follow
+    # and recall.SETTING, for the recall check that follows
     role_argument(p, "terms", TERMS_DEFAULT_TEXT)
     p.add_argument("--step-characters", type=int, default=DEFAULT_STEP_CHARACTERS)
     p.add_argument("--steps", type=step_range, help="Only these steps, e.g. 1-4")
@@ -331,31 +268,8 @@ def add_parser(books_sub) -> None:
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    p.add_argument(
-        "--ambiguity",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Then run the ambiguity pass over the steps listed so far (default), sharing "
-        "--max-cost",
-    )
-    p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
     _report_options(p)
     p.set_defaults(handler=_run)
-
-    p = sub.add_parser(
-        "ambiguity",
-        help="Run the ambiguity pass (ㄹ-irregular and homograph questions) on a run",
-    )
-    _book_options(p)
-    p.add_argument("--run", help="Run id whose terms to use (default: the active run)")
-    role_argument(p, "ambiguity", AMBIGUITY_DEFAULT_TEXT)
-    p.add_argument("--steps", type=step_range, help="Only the items of these steps, e.g. 1-4")
-    p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
-    p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
-    p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
-    p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    _report_options(p)
-    p.set_defaults(handler=_ambiguity)
 
     p = sub.add_parser(
         "recall",

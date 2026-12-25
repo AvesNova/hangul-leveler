@@ -576,7 +576,6 @@ def test_cli_run_report_activate_with_the_fake_provider(
     main(["books", "glossary", "run", str(book), *common])
     out = capsys.readouterr().out
     assert "3 steps recorded" in out
-    assert "ambiguity pass of run" in out  # chained after the terms pass
     main(["books", "glossary", "report", str(book)])
     assert "terms listed: 5" in capsys.readouterr().out
     run_id = active_run(glossary_dir(book))
@@ -597,17 +596,6 @@ def test_cli_run_report_activate_with_the_fake_provider(
         main(["books", "glossary", "report", str(other)])
 
 
-def test_cli_run_without_the_ambiguity_pass(book, lexicon_path, tmp_path, capsys, monkeypatch):
-    use_provider(monkeypatch, scripted())
-    main(
-        ["books", "glossary", "run", str(book), "--no-ambiguity", "--lexicon", str(lexicon_path),
-         "--data-dir", str(tmp_path)]
-    )  # fmt: skip
-    assert "ambiguity pass" not in capsys.readouterr().out
-    store = RunStore(glossary_dir(book) / active_run(glossary_dir(book)))
-    assert store.ambiguity_records() == []
-
-
 def test_cli_run_takes_its_model_from_role_settings(
     book, lexicon_path, tmp_path, capsys, monkeypatch
 ):
@@ -625,12 +613,14 @@ def test_cli_run_takes_its_model_from_role_settings(
     run_json = RunStore(glossary_dir(book) / active_run(glossary_dir(book))).run()
     assert run_json["settings"]["effort"] == "xhigh" and run_json["settings"]["max_tokens"] == 32000
 
-    made.clear()  # another endpoint, changed one setting at a time; the chained pass has its own
+    made.clear()  # another endpoint, changed one setting at a time; the recall check has its own
     main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
           "--data-dir", str(tmp_path), "--role", "terms.provider=openrouter",
-          "--role", "terms.model=vendor/model", "--role", "ambiguity.effort=low"])  # fmt: skip
+          "--role", "terms.model=vendor/model", "--role", "recall.effort=low"])  # fmt: skip
     assert made[0] == ("openrouter", "vendor/model")
-    assert made[-1] == ("anthropic", "claude-haiku-5-5")  # the ambiguity pass: its own role
+    assert made[-1] == ("anthropic", "claude-haiku-5-5")  # the recall check: its own role
+    with pytest.raises(SystemExit, match="unknown role"):
+        main(["books", "glossary", "run", str(book), "--role", "ambiguity.effort=low"])
     with pytest.raises(SystemExit, match="unknown role"):
         main(["books", "glossary", "run", str(book), "--role", "words.effort=low"])
 

@@ -1,6 +1,7 @@
-"""The ambiguity pass without a model: the ㄹ flag, items and their windows, answer handling, the
-run loop (fake providers, batches, resume), how its decisions merge with the words pass's and
-reach the words pass's reader lines, the report and the CLI. Invented Korean text and names only."""
+"""The ambiguity questions without a model: the ㄹ flag, items and their windows, answer handling,
+the batches (fake providers), how stored decisions merge with the words pass's and reach the
+words pass's reader lines, the report and the pass over a retold book. Invented Korean text and
+names only."""
 
 import json
 import re
@@ -8,6 +9,7 @@ from dataclasses import asdict, replace
 
 import pytest
 
+from glossary_runs import use_provider
 from leveler.books.annotation.steps import book_steps
 from leveler.books.glossary import ambiguity_run
 from leveler.books.glossary.ambiguity import (
@@ -26,10 +28,8 @@ from leveler.books.glossary.ambiguity_prompt import (
     user_message,
 )
 from leveler.books.glossary.ambiguity_reply import check_ambiguity_reply, parse_ambiguity_reply
-from leveler.books.glossary.ambiguity_run import (
-    AmbiguityRequest,
-    run_ambiguity_pass,
-)
+from leveler.books.glossary.ambiguity_run import pending_batches, run_batch
+from leveler.books.glossary.calls import Budget, Prices
 from leveler.books.glossary.decisions import TermDecision, WordFix, sentence_key
 from leveler.books.glossary.reader import GlossaryRun, ReaderUnit, shown_units
 from leveler.books.glossary.report import format_report
@@ -42,12 +42,10 @@ from leveler.books.glossary.rewrite_view import (
     own_ambiguity_records,
     source_chapter,
 )
-from leveler.books.glossary.run import ResumeRefused
 from leveler.books.glossary.store import RunStore, glossary_dir, set_active
 from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
 from leveler.books.glossary.words_run import WordsRequest, run_words_pass
 from leveler.cli import main
-from leveler.rewrite import roles
 from leveler.rewrite.providers import (
     AnthropicProvider,
     Completion,
@@ -337,21 +335,20 @@ def answering(choice_for):
     return FakeProvider("fake/model", fn=reply)
 
 
-def run(book, base, provider, **kwargs):
-    request = AmbiguityRequest(book_path=book, model="fake/model", **kwargs)
-    outcome = run_ambiguity_pass(request, base, provider, lambda s: None, lambda m: None)
-    return outcome, RunStore(glossary_dir(book) / outcome.run_id)
+def ask_batches(book, base, provider, steps):
+    """The records of the batches of steps `steps` of the book's active run, each asked once."""
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    chosen = [step for step in book_steps(BOOK) if step.number in steps]
+    batches = pending_batches(chosen, store.terms(), base, set())
+    asking = (provider, Budget(None), Prices(), lambda seconds: None, base.lexicon.is_word)
+    return [run_batch(batch, *asking) for batch in batches], store
 
 
-def test_ambiguity_pass_stores_every_request_in_batches_and_resumes(book, base, monkeypatch):
+def test_batches_hold_every_request_and_the_decisions(book, base, monkeypatch):
     monkeypatch.setattr(ambiguity_run, "BATCH_SIZE", 2)
-    provider = answering(lambda is_term: "B")
-    outcome, store = run(book, base, provider, concurrency=3, steps=(1, 1))
-    records = store.ambiguity_records()
+    records, _ = ask_batches(book, base, answering(lambda is_term: "B"), {1})
     # step 1 has 3 ㄹ items and a homograph (+ none from the title): 4 items, 2 batches of 2
-    by_batch = sorted(records, key=lambda r: r["batch"])
-    assert [(r["step"], r["batch"], len(r["items"])) for r in by_batch] == [(1, 1, 2), (1, 2, 2)]
-    assert outcome.failed_batches == [] and outcome.batches_done == 2
+    assert [(r["step"], r["batch"], len(r["items"])) for r in records] == [(1, 1, 2), (1, 2, 2)]
     assert all(r["prompt_version"] == AMBIGUITY_PROMPT_VERSION for r in records)
     attempt = records[0]["attempts"][0]
     assert attempt["system"] == SYSTEM_PROMPT and attempt["request"].startswith("Item I1.")
@@ -361,17 +358,22 @@ def test_ambiguity_pass_stores_every_request_in_batches_and_resumes(book, base, 
         KIND_RIEUL,
         KIND_HOMOGRAPH,
     )
-    accepted = [item for r in by_batch for item in r["accepted"]]
+    accepted = [item for r in records for item in r["accepted"]]
     assert [item["kind"] for item in accepted] == ["word", "word", "word", "term"]
     assert accepted[-1]["use"] == "word"  # B for the homograph: the ordinary word
 
-    resumed = answering(lambda is_term: "B")
-    again, store = run(book, base, resumed, steps=(1, 2))
-    assert again.run_id == outcome.run_id and again.batches_done == 1  # only step 2 is new
-    assert len(resumed.calls) == 1 and "친구가 「사는」 곳" in resumed.calls[0][1][0]["content"]
-    assert {(r["step"], r["batch"]) for r in store.ambiguity_records()} == {(1, 1), (1, 2), (2, 1)}
-    with pytest.raises(ResumeRefused, match="settings"):
-        run(book, base, answering(lambda t: "A"), settings={"reasoning_effort": "high"})
+
+def test_batches_with_a_record_are_not_asked_again(book, base):
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    steps = book_steps(BOOK)
+    assert [
+        (b.step.number, b.index) for b in pending_batches(steps, store.terms(), base, set())
+    ] == [
+        (1, 1),
+        (2, 1),
+    ]
+    (left,) = pending_batches(steps, store.terms(), base, {(1, 1)})
+    assert (left.step.number, left.index) == (2, 1)
 
 
 def test_a_cut_off_batch_is_retried_once_then_marked_failed(book, base):
@@ -379,35 +381,26 @@ def test_a_cut_off_batch_is_retried_once_then_marked_failed(book, base):
     retried = FakeProvider(
         "fake/model", script=[cut, '{"answers": [{"item": "I1", "choice": "A", "lemma": ""}]}']
     )
-    _, store = run(book, base, retried, steps=(2, 2))
-    record = store.ambiguity_records()[0]
+    (record,), _ = ask_batches(book, base, retried, {2})
     assert record["status"] == "ok" and [a["status"] for a in record["attempts"]] == [
         "cut_off", "ok",
     ]  # fmt: skip
-    failing = FakeProvider("fake/model", script=[cut])
-    outcome, store = run(book, base, failing, steps=(1, 1))
-    assert outcome.failed_batches and all(
+    failed, _ = ask_batches(book, base, FakeProvider("fake/model", script=[cut]), {1})
+    assert failed and all(
         r["status"] == "failed" and r["accepted"] == [] and r["unanswered"] == len(r["items"])
-        for r in store.ambiguity_records()
-        if r["step"] == 1
+        for r in failed
     )
 
 
-def test_cost_ceiling_stops_the_pass(book, base):
-    priced = Completion('{"answers": []}', "m", usage={"cost_usd": 1.0})
-    provider = FakeProvider("fake/model", script=[priced])
-    outcome, _ = run(book, base, provider, concurrency=1, max_cost=1.5)
-    assert outcome.stopped and outcome.batches_done == 1
-
-
-def test_report_has_an_ambiguity_section(book, base):
-    outcome, store = run(book, base, answering(lambda is_term: "B"))
+def test_report_has_a_section_for_a_run_that_holds_ambiguity_records(book, base):
+    records, store = ask_batches(book, base, answering(lambda is_term: "B"), {1, 2})
+    for record in records:
+        store.append_ambiguity_record(record)
     report = format_report(store)
     assert "Ambiguity pass of run" in report and "items: rieul x4, homograph x1" in report
     assert "answers: A 0, B 5, neither 0; unanswered 0" in report
     assert "decisions: wrong_reading x4, term word x1" in report
     assert "dropped answers: none" in report and "cut off 0" in report
-    assert store.report_path.read_text(encoding="utf-8").strip() == report
 
 
 # --- merging with the words pass -----------------------------------------------------------
@@ -474,32 +467,6 @@ def test_the_words_pass_continues_as_ambiguity_answers_arrive_and_the_report_nam
     later = WordsRequest(book_path=book, model="fake/model")
     run_words_pass(later, base, provider, lambda s: None, lambda m: None)  # no refusal
     assert "pieces read before their step's ambiguity answers: 1 [(2, 1)]" in format_report(store)
-
-
-# --- the CLI -------------------------------------------------------------------------------
-
-
-def test_cli_ambiguity_then_report_with_the_fake_provider(
-    book, lexicon_path, tmp_path, capsys, monkeypatch
-):
-    store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    store.write_terms(term_list(("친구", "a pal")))  # 친구 is also a word: a homograph item
-    reply = '{"answers": [{"item": "I1", "choice": "B", "lemma": ""}]}'
-    provider = FakeProvider("fake/model", script=[reply])
-    monkeypatch.setattr(roles, "make_provider", lambda name, model, **options: provider)
-    main(
-        ["books", "glossary", "ambiguity", str(book), "--steps", "1-2", "--concurrency", "2",
-         "--role", "ambiguity.effort=low", "--lexicon", str(lexicon_path),
-         "--data-dir", str(tmp_path)]
-    )  # fmt: skip
-    assert "batches recorded, 0 failed" in capsys.readouterr().out
-    main(["books", "glossary", "report", str(book)])
-    out = capsys.readouterr().out
-    assert "Ambiguity pass of run" in out and "term word x" in out
-    assert store.run()["ambiguity"]["settings"]["effort"] == "low"
-    assert (
-        provider.params[0]["effort"] == "low" and provider.params[0]["schema"] == AMBIGUITY_SCHEMA
-    )
 
 
 # --- rewritten books -----------------------------------------------------------------------
@@ -618,19 +585,14 @@ def test_the_rewrite_pass_sends_effort_thinking_and_schema_and_costs_an_anthropi
 
 def run_rewrite_ambiguity_cli(rewritten, lexicon_path, tmp_path, monkeypatch, *role_options):
     """`leveler rewrite ambiguity` on the rewritten book with a fake in place of every
-    provider; returns the providers' settings it was asked to build and the fake."""
+    provider; returns the (provider, model) pairs it was asked to build and the fake."""
     from leveler.data_format import DATA_FORMAT_VERSION
-    from leveler.rewrite import roles
 
     (tmp_path / "FORMAT_VERSION").write_text(f"{DATA_FORMAT_VERSION}\n", encoding="utf-8")
     fake = FakeProvider(script=[json.dumps({"answers": [answer("I1", "B")]})])
-    asked = []
-
-    def provider(settings):
-        asked.append(settings)
-        return fake
-
-    monkeypatch.setattr(roles, "provider_for", provider)
+    # `make_provider` is looked up when a provider is made, so the fake is in place whichever
+    # module imported `provider_for` first, and gone again after the test
+    asked = use_provider(monkeypatch, fake)
     main(
         ["rewrite", "ambiguity", "story-rewrite", "--max-cost", "0.1", "--chapter", "1",
          "--private-repo", str(tmp_path), "--lexicon", str(lexicon_path),
@@ -645,11 +607,8 @@ def test_cli_rewrite_ambiguity_defaults_to_haiku_with_the_schema(
     rewritten, lexicon_path, tmp_path, monkeypatch, capsys
 ):
     asked, fake = run_rewrite_ambiguity_cli(rewritten, lexicon_path, tmp_path, monkeypatch)
-    assert asked == [AMBIGUITY_DEFAULT]
-    assert (AMBIGUITY_DEFAULT.provider, AMBIGUITY_DEFAULT.model) == (
-        "anthropic",
-        "claude-haiku-5-5",
-    )
+    assert asked == [("anthropic", "claude-haiku-5-5")]
+    assert (AMBIGUITY_DEFAULT.provider, AMBIGUITY_DEFAULT.model) == asked[0]
     assert fake.params == [call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA)]
     assert "1 batches recorded, 0 failed" in capsys.readouterr().out
     (record,) = own_ambiguity_records(rewritten)
@@ -664,13 +623,13 @@ def test_cli_rewrite_ambiguity_role_options_change_the_endpoint(
         "--role", "ambiguity.provider=openrouter", "--role", "ambiguity.model=vendor/some-model",
         "--role", "ambiguity.effort=medium",
     )  # fmt: skip
-    (settings,) = asked
-    assert (settings.provider, settings.model, settings.effort) == (
-        "openrouter", "vendor/some-model", "medium",
-    )  # fmt: skip
-    assert settings.thinking and settings.max_tokens == 16_000
+    assert asked == [("openrouter", "vendor/some-model")]
     (record,) = own_ambiguity_records(rewritten)
-    assert record["settings"] == asdict(settings)
+    assert record["settings"] == asdict(
+        replace(
+            AMBIGUITY_DEFAULT, provider="openrouter", model="vendor/some-model", effort="medium"
+        )
+    )
     with pytest.raises(SystemExit, match="unknown role"):
         run_rewrite_ambiguity_cli(
             rewritten, lexicon_path, tmp_path, monkeypatch, "--role", "rewriter.model=x"

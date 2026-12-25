@@ -115,8 +115,6 @@ def scripted(replies: dict | None = None, recall=None, **overrides):
         if system == RECALL_SYSTEM_PROMPT:
             user = messages[0]["content"]
             return recall(user) if callable(recall) else recall_reply(user, recall or {})
-        if "\n\nPassage:\n" not in messages[0]["content"]:
-            return '{"answers": []}'  # the chained ambiguity pass
         passage = passage_of(messages)
         title = next((t for t in replies if t in passage.split("\n")[0]), None)
         if title in overrides:
