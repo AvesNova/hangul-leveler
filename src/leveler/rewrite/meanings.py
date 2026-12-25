@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from leveler.books.annotation.steps import text_sentence_spans
+from leveler.books.rewritten import GRAMMAR_MEANINGS as GRAMMAR
+from leveler.books.rewritten import WORD_MEANINGS as WORDS
 from leveler.books.rewritten import meanings_file
 from leveler.stored import write_whole
 from leveler.text import tags
@@ -37,8 +39,6 @@ from .together import run_together
 
 GLOSSER = "glosser"
 DEFAULT_GLOSSER = RoleSettings(model="claude-haiku-5-5", max_tokens=32000)
-WORDS = "words"
-GRAMMAR = "grammar"
 BATCH_UNITS = 150  # units per call: a whole chapter's reply can pass the output limit
 # The units numbered for each call: the grammar call sees the words too, as a construction can
 # include one (the 수 of -(으)ㄹ 수 있다).

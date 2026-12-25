@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 REWRITE_FILE = "rewrite.json"
@@ -82,6 +83,9 @@ def section_source_chapter(book_path: Path, chapter: int) -> int | None:
 
 
 MEANINGS_DIR = "meanings"
+# The two kinds of meanings in context stored per chapter (`rewrite/meanings.py` writes them).
+WORD_MEANINGS = "words"
+GRAMMAR_MEANINGS = "grammar"
 
 
 def meanings_file(directory: Path, chapter: int, kind: str) -> Path:
@@ -101,3 +105,18 @@ def chapter_meanings(book_path: Path, chapter: int, version: str, kind: str) -> 
     if record["chapter_version"] != version:
         return {}
     return record["meanings"]
+
+
+def current_meanings(
+    book_path: Path, chapter: int, version: str, kind: str, units: Mapping[str, tuple[str, str]]
+) -> dict[str, dict]:
+    """word id -> the stored entry (`chapter_meanings`) of each unit that is still the unit the
+    entry was written for. `units`: word id -> (lemma, written form) of the chapter's units as
+    they are analysed today. The meanings were written for the units of their day: one is used
+    only where that unit is still there, with the same lemma and written form. The one rule for
+    reading a stored meaning: the reader's popup and the back of a card both read through it."""
+    return {
+        word_id: entry
+        for word_id, entry in chapter_meanings(book_path, chapter, version, kind).items()
+        if units.get(word_id) == (entry["lemma"], entry["surface"])
+    }

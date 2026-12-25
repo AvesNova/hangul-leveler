@@ -42,7 +42,9 @@ from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.rewrite_view import load_rewrite_glossary, rewrite_stamp
 from leveler.books.glossary.store import run_stamp
 from leveler.books.rewritten import (
-    chapter_meanings,
+    GRAMMAR_MEANINGS,
+    WORD_MEANINGS,
+    current_meanings,
     english_gloss_spans,
     rewrite_source,
     section_quiz,
@@ -878,22 +880,14 @@ def _context(path: Path, chapter: int, data: dict) -> dict:
     `constructions`, grammar word id -> the form and the word ids of the grammar point it
     belongs to (tapped and shown as one).
 
-    The meanings were written for the units of their day. One is shown only where that unit
-    is still there, with the same written form and lemma; a grammar point only when that holds
-    for every unit of it."""
-    words = chapter_meanings(path, chapter, data["version"], "words")
-    grammar = chapter_meanings(path, chapter, data["version"], "grammar")
-
-    def current(key: str, entry: dict) -> bool:
-        unit = data["words"].get(key)
-        return (
-            unit is not None
-            and unit["lemma"] == entry["lemma"]
-            and data["layout"]["words"][key]["surface"] == entry["surface"]
-        )
-
-    words = {key: entry for key, entry in words.items() if current(key, entry)}
-    grammar = {key: entry for key, entry in grammar.items() if current(key, entry)}
+    A meaning is shown only where the unit it was written for is still that unit
+    (`rewritten.current_meanings`); a grammar point only when that holds for every unit of it."""
+    units = {
+        key: (unit["lemma"], data["layout"]["words"][key]["surface"])
+        for key, unit in data["words"].items()
+    }
+    words = current_meanings(path, chapter, data["version"], WORD_MEANINGS, units)
+    grammar = current_meanings(path, chapter, data["version"], GRAMMAR_MEANINGS, units)
     grammar = {
         key: entry
         for key, entry in grammar.items()
