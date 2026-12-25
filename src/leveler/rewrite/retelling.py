@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 
 from leveler.learner.repeat_curve import PlacedUnit
 
-from .attempt import Attempt, all_paragraphs, apply_changes, checked_attempt
+from .attempt import AS_WRITTEN_ATTEMPT, Attempt, all_paragraphs, apply_changes, checked_attempt
 from .difficulty import Budget, Difficulty, SectionScorer
 from .marks import published
 from .plan import KEEP_GROUPS
@@ -183,7 +183,7 @@ def _whole_text(shop: Workshop, telling: Telling, request: str, kind: str) -> in
 
 def as_written(shop: Workshop, telling: Telling) -> None:
     """The section's source text stands, with no rewriter call (its facts checked on it)."""
-    attempt = shop.attempt(list(shop.section.paragraphs), "as_written", "as written")
+    attempt = shop.attempt(list(shop.section.paragraphs), AS_WRITTEN_ATTEMPT, "as written")
     telling.standing = telling.working = telling.add(shop, attempt)
 
 

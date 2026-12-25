@@ -20,10 +20,13 @@ from .questions import Graded, Question, check_facts
 from .roles import Calls
 from .together import Pending
 
+# The attempt of a book read as written: the section's source paragraphs, published exactly
+AS_WRITTEN_ATTEMPT = "as_written"
+
 
 @dataclass
 class Attempt:
-    kind: str  # draft | ease | fix | natural
+    kind: str  # draft | ease | fix | natural | as_written (AS_WRITTEN_ATTEMPT)
     paragraphs: list[str]  # with support marks
     difficulty: Difficulty
     problems: list[Problem]

@@ -46,6 +46,7 @@ from leveler.preparation.states import (
 )
 from leveler.rewrite import library as library_module
 from leveler.rewrite import meanings, roles
+from leveler.rewrite.attempt import AS_WRITTEN_ATTEMPT
 from leveler.rewrite.breaks import ratings_path, save_ratings
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES
 from leveler.rewrite.plan import SectionPlan
@@ -55,7 +56,13 @@ from leveler.rewrite.prompts import PLAN_REWRITER_SYSTEM
 from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID, FakeProvider, ProviderError
 from leveler.rewrite.retelling import AS_WRITTEN_PASSES
 from leveler.rewrite.roles import Calls, roles_with
-from leveler.rewrite.run import SECTIONS_FILE, read_records, rewrite_sections, write_book
+from leveler.rewrite.run import (
+    SECTIONS_FILE,
+    published_text,
+    read_records,
+    rewrite_sections,
+    write_book,
+)
 from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
 from private_repo import current_format_repo
 from test_reading_log import shown_event
@@ -272,6 +279,8 @@ def test_a_wanted_book_is_prepared_from_nothing_to_the_depth_and_follows_the_rea
 
 
 def test_a_book_read_as_written_is_prepared_alike_with_its_text_as_it_is(pipeline, monkeypatch):
+    text = pipeline.source.read_text(encoding="utf-8")  # a source with literal braces stays so
+    pipeline.source.write_text(text.replace("민지가 왔다.", "민지가 {조용히} 왔다.", 1), "utf-8")
     write_choice(pipeline.source.parent, BookChoice(AS_WRITTEN, wanted=True))
     asked: list[str] = []
 
@@ -286,12 +295,29 @@ def test_a_book_read_as_written_is_prepared_alike_with_its_text_as_it_is(pipelin
     assert (status.reader_book, status.reading) == (READER_BOOK, AS_WRITTEN)
     assert pipeline.ready() == 7 and len(pipeline.published_ids()) == 7  # as a retold book
     assert asked and not [s for s in asked if s.startswith(PLAN_REWRITER_SYSTEM[:40])]
-    source = {p for chapter in book_chapters(pipeline.source) for p in chapter.paragraphs}
+    # word for word: each section is its chapter's paragraphs, in order (a chapter a section)
+    source = [chapter.paragraphs for chapter in book_chapters(pipeline.source)]
     published = reader_chapters(pipeline.repo / "books" / READER_BOOK / "book.md")
-    shown = [text for _, body in published for text in body.strip().split("\n\n")]
-    assert shown and set(shown) <= source  # word for word
+    shown = [body.strip().split("\n\n") for _, body in published]
+    assert shown == source[: len(shown)] and "{조용히}" in shown[0][0]
     info = json.loads((pipeline.repo / "books" / READER_BOOK / "rewrite.json").read_text())
     assert all(section["quiz"] for section in info["sections"])  # its quiz, as any section's
+
+
+def test_a_section_read_as_written_is_published_only_as_its_source():
+    from types import SimpleNamespace as Fields
+
+    section = Fields(id="ch00-s01-x", paragraphs=("하나.", "{둘}."))
+    exact = Fields(
+        section=section, final=Fields(kind=AS_WRITTEN_ATTEMPT, paragraphs=["하나.", "{둘}."])
+    )
+    assert published_text(exact) == ["하나.", "{둘}."]  # its braces are text, not marks
+    for wrong in (["하나."], ["하나.", "둘."], ["하나.", "{둘}.", "{둘}."], ["{둘}.", "하나."]):
+        result = Fields(section=section, final=Fields(kind=AS_WRITTEN_ATTEMPT, paragraphs=wrong))
+        with pytest.raises(ValueError, match="read as written, but the text to publish is not"):
+            published_text(result)
+    retold = Fields(section=section, final=Fields(kind="draft", paragraphs=["{셋}이다."]))
+    assert published_text(retold) == ["셋이다."]  # a rewriter's cue mark is removed
 
 
 @pytest.mark.parametrize("reading", [RETOLD, AS_WRITTEN])

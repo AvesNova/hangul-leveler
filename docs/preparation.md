@@ -33,7 +33,9 @@ Both readings go through the same pipeline into the reader's book `books/<book>-
 name is kept for both): cut into sections, questions, ambiguity answers, per-word record, the
 ready rule, the status, the decisions and the ceilings. The one difference is the retelling of a
 book read as written (`rewrite run --publish` picks the recipe `retelling.AS_WRITTEN_PASSES`):
-its pass `as_written` makes the section's source paragraphs the text, with no rewriter call; the
+its pass `as_written` makes the section's source paragraphs the text, with no rewriter call (at
+publishing they must be exactly the source's, in order, braces kept as text, or the piece fails
+with the reason: `run.published_text`); the
 facts of the questions are still checked on that text (a reply stored for the same request,
 such as the questions' own check of the source, is reused) and its quiz answered, so the
 section has its quiz and its level like any other. On a three-chapter invented story (384
