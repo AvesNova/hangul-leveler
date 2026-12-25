@@ -105,6 +105,7 @@ WAITING_FOR_NETWORK = "waiting_for_network"
 STOPPED = "stopped"
 SKIPPED = "skipped"
 STATES = (DONE, RUNNING, FAILED_STATE, WAITING_FOR_NETWORK, STOPPED, SKIPPED, WAITING, NOT_STARTED)
+NO_TEXT = "the chapter has no text to read: it makes no section"
 FINISHED = (DONE, SKIPPED)  # a prerequisite in one of these lets the part after it go on
 
 # When a failed piece is tried again
@@ -163,6 +164,7 @@ class BookStatus:
     sections: list[SectionStatus] = field(default_factory=list)
     at_work: dict[str, list] = field(default_factory=dict)  # part -> pieces being worked on
     term_list_through: int | None = None  # the last source chapter the active list reaches
+    empty_chapters: list[int] = field(default_factory=list)  # with no text: no section of theirs
     spent_window: float = 0.0  # the reader's, over all books, in the ceiling's window
     spent: float = 0.0  # this book's, in all
     # US dollars new work may still reserve (each piece at its ceiling) under the reader's and the
@@ -207,6 +209,7 @@ class BookStatus:
             "reading": self.reading,
             "source_chapters": len(self.chapter_states[TERM_LIST]),
             "term_list_through": self.term_list_through,
+            "empty_chapters": self.empty_chapters,
             "at_work": self.at_work,
             "spent_window_usd": round(self.spent_window, 4),
             "spent_usd": round(self.spent, 4),
@@ -383,6 +386,7 @@ def book_status(
         reader_path.parent.name,
         choice.reading,
         _chapter_states(source_path, through, context),
+        empty_chapters=_empty_chapters(source_path),
         at_work=context.at_work,
         term_list_through=through,
         spent_window=reader.total,
@@ -490,8 +494,20 @@ def _chapter_states(
         listed = through is not None and index <= through
         rated = has_ratings(source_path.parent, index, chapter.paragraphs)
         for part, done in ((TERM_LIST, listed), (BREAKS, rated)):
-            states[part].append(context.state(part, index, done, []))
+            if not chapter.paragraphs and not done:  # a title page: no section, nothing to do
+                states[part].append(PartState(SKIPPED, NO_TEXT))
+            else:
+                states[part].append(context.state(part, index, done, []))
     return states
+
+
+def _empty_chapters(source_path: Path) -> list[int]:
+    """The source chapters with no text to read (a title page): they make no section."""
+    from leveler.rewrite.sections import book_chapters
+
+    return [
+        index for index, chapter in enumerate(book_chapters(source_path)) if not chapter.paragraphs
+    ]
 
 
 def _chapter_part(status: BookStatus, part: str, chapter: int) -> PartState:

@@ -412,12 +412,15 @@ def _reader_position(private_repo: Path, reader_book: str) -> int | None:
 
 
 def chapter_sections(source_path: Path) -> list[float]:
-    """The sections each source chapter is expected to become: its eojeol by the target size."""
+    """The sections each source chapter is expected to become: its eojeol by the target size
+    (at least one, none for a chapter with no text)."""
     from leveler.rewrite.sections import SectionSizes, book_chapters
 
     target = SectionSizes().target
     return [
         max(1.0, sum(len(paragraph.split()) for paragraph in chapter.paragraphs) / target)
+        if chapter.paragraphs
+        else 0.0
         for chapter in book_chapters(source_path)
     ]
 

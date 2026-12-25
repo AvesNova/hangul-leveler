@@ -54,6 +54,9 @@ def format_status(status: BookStatus) -> str:
         f"spent ${status.spent:.3f} on this book in all; the reader ${status.spent_window:.3f} "
         f"in the ceiling's window, ${status.money_left:.3f} left for new work",
     ]
+    if status.empty_chapters:
+        chapters = ", ".join(str(chapter) for chapter in status.empty_chapters)
+        lines.append(f"source chapters with no text to read, so no section: {chapters}")
     if status.stop:
         lines.append(f"stopped: {status.stop}")
     for waiting in status.network:

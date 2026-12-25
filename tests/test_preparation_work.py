@@ -36,15 +36,17 @@ from leveler.preparation.settings import check_settings
 from leveler.preparation.states import (
     DONE,
     FAILED_STATE,
+    NO_TEXT,
     ON_PAGE_VIEW,
     RECORD_WITHOUT_MODEL,
+    SKIPPED,
     STOPPED,
     WAITING_FOR_NETWORK,
     book_status,
 )
 from leveler.rewrite import library as library_module
 from leveler.rewrite import meanings, roles
-from leveler.rewrite.breaks import save_ratings
+from leveler.rewrite.breaks import ratings_path, save_ratings
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES
 from leveler.rewrite.plan import SectionPlan
 from leveler.rewrite.planned import PlanArm
@@ -328,6 +330,28 @@ def test_settings_that_would_keep_a_new_book_waiting_are_refused(pipeline, monke
     monkeypatch.setattr(settings_module, "PreparationSettings", lambda: old)
     with pytest.raises(ValueError, match="would keep a new book waiting for ever"):
         Preparer(pipeline.settings)  # the server does not start with them
+
+
+@pytest.mark.parametrize("reading", [RETOLD, AS_WRITTEN])
+def test_a_chapter_with_no_text_makes_no_section_and_blocks_nothing(pipeline, reading, capsys):
+    """A title page first and an empty chapter in the middle: neither is a section."""
+    chapters = _book_text().split("\n\n# ")
+    chapters[0] = "# 표지"  # chapter 0: a title alone
+    chapters[3] = "빈 장"  # chapter 3: a title alone
+    pipeline.source.write_text("\n\n# ".join(chapters), encoding="utf-8")
+    write_choice(pipeline.source.parent, BookChoice(reading, wanted=True))
+    save_ratings(pipeline.source.parent, 3, [], "fake", {})  # rated once, as an older run did
+    pipeline.preparer.started({})
+    pipeline.run()
+    status = pipeline.status()
+    assert pipeline.ready() == 7 and status.empty_chapters == [0, 3]
+    assert {section.source_chapter for section in status.sections}.isdisjoint({0, 3})
+    for part in (TERM_LIST, BREAKS):
+        assert status.chapter_states[part][0].state in (DONE, SKIPPED)
+    assert status.chapter_states[BREAKS][0].reason == NO_TEXT
+    assert not ratings_path(pipeline.source.parent, 0).is_file()  # never asked for
+    main(["prepare", "status", BOOK, "--private-repo", str(pipeline.repo)])
+    assert "source chapters with no text to read, so no section: 0, 3" in capsys.readouterr().out
 
 
 def test_each_piece_calls_by_the_route_its_own_distance_gives(pipeline, monkeypatch):

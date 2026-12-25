@@ -63,13 +63,16 @@ preparing it: `leveler books wanted SLUG yes`.
 | `failed` | the latest failure is tried again: at once (free with the network back; permanent of other code) or on a page view (possibly paid) |
 | `waiting_for_network` | a free failure while its provider's requests fail; since when, and the probes tried |
 | `stopped` | the piece's ceiling is reached, or a permanent failure of the code that runs, or the probe of the provider it waits for failed other than as a request; the reason is shown, with what lets it go on |
-| `skipped` | by design (no term list: no ambiguity answers; the chapters before the one the reading began at) |
+| `skipped` | by design (no term list: no ambiguity answers; the chapters before the one the reading began at; a chapter with no text) |
 | `waiting` | a prerequisite is not done (a record also goes on after an ambiguity pass that stopped), or the reader's or the book's ceiling is reached, or what they leave is less than the piece's ceiling (`held`): the reason says when it goes on |
 | `not_started` | none of these |
 
 The rows of a retold book are its published sections, then the sections planned in the chapters
 whose breaks are rated (cut as the writer cuts them), numbered on from them; a book to retell
-with nothing published yet has only planned rows. The chapter parts are counted per chapter.
+with nothing published yet has only planned rows. The chapter parts are counted per chapter. A
+source chapter with no text to read (a title page: 4 of the 11 books stored as written begin
+with one) makes no section and blocks nothing: its term list and breaks are `skipped`, and the
+status names it (`empty_chapters`).
 
     leveler prepare status SLUG [--json]     # the same as GET /preparation/SLUG
 

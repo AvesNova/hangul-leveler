@@ -164,7 +164,10 @@ def chapter_sections(
     """The chapter's sections: the `finished` ones (their paragraphs, in order; they must be
     the chapter's first paragraphs) unchanged, then the rest planned scene by scene
     (`scene_starts`: paragraph indices where a new scene begins). `breaks`: every paragraph
-    index with a scene-break marker before it, carried into the sections for display."""
+    index with a scene-break marker before it, carried into the sections for display. A chapter
+    with no text to read (a title page) has none."""
+    if not paragraphs and not finished:
+        return []
     kept = [len(section) for section in finished]
     done = sum(kept)
     if [p for section in finished for p in section] != paragraphs[:done]:
