@@ -34,8 +34,11 @@ name is kept for both): cut into sections, questions, ambiguity answers, per-wor
 ready rule, the status, the decisions and the ceilings. The one difference is the retelling of a
 book read as written (`rewrite run --publish` picks the recipe `retelling.AS_WRITTEN_PASSES`):
 its pass `as_written` makes the section's source paragraphs the text, with no rewriter call; the
-facts of the questions are still checked on that text and its quiz answered (two calls), so the
-section has its quiz and its level like any other.
+facts of the questions are still checked on that text (a reply stored for the same request,
+such as the questions' own check of the source, is reused) and its quiz answered, so the
+section has its quiz and its level like any other. On a three-chapter invented story (384
+eojeol) the three retellings asked four small calls in all ($0.0007); the whole preparation of
+the three sections cost $0.063.
 
 **The old chapter-by-chapter reading.** Before this, a book read as written was read straight
 from `books/<book>/book.md`, one chapter a page. That view is gone: only a reader's book of the
