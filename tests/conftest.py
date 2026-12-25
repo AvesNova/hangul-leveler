@@ -222,3 +222,19 @@ def reader_pages_stay_out_of_the_real_cache(monkeypatch, tmp_path):
         return page_file(reader, book, chapter)
 
     monkeypatch.setattr(Reader, "page_file", test_page_file)
+
+
+@pytest.fixture(autouse=True)
+def no_preparation_thread_outlives_its_test(request):
+    """A test that starts the server's preparation thread (app/preparer.py) stops it: a thread
+    left looking would run the probes of the tests after it (their patched methods)."""
+    import threading
+
+    before = {thread for thread in threading.enumerate() if thread.name == "preparation"}
+    yield
+    left = [
+        thread
+        for thread in threading.enumerate()
+        if thread.name == "preparation" and thread not in before and thread.is_alive()
+    ]  # `Preparer.stop` joins its thread: one alive now was not stopped
+    assert not left, f"{request.node.nodeid} left the preparation thread running"
