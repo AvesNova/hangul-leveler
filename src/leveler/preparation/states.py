@@ -65,6 +65,7 @@ from leveler.preparation.outcomes import (
     CLEARED,
     FAILED,
     MADE_WITHOUT_MODEL,
+    NOTHING_TO_ASK,
     piece_of,
     read_outcomes,
 )
@@ -246,6 +247,7 @@ class _Context:
     at_work: dict[str, list]
     failures: dict  # (part, piece) -> the latest failure line since the last "cleared"
     without_model: dict  # (part, piece) -> the latest made_without_model line
+    nothing_to_ask: set  # (section id, source run) of ambiguity passes that had nothing to ask
     spending: Spending
     commit: str | None
     stop: str | None
@@ -412,6 +414,7 @@ def _context(
 
     failures: dict = {}
     without_model: dict = {}
+    nothing_to_ask: set = set()
     for line in read_outcomes(private_repo, source):
         if line["outcome"] == CLEARED:
             failures.clear()
@@ -419,6 +422,8 @@ def _context(
             failures[line["part"], piece_of(line)] = line
         elif line["outcome"] == MADE_WITHOUT_MODEL:
             without_model[line["part"], piece_of(line)] = line
+        elif line["outcome"] == NOTHING_TO_ASK:
+            nothing_to_ask.add((line["section"], line["source_run"]))
     working = {part: at_work(private_repo, source, part) for part in PARTS if part != holding}
     working = {part: pieces for part, pieces in working.items() if pieces is not None}
     # the work under way may still spend what its pieces were given: that much is reserved
@@ -448,6 +453,7 @@ def _context(
         working,
         failures,
         without_model,
+        nothing_to_ask,
         spent,
         code_version()["commit"],
         stop,
@@ -549,6 +555,7 @@ def _retold_sections(
                 section_id,
                 # a record is made after the answers, or without them when they stopped
                 section_id in answered
+                or (section_id, run_id) in context.nothing_to_ask
                 or (recorded and (AMBIGUITY, section_id) not in context.failures),
                 [parts[TERM_LIST], parts[RETELLING]],
             )

@@ -21,8 +21,11 @@ from leveler.cli import main
 from leveler.preparation import work
 from leveler.preparation.books import RETOLD, BookChoice, write_choice
 from leveler.preparation.outcomes import (
+    FAILED,
     NETWORK_BACK,
     NETWORK_DOWN,
+    NOTHING_TO_ASK,
+    note_outcome,
     read_outcomes,
 )
 from leveler.preparation.parts import AMBIGUITY, QUESTIONS, RECORD, RETELLING
@@ -82,6 +85,7 @@ class Pipeline:
         self.queue: list[list[str]] = []
         self.steps: list[str] = []
         self.failures: dict[str, list] = {}  # step -> errors to raise, one per run of it
+        self.nothing_to_ask: set[int] = set()  # sections whose ambiguity pass has no batch
         self.settings = AppSettings(
             private_repo=self.repo,
             lexicon=tmp_path / "lexicon.csv",
@@ -183,6 +187,12 @@ class Pipeline:
             ids = self.published_ids()
             with path.open("a", encoding="utf-8") as file:
                 for chapter in chapters:
+                    if chapter in self.nothing_to_ask:  # as `rewrite ambiguity` notes it
+                        note_outcome(
+                            self.repo, BOOK, AMBIGUITY, NOTHING_TO_ASK, "nothing ambiguous",
+                            section=ids[chapter], source_run=run_id,
+                        )  # fmt: skip
+                        continue
                     file.write(json.dumps({"section": ids[chapter], "source_run": run_id}) + "\n")
         elif name == "meanings":
             book = self.repo / "books" / READER_BOOK / "book.md"
@@ -300,6 +310,15 @@ def test_a_permanent_failure_stops_its_piece_and_the_section_is_read_without_it(
     # the record went on without the answers (the ambiguity pass is tolerated)
     assert pipeline.ready() == 7
     assert pipeline.check(page_view=True) == []  # not tried again by itself
+
+
+def test_a_section_with_nothing_ambiguous_has_its_ambiguity_done_without_answers(pipeline):
+    pipeline.nothing_to_ask = set(range(7))
+    pipeline.check()
+    status = pipeline.status()
+    assert {s.parts[AMBIGUITY].state for s in status.sections[:7]} == {DONE}
+    assert pipeline.ready() == 7
+    assert [line for line in read_outcomes(pipeline.repo, BOOK) if line["outcome"] == FAILED] == []
 
 
 def test_a_stopped_piece_is_tried_again_when_the_owner_asks(pipeline, monkeypatch):

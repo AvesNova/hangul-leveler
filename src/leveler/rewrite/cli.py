@@ -478,6 +478,7 @@ def _ambiguity(args: argparse.Namespace) -> None:
     )
     from leveler.books.glossary.rewrite_view import source_run_id
     from leveler.books.rewritten import REWRITE_FILE, rewrite_source
+    from leveler.preparation.outcomes import NOTHING_TO_ASK, note_outcome
 
     from .library import Library
     from .roles import AMBIGUITY, AMBIGUITY_DEFAULT, call_params, provider_for, roles_with
@@ -505,8 +506,19 @@ def _ambiguity(args: argparse.Namespace) -> None:
     )
     resolver = library.reader.resolver(revision(library.settings.lexicon))
     outcome = run_rewrite_ambiguity_pass(request, resolver, provider)
+    for section_id in outcome.without_batches:  # done, with nothing stored of them
+        note_outcome(
+            library.settings.private_repo,
+            source.parent.name,
+            parts.AMBIGUITY,
+            NOTHING_TO_ASK,
+            "no term of the active list is ambiguous in it",
+            section=section_id,
+            source_run=run_id,
+        )
     print(
         f"ambiguity pass of {args.book}: {outcome.batches_done} batches recorded, "
+        f"{len(outcome.without_batches)} sections with nothing to ask, "
         f"{len(outcome.failed_batches)} failed, ${outcome.spent:.4f}"
     )
     if outcome.stopped:

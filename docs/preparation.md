@@ -15,7 +15,7 @@ the text the reader reads:
 | `breaks` | chapter | the book | `breaks/chNN.json` rates the chapter's present paragraphs |
 | `questions` | section | term list, breaks | `rewrites/<book>/reading/prepared/<id>.json` was made with the writer's present fingerprint, or the section is published |
 | `retelling` | section | term list, breaks, questions, the section before | the section is in `rewrite.json` |
-| `ambiguity` | section | term list, retelling | a record of the section in the rewritten book's `glossary/ambiguity.jsonl` made with the active list, or its per-word record when no failure of the answers is noted; skipped for a book with no term list |
+| `ambiguity` | section | term list, retelling | a record of the section in the rewritten book's `glossary/ambiguity.jsonl` made with the active list, or a `nothing_to_ask` outcome of that list (no term in it is ambiguous, so there is nothing to store), or its per-word record when no failure of the answers is noted; skipped for a book with no term list |
 | `record` | section | retelling, ambiguity (or its stop) | the per-word record of the section's present text (`books/word_record.py`); one made without a model says so |
 
 The only series is the retelling: a section's retelling needs the one before (its context), so
@@ -54,6 +54,7 @@ with nothing published yet has only planned rows. The chapter parts are counted 
 **Outcomes.** What no artefact shows is appended to `rewrites/<book>/outcomes.jsonl`: a failed
 piece (part, section id or source chapter, `kind`, reason, the commit of the code; a possibly
 paid one with `charged_usd`, a free one with its `provider`), a record `made_without_model`,
+an ambiguity pass with `nothing_to_ask` in a section (with its term list's `source_run`),
 `network_down` and `network_back` (with the probes it took), and `cleared` (`leveler prepare
 retry SLUG`: try again what stopped). A part whose artefact exists is done whatever that file
 says.

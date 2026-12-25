@@ -58,6 +58,8 @@ class RewriteAmbiguityOutcome:
     batches_done: int = 0  # recorded in this call, failed ones included
     failed_batches: list[tuple[str, int]] = field(default_factory=list)  # (section id, batch)
     stopped: str | None = None  # why the pass stopped early (cost ceiling)
+    # chosen sections with no batch to ask and none recorded: nothing in them is ambiguous
+    without_batches: list[str] = field(default_factory=list)
     spent: float = 0.0  # US dollars, in this call
 
 
@@ -96,6 +98,13 @@ def run_rewrite_ambiguity_pass(
     batches = rewrite_batches(request.book_path, source, base, request.sections)
     budget = Budget(request.max_cost)
     outcome = RewriteAmbiguityOutcome(run_id)
+    asked = {section_id for section_id, _ in batches}
+    asked |= {record["section"] for record in own_ambiguity_records(request.book_path)}
+    outcome.without_batches = [
+        section.id
+        for section in rewrite_sections(request.book_path, source)
+        if (request.sections is None or section.id in request.sections) and section.id not in asked
+    ]
     path = rewrite_ambiguity_path(request.book_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     log = CallLog(path.parent, request.booking)  # with its batches, beside the records

@@ -578,8 +578,10 @@ def test_the_rewrite_ambiguity_pass_asks_each_section_once_and_the_reader_applie
     assert (outcome.source_run, outcome.batches_done, outcome.failed_batches) == (
         "20260101-000000-test", 1, [],
     )  # fmt: skip
+    first = outcome.without_batches
     records = own_ambiguity_records(rewritten)
     # the first section is not asked about 하늘: its chapter has not listed the term yet
+    assert len(first) == 1 and first != ["ch01-s00-x"]  # nothing in it to ask
     assert [(r["section"], r["step"], [i["kind"] for i in r["items"]]) for r in records] == [
         ("ch01-s00-x", 2, [KIND_HOMOGRAPH])
     ]
@@ -588,9 +590,8 @@ def test_the_rewrite_ambiguity_pass_asks_each_section_once_and_the_reader_applie
     )  # B: the word
 
     again = answering(lambda is_term: "B")
-    assert (
-        run_rewrite_ambiguity_pass(request, base, again, progress=lambda m: None).batches_done == 0
-    )
+    outcome = run_rewrite_ambiguity_pass(request, base, again, progress=lambda m: None)
+    assert (outcome.batches_done, outcome.without_batches) == (0, first)
     assert again.calls == []
 
     # records made with another source run are not this run's: not applied, asked again
@@ -663,7 +664,7 @@ def test_cli_rewrite_ambiguity_defaults_to_haiku_with_the_schema(
     assert asked == [("anthropic", "claude-haiku-5-5")]
     assert (AMBIGUITY_DEFAULT.provider, AMBIGUITY_DEFAULT.model) == asked[0]
     assert fake.params == [call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA)]
-    assert "1 batches recorded, 0 failed" in capsys.readouterr().out
+    assert "1 batches recorded, 0 sections with nothing to ask, 0 failed" in capsys.readouterr().out
     (record,) = own_ambiguity_records(rewritten)
     assert record["settings"] == asdict(AMBIGUITY_DEFAULT)
 

@@ -8,8 +8,10 @@ A line of a piece (a section, or a source chapter for the parts of a chapter):
     part        preparation/parts.py
     section     the section id (parts of a section), or
     chapter     the source chapter's index (parts of a chapter)
-    outcome     "failed", or "made_without_model" (a record made by the code alone because the
-                model's could not be had: its cost limit was reached or the call failed for good)
+    outcome     "failed", "made_without_model" (a record made by the code alone because the
+                model's could not be had: its cost limit was reached or the call failed for good),
+                or "nothing_to_ask" (an ambiguity pass found no ambiguous term of the active list
+                in the section, so it has no answers to store; `source_run`: that list)
     kind        of a failure (preparation/retry.py): free, possibly_paid, permanent or ceiling
     reason      the error, in a line
     charged_usd of a possibly paid failure: what it is counted as having cost (no reply came,
@@ -41,7 +43,8 @@ MADE_WITHOUT_MODEL = "made_without_model"
 NETWORK_DOWN = "network_down"
 NETWORK_BACK = "network_back"
 CLEARED = "cleared"
-PIECE_OUTCOMES = (FAILED, MADE_WITHOUT_MODEL)
+NOTHING_TO_ASK = "nothing_to_ask"
+PIECE_OUTCOMES = (FAILED, MADE_WITHOUT_MODEL, NOTHING_TO_ASK)
 BOOK_OUTCOMES = (NETWORK_DOWN, NETWORK_BACK, CLEARED)
 REASON_CHARACTERS = 500  # the most of an error's text kept
 
