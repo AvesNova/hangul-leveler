@@ -16,7 +16,8 @@ from leveler.text import tags
 
 KRDICT_FILE = "external/glosses/krdict_glosses.csv"
 
-_POS = {
+# The dictionary's word classes of content words, and the coarse class of each.
+WORD_CLASSES = {
     "명사": tags.NOUN,
     "의존 명사": tags.NOUN,
     "대명사": tags.NOUN,
@@ -29,7 +30,29 @@ _POS = {
     "관형사": tags.DET,
     "감탄사": tags.INTJ,
 }
-_LEVEL_ORDER = ("초급", "중급", "고급", "없음")
+LEVEL_ORDER = ("초급", "중급", "고급", "없음")  # most basic first; the last: no level given
+AUXILIARY_CLASSES = frozenset({"보조 동사", "보조 형용사"})
+# The dictionary word classes an analyser tag (Kiwi's, without its -I/-R marks) can be an entry
+# of: finer than the coarse classes, which merge verbs with adjectives and nouns with pronouns.
+DICTIONARY_CLASSES_OF_TAG = {
+    "NNG": ("명사",),
+    "NNP": ("명사",),
+    "NNB": ("의존 명사", "명사"),
+    "NP": ("대명사",),
+    "NR": ("수사",),
+    "XR": ("명사",),
+    "VV": ("동사",),
+    "VA": ("형용사",),
+    "VX": ("보조 동사", "보조 형용사"),
+    "MAG": ("부사",),
+    "MAJ": ("부사",),
+    "MM": ("관형사",),
+    "IC": ("감탄사",),
+    # a derived word is of the class its last suffix makes it
+    "XSV": ("동사",),
+    "XSA": ("형용사",),
+    "XSM": ("부사",),
+}
 
 
 @dataclass
@@ -44,12 +67,12 @@ class KrdictIndex:
             return index
         with open(path, encoding="utf-8", newline="") as f:
             for row in csv.DictReader(f):
-                pos = _POS.get(row["pos"])
+                pos = WORD_CLASSES.get(row["pos"])
                 if pos is None:
                     continue
                 by_pos = index.levels.setdefault(row["lemma"], {})
-                level = row["level"] if row["level"] in _LEVEL_ORDER else "없음"
-                if pos not in by_pos or _LEVEL_ORDER.index(level) < _LEVEL_ORDER.index(by_pos[pos]):
+                level = row["level"] if row["level"] in LEVEL_ORDER else "없음"
+                if pos not in by_pos or LEVEL_ORDER.index(level) < LEVEL_ORDER.index(by_pos[pos]):
                     by_pos[pos] = level
         return index
 
