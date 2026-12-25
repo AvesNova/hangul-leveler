@@ -177,7 +177,8 @@ def test_a_sections_page_is_built_again_when_text_before_it_changes(tmp_path, le
 def test_the_rewrite_loop_reads_the_terms_listed_by_the_end_of_a_sections_chapter(
     tmp_path, lexicon_path
 ):
-    from leveler.books.glossary.store import RunStore, glossary_dir, set_active
+    from glossary_runs import activate_for_whole_book
+    from leveler.books.glossary.store import RunStore, glossary_dir
     from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
 
     settings = _settings(tmp_path, lexicon_path)
@@ -187,7 +188,7 @@ def test_the_rewrite_loop_reads_the_terms_listed_by_the_end_of_a_sections_chapte
     terms = TermList()
     terms.fold([Proposal(KIND_NAME, "학교", "a made-up name")], 2, 1)  # listed in chapter 1
     store.write_terms(terms)
-    set_active(glossary_dir(source), store.run_id)
+    activate_for_whole_book(source, store.run_id)
 
     library = Library(settings)
     library.reader.load_model = lambda key: MadeUpLearner()
@@ -199,3 +200,53 @@ def test_the_rewrite_loop_reads_the_terms_listed_by_the_end_of_a_sections_chapte
 
     assert "학교" in content_lemmas(0)  # not a name yet: a word to score
     assert "학교" not in content_lemmas(1)
+
+
+def test_a_chapter_beyond_the_books_list_is_refused_except_for_counting_the_books_words(
+    tmp_path, lexicon_path
+):
+    """A list accepted through chapter 0 of a book of two chapters: the reader and the rewrite
+    loop read chapter 0 with it and refuse chapter 1; only the count of the whole book's words
+    reads chapter 1, with the list so far."""
+    from leveler.books.glossary.reader import ChapterBeyondList
+    from leveler.books.glossary.rewrite_view import load_rewrite_glossary
+    from leveler.books.glossary.store import RunStore, glossary_dir, set_active
+    from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
+
+    settings = _settings(tmp_path, lexicon_path)
+    source, rewrite = _write_rewrite(settings, SCHOOL)
+    store = RunStore(glossary_dir(source) / "20260101-000000-test")
+    store.create({"run_id": store.run_id})
+    terms = TermList()
+    terms.fold([Proposal(KIND_NAME, "학교", "a made-up name")], 1, 0)
+    store.write_terms(terms)
+    set_active(glossary_dir(source), store.run_id, 0)
+
+    library = Library(settings)
+    library.reader.load_model = lambda key: MadeUpLearner()
+    scorer = library.scorer(source)
+    beyond = "chapter 1 is beyond the book's term list, which is accepted through chapter 0"
+
+    def content_lemmas(chapter_scorer) -> list[str]:
+        (units,) = chapter_scorer.content_units([SCHOOL])
+        return [unit.lemma for unit in units]
+
+    assert "학교" not in content_lemmas(scorer.for_chapter(0))
+    with pytest.raises(ChapterBeyondList, match=beyond):
+        scorer.for_chapter(1)
+    assert "학교" not in content_lemmas(scorer.for_counting(1))  # the list so far
+    names = library.names(source)
+    assert names(0) == ("학교",)
+    with pytest.raises(ChapterBeyondList, match=beyond):
+        names(1)
+
+    reader = library.reader
+    assert _page(reader, source, 0)["words"]
+    with pytest.raises(ChapterBeyondList, match=beyond):
+        _page(reader, source, 1)
+    # the retold book holds a section of chapter 1: it has no list to be read with either
+    with pytest.raises(ChapterBeyondList, match=beyond):
+        load_rewrite_glossary(rewrite)
+    set_active(glossary_dir(source), store.run_id, 1)  # the list reaches the chapter
+    assert _page(_reader(settings), source, 1)["words"]
+    assert load_rewrite_glossary(rewrite) is not None

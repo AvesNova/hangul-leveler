@@ -248,7 +248,8 @@ def _terms_report(store: RunStore) -> str:
     lines.append(
         acceptance_line(run["acceptance"])
         if run.get("acceptance")
-        else "acceptance: not judged (the run does not cover the book, or was made before it)"
+        else "acceptance: not judged (the run covers no whole chapter yet, was stopped, or was "
+        "made before runs were judged)"
     )
     lines += [
         f"cost: ${_sum(attempts, 'cost_usd'):.4f} ({billed} of {len(attempts)} calls billed)",

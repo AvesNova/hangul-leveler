@@ -297,20 +297,41 @@ class SectionScorer:
         analyse: AnalyseParagraphs,
         forecast_reading: ForecastReading,
         chapter_analysis: Callable[[int], AnalyseParagraphs] | None = None,
+        counting_analysis: Callable[[int], AnalyseParagraphs] | None = None,
     ):
         """`chapter_analysis`: the analysis of a source chapter's text (its names and invented
         terms as listed by the end of that chapter, as the reader shows its rewrite); None: one
-        analysis for every chapter."""
+        analysis for every chapter. `counting_analysis`: the analysis of a source chapter for
+        counting where words stand in the whole book (`for_counting`); None: `chapter_analysis`."""
         self.analyse = analyse
         self.forecast_reading = forecast_reading
         self.chapter_analysis = chapter_analysis
+        self.counting_analysis = counting_analysis
 
     def for_chapter(self, chapter: int) -> SectionScorer:
         """This scorer for text of source chapter `chapter` (see `__init__`)."""
         if self.chapter_analysis is None:
             return self
         return SectionScorer(
-            self.chapter_analysis(chapter), self.forecast_reading, self.chapter_analysis
+            self.chapter_analysis(chapter),
+            self.forecast_reading,
+            self.chapter_analysis,
+            self.counting_analysis,
+        )
+
+    def for_counting(self, chapter: int) -> SectionScorer:
+        """This scorer for counting the words of source chapter `chapter` among those of the
+        whole book. A term list is made a chapter at a time, so the book's later chapters have
+        no accepted list yet; the count reads them with the list so far, knowingly: a name not
+        yet listed is counted as a word there. Every other use of a chapter beyond the list
+        fails (`for_chapter`)."""
+        if self.counting_analysis is None:
+            return self.for_chapter(chapter)
+        return SectionScorer(
+            self.counting_analysis(chapter),
+            self.forecast_reading,
+            self.chapter_analysis,
+            self.counting_analysis,
         )
 
     def content_units(self, paragraphs: Sequence[str]) -> list[list[Resolved]]:

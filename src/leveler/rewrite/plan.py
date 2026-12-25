@@ -139,7 +139,9 @@ class SectionPlan:
 
 class BookWords:
     """Where every lemma appears in a book, in eojeol from the book's start (each appearance
-    placed at the start of its paragraph, which is exact enough for counting ahead)."""
+    placed at the start of its paragraph, which is exact enough for counting ahead). Chapters
+    beyond the book's term list are counted with the list so far (`SectionScorer.for_counting`),
+    so the counts there are approximate until the list reaches them."""
 
     def __init__(self, scorer: SectionScorer, chapters: Sequence[Chapter]):
         self.positions: dict[str, list[int]] = {}
@@ -147,7 +149,7 @@ class BookWords:
         position = 0
         for index, chapter in enumerate(chapters):
             self.chapter_starts.append(position)
-            units_of = scorer.for_chapter(index).content_units(chapter.paragraphs)
+            units_of = scorer.for_counting(index).content_units(chapter.paragraphs)
             for paragraph, units in zip(chapter.paragraphs, units_of, strict=True):
                 for resolved in units:
                     self.positions.setdefault(resolved.lemma, []).append(position)

@@ -30,8 +30,10 @@ class Library:
         """Scores text with `glossary_book`'s names list and the learner model fitted on all
         current evidence, forecasting reading in the book's rewrite (its own tap-rate offset
         once it has been read). Text of a chapter (`SectionScorer.for_chapter`) reads the
-        terms listed by the end of that chapter, as the reader shows the rewrite; otherwise
-        every term."""
+        terms listed by the end of that chapter, as the reader shows the rewrite, and fails for
+        a chapter the list is not accepted through; otherwise every term. Counting the whole
+        book's words (`SectionScorer.for_counting`) reads a chapter beyond the list with every
+        term listed so far."""
         reader = self.reader
         glossary = reader.glossary(glossary_book)
         lexicon_revision = revision(self.settings.lexicon)
@@ -50,12 +52,18 @@ class Library:
         def chapter_analysis(chapter: int):
             return analysis(glossary.last_step_through_chapter(chapter) if glossary else None)
 
+        def counting_analysis(chapter: int):
+            through = glossary.accepted_through_chapter if glossary else None
+            if through is not None and chapter > through:
+                return analysis(None)  # beyond the list: every term listed so far
+            return chapter_analysis(chapter)
+
         reading_book = rewritten_slug(glossary_book.parent.name)
 
         def forecast_reading(before, units):
             return learner.forecast_reading(before, units, reading_book)
 
-        return SectionScorer(analysis(None), forecast_reading, chapter_analysis)
+        return SectionScorer(analysis(None), forecast_reading, chapter_analysis, counting_analysis)
 
     def reader_level(
         self,
@@ -83,12 +91,15 @@ class Library:
         """A function giving the names and invented terms of `glossary_book` (the terms the
         reader treats as names) first listed in a chapter up to the given one (0-based): one
         list for every section of a chapter, so the rewriter's prompts share it, and nothing
-        from later chapters."""
+        from later chapters. A chapter the list is not accepted through fails
+        (`ChapterBeyondList`)."""
         glossary = self.reader.glossary(glossary_book)
         terms = glossary.terms if glossary else None
         named = [t for t in terms if not terms.is_title(t)] if terms else []
 
         def up_to(chapter: int) -> tuple[str, ...]:
+            if glossary:
+                glossary.check_chapter(chapter)
             return tuple(sorted(t.term for t in named if t.chapter <= chapter))
 
         return up_to

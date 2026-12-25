@@ -43,7 +43,7 @@ from leveler.books.glossary.decisions import (
     sentence_key,
 )
 from leveler.books.glossary.occurrences import resolver_with_terms, unmatched_words
-from leveler.books.glossary.store import RunStore, active_run, glossary_dir
+from leveler.books.glossary.store import RunStore, active_list, glossary_dir
 from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Term, TermList
 from leveler.text import tags
 from leveler.text.analyser import Candidate, Morph, Unit
@@ -72,6 +72,11 @@ class ShownUnit:
         return normalise(unit.morphs[0].form) if unit.category == tags.PROPER else None
 
 
+class ChapterBeyondList(LookupError):
+    """A chapter was asked for that the book's active list is not accepted through, or a scored
+    block that has no step: there is no list to read it with, and none is assumed."""
+
+
 @dataclass(eq=False)  # compared by identity: a reloaded run is a new glossary (cache keys)
 class GlossaryRun:
     """A book's active glossary run: the term list, the ambiguity and words passes' decisions
@@ -83,6 +88,9 @@ class GlossaryRun:
     step_of_block: dict[tuple[int, int], int] = field(default_factory=dict)  # (chapter, block)
     step_of_text: dict[str, int] = field(default_factory=dict)  # block text, first step with it
     first_use: dict[str, int] = field(default_factory=dict)  # term -> first step whose text has it
+    # The last chapter (0-based) the list is accepted through (`store.ActiveList`). None: a view
+    # that holds only blocks already checked against it (a retold book's, `rewrite_view.py`).
+    accepted_through_chapter: int | None = None
     _unmatched: dict = field(default_factory=dict)  # lexicon id -> unmatched_words function
     _applies_from: dict = field(default_factory=dict)  # lexicon id -> {term: step}
 
@@ -113,9 +121,29 @@ class GlossaryRun:
         """The invented terms that apply up to `step` (`TermList.invented_set`)."""
         return self.terms.invented_set(step, self.applies_from(base))
 
+    def check_chapter(self, chapter: int) -> None:
+        """Raise `ChapterBeyondList` when the list is not accepted through chapter `chapter`."""
+        through = self.accepted_through_chapter
+        if through is not None and chapter > through:
+            raise ChapterBeyondList(
+                f"chapter {chapter} is beyond the book's term list, which is accepted through "
+                f"chapter {through}"
+            )
+
+    def step_of_scored_block(self, chapter: int, block: int) -> int:
+        """The step of scored block `block` of chapter `chapter`, as the reader numbers them.
+        Raises `ChapterBeyondList` beyond the accepted chapters and for a block with no step."""
+        self.check_chapter(chapter)
+        step = self.step_of_block.get((chapter, block))
+        if step is None:
+            raise ChapterBeyondList(f"block {block} of chapter {chapter} is in no step of the list")
+        return step
+
     def last_step_through_chapter(self, chapter: int) -> int:
         """The last step holding a block of chapter `chapter` or an earlier one (0 before any):
-        the terms up to it are those listed by the end of that chapter."""
+        the terms up to it are those listed by the end of that chapter. Raises
+        `ChapterBeyondList` beyond the accepted chapters."""
+        self.check_chapter(chapter)
         return max(
             (step for (other, _), step in self.step_of_block.items() if other <= chapter),
             default=0,
@@ -125,8 +153,8 @@ class GlossaryRun:
     def load(cls, book_path: Path) -> GlossaryRun | None:
         """The book's active run, or None without one (or before its first terms step)."""
         directory = glossary_dir(book_path)
-        run_id = active_run(directory)
-        store = RunStore(directory / run_id) if run_id else None
+        active = active_list(directory)
+        store = RunStore(directory / active.run_id) if active else None
         if store is None or not store.terms_path.is_file():
             return None
         characters = store.run().get("settings", {}).get("step_characters")
@@ -136,6 +164,7 @@ class GlossaryRun:
         loaded = cls(
             store.terms(),
             Decisions.from_records(store.ambiguity_records(), store.word_records()),
+            accepted_through_chapter=active.through_chapter,
         )
         for step in steps:
             for piece in step.pieces:

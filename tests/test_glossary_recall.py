@@ -17,10 +17,15 @@ from glossary_runs import (
     use_provider,
 )
 from leveler.books.annotation.steps import book_steps
-from leveler.books.glossary.acceptance import UNEXPLAINED_USES_LIMIT, RunNotAccepted, check_run
+from leveler.books.glossary import recall
+from leveler.books.glossary.acceptance import (
+    UNEXPLAINED_USES_LIMIT,
+    RunNotAccepted,
+    check_run,
+    walk_unexplained,
+)
 from leveler.books.glossary.recall import (
     EXAMPLE_CHARACTERS,
-    MAX_ROUNDS,
     RecallFailed,
     RecallRequest,
     recall_questions,
@@ -193,9 +198,10 @@ def test_a_word_or_form_verdict_adds_nothing_but_is_recorded(tmp_path, base, ver
     assert outcome.recall.terms_added == 0
 
 
-def test_verdicts_do_not_excuse_a_rate_over_the_limit(book, base):
+def test_verdicts_do_not_excuse_uses_over_the_limit(book, base):
+    book.write_text(BOOK.replace("도윤은 웃었다.", "도윤은 웃었다. " * 31), encoding="utf-8")
     provider = scripted(replies=MISSING_NAME, recall={"도윤": "word"})
-    with pytest.raises(RunNotAccepted, match="FAILED: .*per 10,000 content words"):
+    with pytest.raises(RunNotAccepted, match="FAILED: 34 uses .*per 10,000"):
         run(book, base, provider)
     store = only_run(book)
     acceptance = store.run()["acceptance"]
@@ -205,23 +211,65 @@ def test_verdicts_do_not_excuse_a_rate_over_the_limit(book, base):
 
 def test_a_run_without_the_recall_check_has_forms_without_a_verdict(book, base):
     store = terms_pass_only(book, base, scripted(replies=MISSING_NAME))
-    acceptance = check_run(store, BOOK, base)
+    acceptance = check_run(store, BOOK, base, 2)
     assert acceptance["without_verdict"] == 1 and not acceptance["passed"]
+    assert acceptance["without_verdict_uses"] == 4
+    assert acceptance["allowed_without_verdict_uses"] == 3
     assert acceptance["verdicts"] == {"name": 0, "invented": 0, "word": 0, "form": 0}
-    assert (
-        "1 recurring unexplained words have no verdict of the recall check"
-        in (acceptance["failures"])
-    )
+    assert acceptance["failures"] == [
+        "4 uses of 1 recurring unexplained words have no verdict of the recall check "
+        "(allowed 3 uses: 3 per 10,000)"
+    ]
 
 
-def test_the_recall_check_needs_a_run_that_covers_the_book_and_its_text(book, base):
+def test_the_recall_check_is_asked_through_a_chapter_the_terms_pass_has_covered(book, base):
     partial = terms_pass_only_through(book, base, 0)
-    with pytest.raises(ResumeRefused, match="terms pass has not covered the book"):
-        recall_check(book, base, scripted(), partial.run_id)
+    with pytest.raises(ResumeRefused, match="terms pass has not covered chapter 2"):
+        recall_check(book, base, scripted(), partial.run_id)  # the last chapter, when none is named
+    with pytest.raises(ResumeRefused, match="terms pass has not covered chapter 1"):
+        recall_check(book, base, scripted(), partial.run_id, through_chapter=1)
+    with pytest.raises(ValueError, match="chapters 0 to 2, not 3"):
+        recall_check(book, base, scripted(), partial.run_id, through_chapter=3)
+    partial.update_run(acceptance={"passed": True})  # a judgement made before the check
+    outcome = recall_check(book, base, scripted(), partial.run_id, through_chapter=0)
+    assert outcome.through_chapter == 0 and partial.run()["recall"]["through_chapter"] == 0
+    # the check may change the list: the earlier judgement no longer describes the run
+    assert "acceptance" not in partial.run()
     run_terms_pass(request(book, resume=partial.run_id), base, scripted(), print, print)
     book.write_text(BOOK + "\n끝.\n", encoding="utf-8")
     with pytest.raises(ResumeRefused, match="another text"):
         recall_check(book, base, scripted(), partial.run_id)
+
+
+def test_a_partial_list_is_asked_about_forms_that_recur_in_the_whole_book(tmp_path, base):
+    """도윤 is written twice in the first chapter and four times in the book: asked through the
+    first chapter, with the book's count and sentences of the first chapter only. 칠레 is written
+    three times, all in the last chapter: asked when the list reaches it."""
+    text = BOOK + "\n칠레는 웃었다. 칠레가 왔다. 칠레도 갔다.\n"
+    book = make_book(tmp_path, text)
+    provider = scripted(replies=MISSING_NAME, recall={"도윤": "name", "칠레": "name"})
+    outcome, store, _ = run(book, base, provider, through_chapter=0)
+    (user,) = recall_calls(provider)
+    assert user == (
+        "1. 도윤 (written 4 times)\n"
+        "   - 도윤은 푸른달 서점에서 일했다.\n"
+        "   - 도윤이 루미나크를 보았다."
+    )
+    (record,) = store.recall_records()
+    assert record["through_chapter"] == 0
+    assert [(q["form"], q["uses"], q["first_chapter"]) for q in record["questions"]] == [
+        ("도윤", 4, 0)
+    ]
+    assert outcome.acceptance["through_chapter"] == 0 and outcome.acceptance["passed"]
+    assert outcome.acceptance["recurring_unexplained_words"] == 0  # 칠레 is not met yet
+
+    extended, _, _ = run(book, base, provider, resume=store.run_id)
+    first, second = recall_calls(provider)  # 도윤 has its verdict: not asked again
+    assert first == user and second.startswith("1. 칠레 (written 3 times)\n")
+    assert [r["through_chapter"] for r in store.recall_records()] == [0, 2]
+    assert [r["round"] for r in store.recall_records()] == [1, 2]  # numbered through the run
+    assert (store.terms()["칠레"].step, store.terms()["칠레"].chapter) == (3, 2)
+    assert extended.recall.forms_judged == 1 and extended.acceptance["through_chapter"] == 2
 
 
 def terms_pass_only_through(book, base, chapter: int) -> RunStore:
@@ -356,36 +404,37 @@ def test_a_single_form_that_fails_twice_stops_the_check_and_a_later_call_goes_on
     assert len(recall_verdicts(store)) == 4
 
 
-def test_the_rounds_of_a_run_are_limited_over_all_its_calls(forms_book, base):
+def test_rounds_are_numbered_through_the_run_and_limited_in_each_call(
+    forms_book, base, monkeypatch
+):
     store = terms_pass_only(forms_book, base, scripted(replies=NOTHING))
-
-    def earlier_round(number: int, forms: list[str]) -> dict:
-        return {
-            "round": number,
-            "batch": 1,
-            "status": "ok",
-            "verdicts": [verdict(form) for form in forms],
-            "accepted": [],
-            "problems": [],
-            "attempts": [],
-        }
-
+    earlier_round = {
+        "round": 1,
+        "batch": 1,
+        "status": "ok",
+        "verdicts": [verdict("도윤")],
+        "accepted": [],
+        "problems": [],
+        "attempts": [],
+    }
     # round 1 judged one form; the next call goes on with round 2
-    store.append_recall_record(earlier_round(1, ["도윤"]))
+    store.append_recall_record(earlier_round)
     provider = scripted(replies=NOTHING)
     outcome = recall_check(forms_book, base, provider, store.run_id)
     assert outcome.forms_judged == 3 and [r["round"] for r in store.recall_records()] == [1, 2]
+    assert outcome.rounds == 1 and outcome.walk is not None
 
-    # with the rounds used up, a form without a verdict is left, and nothing is asked
+    # a call that has asked its rounds leaves the forms without a verdict to acceptance
     other = make_book(forms_book.parent.parent.with_name("other"), FORMS_BOOK)
     store = terms_pass_only(other, base, scripted(replies=NOTHING))
-    for number in range(1, MAX_ROUNDS + 1):
-        store.append_recall_record(earlier_round(number, ["도윤"]))
+    store.append_recall_record(earlier_round)
+    monkeypatch.setattr(recall, "MAX_ROUNDS", 0)
     silent = FakeProvider("fake/model", fn=lambda system, messages: pytest.fail("asked"))
     outcome = recall_check(other, base, silent, store.run_id)
     assert (outcome.rounds, outcome.forms_judged, outcome.stopped) == (0, 0, None)
-    acceptance = check_run(store, FORMS_BOOK, base)
-    assert acceptance["without_verdict"] == 3 and not acceptance["passed"]
+    acceptance = check_run(store, FORMS_BOOK, base, 0)
+    assert acceptance["without_verdict"] == 3 and acceptance["without_verdict_uses"] == 12
+    assert not acceptance["passed"]
 
 
 def test_the_cost_ceiling_stops_the_check_before_a_call_and_a_later_call_goes_on(forms_book, base):
@@ -420,12 +469,14 @@ def test_calling_the_check_again_on_a_finished_run_asks_nothing(book, base):
 # --- the example sentences -------------------------------------------------------------------
 
 
+def questions_of(base, markdown: str, judged: frozenset[str] = frozenset(), through: int = 0):
+    """The questions about a book with an empty list, asked through chapter `through`."""
+    walk = walk_unexplained(book_steps(markdown), TermList(), base)
+    return recall_questions(walk, set(judged), through)
+
+
 def examples_of(base, text: str, form: str = "도윤"):
-    (question,) = [
-        q
-        for q in recall_questions(book_steps("# 첫 장\n\n" + text), TermList(), base, set())
-        if q.form == form
-    ]
+    (question,) = [q for q in questions_of(base, "# 첫 장\n\n" + text) if q.form == form]
     return question
 
 
@@ -462,14 +513,19 @@ def test_a_long_sentence_is_cut_to_a_window_that_holds_the_form(base):
 
 
 def test_questions_are_ordered_by_first_step_then_form_and_skip_judged_forms(forms_book, base):
-    questions = recall_questions(book_steps(FORMS_BOOK), TermList(), base, set())
-    assert [q.form for q in questions] == FORMS
-    judged = recall_questions(book_steps(FORMS_BOOK), TermList(), base, {"도윤", "칠레"})
+    assert [q.form for q in questions_of(base, FORMS_BOOK)] == FORMS
+    judged = questions_of(base, FORMS_BOOK, frozenset({"도윤", "칠레"}))
     assert [q.form for q in judged] == ["마담", "벨리니"]
-    twice = recall_questions(
-        book_steps("# 첫 장\n\n칠레는 웃었다. 칠레가 갔다."), TermList(), base, set()
-    )
-    assert twice == []  # two uses are not recurring
+    assert (
+        questions_of(base, "# 첫 장\n\n칠레는 웃었다. 칠레가 갔다.") == []
+    )  # two uses: not recurring
+    # the third use is in a later chapter: recurring in the book, and asked from its first use
+    later = "# 첫 장\n\n칠레는 웃었다. 칠레가 갔다.\n\n# 둘째 장\n\n칠레도 왔다.\n\n마담은 웃었다."
+    (question,) = questions_of(base, later + " 마담이 갔다. 마담도 왔다.")
+    assert (question.form, question.uses) == ("칠레", 3)
+    assert question.examples == ("칠레는 웃었다.", "칠레가 갔다.")
+    both = questions_of(base, later + " 마담이 갔다. 마담도 왔다.", through=1)
+    assert [(q.form, q.first_chapter) for q in both] == [("칠레", 0), ("마담", 1)]
 
 
 # --- the commands ----------------------------------------------------------------------------
@@ -483,8 +539,10 @@ def test_cli_run_asks_the_recall_check_with_its_role_settings(
     main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
           "--data-dir", str(tmp_path)])  # fmt: skip
     out = capsys.readouterr().out
-    assert "recall check of run" in out and "1 rounds, 1 forms judged, 1 terms added" in out
-    assert "acceptance passed" in out and "now the book's active run" in out
+    assert "recall check of run" in out
+    assert "through chapter 2: 1 rounds, 1 forms judged, 1 terms added" in out
+    assert "acceptance through chapter 2 of chapters 0 to 2 passed" in out
+    assert "the book's active list, usable through chapter 2" in out
     assert made[:2] == [("anthropic", "claude-haiku-5-5")] * 2
     (params,) = [
         p
@@ -508,38 +566,3 @@ def test_cli_run_asks_the_recall_check_with_its_role_settings(
           "--data-dir", str(tmp_path), "--role", "recall.provider=openrouter",
           "--role", "recall.model=vendor/model"])  # fmt: skip
     assert made[1] == ("openrouter", "vendor/model")
-
-
-def test_cli_recall_judges_a_run_and_leaves_activation_to_the_activate_command(
-    book, base, lexicon_path, tmp_path, capsys, monkeypatch
-):
-    store = terms_pass_only(book, base, scripted(replies=MISSING_NAME))
-    # a judgement stored before the check (here one of an older shape) is dropped, not reported:
-    # the check may change the list, and the run is judged again after it
-    store.update_run(acceptance={"passed": True, "steps": 3, "steps_done": 3})
-    use_provider(monkeypatch, scripted(replies=MISSING_NAME, recall={"도윤": "name"}))
-    common = ["--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
-    with pytest.raises(SystemExit, match="no --run given"):
-        main(["books", "glossary", "recall", str(book), *common])
-    main(["books", "glossary", "recall", str(book), "--run", store.run_id, *common])
-    out = capsys.readouterr().out
-    assert "1 forms judged, 1 terms added" in out and "acceptance passed" in out
-    assert store.run()["acceptance"]["without_verdict"] == 0
-    assert active_run(glossary_dir(book)) is None
-    main(["books", "glossary", "activate", str(book), "--run", store.run_id, *common])
-    assert f"active run: {store.run_id}" in capsys.readouterr().out
-
-
-def test_cli_recall_exits_non_zero_when_the_run_is_not_accepted(
-    book, base, lexicon_path, tmp_path, capsys, monkeypatch
-):
-    store = terms_pass_only(book, base, scripted(replies=MISSING_NAME))
-    use_provider(monkeypatch, scripted(replies=MISSING_NAME, recall={"도윤": "word"}))
-    with pytest.raises(SystemExit, match="is not accepted"):
-        main(["books", "glossary", "recall", str(book), "--run", store.run_id,
-              "--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)])  # fmt: skip
-    assert "acceptance FAILED" in capsys.readouterr().out
-    assert "acceptance FAILED" in store.report_path.read_text(encoding="utf-8")
-    with pytest.raises(SystemExit, match="no run with a terms list"):
-        main(["books", "glossary", "recall", str(book), "--run", "nonexistent",
-              "--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)])  # fmt: skip

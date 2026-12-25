@@ -8,13 +8,14 @@ from functools import lru_cache
 
 import pytest
 
+from glossary_runs import activate_for_whole_book
 from leveler.app.main import create_app
 from leveler.books.annotation.steps import book_steps, written_words
 from leveler.books.glossary.decisions import Decisions, TermDecision, WordFix, sentence_key
 from leveler.books.glossary.reader import GlossaryRun, reader_step, shown_units
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused
-from leveler.books.glossary.store import RunStore, active_run, glossary_dir, set_active
+from leveler.books.glossary.store import RunStore, active_run, glossary_dir
 from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Proposal, TermList
 from leveler.books.glossary.words_prompt import (
     WORDS_PROMPT_VERSION,
@@ -311,7 +312,7 @@ def book(tmp_path):
     store = RunStore(glossary_dir(path) / "20260101-000000-test")
     store.create(make_run_json(store.run_id, {"step_characters": 8000}))
     store.write_terms(term_list((KIND_NAME, "하늘", None), (KIND_NAME, "도윤", None)))
-    set_active(glossary_dir(path), store.run_id)
+    activate_for_whole_book(path, store.run_id)
     return path
 
 
@@ -459,7 +460,7 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
     store.create(make_run_json(store.run_id, {}))
     store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
-    set_active(glossary_dir(book), store.run_id)
+    activate_for_whole_book(book, store.run_id)
     named_version, named = lemma_rows()
     assert named["친구"]["kind"] == "name" and named["친구"]["meanings"] == ("pal",)
     assert named_version == plain_version  # the same text: recorded marks stay with it
@@ -490,7 +491,7 @@ def test_a_page_built_while_the_glossary_changes_is_not_saved_as_the_new_glossar
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
     store.create(make_run_json(store.run_id, {}))
     store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
-    set_active(glossary_dir(book), store.run_id)
+    activate_for_whole_book(book, store.run_id)
     text_before_the_record = reader.page_text(book, 0, title, body)
     record = {"step": 1, "piece": 1, "chapter": 0, "accepted": [
         fix("친구가 일이 됬다.", "일이", "slang", "일거리", gloss="work").to_json()]}  # fmt: skip
@@ -509,7 +510,7 @@ def test_two_threads_asking_for_the_glossary_at_once_get_the_same_run(tmp_path, 
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
     store.create(make_run_json(store.run_id, {}))
     store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
-    set_active(glossary_dir(book), store.run_id)
+    activate_for_whole_book(book, store.run_id)
     # Both loads would meet here if two could run at once; one alone gives up waiting.
     both_loading = threading.Barrier(2, timeout=1)
     load_run = reader.load_glossary.__wrapped__

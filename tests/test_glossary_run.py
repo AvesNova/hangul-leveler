@@ -8,6 +8,8 @@ from glossary_runs import (
     BOOK,
     EMPTY,
     NOTHING,
+    REPLIES,
+    activate_for_whole_book,
     never,
     only_run,
     passage_of,
@@ -18,15 +20,19 @@ from glossary_runs import (
     use_provider,
     write_active_run,
 )
-from leveler.books.annotation.steps import book_steps
+from leveler.books.annotation.steps import book_steps, last_chapter, listed_through_chapter
 from leveler.books.glossary.acceptance import (
     RECURRING_USES,
+    SMALLEST_JUDGED_TEXT,
     UNEXPLAINED_USES_LIMIT,
+    UNJUDGED_USES_LIMIT,
     RunNotAccepted,
+    allowed_uses,
     check_run,
     unexplained_uses,
 )
 from leveler.books.glossary.calls import CallFailed, Prices, call_with_retries, waiting_out_outages
+from leveler.books.glossary.listing import run_in_progress
 from leveler.books.glossary.prompt import PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import (
@@ -37,10 +43,13 @@ from leveler.books.glossary.run import (
     run_terms_pass,
 )
 from leveler.books.glossary.store import (
+    ActiveList,
     RunStore,
+    active_list,
     active_run,
     book_term_set,
     glossary_dir,
+    set_active,
     sha256_text,
 )
 from leveler.books.glossary.terms import TermList
@@ -218,43 +227,103 @@ def test_cost_ceiling_stops_before_the_call_that_could_pass_it(book, base):
     assert "cost: $0.0300 (3 of 3 calls billed)" in format_report(store)
 
 
-def test_a_book_without_an_active_run_gets_the_first_accepted_run_active_only(book, base):
+def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(book, base):
     first, store, _ = run(book, base, scripted())
     second, _, _ = run(book, base, scripted())
-    assert first.activated and not second.activated
-    assert active_run(glossary_dir(book)) == first.terms.run_id
-    third, _, _ = run(book, base, scripted(), activate=True)
-    assert active_run(glossary_dir(book)) == third.terms.run_id != second.terms.run_id
+    assert first.activated and first.not_activated is None
+    # a later accepted run is kept and is not made the list readers use
+    assert second.acceptance["passed"] and not second.activated
+    assert first.terms.run_id in second.not_activated and "not automatic" in second.not_activated
+    assert active_list(glossary_dir(book)) == ActiveList(first.terms.run_id, 2)
     acceptance = store.run()["acceptance"]
     assert acceptance == first.acceptance and acceptance["passed"]
+    assert (acceptance["through_chapter"], acceptance["chapters"]) == (2, 3)
     assert (acceptance["steps"], acceptance["steps_done"]) == (3, 3)
     assert acceptance["recurring_unexplained_words"] == 0 and acceptance["failures"] == []
-    assert "acceptance passed (3 of 3 steps; 0 recurring unexplained words" in format_report(store)
+    assert (
+        "acceptance through chapter 2 of chapters 0 to 2 passed (3 of 3 steps; "
+        "0 recurring unexplained words met"
+    ) in format_report(store)
 
 
-def test_a_run_that_does_not_cover_the_book_is_neither_judged_nor_activated(book, base):
-    outcome, store, _ = run(book, base, scripted(), through_chapter=1, activate=True)
-    assert outcome.acceptance is None and not outcome.activated
-    assert "acceptance" not in store.run() and active_run(glossary_dir(book)) is None
+def test_a_list_is_accepted_through_a_chapter_and_extended_without_asking_again(book, base):
+    provider = scripted()
+    outcome, store, _ = run(book, base, provider, through_chapter=0)
+    run_id = outcome.terms.run_id
+    assert outcome.terms.listed_through_chapter == 0 and not outcome.terms.covers_book
+    assert outcome.acceptance["passed"] and outcome.acceptance["through_chapter"] == 0
+    assert (outcome.acceptance["steps"], outcome.acceptance["steps_done"]) == (1, 1)
+    # the content words judged are the first chapter's; the whole book's are counted too
+    assert 0 < outcome.acceptance["content_words"] < outcome.acceptance["book_content_words"]
+    assert outcome.activated and active_list(glossary_dir(book)) == ActiveList(run_id, 0)
+    first_record = store.records()[0]
+    assert len(provider.calls) == 1
+
+    extended, _, _ = run(book, base, provider, resume=run_id, through_chapter=1)
+    assert (
+        extended.terms.listed_through_chapter == 1 and extended.acceptance["through_chapter"] == 1
+    )
+    assert active_list(glossary_dir(book)) == ActiveList(run_id, 1)
+    assert len(provider.calls) == 2  # one call for the new chapter, none for the first
+    assert store.records()[0] == first_record and [r["step"] for r in store.records()] == [1, 2]
+
+    whole, _, _ = run(book, base, provider, resume=run_id)  # to the end of the book
+    assert whole.terms.covers_book and whole.activated
+    assert active_list(glossary_dir(book)) == ActiveList(run_id, 2)
+    assert len(provider.calls) == 3 and store.records()[0] == first_record
+
+
+def test_a_run_that_covers_no_whole_chapter_is_neither_judged_nor_activated(long_book, base):
+    """The first chapter of LONG_BOOK is cut in two when a whole step fails; with only the first
+    half's cost allowed the run stops inside the chapter."""
+    provider = FakeProvider("fake/model", script=[priced(BAD)])
+    outcome, store, _ = run(long_book, base, provider, max_cost=0.025)
+    assert outcome.terms.stopped and outcome.terms.listed_through_chapter == -1
+    assert outcome.recall is None and outcome.acceptance is None and not outcome.activated
+    assert "acceptance" not in store.run() and active_list(glossary_dir(long_book)) is None
     assert "acceptance: not judged" in format_report(store)
-    resumed, _, _ = run(book, base, scripted(), resume=outcome.terms.run_id)  # the last chapter
-    assert resumed.acceptance["passed"] and resumed.activated
-    assert active_run(glossary_dir(book)) == outcome.terms.run_id
 
 
-def test_a_list_that_leaves_a_recurring_word_unexplained_is_not_accepted(book, base):
-    """The model lists nothing: 도윤, written four times, matches no dictionary entry; the recall
-    check judges it an ordinary word (a wrong verdict) and lists nothing either."""
-    with pytest.raises(RunNotAccepted, match="FAILED: .*per 10,000 content words"):
-        run(book, base, scripted(replies=NOTHING))  # the recall check calls it a word: no help
-    store = only_run(book)
+def test_a_later_chapter_that_fails_acceptance_leaves_the_list_usable_as_far_as_accepted(
+    book, base
+):
+    """The second chapter's step lists nothing, and 벨리니 is written 33 times in a longer second
+    chapter: the run is not accepted through chapter 1, and stays active through chapter 0."""
+    text = BOOK.replace(
+        "푸른달이 밝았다.", "벨리니는 웃었다. 벨리니가 갔다. " * 16 + "푸른달이 밝았다."
+    )
+    book.write_text(text, encoding="utf-8")
+    replies = {**REPLIES, "둘째 장": {}}
+    outcome, store, _ = run(book, base, scripted(replies), through_chapter=0)
+    assert outcome.activated
+    with pytest.raises(RunNotAccepted, match="acceptance through chapter 1 of chapters 0 to 2"):
+        run(book, base, scripted(replies), resume=outcome.terms.run_id, through_chapter=1)
+    assert not store.run()["acceptance"]["passed"]
+    assert active_list(glossary_dir(book)) == ActiveList(outcome.terms.run_id, 0)
+
+
+def test_a_list_that_leaves_a_much_used_word_unexplained_is_not_accepted(book, base):
+    """The model lists nothing: 도윤 matches no dictionary entry, and the recall check judges it
+    an ordinary word (a wrong verdict) and lists nothing either. Written four times it is a rare
+    miss, counted and let through; written 34 times it is a pattern."""
+    outcome, store, _ = run(book, base, scripted(replies=NOTHING))
+    acceptance = store.run()["acceptance"]
+    assert acceptance["passed"] and acceptance["most_used"] == [["도윤", 4]]
+    assert (acceptance["recurring_unexplained_uses"], acceptance["allowed_uses"]) == (4, 30)
+    assert acceptance["verdicts"]["word"] == 1 and acceptance["without_verdict"] == 0
+    (glossary_dir(book) / "active").unlink()
+
+    book.write_text(BOOK.replace("도윤은 웃었다.", "도윤은 웃었다. " * 31), encoding="utf-8")
+    with pytest.raises(RunNotAccepted, match="FAILED: 34 uses .*per 10,000 .*allowed 30 uses"):
+        run(book, base, scripted(replies=NOTHING))
+    store = only_run(book, outcome.terms.run_id)
     acceptance = store.run()["acceptance"]
     assert not acceptance["passed"] and acceptance["steps_done"] == 3
-    assert acceptance["most_used"] == [["도윤", 4]]
-    assert acceptance["recurring_unexplained_uses"] == 4
+    assert acceptance["most_used"] == [["도윤", 34]]
+    assert acceptance["recurring_unexplained_uses"] == 34
     assert acceptance["per_10000_content_words"] > UNEXPLAINED_USES_LIMIT
     assert active_run(glossary_dir(book)) is None  # kept, never active
-    assert "acceptance FAILED" in store.report_path.read_text(encoding="utf-8")
+    assert "FAILED" in store.report_path.read_text(encoding="utf-8")
 
 
 def test_acceptance_counts_only_recurring_unexplained_words_against_the_whole_list(book, base):
@@ -266,8 +335,19 @@ def test_acceptance_counts_only_recurring_unexplained_words_against_the_whole_li
     assert all(count < RECURRING_USES for count in uses.values())
     uses, more_content_words = unexplained_uses(steps, TermList(), base)
     assert uses["도윤"] == 4 and more_content_words > content_words
-    record = check_run(store, BOOK.replace("웃었다", "울었다"), base)
+    record = check_run(store, BOOK.replace("웃었다", "울었다"), base, 2)
     assert record["failures"] == ["the run was made from another text of the book"]
+    with pytest.raises(ValueError, match="chapters 0 to 2, not 3"):
+        check_run(store, BOOK, base, 3)
+
+
+def test_a_short_text_is_allowed_the_uses_of_ten_thousand_content_words():
+    """One loanword written 12 times in a first chapter of 3,700 content words is 32 per 10,000;
+    it is 12 uses where 30 are allowed. The share applies from 10,000 content words on."""
+    assert allowed_uses(UNEXPLAINED_USES_LIMIT, 3_700) == 30
+    assert allowed_uses(UNEXPLAINED_USES_LIMIT, SMALLEST_JUDGED_TEXT) == 30
+    assert allowed_uses(UNEXPLAINED_USES_LIMIT, 138_100) == pytest.approx(414.3)
+    assert allowed_uses(UNJUDGED_USES_LIMIT, 3_700) == 3
 
 
 # --- a failed step: asked in halves, then the run stops -----------------------------------
@@ -541,7 +621,11 @@ def test_rate_limit_waits_are_recorded_in_the_step_record(book, base):
         return EMPTY_REPLY
 
     provider = FakeProvider(fn=answer)
-    outcome, store, sleeps = run(book, base, provider, steps=(1, 1))
+    waits: list[float] = []
+    outcome = run_terms_pass(
+        request(book, steps=(1, 1)), base, provider, waits.append, lambda message: None
+    )
+    store = RunStore(glossary_dir(book) / outcome.run_id)
     attempt = store.records()[0]["attempts"][0]
     assert attempt["rate_limit_waits"] == [30] and len(attempt["network_errors"]) == 7
     assert "rate-limit waits 30 s" in format_report(store)
@@ -563,7 +647,6 @@ def test_consumers_read_the_active_run_and_ignore_names_txt(book, tmp_path):
 
 def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, base):
     from leveler.books.glossary.reader import GlossaryRun, shown_units
-    from leveler.books.glossary.store import set_active
     from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Term, TermList
 
     path = tmp_path / "books" / "story" / "book.md"
@@ -579,7 +662,7 @@ def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, ba
         Term("학교", KIND_NAME, "a made-up name that is also a word", 2, 1),
     ]
     store.write_terms(TermList(listed))
-    set_active(glossary_dir(path), store.run_id)
+    activate_for_whole_book(path, store.run_id)
 
     glossary = GlossaryRun.load(path)
     assert glossary.first_use == {"루미나크": 1, "학교": 1, "벨리니": 2}
@@ -591,32 +674,93 @@ def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, ba
     assert units["루미나크"].gloss == "lumina" and "학교" not in units
 
 
-def test_cli_run_report_activate_with_the_fake_provider(
+def test_cli_run_lists_a_book_by_chapters_in_one_run_and_reports_it(
     book, lexicon_path, tmp_path, capsys, monkeypatch
 ):
-    use_provider(monkeypatch, scripted())
+    provider = scripted()
+    use_provider(monkeypatch, provider)
     common = ["--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
-    main(["books", "glossary", "run", str(book), *common])
+    main(["books", "glossary", "run", str(book), "--through-chapter", "0", *common])
     out = capsys.readouterr().out
-    assert "3 steps recorded" in out
+    assert "1 steps recorded" in out
+    assert "acceptance through chapter 0 of chapters 0 to 2 passed" in out
+    assert "the book's active list, usable through chapter 0" in out
+    run_id = active_run(glossary_dir(book))
+
+    main(["books", "glossary", "run", str(book), *common])  # the same run, to the book's end
+    out = capsys.readouterr().out
+    assert f"run {run_id}: 2 steps recorded" in out and len(provider.calls) == 3
+    assert "the book's active list, usable through chapter 2" in out
+    assert active_list(glossary_dir(book)) == ActiveList(run_id, 2)
     main(["books", "glossary", "report", str(book)])
     assert "terms listed: 5" in capsys.readouterr().out
-    run_id = active_run(glossary_dir(book))
-    main(["books", "glossary", "activate", str(book), "--run", run_id, *common])
-    out = capsys.readouterr().out
-    assert "acceptance passed" in out and f"active run: {run_id}" in out
     assert "루미나크" in book_term_set(book, never)
-    # the text changed after the run: judged again at activation, and refused
+
+    main(["books", "glossary", "run", str(book), "--new-run", *common])  # a run of its own
+    out = capsys.readouterr().out
+    assert "passed" in out
+    assert f"not the book's active list: the book's active list is run {run_id}" in out
+    assert len(provider.calls) == 6 and active_run(glossary_dir(book)) == run_id
+    with pytest.raises(SystemExit):  # one or the other
+        main(["books", "glossary", "run", str(book), "--new-run", "--resume", run_id, *common])
+    capsys.readouterr()
+
+    # the text changed: its run in progress is none of the old ones, and the old list fails
     book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
-    with pytest.raises(SystemExit, match="is not accepted"):
-        main(["books", "glossary", "activate", str(book), "--run", run_id, *common])
-    assert "made from another text" in capsys.readouterr().out
-    assert not RunStore(glossary_dir(book) / run_id).run()["acceptance"]["passed"]
+    assert run_in_progress(book, 8000) is None
+    main(["books", "glossary", "run", str(book), *common])
+    assert len(provider.calls) == 9 and "3 steps recorded" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="another book text"):
+        main(["books", "glossary", "run", str(book), "--resume", run_id, *common])
     other = book.parent.parent / "other" / "book.md"
     other.parent.mkdir()
     other.write_text(BOOK, encoding="utf-8")
     with pytest.raises(SystemExit, match="no --run"):
         main(["books", "glossary", "report", str(other)])
+
+
+def test_cli_run_exits_non_zero_when_the_run_is_not_accepted(
+    book, lexicon_path, tmp_path, capsys, monkeypatch
+):
+    book.write_text(BOOK.replace("도윤은 웃었다.", "도윤은 웃었다. " * 31), encoding="utf-8")
+    use_provider(monkeypatch, scripted(replies=NOTHING))
+    with pytest.raises(SystemExit, match="acceptance through chapter 2 .* FAILED: 34 uses"):
+        main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
+              "--data-dir", str(tmp_path)])  # fmt: skip
+    store = only_run(book)
+    assert "FAILED" in store.report_path.read_text(encoding="utf-8")
+    assert active_list(glossary_dir(book)) is None
+
+
+def test_the_active_pointer_names_a_run_and_a_chapter_or_raises(book):
+    directory = glossary_dir(book)
+    assert active_list(directory) is None and active_run(directory) is None
+    set_active(directory, "20260101-000000-test", 4)
+    assert (directory / "active").read_text(encoding="utf-8") == (
+        '{"run": "20260101-000000-test", "through_chapter": 4}\n'
+    )
+    assert active_list(directory) == ActiveList("20260101-000000-test", 4)
+    with pytest.raises(ValueError, match="through chapter -1"):
+        set_active(directory, "20260101-000000-test", -1)
+    # a pointer of the format before chapters (the run id alone) is not read as anything
+    (directory / "active").write_text("20260101-000000-test\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="does not name a run and the chapter"):
+        active_list(directory)
+    (directory / "active").write_text('{"run": "20260101-000000-test"}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="does not name a run and the chapter"):
+        active_list(directory)
+
+
+def test_chapters_listed_are_those_whose_steps_and_all_earlier_ones_are_done():
+    steps = book_steps(BOOK)
+    assert [step.chapter for step in steps] == [0, 1, 2] and last_chapter(BOOK) == 2
+    assert listed_through_chapter(steps, set(), 3) == -1
+    assert listed_through_chapter(steps, {1}, 3) == 0
+    assert listed_through_chapter(steps, {1, 3}, 3) == 0  # a hole: nothing after it counts
+    assert listed_through_chapter(steps, {1, 2}, 3) == 1
+    assert listed_through_chapter(steps, {1, 2, 3}, 3) == 2
+    # a last chapter without scored text has no step: the book is listed through it all the same
+    assert listed_through_chapter(steps, {1, 2, 3}, 4) == 3
 
 
 def test_cli_run_takes_its_model_from_role_settings(

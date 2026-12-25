@@ -45,12 +45,15 @@ So:
 | Stage | What | Order |
 |---|---|---|
 | 1. Terms pass (model) | per step: new names and invented terms, with a gloss or a short description, as constrained JSON | in order, with the running list as input |
-| 1b. Recall check (model) | once the terms pass covers the book: a verdict for every written form that recurs and that nothing explains, so a miss of the terms pass is caught | rounds of batches of forms |
+| 1b. Recall check (model) | through the last chapter the terms pass covers: a verdict for every written form met so far that recurs in the whole book and that nothing explains, so a miss of the terms pass is caught | rounds of batches of forms |
 | 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs; join rule | – |
 | 3. Ambiguity questions (model) | for flagged sentences of the retold sections only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | per published section, parallel batches |
 | 4. Words pass (model, no reasoning) | reader corrections (wrong readings, typos, slang, dialect, missed names), with the ambiguity decisions already applied | any order, parallel pieces |
 
-Making a book's term list is stages 1 and 1b. The ambiguity questions are asked of the text the
+Making a book's term list is stages 1 and 1b, and it is done a chapter at a time: a list is
+made, checked, accepted and used "through chapter C" (chapters are numbered from 0, as in the
+reader's URL), and extended later without asking about earlier chapters again, so a book can be
+read as far as its list reaches. The ambiguity questions are asked of the text the
 reader reads, the retold sections (section 3.3); they were asked of the original text too until
 2026-12-25, when that pass left list-making (section 3.3, "History").
 
@@ -212,29 +215,75 @@ a call now goes to any eligible host. What section 5 measured about hosts and pr
 - **Monitoring on every run:** per call, the host, thinking tokens, retries, and terms per 1,000
   characters, so drift shows in the run report.
 
-**Acceptance.** Intake runs with nobody watching, so whether a list may be used is decided by
-numbers that code computes, with no model call (`acceptance.py`). Once every step of the book has
-a successful record the run is judged, and the verdict is stored in `run.json` under `acceptance`
-and shown in the report. A run is accepted when:
+**Acceptance through a chapter.** Intake runs with nobody watching, so whether a list may be
+used is decided by numbers that code computes, with no model call (`acceptance.py`). A list is
+made a chapter at a time, so a run is judged "through chapter C": once every step of chapters 0
+to C has a successful record and the recall check (below) has been asked through C. The verdict
+is stored in `run.json` under `acceptance` (with `through_chapter`) and shown in the report. A
+run is accepted through chapter C when:
 - it was made from the book's present text (the stored text hash matches);
-- every step of the book has a successful record;
-- recurring words that nothing explains are rare. With the run's whole list as the names, a
-  content word that matches no dictionary entry and is Hangul only is unexplained; one written
-  the same way 3 times or more in the book is recurring. The uses of recurring unexplained words
-  may not pass 30 per 10,000 content words of the book;
-- every recurring unexplained word has a verdict of the recall check (below). A word judged a
-  name or an invented word is on the list and no longer unexplained; the words left are those
-  judged to be words or pieces of words, and the limit applies to them. The record in `run.json`
-  holds the number of words per verdict (`verdicts`) and the number without one
-  (`without_verdict`).
+- every step of chapters 0 to C has a successful record (no hole);
+- recurring words that nothing explains are rare in chapters 0 to C. With the run's whole list so
+  far as the names, a content word that matches no dictionary entry and is Hangul only is
+  unexplained; one written the same way 3 times or more in the **whole book** is recurring.
+  Their uses in chapters 0 to C may not pass 30 per 10,000 content words of those chapters
+  (`UNEXPLAINED_USES_LIMIT`);
+- of those uses, the ones of words without a verdict of the recall check may not pass 3 per
+  10,000 (`UNJUDGED_USES_LIMIT`). A word judged a name or an invented word is on the list and no
+  longer unexplained; the words left are those judged to be words or pieces of words. The record
+  holds the number of words per verdict (`verdicts`), the number without one (`without_verdict`)
+  and their uses (`without_verdict_uses`).
 
-Only an accepted run becomes the book's active run: the first accepted run of a book, or any
-run with `--activate`. A run that fails stays on disk, the command exits non-zero, and the
-active run is unchanged. `leveler books glossary activate` judges the run again against the
-present text before it activates it. A run that does not cover the book yet (`--steps`,
-`--through-chapter`, a cost ceiling) is neither judged nor activated. `books glossary run` makes
-the whole list in one call (`listing.list_book_terms`): the terms pass, the recall check, then
-acceptance and activation.
+Both limits are counts of uses allowed in the text judged, and a text shorter than 10,000 content
+words is allowed what 10,000 would be (30 uses, and 3 without a verdict):
+
+    allowed uses = limit × max(content words of chapters 0 to C, 10,000) / 10,000
+
+Why the rule is this one:
+- **Loose on purpose.** The list has to be a very helpful tool, not perfect. What hurts a reader
+  is a pattern: a word met again and again that nothing explains (a main character read as
+  dictionary words). A rare miss does not, so a rare miss is recorded and counted (`most_used`,
+  the numbers above) and let through. Nothing is silent: the record says what was left.
+- **Recurrence is counted in the whole book, the uses in chapters 0 to C.** Counting the whole
+  book costs no model call, and it finds a name met once so far that comes a hundred times
+  later; counting only the text so far would call it rare and miss it. The uses that count
+  against the limit are those the reader of chapters 0 to C actually meets.
+- **A floor for short texts.** A few chapters are a small sample: one loanword the dictionary
+  lacks, written 12 times in a first chapter of 3,700 content words, is 32 per 10,000 and no
+  pattern. Below 10,000 content words the share is too noisy to judge by, so the count is
+  judged: 30 uses. One formula at every length, and no chapter is "too short to judge".
+- **A limit on words nobody looked at.** The recall check asks about exactly the recurring
+  unexplained words. If many of them have no verdict, the check did not run or did not finish,
+  and the list was not checked; 3 uses per 10,000 allows a form or two that a round left over.
+- **What a later chapter changes.** Acceptance through C says nothing about chapter C + 1. A run
+  that fails through a later chapter stays the active list through the chapter it was accepted
+  through; the earlier chapters are not judged again by the later failure.
+
+`books glossary run` does all of it in one call (`listing.list_book_terms`): the terms pass as far
+as asked (`--through-chapter C`; without it, to the end of the book), the recall check through
+the last chapter the run now covers, acceptance through that chapter, and activation. It
+continues the book's run in progress (the newest run of the present text and step size), so
+calling it again with a later chapter extends the same list and asks nothing about the chapters
+done; `--new-run` starts a run of its own, `--resume RUN` names the run.
+
+**The active list.** `glossary/active` holds one JSON line, `{"run": RUN, "through_chapter": C}`
+(`store.ActiveList`; before 2026-12-25 it held the run id alone and a list was active for the
+whole book or not at all). Which run becomes active is a rule of the code, with no command and
+no switch: a book's first accepted run, and from then on that same run as it is accepted through
+later chapters. An accepted run of a book whose active list is another run is kept and not
+activated: replacing a list changes sections that readers have read, and that is not automatic
+yet. A run that fails acceptance stays on disk, the command exits non-zero, and the active list
+stays as it was. A run that stops early (a cost ceiling) or covers no whole chapter from the
+book's start is neither judged nor activated.
+
+**Using a partial list.** The reader and the rewriter read chapter c with the active list only
+when c is at most `through_chapter`. Asking for a later chapter raises `ChapterBeyondList`
+(`reader.py`: the reader's chapter analysis, the rewriter's terms of a chapter and its names
+list, and the view of a retold book that holds a section of such a chapter); before, a block
+with no step was silently read with every term. One reading is exempt, by name: the count of
+where words stand in the whole book (`rewrite/plan.py`, `SectionScorer.for_counting`) reads the
+chapters beyond the list with the list so far, so a name not yet listed is counted as a word
+there. Those counts are corrected when the list reaches the chapter.
 
 The limit of 30 is a tripwire for a list that failed grossly, not a measure of a good one.
 Measured on four novels (2026-12-25, with the reader's analyser, as the command judges), uses of
@@ -253,6 +302,90 @@ term. One missed term of moderate frequency passes (100 uses in the 139,000-word
 10,000); the recall check below is what looks at each of those. Four books are few: the limit
 says "this is far outside anything seen", and no more.
 
+**Acceptance through a chapter, shown on the four novels (2026-12-25, no model call).** Each
+novel's complete list was cut at chapter C as chapter-by-chapter making would have left it: the
+items the terms pass listed in chapters 0 to C, then the recall check through C, simulated (a
+form it would ask about gets the verdict `name` when the complete list reads that form as a
+name, else `word`; so every form asked has a verdict). C counts from 0. One counted thing is one
+written use of a recurring unexplained word in chapters 0 to C; in brackets the uses before the
+recall check. The 139,000-word novel is measured with its list of the present text (the list its
+readers use was made from an earlier text and cannot be cut by the present chapters).
+
+| Novel (content words, chapters) | C | Content words in chapters 0 to C | Uses (before recall) | Per 10,000 content words | Uses allowed | Accepted |
+|---|---|---|---|---|---|---|
+| 34,000, 15 | 1 | 231 | 0 (0) | 0.0 | 30 | yes |
+| | 3 | 7,808 | 4 (4) | 5.1 | 30 | yes |
+| | 5 | 13,696 | 11 (11) | 8.0 | 41.1 | yes |
+| | 14 (last) | 34,262 | 32 (32) | 9.3 | 102.8 | yes |
+| 50,000, 39 | 1 | 828 | 0 (0) | 0.0 | 30 | yes |
+| | 3 | 2,218 | 1 (1) | 4.5 | 30 | yes |
+| | 5 | 5,624 | 5 (5) | 8.9 | 30 | yes |
+| | 38 (last) | 50,228 | 32 (32) | 6.4 | 150.7 | yes |
+| 139,000, 42 | 1 | 3,411 | 0 (0) | 0.0 | 30 | yes |
+| | 3 | 8,595 | 7 (16) | 8.1 | 30 | yes |
+| | 5 | 17,168 | 11 (11) | 6.4 | 51.5 | yes |
+| | 41 (last) | 138,100 | 226 (226) | 16.4 | 414.3 | yes |
+| 181,000, 43 | 1 | 6,772 | 1 (2) | 1.5 | 30 | yes |
+| | 3 | 15,841 | 2 (2) | 1.3 | 47.5 | yes |
+| | 5 | 22,731 | 6 (6) | 2.6 | 68.2 | yes |
+| | 42 (last) | 181,004 | 117 (117) | 6.5 | 543.0 | yes |
+
+Every prefix of every novel is accepted, at every C and not only those shown (139 prefixes). The
+highest rate at any C with 10,000 content words or more is 10.3, 10.2, 16.4 and 8.6 per 10,000;
+the most uses in a prefix shorter than that is 4, 5, 7 and 1, where 30 are allowed. The share
+alone, without the floor, would have accepted these prefixes too; the floor is there because the
+share of a short text swings on a use or two (7 uses, as one novel has at C = 3, would be 32 per
+10,000 in the 2,218 content words another has there). The limits were not tuned on these lists:
+they are good lists, and all the table shows is that the rule does not stop a good list early.
+
+**What the recall check asks when a list is made by chapters** (the same simulation): 9, 7, 19
+and 20 forms over the whole book, in 6, 6, 8 and 13 calls (most extensions by a chapter ask
+nothing); 0, 0, 5 and 4 of the forms were names the terms pass listed only later, which the
+check now lists at their first use. Asked once at the end, the 139,000-word novel's check was
+one call of 14 forms.
+
+**What a margin buys** (measured, not fixed in code). The reader reads a block with the terms
+that apply up to its step, and a term that is no dictionary word applies from its first use, so
+a term listed late changes how earlier chapters are read. If a list is cut at chapter C + m
+(margin m), how many word positions of chapters 0 to C are read differently than with the
+complete list? One position is one tappable unit of the complete list's reading; it is different
+when the cut list gives no unit with the same span, dictionary form and kind there.
+
+| Novel | C | Positions in chapters 0 to C | Different at m = 0 | m = 1 | m = 2 | m = 3 |
+|---|---|---|---|---|---|---|
+| 34,000 | 1 | 490 | 0 | 0 | 0 | 0 |
+| | 3 | 17,639 | 1 (0.006%) | 1 | 1 | 1 |
+| | 5 | 31,199 | 5 (0.016%) | 5 | 4 | 0 |
+| | 7 (middle) | 48,334 | 4 (0.008%) | 0 | 0 | 0 |
+| 50,000 | 1, 3, 5, 19 | 1,886 to 60,671 | 0 | 0 | 0 | 0 |
+| 139,000 | 1 | 8,006 | 0 | 0 | 0 | 0 |
+| | 3 | 20,492 | 2 (0.010%) | 2 | 2 | 2 |
+| | 5 | 41,442 | 5 (0.012%) | 5 | 5 | 5 |
+| | 20 (middle) | 166,082 | 67 (0.040%) | 67 | 67 | 67 |
+| 181,000 | 1 | 15,725 | 5 (0.032%) | 5 | 5 | 5 |
+| | 3 | 36,979 | 7 (0.019%) | 7 | 7 | 7 |
+| | 5 | 53,225 | 12 (0.023%) | 9 | 9 | 9 |
+| | 21 (middle) | 220,263 | 89 (0.040%) | 89 | 87 | 87 |
+
+(The cut lists are those of the simulation above, recall check included. Cut without it, the
+differences at m = 0 are 11 at C = 3 of the 139,000-word novel and 14 and 20 at C = 3 and 5 of
+the 181,000-word one; the other cells are the same or within one.) Over every C, at most 0.05
+percent of the positions differ at any margin, except the first chapter alone of one novel (4 of
+1,736). With no list at all 2.6 to 4.1 percent differ (13,560 of 330,803 in the 139,000-word
+novel). A margin of one to three chapters buys almost nothing, because the terms that change an
+earlier reading are listed four or more chapters after their first use (7, 6, 21 and 64 such
+terms in the four lists, against 8, 3, 10 and 17 listed one to three chapters after it). Whether
+those few positions matter for a section that is already published is a question for the states
+of a prepared section, not for the list.
+
+**What making a list by chapters costs.** The terms pass asks the same steps with the same list
+so far, so its cost is the same: the 139,000-word novel's run was 110 calls, 0.513 dollars,
+0.0122 dollars a chapter. The recall check is asked up to once per extension in place of once:
+8 calls for 19 forms where the one call for 14 forms cost 0.0013 dollars (1,672 input and 2,084
+output tokens). At that call's cost per call that is at most 0.011 dollars for the book, or
+0.0125 dollars a chapter in all against 0.0122 (2 percent more, one cent a book); by its tokens
+per form, about 0.003 dollars. Not measured with a paid run.
+
 **A run's identity.** A run is one text of a book cut into steps of one size: `book_sha256` and
 `settings.step_characters` in `run.json`. Those two fix which passage a step number names, so a
 run of another text or step size is refused (`ResumeRefused`) and a new run is needed. The model,
@@ -270,19 +403,25 @@ experiment that compares settings starts a new run for each (a run is new unless
 names one).
 
 **Order.** Steps never cross a chapter boundary, so a chapter's terms are complete once its last
-step is done, and the rewriter needs the terms of a chapter before it starts it. `--steps` and
-`--through-chapter` run a part of the book and `--resume` continues the same run, but a list is
-used (active) only once the whole book is listed and accepted.
+step is done, and the rewriter needs the terms of a chapter before it starts it. The chapters a
+run has listed are those whose steps, and every earlier step, have a successful record
+(`steps.listed_through_chapter`); a list is used through the last of them it is accepted
+through. How many chapters ahead of the reader the list should be made (the margin) is not fixed
+in code: the caller chooses `--through-chapter`. What a margin buys is measured below.
 
 #### Recall check
 
 The terms pass reads each passage and the model decides what to notice; whatever it does not
 notice is lost silently, and differs from run to run. The recall check turns that open question
-into a closed one. After the terms pass has covered the whole book, code lists every written form
-that recurs in the book (3 uses or more) and that neither the dictionary nor the term list
-explains: the same forms acceptance counts, with the run's whole list as the names. The model is
-asked only about those forms, each with up to three sentences of the book that hold it, and gives
-each a verdict:
+into a closed one. It is asked "through chapter C", once the terms pass has covered chapters 0 to
+C. Code lists every written form that recurs in the **whole book** (3 uses or more), that neither
+the dictionary nor the term list so far explains, and that has been met in chapters 0 to C: the
+same forms acceptance counts. Recurrence is counted over the whole book because counting is free:
+a name met once so far is asked about if the book goes on to use it, and at its first use, not
+when the terms pass happens to notice it. The model is asked only about those forms, each with
+its number of uses in the book and up to three sentences that hold it, taken from chapters 0 to
+C only (a description must not rest on text the reader has not reached), and gives each a
+verdict:
 - `name`: a person, an animal, or a foreign or made-up name of a place, shop, company, brand or
   group. Added to the list as a name, with a short description.
 - `invented`: a word coined for the story's world. Added to the list as an invented term, with a
@@ -300,9 +439,11 @@ a rewriter reads is the same as if the terms pass had found it there.
 
 - **Sizes.** 20 forms a call; 3 example sentences a form (the first, the middle and the last use,
   repeats dropped) of at most 300 characters, a longer one cut to a window that holds the form,
-  with `…` at a cut end; at most 3 rounds in all, over every call of a run. A round asks about
-  every form without a verdict; adding a name can change how the text around it is read, so the
-  next round recomputes the forms.
+  with `…` at a cut end; at most 3 rounds in one call of the check (rounds are numbered through
+  the run; the limit was over all calls of a run while a run was checked once). A round asks
+  about every form without a verdict; adding a name can change how the text around it is read,
+  so the next round recomputes the forms. A form with a verdict is never asked again, so
+  extending the check by a chapter asks only about the forms new to it.
 - **Failures.** A batch gets two tries. If both fail it is cut in two and each half is asked with
   two tries, down to one form; a single form that fails twice stops the check
   (`RecallFailed`, the command exits non-zero, nothing is activated). A later call asks only the
@@ -314,15 +455,13 @@ a rewriter reads is the same as if the terms pass had found it there.
   whole. `RunStore.replay` folds the accepted items of these records after the step records, so
   the list is always rebuilt from the records. The report shows the recall check's rounds, forms
   judged by verdict, terms added, calls and cost apart from the terms pass's.
-- **Commands.** `books glossary run` runs it after the terms pass (role `recall`, default Haiku
-  5.5 at high effort with thinking, 16,000 tokens; not measured for this pass as yet).
-  `books glossary recall BOOK [--run RUN]` runs it alone on a run that covers the book, judges the
-  run and rewrites the report; it does not activate (`activate` does) and exits non-zero when the
-  run is not accepted.
+- **Commands.** `books glossary run` runs it after the terms pass, through the last chapter the
+  run covers (role `recall`, default Haiku 5.5 at high effort with thinking, 16,000 tokens; not
+  measured for this pass as yet). It has no command of its own: it is a step of making a list.
 
 Limits:
-- A form written once or twice is never asked about, so a rare name can still be missed; the
-  terms pass alone stands there.
+- A form written once or twice in the whole book is never asked about, so a rare name can still
+  be missed; the terms pass alone stands there.
 - The judgement rests on at most three sentences.
 - `word` and `form` verdicts are recorded but change nothing the reader sees: a name the model
   calls a `word` stays unlisted, and only the rate limit of acceptance sees it.

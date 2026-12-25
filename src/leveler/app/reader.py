@@ -695,8 +695,10 @@ class Reader:
     def _analyse_chapter(self, chapter_index, title, body, glossary, lexicon_revision):
         blocks = [block for block in split_blocks(body, title) if not block.image]
         steps = [
-            glossary.step_of_block.get((chapter_index, number)) if glossary else None
-            for number in range(len(blocks))
+            glossary.step_of_scored_block(chapter_index, number)
+            if glossary and block.scored
+            else None
+            for number, block in enumerate(blocks)
         ]
         paragraphs = [block.text for block in blocks]
         units = {}

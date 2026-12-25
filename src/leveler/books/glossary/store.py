@@ -9,7 +9,8 @@
     <glossary dir>/<run id>/words.jsonl  one record per piece of the words pass, append-only
     <glossary dir>/<run id>/terms.json   the running list after the last recorded step
     <glossary dir>/<run id>/report.txt   the run report
-    <glossary dir>/active                the run id the reader and intake report use (one line)
+    <glossary dir>/active                the run the reader and the rewriter use and the last
+                                         chapter they may use it for (`ActiveList`, one JSON line)
 
 The glossary directory is `glossary/` next to the book file. The list in `terms.json` is a
 convenience: `RunStore.replay` rebuilds it from the records, which are the source of truth.
@@ -21,6 +22,7 @@ import hashlib
 import json
 import subprocess
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -211,14 +213,44 @@ def run_identity_differences(stored: dict, current: dict) -> list[str]:
     return differences
 
 
-def set_active(directory: Path, run_id: str) -> None:
+@dataclass(frozen=True)
+class ActiveList:
+    """The run a book's readers use, and how far: chapters 0 to `through_chapter` (0-based, as
+    in the reader's URL). A list is made and accepted a chapter at a time, so it may reach only
+    part of the book; nothing may read a later chapter with it."""
+
+    run_id: str
+    through_chapter: int
+
+
+def set_active(directory: Path, run_id: str, through_chapter: int) -> None:
+    """Make run `run_id` the book's active list for chapters 0 to `through_chapter`."""
+    if through_chapter < 0:
+        raise ValueError(f"a list cannot be active through chapter {through_chapter}")
     directory.mkdir(parents=True, exist_ok=True)
-    write_whole(directory / "active", run_id + "\n")
+    pointer = {"run": run_id, "through_chapter": through_chapter}
+    write_whole(directory / "active", json.dumps(pointer, ensure_ascii=False) + "\n")
+
+
+def active_list(directory: Path) -> ActiveList | None:
+    """The book's active list (`ActiveList`), or None when it has none. A file that is not the
+    pointer `set_active` writes raises."""
+    path = directory / "active"
+    if not path.is_file():
+        return None
+    try:
+        pointer = json.loads(path.read_text(encoding="utf-8"))
+        return ActiveList(str(pointer["run"]), int(pointer["through_chapter"]))
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError(
+            f"{path} does not name a run and the chapter it is accepted through: {error!r}"
+        ) from None
 
 
 def active_run(directory: Path) -> str | None:
-    path = directory / "active"
-    return path.read_text(encoding="utf-8").strip() or None if path.is_file() else None
+    """The id of the book's active run, or None."""
+    active = active_list(directory)
+    return active.run_id if active else None
 
 
 def active_terms(book_path: Path) -> TermList | None:

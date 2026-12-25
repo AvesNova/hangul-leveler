@@ -5,6 +5,7 @@ import json
 import re
 from pathlib import Path
 
+from leveler.books.annotation.steps import last_chapter
 from leveler.books.glossary.listing import RecallModel, list_book_terms
 from leveler.books.glossary.recall_prompt import RECALL_SYSTEM_PROMPT
 from leveler.books.glossary.run import RunRequest
@@ -12,15 +13,28 @@ from leveler.books.glossary.store import RunStore, glossary_dir, set_active
 from leveler.books.glossary.terms import KIND_NAME, Term, TermList
 from leveler.rewrite import roles
 from leveler.rewrite.providers import FakeProvider
+from leveler.text.names import normalise
 
 
-def write_active_run(book_path: Path, terms: list[str], kind: str = KIND_NAME) -> RunStore:
-    """A run directory next to `book_path` whose terms.json lists `terms`, made active."""
+def activate_for_whole_book(book_path: Path, run_id: str) -> None:
+    """Make run `run_id` the book's active list through the last chapter of its present text."""
+    markdown = normalise(book_path.read_text(encoding="utf-8"))
+    set_active(glossary_dir(book_path), run_id, last_chapter(markdown))
+
+
+def write_active_run(
+    book_path: Path, terms: list[str], kind: str = KIND_NAME, through_chapter: int | None = None
+) -> RunStore:
+    """A run directory next to `book_path` whose terms.json lists `terms`, made active through
+    chapter `through_chapter` (default: the book's last)."""
     directory = glossary_dir(book_path)
     store = RunStore(directory / "20260101-000000-test")
     store.create({"run_id": store.run_id})
     store.write_terms(TermList([Term(term, kind, "a test term", 1, 0) for term in terms]))
-    set_active(directory, store.run_id)
+    if through_chapter is None:
+        activate_for_whole_book(book_path, store.run_id)
+    else:
+        set_active(directory, store.run_id, through_chapter)
     return store
 
 
@@ -134,7 +148,7 @@ def request(book, **kwargs) -> RunRequest:
     return RunRequest(book_path=book, model="fake/model", **kwargs)
 
 
-def run(book, base, provider, sleep=None, activate=False, recall_provider=None, **kwargs):
+def run(book, base, provider, sleep=None, recall_provider=None, **kwargs):
     """The whole making of a list (`list_book_terms`): its outcome, the run's store, the sleeps."""
     sleeps: list[float] = []
     outcome = list_book_terms(
@@ -143,7 +157,6 @@ def run(book, base, provider, sleep=None, activate=False, recall_provider=None, 
         base,
         provider,
         recall_provider or provider,
-        activate=activate,
         sleep=sleep or sleeps.append,
         progress=lambda message: None,
     )

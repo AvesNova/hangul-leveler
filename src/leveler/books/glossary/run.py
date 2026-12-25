@@ -29,8 +29,9 @@ production can run chapter by chapter; the same run continues where it stopped.
 `max_cost` stops the run before every call that could pass it; a step stopped in the middle is
 recorded as failed with its paid attempts and asked again on resume.
 
-The outcome says whether every step of the book now has a successful record (`covers_book`).
-Judging and activating a run is `listing.py`'s job, after the later passes that a list needs.
+The outcome says through which chapter every step now has a successful record
+(`listed_through_chapter`). Judging a run through that chapter and making it the book's active
+list is `listing.py`'s job, after the recall check.
 """
 
 from __future__ import annotations
@@ -45,6 +46,8 @@ from leveler.books.annotation.steps import (
     DEFAULT_STEP_CHARACTERS,
     Step,
     book_steps,
+    last_chapter,
+    listed_through_chapter,
     step_pieces,
 )
 from leveler.books.glossary.attempts import ask
@@ -110,7 +113,14 @@ class RunOutcome:
     steps_done: int = 0  # recorded in this call
     stopped: str | None = None  # why the run stopped early (cost ceiling)
     spent: float = 0.0  # US dollars, in this call
-    covers_book: bool = False  # every step of the book has a successful record
+    # the last chapter (0-based) through which every step has a successful record; -1: none
+    listed_through_chapter: int = -1
+    last_chapter: int = 0  # of the book
+
+    @property
+    def covers_book(self) -> bool:
+        """Every step of the book has a successful record."""
+        return self.listed_through_chapter == self.last_chapter
 
 
 def existing_run_store(book_path: Path, run: str | None, directory: Path | None) -> RunStore:
@@ -366,8 +376,9 @@ def run_terms_pass(
         store.write_terms(terms)
     store.update_run(updated=now(), stopped=failure or outcome.stopped)
     done = {record["step"] for record in store.records() if record["status"] == "ok"}
-    outcome.covers_book = all(
-        step.number in done for step in book_steps(markdown, request.step_characters)
+    outcome.last_chapter = last_chapter(markdown)
+    outcome.listed_through_chapter = listed_through_chapter(
+        book_steps(markdown, request.step_characters), done, outcome.last_chapter + 1
     )
     store.report_path.write_text(format_report(store) + "\n", encoding="utf-8")
     if failure:

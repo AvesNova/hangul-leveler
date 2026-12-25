@@ -9,7 +9,7 @@ from dataclasses import asdict, replace
 
 import pytest
 
-from glossary_runs import use_provider
+from glossary_runs import activate_for_whole_book, use_provider
 from leveler.books.annotation.steps import book_steps
 from leveler.books.glossary import ambiguity_run
 from leveler.books.glossary.ambiguity import (
@@ -42,7 +42,7 @@ from leveler.books.glossary.rewrite_view import (
     own_ambiguity_records,
     source_chapter,
 )
-from leveler.books.glossary.store import RunStore, glossary_dir, set_active
+from leveler.books.glossary.store import RunStore, glossary_dir
 from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
 from leveler.books.glossary.words_run import WordsRequest, run_words_pass
 from leveler.cli import main
@@ -319,7 +319,7 @@ def book(tmp_path):
     store = RunStore(glossary_dir(path) / "20260101-000000-test")
     store.create(make_run_json(store.run_id, {"step_characters": 8000}))
     store.write_terms(term_list(("하늘", "a man")))
-    set_active(glossary_dir(path), store.run_id)
+    activate_for_whole_book(path, store.run_id)
     return path
 
 
@@ -488,7 +488,7 @@ def rewritten(tmp_path):
     terms = TermList()
     terms.fold([Proposal(KIND_NAME, "하늘", "a man")], 2, 1)
     store.write_terms(terms)
-    set_active(glossary_dir(source), store.run_id)
+    activate_for_whole_book(source, store.run_id)
     records = [
         {"id": f"ch0{chapter}-s00-x", "title": "장", "level": "at level",
          "lost_facts": 0, "quiz": [], "paragraphs": [SKY]}
@@ -545,7 +545,7 @@ def test_the_rewrite_ambiguity_pass_asks_each_section_once_and_the_reader_applie
     other = RunStore(runs / "20260101-000000-new")
     other.create(make_run_json(other.run_id, {"step_characters": 8000}))
     other.write_terms(RunStore(runs / "20260101-000000-test").terms())
-    set_active(runs, other.run_id)
+    activate_for_whole_book(rewritten.parent.parent / "story" / "book.md", other.run_id)
     assert own_ambiguity_records(rewritten) == []
     assert ("하늘", "proper") in shown_sky(base, load_rewrite_glossary(rewritten), 2)
 

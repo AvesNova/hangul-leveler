@@ -105,6 +105,20 @@ def chapter_pieces(title: str, body: str, limit: int) -> list[Piece]:
     return pieces
 
 
+def last_chapter(markdown: str) -> int:
+    """The index (0-based, as in the reader's URL) of a book's last chapter."""
+    return len(split_chapters(markdown, "")) - 1
+
+
+def listed_through_chapter(steps: list[Step], done: set[int], chapters: int) -> int:
+    """The last chapter (0-based) such that every step of it and of every chapter before it is
+    in `done` (step numbers); -1 when the book's first step is not. A chapter without steps (no
+    scored text) is passed over, so a book of `chapters` chapters whose steps are all done is
+    listed through its last chapter."""
+    first_missing = next((step.chapter for step in steps if step.number not in done), None)
+    return chapters - 1 if first_missing is None else first_missing - 1
+
+
 def book_steps(markdown: str, step_characters: int = DEFAULT_STEP_CHARACTERS) -> list[Step]:
     """Steps in reading order. Pieces are added to a step until the next one would pass
     `step_characters`; chapters without scored text are skipped."""
