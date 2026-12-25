@@ -45,6 +45,9 @@ An entry:
                     of all its pieces
     title           grammar: a title after a name
     gloss           an invented word's meaning, shown in place of a dictionary meaning
+    description     a name or an invented word: what the book has said of it up to this place
+                    (the term list's description as it stood at this passage, never a later
+                    one; of a name the model found itself, what the model said), or null
     analysis        what the analyser made of the position, kept so the page can be drawn
                     without analysing again: morphemes [form, tag, start, end] (the analyser's
                     own tags), eojeol (the whitespace word it starts in), match and
@@ -106,6 +109,7 @@ _UNIT_KEYS = frozenset(
         "construction",
         "title",
         "gloss",
+        "description",
         "analysis",
     }
 )
@@ -164,6 +168,7 @@ class RecordedUnit:
     construction: Construction | None
     title: bool
     gloss: str | None
+    description: str | None
     analysis: Analysis
 
     def __post_init__(self) -> None:
@@ -175,6 +180,8 @@ class RecordedUnit:
             raise ValueError(f"a {self.kind} with word {self.word!r}")
         if self.construction is not None and self.kind != KIND_GRAMMAR:
             raise ValueError(f"a {self.kind} with a construction")
+        if self.description is not None and self.kind not in (KIND_NAME, KIND_INVENTED):
+            raise ValueError(f"a {self.kind} with a description")
 
     @property
     def tappable_kind(self) -> str:
@@ -206,6 +213,7 @@ class RecordedUnit:
             else {"form": construction.form, "group": list(construction.group)},
             "title": self.title,
             "gloss": self.gloss,
+            "description": self.description,
             "analysis": {
                 "morphemes": [list(morpheme) for morpheme in self.analysis.morphemes],
                 "eojeol": self.analysis.eojeol,
@@ -235,6 +243,7 @@ class RecordedUnit:
             else Construction(construction["form"], tuple(construction["group"])),
             title=data["title"],
             gloss=data["gloss"],
+            description=data["description"],
             analysis=Analysis(
                 tuple((form, tag, start, end) for form, tag, start, end in analysis["morphemes"]),
                 analysis["eojeol"],
@@ -397,7 +406,7 @@ def save_record(
 def changes(before: SectionRecord, after: SectionRecord) -> list[str]:
     """What a remade record says differently, one line per position and field, in reading
     order: positions only one of them has, and the fields a reader or the learner sees
-    (kind, dictionary form, word, parts, meaning, construction, gloss)."""
+    (kind, dictionary form, word, parts, meaning, construction, gloss, description)."""
     if before.text_version != after.text_version:
         raise ValueError("the records are of different texts")
     lines = []
@@ -407,7 +416,16 @@ def changes(before: SectionRecord, after: SectionRecord) -> list[str]:
             unit = old or new
             lines.append(f"{word_id} {unit.form}: {'removed' if new is None else 'added'}")
             continue
-        for name in ("end", "kind", "dictionary_form", "word", "parts", "meaning", "gloss"):
+        for name in (
+            "end",
+            "kind",
+            "dictionary_form",
+            "word",
+            "parts",
+            "meaning",
+            "gloss",
+            "description",
+        ):
             if getattr(old, name) != getattr(new, name):
                 lines.append(
                     f"{word_id} {new.form}: {name} {getattr(old, name)!r} -> {getattr(new, name)!r}"

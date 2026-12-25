@@ -149,7 +149,14 @@ reader; a separate `books/` package is part of the target structure.
   apart from `name`, whether the term list or the model found it, and is named by its dictionary
   form. It is no distinct word of the learner today (no evidence, no card, no quiz item); the
   kind is kept apart so that the scorer can later count it in a category of its own (owner,
-  2026-12-25).
+  2026-12-25). A name's or an invented word's entry also holds its `description`: what the
+  term list said of it when the list had been made through the passage the position lies in
+  (`GlossaryRun.description`: the latest description written at or before that step, never a
+  later one, which could tell what the reader has not read yet; an alias has its term's from
+  the step that listed it as an alias), or, of a name the words call found itself, what that
+  call said. In a retold section the step is the list's last one that ends at or before the
+  end of the part of the source the section retells (`rewrite_view.RewriteSection`), not the
+  end of the source chapter. No model is called for it.
 - **An answer names its distinct word or none.** `distinct_word` of an observation is the
   identity the answer is about when the asker knew it (a card of a word of a text), else null: a
   spelling shown alone (the bare quiz) counts for the most basic word of that spelling.
@@ -813,8 +820,10 @@ rewrite from a book the learner wants to read before building the whole chapter 
   code's analysis. The
   server computes each popup: a content word shows its dictionary meanings first; a particle or
   ending shows the KRDict definition (its English equivalent is only a romanisation), with the
-  label "particle", "ending" or "grammar point"; a title shows its KRDict gloss; a name shows
-  "name". A single tap marks the occurrence as **not understood** and opens that popup, whatever
+  label "particle", "ending" or "grammar point"; a title shows its KRDict gloss; a name or an
+  invented word shows its gloss and its description (the per-word record's, or the term list's
+  as of that passage in a text without a record), and "name" when it has neither; the popup's
+  `gloss` event says so (`description_shown`). A single tap marks the occurrence as **not understood** and opens that popup, whatever
   its kind. Show the main dictionary meaning first, followed by other available senses. **Undo**
   clears the mark after a misclick. Only `content` occurrences are vocabulary evidence and have a
   baseline prediction; taps on the other kinds stay in the raw log. Advancing completes

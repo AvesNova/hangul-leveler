@@ -199,6 +199,8 @@ class Chapter:
     scene_starts: tuple[int, ...]  # indices into paragraphs where a new scene begins
     # every index with a scene-break marker before it, short scenes (an epigraph) included
     breaks: tuple[int, ...] = ()
+    # each paragraph's reader block index: its position among the chapter's non-image blocks
+    blocks: tuple[int, ...] = ()
 
 
 def book_chapters(book_path: Path) -> list[Chapter]:
@@ -207,19 +209,26 @@ def book_chapters(book_path: Path) -> list[Chapter]:
     chapters = []
     for title, body in split_chapters(source, book_path.parent.name):
         paragraphs: list[str] = []
+        blocks: list[int] = []
         scene_starts: list[int] = []
-        for block in split_blocks(body, title):
-            if not block.scored or block.image:
+        shown = (block for block in split_blocks(body, title) if not block.image)
+        for index, block in enumerate(shown):
+            if not block.scored:
                 continue
             if SCENE_BREAK.fullmatch(block.text.strip()):
                 scene_starts.append(len(paragraphs))
                 continue
             paragraphs.append(block.text)
+            blocks.append(index)
         # a marker at the very start or end, or two in a row, starts no new scene
         starts = sorted({start for start in scene_starts if 0 < start < len(paragraphs)})
         chapters.append(
             Chapter(
-                title.strip(), paragraphs, _without_short_scenes(paragraphs, starts), tuple(starts)
+                title.strip(),
+                paragraphs,
+                _without_short_scenes(paragraphs, starts),
+                tuple(starts),
+                tuple(blocks),
             )
         )
     return chapters

@@ -42,7 +42,14 @@ from leveler.books.glossary.decisions import (
 )
 from leveler.books.glossary.occurrences import resolver_with_terms, unmatched_words
 from leveler.books.glossary.store import RunStore, active_list, glossary_dir
-from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Term, TermList
+from leveler.books.glossary.terms import (
+    KIND_ALIAS,
+    KIND_INVENTED,
+    KIND_NAME,
+    KIND_UPDATE,
+    Term,
+    TermList,
+)
 from leveler.text import tags
 from leveler.text.analyser import Candidate, Morph, Unit
 from leveler.text.lexicon.table import Resolved
@@ -61,6 +68,8 @@ class ShownUnit:
     resolved: Resolved
     gloss: str | None = None  # of an invented term
     homograph: bool = False  # a term that is also a dictionary word
+    # of a term: what the list said of it by the step the text lies in (`GlossaryRun.description`)
+    description: str | None = None
 
     @property
     def term(self) -> str | None:
@@ -84,6 +93,13 @@ class GlossaryRun:
     step_of_block: dict[tuple[int, int], int] = field(default_factory=dict)  # (chapter, block)
     step_of_text: dict[str, int] = field(default_factory=dict)  # block text, first step with it
     first_use: dict[str, int] = field(default_factory=dict)  # term -> first step whose text has it
+    # term -> every description the list has had of it, (step, text) in step order
+    descriptions: dict[str, list[tuple[int, str]]] = field(default_factory=dict)
+    # step -> (chapter, block) of the last block it holds text of (`last_step_ended_by`)
+    step_ends: dict[int, tuple[int, int]] = field(default_factory=dict)
+    # A retold book's view: block text -> the step whose list a description shown in that block
+    # comes from (`described_through`). None: a book read as it is, where it is the block's step.
+    described_through_text: dict[str, int] | None = None
     # The last chapter (0-based) the list is accepted through (`store.ActiveList`). None: a view
     # that holds only blocks already checked against it (a retold book's, `rewrite_view.py`).
     accepted_through_chapter: int | None = None
@@ -116,6 +132,43 @@ class GlossaryRun:
     def invented(self, base: Resolver, step: int | None) -> frozenset[str]:
         """The invented terms that apply up to `step` (`TermList.invented_set`)."""
         return self.terms.invented_set(step, self.applies_from(base))
+
+    def description(self, term: str, step: int | None) -> str | None:
+        """What the list said of `term` when it had been made through step `step`: the latest
+        description written at or before that step, never a later one (a later one may tell
+        what the reader has not read yet). An alias with none of its own by then has its term's,
+        from the step that listed it as an alias: before that step the list had not said whose
+        name it is, and the term's description would tell. None when the list said nothing by
+        then, and for a text that lies in no step."""
+        if step is None or term not in self.terms:
+            return None
+        entry = self.terms[term]
+        known = self._described(term, step)
+        if known is None and entry.kind == KIND_ALIAS and entry.step <= step:
+            known = self._described(entry.alias_of, step)
+        return known
+
+    def _described(self, term: str, step: int) -> str | None:
+        known = [text for written, text in self.descriptions.get(term, ()) if written <= step]
+        return known[-1] if known else None
+
+    def described_through(self, text: str, step: int | None) -> int | None:
+        """The step whose list a description shown in the block `text` comes from
+        (`description`): the block's own step `step` in a book read as it is. In a retold book
+        the step the view gave the block (`rewrite_view.py`: `step` there is the last step of
+        the source chapter, which says which terms are names), and None, no description, for
+        a text the view does not hold."""
+        if self.described_through_text is None:
+            return step
+        return self.described_through_text.get(text)
+
+    def last_step_ended_by(self, chapter: int, block: int) -> int:
+        """The last step whose text ends at or before the end of block `block` of chapter
+        `chapter` (0: none has ended by then). What the list said after such a step was
+        written with nothing in view that comes after that block."""
+        return max(
+            (step for step, end in self.step_ends.items() if end <= (chapter, block)), default=0
+        )
 
     def check_chapter(self, chapter: int) -> None:
         """Raise `ChapterBeyondList` when the list is not accepted through chapter `chapter`."""
@@ -167,8 +220,31 @@ class GlossaryRun:
                 if piece.block != TITLE_BLOCK:
                     loaded.step_of_block.setdefault((step.chapter, piece.block), step.number)
                     loaded.step_of_text.setdefault(piece.text, step.number)
+                    loaded.step_ends[step.number] = (step.chapter, piece.block)
         loaded.first_use = first_use_steps(loaded.terms, steps)
+        loaded.descriptions = description_versions(loaded.terms, store.records())
         return loaded
+
+
+def description_versions(
+    terms: TermList, step_records: Iterable[dict]
+) -> dict[str, list[tuple[int, str]]]:
+    """For each term, every description the list has had of it, as (step, text) in step order.
+    The stored list keeps a term's latest description and each update with its step, but not
+    the first description of a term updated since: that one is read from the record of the
+    step that listed it (its accepted items). A term added outside the steps (the recall check)
+    and updated since has no first description here."""
+    listed: dict[str, str] = {}
+    for record in step_records:
+        for item in record.get("accepted") or ():
+            if item["kind"] != KIND_UPDATE:
+                listed.setdefault(item["term"], item["description"])
+    versions = {}
+    for entry in terms:
+        first = listed.get(entry.term, "") if entry.updates else entry.description
+        found = [(entry.step, first), *entry.updates]
+        versions[entry.term] = [(step, text) for step, text in found if text]
+    return versions
 
 
 def first_use_steps(terms: TermList, steps: Iterable[Step]) -> dict[str, int]:
@@ -207,10 +283,12 @@ def shown_units(
     Without a glossary: the plain Resolver output of `base`, joins included."""
     text = normalise(text)
     if glossary is None:
-        return [_shown(r, base, None) for r in base.resolve(text, prefer_longest=True)]
+        return [_shown(r, base, None, None) for r in base.resolve(text, prefer_longest=True)]
     resolver = resolver_with_terms(base, glossary.names(base, step), glossary.invented(base, step))
+    described_through = glossary.described_through(text, step)
     units = [
-        _shown(r, resolver, glossary.terms) for r in resolver.resolve(text, prefer_longest=True)
+        _shown(r, resolver, glossary, described_through)
+        for r in resolver.resolve(text, prefer_longest=True)
     ]
     if not glossary.decisions:
         return units
@@ -229,15 +307,25 @@ def _span(resolved: Resolved) -> tuple[int, int]:
     return min(m.start for m in morphs), max(m.end for m in morphs)
 
 
-def _shown(resolved: Resolved, resolver: Resolver, terms: TermList | None) -> ShownUnit:
+def _shown(
+    resolved: Resolved,
+    resolver: Resolver,
+    glossary: GlossaryRun | None,
+    described_through: int | None,
+) -> ShownUnit:
     start, end = _span(resolved)
     shown = ShownUnit(start, end, resolved)
     form = shown.term
-    if form is None or terms is None or form not in terms:
+    if form is None or glossary is None or form not in glossary.terms:
         return shown
-    entry = terms[form]
+    entry = glossary.terms[form]
     gloss = entry.gloss if entry.kind == KIND_INVENTED else None
-    return replace(shown, gloss=gloss, homograph=resolver.lexicon.is_word(form))
+    return replace(
+        shown,
+        gloss=gloss,
+        homograph=resolver.lexicon.is_word(form),
+        description=glossary.description(form, described_through),
+    )
 
 
 def _moved(resolved: Resolved, offset: int) -> Resolved:
@@ -278,7 +366,7 @@ def _as_ordinary_text(
         ]
         for unit in flagged:
             found = [
-                _shown(_moved(r, unit.start), ordinary, None)
+                _shown(_moved(r, unit.start), ordinary, None, None)
                 for r in ordinary.resolve(text[unit.start : word_end], prefer_longest=True)
             ]
             units = _replace(units, unit.start, word_end, found)

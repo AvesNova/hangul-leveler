@@ -555,6 +555,7 @@ def _word_entry(
         construction=None,
         title=False,
         gloss=None,
+        description=None,
         analysis=_analysis(resolved),
     )
 
@@ -568,6 +569,7 @@ def _other_entry(
     meaning: str | None = None,
     construction: Construction | None = None,
     gloss: str | None = None,
+    description: str | None = None,
 ) -> RecordedUnit:
     """The record entry of a name, an invented word or a grammar unit."""
     return RecordedUnit(
@@ -584,6 +586,7 @@ def _other_entry(
         construction=construction,
         title=resolved.unit.is_title,
         gloss=gloss,
+        description=description,
         analysis=_analysis(resolved),
     )
 
@@ -612,7 +615,13 @@ def recorded_units(
         if unit.kind == tags.KIND_NAME:
             kind = KIND_INVENTED if unit.gloss else KIND_NAME
             entries[word_id] = _other_entry(
-                form, unit.end, resolved, kind, BY_DICTIONARY, gloss=unit.gloss
+                form,
+                unit.end,
+                resolved,
+                kind,
+                BY_DICTIONARY,
+                gloss=unit.gloss,
+                description=unit.description,
             )
         elif unit.kind != tags.KIND_CONTENT:
             explained = grammar.get(word_id)
@@ -647,6 +656,7 @@ def recorded_units(
                         BY_MODEL,
                         meaning,
                         gloss=meaning if head_kind == REPLY_INVENTED else None,
+                        description=meaning if head_kind == REPLY_NAME else None,
                     )
                 else:
                     entries[head] = _word_entry(
@@ -671,6 +681,7 @@ def recorded_units(
                     BY_MODEL,
                     answer.meaning,
                     gloss=answer.meaning if invented else None,
+                    description=None if invented else answer.meaning,
                 )
                 counts[f"{answer.kind}_found_by_model"] += 1
             else:

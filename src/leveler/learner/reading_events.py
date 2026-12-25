@@ -47,6 +47,9 @@ class ReadingEvent(BaseModel):
     # evidence from this: the reader looked up the grammar point, not the word.
     construction: list[WordId] | None = None
     meaning_shown: bool | None = None
+    # A gloss event: whether the popup showed the description of a name or an invented word.
+    # Gloss events logged before descriptions were shown (data format 7) have no such key.
+    description_shown: bool | None = None
     # A snapshot of the available quiz-based baseline, in reading order.
     baseline: dict[WordId, Probability | None] | None = None
     baseline_model: Literal["shared_continuous_strength"] | None = None
@@ -76,6 +79,8 @@ class ReadingEvent(BaseModel):
             raise ValueError("Only tap events can be attachment taps")
         if (self.kind == "gloss") != (self.meaning_shown is not None):
             raise ValueError("Gloss events must say whether a meaning was shown")
+        if self.description_shown is not None and self.kind != "gloss":
+            raise ValueError("Only gloss events say whether a description was shown")
         if (self.kind == "shown") != (self.baseline is not None):
             raise ValueError("A page view must carry its baseline snapshot")
         if self.baseline_model is not None and self.kind != "shown":

@@ -649,7 +649,7 @@ function tap(word, button) {
   opened = button;
   opened.dataset.word = word;
   element("check-lookup").setAttribute("aria-pressed", String(checked));
-  const { lemma, label, meanings, meaning_found } = data.words[word];
+  const { lemma, label, meanings, meaning_found, description } = data.words[word];
   const construction = data.constructions?.[word];
   element("reading-lemma").textContent = construction?.form || lemma;
   element("reading-kind").textContent = units.length > 1 ? "grammar point" : label;
@@ -673,7 +673,11 @@ function tap(word, button) {
   const above = line.top - bounds.top - gloss.offsetHeight - 8;
   const top = below + gloss.offsetHeight <= bounds.height ? below : above;
   gloss.style.top = `${Math.max(0, top)}px`;
-  record("gloss", { word, meaning_shown: meaning_found || Boolean(context) });
+  record("gloss", {
+    word,
+    meaning_shown: meaning_found || Boolean(context),
+    description_shown: Boolean(description),
+  });
 }
 
 // Tapping the bubble opens the dictionary's list under the meaning in context, and folds it

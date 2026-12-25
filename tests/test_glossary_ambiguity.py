@@ -42,7 +42,7 @@ from leveler.books.glossary.rewrite_view import (
     source_chapter,
 )
 from leveler.books.glossary.store import RunStore, glossary_dir
-from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
+from leveler.books.glossary.terms import KIND_NAME, KIND_UPDATE, Proposal, TermList
 from leveler.cli import main
 from leveler.rewrite.providers import (
     AnthropicProvider,
@@ -492,6 +492,77 @@ def test_a_rewritten_section_reads_the_terms_listed_by_the_end_of_its_source_cha
     assert source_chapter("ch12-s03-1a2b3c4d") == 12
     with pytest.raises(ValueError, match="not a section id"):
         source_chapter("s0")
+
+
+GATE = "도윤이 오래된 성문 앞에 혼자 서 있었다."
+KEY = "도윤이 열쇠를 훔쳤다."
+AWAY = "도윤이 달아났다."
+
+
+def retold_with_descriptions(tmp_path, section_ids: list[str]) -> GlossaryRun:
+    """The view of a retold book of three sections, one of each paragraph of its source's one
+    chapter. The source's list was made in two steps, the title and `GATE`, then `KEY` and
+    `AWAY`, and described 도윤 after each."""
+    from leveler.rewrite.run import write_book
+
+    source = tmp_path / "books" / "story" / "book.md"
+    source.parent.mkdir(parents=True)
+    source.write_text(f"# 첫 장\n\n{GATE}\n\n{KEY}\n\n{AWAY}\n", encoding="utf-8")
+    store = RunStore(glossary_dir(source) / "20260101-000000-test")
+    store.create(make_run_json(store.run_id, {"step_characters": 30}))
+    listed = Proposal(KIND_NAME, "도윤", "a boy at the gate")
+    update = Proposal(KIND_UPDATE, "도윤", "the boy who got away with the key")
+    terms = TermList()
+    terms.fold([listed], 1, 0)
+    terms.fold([update], 2, 0)
+    store.write_terms(terms)
+    store.append({"step": 1, "accepted": [listed.to_json()]})
+    store.append({"step": 2, "accepted": [update.to_json()]})
+    activate_for_whole_book(source, store.run_id)
+    assert GlossaryRun.load(source).step_of_block == {(0, 0): 1, (0, 1): 2, (0, 2): 2}
+    records = [
+        {"id": identifier, "title": "장", "level": "at level", "lost_facts": 0, "quiz": [],
+         "paragraphs": [f"도윤이 {number}번 문을 보았다."]}
+        for number, identifier in enumerate(section_ids, 1)
+    ]  # fmt: skip
+    return load_rewrite_glossary(write_book(tmp_path / "books", "story", tmp_path / "run", records))
+
+
+def described(base, view: GlossaryRun, section: int) -> list[tuple[str, str | None]]:
+    """(category, description) of 도윤 in the paragraph of retold section `section` (from 1)."""
+    text = f"도윤이 {section}번 문을 보았다."
+    return [
+        (unit.resolved.unit.category, unit.description)
+        for unit in shown_units(text, base, view, view.step_of_text[text])
+        if unit.term == "도윤"
+    ]
+
+
+def test_a_retold_section_shows_what_the_list_said_by_the_end_of_its_own_source_part(
+    tmp_path, base
+):
+    from leveler.books.rewritten import section_id
+
+    ids = [section_id(0, number, text) for number, text in enumerate((GATE, KEY, AWAY), 1)]
+    view = retold_with_descriptions(tmp_path, ids)
+    # he is a name in every section (the terms are those listed by the end of the chapter) ...
+    assert set(view.step_of_text.values()) == {2}
+    assert described(base, view, 1) == [("proper", "a boy at the gate")]
+    # ... but the second section does not show what was written with the third's text in view
+    assert described(base, view, 2) == [("proper", "a boy at the gate")]
+    assert described(base, view, 3) == [("proper", "the boy who got away with the key")]
+
+
+def test_a_retold_section_whose_source_part_is_not_found_shows_what_was_said_before_its_chapter(
+    tmp_path, base
+):
+    from leveler.books.rewritten import section_id
+
+    # the first section's id is of another text than the source has: its part is not found, and
+    # nor is that of the sections after it in the chapter, which start where it ends
+    ids = ["ch00-s01-00000000", section_id(0, 2, KEY), section_id(0, 3, AWAY)]
+    view = retold_with_descriptions(tmp_path, ids)
+    assert [described(base, view, section) for section in (1, 2, 3)] == [[("proper", None)]] * 3
 
 
 def test_the_rewrite_ambiguity_pass_asks_each_section_once_and_the_reader_applies_it(

@@ -673,7 +673,18 @@ N`). It replaces the words pass (deleted) and the stored popup meanings.
   (`dictionary`: the spelling and word class leave one; `model`; `default`: several possible
   and the model chose none, so the most basic), the analysis's form when the model corrected
   it, the meaning here, a grammar piece's construction, and the analyser's morphemes so the
-  page is drawn without analysing again.
+  page is drawn without analysing again. A name or an invented word also has its description:
+  the term list's as it stood at the step the passage lies in (section 3.1 keeps every update
+  with its step; the first description of a term updated since is read from the record of the
+  step that listed it), never a later one; of a name the words call found, what the call said.
+  A retold section shows less: what the list said at its last step that ends at or before the
+  end of the part of the source the section retells, so that nothing written with later text
+  in view is shown, not even text later in the same chapter (which terms are names still goes
+  by the end of the source chapter). The part is found from the section's id, which holds a
+  hash of its source text; when it is not found in the source as it is now, the section shows
+  what the list said by the end of the chapter before. An alias with no description of its own
+  has its term's from the step that listed it as an alias, not before: until then the list had
+  not said whose name it is.
 - **The words call:** every content word is listed with its dictionary form and written form;
   a word whose spelling and exact word class leave several distinct words has them lettered
   under it, each with up to six equivalents and the start of its definition. The reply gives

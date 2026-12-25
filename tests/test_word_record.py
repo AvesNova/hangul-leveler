@@ -4,7 +4,9 @@ with a made-up dictionary and a fake model."""
 
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -65,6 +67,7 @@ SNOW_WORD = RecordedUnit(
     construction=None,
     title=False,
     gloss=None,
+    description=None,
     analysis=Analysis((("눈", "NNG", 0, 1),), 0, "exact", None),
 )
 SUBJECT_MARKER = replace(
@@ -487,12 +490,14 @@ def test_a_listed_invented_term_keeps_its_gloss_in_the_record_and_on_the_page(
     (moth,) = [word_id for word_id, word in before["words"].items() if word["lemma"] == "루미나크"]
     assert (before["words"][moth]["kind"], before["words"][moth]["meanings"]) == (
         "name",
-        ("glow moth",),
+        ("glow moth", "lights the market"),
     )
+    assert before["words"][moth]["description"] is True
 
     record = write_record(reader, path, 0, model_that_reads_snow())
     entry = record.units[moth]
     assert (entry.kind, entry.gloss, entry.word) == (KIND_INVENTED, "glow moth", None)
+    assert entry.description == "lights the market"  # what the list said by this passage
     assert (entry.decided_by, entry.meaning) == (BY_DICTIONARY, None)  # no model was asked
     page = page_of(reader, path)
     assert without_identity(page["words"]) == without_identity(before["words"])
@@ -504,6 +509,27 @@ def test_a_listed_invented_term_keeps_its_gloss_in_the_record_and_on_the_page(
     assert "눈" in {index.headword(word) for word in card_words}
     assert "루미나크" not in {index.headword(word) for word in card_words}
     assert record.words() == card_words
+
+
+def test_a_gloss_event_says_whether_a_description_was_shown():
+    fields = dict(
+        id=uuid4(),
+        visit=uuid4(),
+        page_view=uuid4(),
+        book="book",
+        chapter=0,
+        version="a" * 16,
+        time=datetime.now(UTC),
+        elapsed_ms=0,
+        start=0,
+        end=3,
+        word="0:0",
+    )
+    shown = ReadingEvent(kind="gloss", meaning_shown=True, description_shown=True, **fields)
+    assert shown.description_shown is True
+    assert ReadingEvent(kind="gloss", meaning_shown=False, **fields).description_shown is None
+    with pytest.raises(ValueError, match="Only gloss events"):
+        ReadingEvent(kind="tap", description_shown=True, **fields)
 
 
 def word_of_snow(reader: Reader, events: list[ReadingEvent]) -> list[str]:

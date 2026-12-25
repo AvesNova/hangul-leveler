@@ -112,6 +112,8 @@ class TappableUnit(NamedTuple):
     resolved: Resolved
     kind: str  # one of `tags.TAPPABLE_KINDS`
     gloss: str | None = None  # the meaning of an invented term
+    # of a name or an invented term: what the book has said of it up to this place
+    description: str | None = None
     # from the per-word record of the text (None in a text without one):
     meaning: str | None = None  # its meaning here, or the job of a grammar piece
     construction: Construction | None = None  # the grammar point a grammar piece belongs to
@@ -397,6 +399,7 @@ class Reader:
                 unit.resolved(lexicon),
                 unit.tappable_kind,
                 unit.gloss,
+                unit.description,
                 unit.meaning,
                 unit.construction,
             )
@@ -697,7 +700,7 @@ class Reader:
             )
         words = {}
         for key, unit in units.items():
-            popup = self.popups.popup(unit.kind, unit.resolved, unit.gloss)
+            popup = self.popups.popup(unit.kind, unit.resolved, unit.gloss, unit.description)
             baseline = baselines.get(key)
             words[key] = {
                 "lemma": unit.resolved.lemma,
@@ -706,6 +709,7 @@ class Reader:
                 "label": popup.label,
                 "meanings": popup.meanings,
                 "meaning_found": popup.meaning_found,
+                "description": unit.description is not None,
                 "baseline": baseline,
             }
         paragraphs = [
@@ -753,13 +757,16 @@ class Reader:
             "paragraphs": chapter["paragraphs"],
             "words": words,
             # what the per-word record says of each position in this passage: `context`, word
-            # id -> the meaning of a word or the job of a grammar piece here; `constructions`,
+            # id -> the meaning of a word or the job of a grammar piece here (a name's or an
+            # invented word's text is in its popup's own lines); `constructions`,
             # grammar word id -> the form and the word ids of the grammar point it belongs to
             # (tapped and shown as one), when every piece of it is on the page
             "context": {
                 key: unit.meaning
                 for key, unit in units.items()
-                if unit.meaning is not None and (unit.construction is None or key in constructions)
+                if unit.meaning is not None
+                and unit.kind != tags.KIND_NAME
+                and (unit.construction is None or key in constructions)
             },
             "constructions": constructions,
             "layout": layout,
@@ -811,7 +818,11 @@ class Reader:
                 end = max(m.end for m in unit.morphs)
                 if start >= end or any(left <= start < right for left, right in glosses):
                     continue
-                units.append(TappableUnit(start, end, resolved, kind, shown_unit.gloss))
+                units.append(
+                    TappableUnit(
+                        start, end, resolved, kind, shown_unit.gloss, shown_unit.description
+                    )
+                )
                 cursor = end
             analysed.append(units)
         return analysed

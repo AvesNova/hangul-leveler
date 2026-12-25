@@ -16,9 +16,21 @@ from leveler.books.glossary.decisions import (
     TermDecision,
     sentence_key,
 )
-from leveler.books.glossary.reader import GlossaryRun, reader_step, shown_units
+from leveler.books.glossary.reader import (
+    GlossaryRun,
+    description_versions,
+    reader_step,
+    shown_units,
+)
 from leveler.books.glossary.store import RunStore, glossary_dir
-from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Proposal, TermList
+from leveler.books.glossary.terms import (
+    KIND_ALIAS,
+    KIND_INVENTED,
+    KIND_NAME,
+    KIND_UPDATE,
+    Proposal,
+    TermList,
+)
 from leveler.learner.reading_pages import page_snapshot
 from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
@@ -50,6 +62,38 @@ def term_list(*terms):
     listed = TermList()
     listed.fold([Proposal(kind, term, "x", gloss) for kind, term, gloss in terms], 1, 0)
     return listed
+
+
+def test_a_terms_description_is_the_one_the_list_had_by_the_step_and_never_a_later_one():
+    first = Proposal(KIND_NAME, "도윤", "a boy at the gate")
+    alias = Proposal(KIND_ALIAS, "윤이", alias_of="도윤")
+    update = Proposal(KIND_UPDATE, "도윤", "the boy who stole the key")
+    listed = TermList()
+    listed.fold([first], 2, 0)
+    listed.fold([alias], 4, 1)
+    listed.fold([update], 5, 1)
+    assert listed["도윤"].description == "the boy who stole the key"  # the stored list: the latest
+    records = [
+        {"step": 2, "accepted": [first.to_json()]},
+        {"step": 4, "accepted": [alias.to_json()]},
+        {"step": 5, "accepted": [update.to_json()]},
+    ]
+    glossary = GlossaryRun(listed, descriptions=description_versions(listed, records))
+    assert glossary.description("도윤", 1) is None  # the list had not named him yet
+    assert glossary.description("도윤", 2) == "a boy at the gate"
+    assert glossary.description("도윤", 4) == "a boy at the gate"  # not what step 5 tells
+    assert glossary.description("도윤", 5) == "the boy who stole the key"
+    assert glossary.description("윤이", 4) == "a boy at the gate"  # an alias: its term's
+    assert glossary.description("윤이", 5) == "the boy who stole the key"
+    # before the step that listed it as his name the list had not said whose name it is
+    assert glossary.description("윤이", 3) is None
+    assert glossary.description("도윤", None) is None  # a text that lies in no step
+    assert glossary.description("하늘", 5) is None  # no term
+    # without the record of the step that listed him, the first description is not known:
+    # nothing is shown before the update, rather than the update
+    bare = GlossaryRun(listed, descriptions=description_versions(listed, []))
+    assert bare.description("도윤", 4) is None
+    assert bare.description("도윤", 5) == "the boy who stole the key"
 
 
 S1 = "하늘이 오색찬란한 새로 보였다."
@@ -211,7 +255,8 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
     activate_for_whole_book(book, store.run_id)
     named_version, named = lemma_rows()
-    assert named["친구"]["kind"] == "name" and named["친구"]["meanings"] == ("pal",)
+    # its gloss, then the description the list has of it (the helper's "x")
+    assert named["친구"]["kind"] == "name" and named["친구"]["meanings"] == ("pal", "x")
     assert named_version == plain_version  # the same text: recorded marks stay with it
     # an ambiguity record: the corrected lemma is shown
     store.append_ambiguity_record(ambiguity_record(correction(LIVES, "사는", "살다")))
