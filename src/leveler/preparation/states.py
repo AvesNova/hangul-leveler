@@ -298,14 +298,19 @@ class _Context:
         if state.state not in (NOT_STARTED, FAILED_STATE) or ceiling <= self.money_left:
             return state
         settings, left = self.settings, max(self.money_left, 0.0)
-        book_left = self.book_usd - self.spending.total - self.reserved
-        if book_left < ceiling:
-            when = "it goes on when the book's ceiling is raised"
-        else:
-            window = settings.reader_usd_per_window
+        window = settings.reader_usd_per_window
+        # the rooms without what the work under way reserved, which it frees when it ends
+        if self.book_usd - self.spending.total < ceiling:
+            when = (
+                "it goes on when the book's ceiling is raised (each section prepared raises it "
+                f"by ${settings.book_usd_per_section:.2f})"
+            )
+        elif window - self.reader.total < ceiling:
             resume = self.reader.room_at(window, self.reserved + ceiling)
             self.resumes.append(resume)
             when = f"it goes on at {resume.isoformat(timespec='minutes')} (UTC)"
+        else:
+            when = "it goes on when the work under way ends"
         reason = (
             f"its ceiling of ${ceiling:.2f} is more than the ${left:.3f} the reader's and the "
             f"book's ceilings leave (${self.reserved:.3f} reserved by the work under way); {when}"

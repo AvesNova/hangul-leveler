@@ -14,6 +14,7 @@ from leveler.books.glossary.reader import GlossaryRun, names_up_to
 from leveler.books.glossary.store import glossary_dir, set_active
 from leveler.cli import main
 from leveler.preparation.books import AS_WRITTEN, RETOLD, BookChoice, write_choice
+from leveler.preparation.locks import mark_starting
 from leveler.preparation.outcomes import (
     CLEARED,
     note_book,
@@ -253,6 +254,11 @@ def test_a_piece_whose_ceiling_is_more_than_the_money_left_waits_with_when(app):
     low_book = PreparationSettings(book_base_usd=0.30, book_usd_per_section=0.0)  # $0.25 left
     held = book_status(private, "story", low_book).chapter_states[BREAKS][0]
     assert held.held and "when the book's ceiling is raised" in held.reason
+    # room taken only by the work under way (the breaks of chapter 1 reserve their $0.50)
+    mark_starting(private, "story", BREAKS, [1])
+    held = book_status(private, "story", fits).chapter_states[BREAKS][0]
+    assert held.held and "it goes on when the work under way ends" in held.reason
+    assert "raised" not in held.reason and "goes on at" not in held.reason
 
 
 def test_the_term_lists_failure_is_the_state_of_every_chapter_not_listed_yet(app):
