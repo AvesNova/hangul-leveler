@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -253,14 +252,6 @@ def active_run(directory: Path) -> str | None:
     return active.run_id if active else None
 
 
-def active_terms(book_path: Path) -> TermList | None:
-    """The running list of the book's active run (whole run so far), or None without one."""
-    directory = glossary_dir(book_path)
-    run_id = active_run(directory)
-    store = RunStore(directory / run_id) if run_id else None
-    return store.terms() if store and store.terms_path.is_file() else None
-
-
 def run_stamp(book_path: Path) -> tuple[int | None, ...]:
     """Modification times of everything the book's glossary view is made of (the book, the
     active pointer, the active run's terms, ambiguity and words records): changes when the view
@@ -278,10 +269,3 @@ def run_stamp(book_path: Path) -> tuple[int | None, ...]:
         except FileNotFoundError:
             stamps.append(None)
     return tuple(stamps)
-
-
-def book_term_set(book_path: Path, unmatched: Callable[[str], Iterable[str]]) -> frozenset[str]:
-    """The terms the reader and the intake report treat as names: those of the active run
-    (`TermList.term_set`: of a title, the words `unmatched` finds)."""
-    terms = active_terms(book_path)
-    return terms.term_set(unmatched) if terms else frozenset()

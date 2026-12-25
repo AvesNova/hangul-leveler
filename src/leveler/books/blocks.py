@@ -115,13 +115,21 @@ class Block:
 def split_chapters(source: str, fallback_title: str) -> list[tuple[str, str]]:
     """(title, body) per chapter. Splits on `# ` headings, or on `## ` when the book uses
     one `# ` title and `## ` chapters."""
+    return split_preface_and_chapters(source, fallback_title)[1]
+
+
+def split_preface_and_chapters(
+    source: str, fallback_title: str
+) -> tuple[str, list[tuple[str, str]]]:
+    """What stands before the first chapter heading (no reader chapter: `split_chapters` leaves
+    it out), and the chapters as `split_chapters` gives them."""
     headings = re.findall(r"^(#{1,2}) +(.+)$", source, flags=re.MULTILINE)
     main_headings = sum(level == "#" for level, _ in headings)
     level = "##" if main_headings <= 1 and any(h == "##" for h, _ in headings) else "#"
     sections = re.split(rf"^{level} +(.+)$", source, flags=re.MULTILINE)
     if len(sections) == 1 and source.strip():
-        return [(fallback_title, source)]
-    return list(zip(sections[1::2], sections[2::2], strict=True))
+        return "", [(fallback_title, source)]
+    return sections[0], list(zip(sections[1::2], sections[2::2], strict=True))
 
 
 def _plain(paragraph: str) -> str:

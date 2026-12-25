@@ -34,6 +34,7 @@ from leveler.books.glossary.acceptance import (
 from leveler.books.glossary.calls import CallFailed, Prices, call_with_retries, waiting_out_outages
 from leveler.books.glossary.listing import run_in_progress
 from leveler.books.glossary.prompt import PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT
+from leveler.books.glossary.reader import GlossaryRun
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import (
     ResumeRefused,
@@ -47,7 +48,6 @@ from leveler.books.glossary.store import (
     RunStore,
     active_list,
     active_run,
-    book_term_set,
     glossary_dir,
     set_active,
     sha256_text,
@@ -122,7 +122,7 @@ def test_run_lists_terms_step_by_step_and_stores_everything(book, base):
     assert third["listed_before"] == 5
 
     assert active_run(glossary_dir(book)) == outcome.terms.run_id
-    assert book_term_set(book, never) == set(t.term for t in terms)
+    assert GlossaryRun.load(book).terms.term_set(never) == set(t.term for t in terms)
     report = format_report(store)
     assert (
         "terms listed: 5" in report and "failed: 0" in report and "per 1,000 characters" in report
@@ -636,12 +636,8 @@ def test_rate_limit_waits_are_recorded_in_the_step_record(book, base):
 
 def test_consumers_read_the_active_run_and_ignore_names_txt(book, tmp_path):
     book.with_name("names.txt").write_text("민지\n", encoding="utf-8")
-    assert book_term_set(book, never) == frozenset()
+    assert GlossaryRun.load(book) is None
     write_active_run(book, ["도윤", "푸른달 서점"])
-    assert book_term_set(book, never) == {"도윤", "푸른달 서점"}
-
-    from leveler.books.glossary.reader import GlossaryRun
-
     assert GlossaryRun.load(book).terms.term_set(never) == {"도윤", "푸른달 서점"}
 
 
@@ -694,7 +690,7 @@ def test_cli_run_lists_a_book_by_chapters_in_one_run_and_reports_it(
     assert active_list(glossary_dir(book)) == ActiveList(run_id, 2)
     main(["books", "glossary", "report", str(book)])
     assert "terms listed: 5" in capsys.readouterr().out
-    assert "루미나크" in book_term_set(book, never)
+    assert "루미나크" in GlossaryRun.load(book).terms.term_set(never)
 
     main(["books", "glossary", "run", str(book), "--new-run", *common])  # a run of its own
     out = capsys.readouterr().out
@@ -790,12 +786,6 @@ def test_cli_run_takes_its_model_from_role_settings(
         main(["books", "glossary", "run", str(book), "--role", "ambiguity.effort=low"])
     with pytest.raises(SystemExit, match="unknown role"):
         main(["books", "glossary", "run", str(book), "--role", "words.effort=low"])
-
-
-def test_intake_report_uses_the_active_run_terms(book, lexicon_path, tmp_path, capsys):
-    write_active_run(book, ["루미나크"])
-    main(["books", "check", str(book), "--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)])
-    assert "story" in capsys.readouterr().out
 
 
 def test_reasoning_off_is_sent_explicitly():

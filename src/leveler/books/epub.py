@@ -42,8 +42,18 @@ SCENE_BREAK = "* * *"
 _SPACING_SHARE = 1 / 3  # empty paragraphs between more of a document's paragraphs: spacing
 
 
+UNREADABLE = "unreadable"  # not an epub, or damaged
+COPY_PROTECTED = "copy protected"
+NO_TEXT = "no text"
+
+
 class EpubError(Exception):
-    """The file is not an epub we can convert."""
+    """The file is not an epub we can convert; `problem` says which way (`UNREADABLE`,
+    `COPY_PROTECTED` or `NO_TEXT`), the message says it in words."""
+
+    def __init__(self, message: str, problem: str = UNREADABLE):
+        super().__init__(message)
+        self.problem = problem
 
 
 @dataclass
@@ -102,16 +112,8 @@ def read_epub(path: Path) -> EpubBook:
                 textless.append(document)
     chapters = [chapter for chapter in chapters if chapter.paragraphs]
     if not chapters:
-        raise EpubError(f"{path.name} contains no text (image-only book?)")
+        raise EpubError(f"{path.name} contains no text (image-only book?)", NO_TEXT)
     return EpubBook(title, chapters, textless)
-
-
-def to_markdown(book: EpubBook) -> str:
-    parts = []
-    for chapter in book.chapters:
-        parts.append(f"# {chapter.title}")
-        parts.extend(chapter.paragraphs)
-    return "\n\n".join(parts) + "\n"
 
 
 def notes_markdown(book: EpubBook) -> str | None:
@@ -143,7 +145,7 @@ def _refuse_drm(archive: zipfile.ZipFile) -> None:
     encryption = _parse(archive, "META-INF/encryption.xml", "xml")
     methods = {tag.get("Algorithm") for tag in encryption.find_all("EncryptionMethod")}
     if methods - _FONT_OBFUSCATION:
-        raise EpubError("this epub is DRM-protected; its text cannot be read")
+        raise EpubError("this epub is DRM-protected; its text cannot be read", COPY_PROTECTED)
 
 
 def _package_path(archive: zipfile.ZipFile) -> str:

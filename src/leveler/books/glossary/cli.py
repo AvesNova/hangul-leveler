@@ -199,7 +199,7 @@ def _book_options(parser: argparse.ArgumentParser) -> None:
 
 
 def add_parser(books_sub) -> None:
-    from leveler.books.cli import _report_options
+    from leveler.books.cli import lexicon_options
 
     glossary = books_sub.add_parser(
         "glossary", help="A book's glossary of names and invented terms (terms pass)"
@@ -230,7 +230,7 @@ def add_parser(books_sub) -> None:
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    _report_options(p)
+    lexicon_options(p)
     p.set_defaults(handler=_run)
 
     p = sub.add_parser("words", help="Run the words pass (reader-view corrections) on a run")
@@ -242,7 +242,7 @@ def add_parser(books_sub) -> None:
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    _report_options(p)
+    lexicon_options(p)
     p.set_defaults(handler=_words)
 
     p = sub.add_parser("report", help="The report of a run (default: the active run)")

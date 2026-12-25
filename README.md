@@ -46,8 +46,10 @@ leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
 leveler names FILE > FILE.names          # propose a names list; edit it by hand
 leveler score FILE --names FILE.names    # coverage, lookups (all, and first-time only), unknowns, validity
-leveler books import BOOK.epub           # convert an epub to books/<slug>/book.md (private repo)
-leveler books import BOOK.md --slug SLUG # clean an existing book.md the same way (images become ![image](file) blocks)
+leveler books add BOOK.epub --book-language ko --reading-language ko --explaining-language en
+                                         # add a book (epub or Markdown): text, chapters, quality check, record; no model call (docs/intake.md)
+leveler books status SLUG                # what intake recorded, and how far the book's term list reaches
+leveler books glossary run SLUG --through-chapter 2   # make or extend the term list by chapters (docs/glossary.md)
 leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다." --names names.txt
 leveler learner check --report PATH      # the model's checks: held-out words, later answers, calibration
 leveler app                              # the web app on http://127.0.0.1:8765

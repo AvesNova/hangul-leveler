@@ -384,7 +384,11 @@ so far, so its cost is the same: the 139,000-word novel's run was 110 calls, 0.5
 8 calls for 19 forms where the one call for 14 forms cost 0.0013 dollars (1,672 input and 2,084
 output tokens). At that call's cost per call that is at most 0.011 dollars for the book, or
 0.0125 dollars a chapter in all against 0.0122 (2 percent more, one cent a book); by its tokens
-per form, about 0.003 dollars. Not measured with a paid run.
+per form, about 0.003 dollars. One small paid run (2026-12-25, same model, prompt and settings)
+made that novel's list through chapter 1 and then extended it to chapter 2: 6 terms calls, 0.0326
+dollars (the earlier run's same 6 steps: 0.0279; the model wrote more output this time), and one
+recall call for 2 forms, 0.0005 dollars; 0.0110 dollars a chapter over these three chapters. The
+extension asked only the new chapter's 2 steps and left the first 4 records as they were.
 
 **A run's identity.** A run is one text of a book cut into steps of one size: `book_sha256` and
 `settings.step_characters` in `run.json`. Those two fix which passage a step number names, so a

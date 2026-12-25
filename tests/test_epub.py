@@ -1,70 +1,17 @@
-"""Epub import: conversion to Markdown and the `leveler books import` command."""
-
-import zipfile
-from pathlib import Path
+"""Epub conversion to Markdown (adding a book: test_intake.py)."""
 
 import pytest
 
+from epub_files import PAGE, make_epub
 from leveler.books.blocks import split_blocks
-from leveler.books.epub import EpubError, notes_markdown, read_epub, to_markdown
+from leveler.books.chapters import FoundChapter, chapters_markdown
+from leveler.books.epub import EpubError, notes_markdown, read_epub
 from leveler.books.slug import is_valid_slug
-from leveler.cli import main
-
-CONTAINER = """<?xml version="1.0"?>
-<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
-  <rootfiles><rootfile full-path="OEBPS/content.opf"
-    media-type="application/oebps-package+xml"/></rootfiles>
-</container>"""
-
-PACKAGE = """<?xml version="1.0"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>시험 책</dc:title></metadata>
-  <manifest>
-    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-    <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
-    <item id="one" href="Text/one.xhtml" media-type="application/xhtml+xml"/>
-    <item id="two" href="Text/two.xhtml" media-type="application/xhtml+xml"/>
-    <item id="hidden" href="Text/hidden.xhtml" media-type="application/xhtml+xml"/>
-  </manifest>
-  <spine toc="ncx">
-    <itemref idref="cover"/><itemref idref="one"/><itemref idref="two"/>
-    <itemref idref="hidden" linear="no"/>
-  </spine>
-</package>"""
-
-NCX = """<?xml version="1.0"?>
-<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
-  <navPoint><navLabel><text>둘째 장</text></navLabel><content src="Text/two.xhtml"/></navPoint>
-</navMap></ncx>"""
-
-PAGE = '<html xmlns="http://www.w3.org/1999/xhtml"><body>{}</body></html>'
-DOCUMENTS = {
-    "OEBPS/cover.xhtml": PAGE.format('<img src="cover.jpg"/>'),
-    "OEBPS/Text/one.xhtml": PAGE.format(
-        "<h1>첫째 장</h1><p>철수는 <ruby>學<rt>학</rt></ruby>교에 갔다.</p>"
-        "<p>그리고  집에\n돌아왔다.</p><h3>소제목</h3><p>끝.</p>"
-    ),
-    "OEBPS/Text/two.xhtml": PAGE.format("<p>줄 하나<br/>줄 둘</p>"),
-    "OEBPS/Text/hidden.xhtml": PAGE.format("<p>보이지 않는 글</p>"),
-}
 
 
-def make_epub(path: Path, encryption: str | None = None, documents=None) -> Path:
-    with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("mimetype", "application/epub+zip")
-        archive.writestr("META-INF/container.xml", CONTAINER)
-        archive.writestr("OEBPS/content.opf", PACKAGE)
-        archive.writestr("OEBPS/toc.ncx", NCX)
-        for name, content in (DOCUMENTS if documents is None else documents).items():
-            archive.writestr(name, content)
-        if encryption:
-            archive.writestr(
-                "META-INF/encryption.xml",
-                '<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-                f'<EncryptedData><EncryptionMethod Algorithm="{encryption}"/></EncryptedData>'
-                "</encryption>",
-            )
-    return path
+def to_markdown(book) -> str:
+    """The stored text of a converted book whose chapters are those its headings give."""
+    return chapters_markdown([FoundChapter(c.title, c.paragraphs) for c in book.chapters])
 
 
 def test_converts_chapters_in_spine_order(tmp_path):
@@ -164,47 +111,6 @@ def test_slug_rule():
     assert not is_valid_slug("double--hyphen")
 
 
-def lexicon_options(tmp_path, lexicon_path):
-    return ["--lexicon", str(lexicon_path), "--data-dir", str(tmp_path)]
-
-
-def test_import_uses_the_epubs_folder_as_slug_and_keeps_the_epub(tmp_path, lexicon_path, capsys):
-    folder = tmp_path / "books" / "test-book"
-    folder.mkdir(parents=True)
-    epub = make_epub(folder / "book.epub")
-    books = ["--books-dir", str(tmp_path / "books"), *lexicon_options(tmp_path, lexicon_path)]
-    main(["books", "import", str(epub), *books])
-    assert (folder / "book.md").read_text(encoding="utf-8").startswith("# 첫째 장")
-    assert epub.exists()
-    output = capsys.readouterr().out
-    assert "2 chapters" in output and "intake report" in output and "result: ok" in output
-
-
-def test_import_copies_an_outside_epub_under_the_given_slug(tmp_path, lexicon_path):
-    epub = make_epub(tmp_path / "download.epub")
-    books = tmp_path / "books"
-    options = lexicon_options(tmp_path, lexicon_path)
-    main(["books", "import", str(epub), "--slug", "new-book", "--books-dir", str(books), *options])
-    assert (books / "new-book" / "book.md").is_file()
-    assert (books / "new-book" / "book.epub").is_file()
-
-
-def test_import_needs_a_slug_for_an_outside_epub(tmp_path):
-    epub = make_epub(tmp_path / "download.epub")
-    with pytest.raises(SystemExit, match="--slug"):
-        main(["books", "import", str(epub), "--books-dir", str(tmp_path / "books")])
-
-
-def test_import_refuses_to_overwrite_without_force(tmp_path, lexicon_path):
-    epub = make_epub(tmp_path / "download.epub")
-    arguments = ["books", "import", str(epub), "--slug", "new-book", "--books-dir"]
-    arguments += [str(tmp_path / "books"), *lexicon_options(tmp_path, lexicon_path)]
-    main(arguments)
-    with pytest.raises(SystemExit, match="--force"):
-        main(arguments)
-    main([*arguments, "--force"])
-
-
 def test_inline_markup_never_reaches_the_markdown(tmp_path):
     documents = {
         "OEBPS/Text/one.xhtml": PAGE.format(
@@ -236,40 +142,3 @@ def test_images_stay_as_image_blocks_at_their_position_and_are_not_counted(tmp_p
         ("![image](d 1.jpg)", True, False),
         ("뒤.", False, True),
     ]
-
-
-def test_check_command_fails_on_markup_and_unplaceable_text(tmp_path, lexicon_path, capsys):
-    folder = tmp_path / "books" / "dirty"
-    folder.mkdir(parents=True)
-    (folder / "book.md").write_text(
-        '# 장\n\n그는 학교에 갔다.<image src="a" width="1" />\n\n<pagebreak />\n', encoding="utf-8"
-    )
-    options = lexicon_options(tmp_path, lexicon_path)
-    with pytest.raises(SystemExit, match="failed"):
-        main(["books", "check", "dirty", "--books-dir", str(tmp_path / "books"), *options])
-    output = capsys.readouterr().out
-    assert "HTML markup left in the text: <image> x1, <pagebreak> x1" in output
-    (folder / "book.md").write_text("# 장\n\n그는 학교에 갔다.\n", encoding="utf-8")
-    main(["books", "check", "dirty", "--books-dir", str(tmp_path / "books"), *options])
-    assert "result: ok" in capsys.readouterr().out
-
-
-def test_import_cleans_an_existing_book_markdown_like_an_epub(tmp_path, lexicon_path, capsys):
-    source = tmp_path / "old" / "book.md"
-    source.parent.mkdir()
-    source.write_text(
-        '<image src="cover-1" width="1" /> \n\n# 장\n\n그는 학교에 갔다.<pagebreak />\n\n'
-        '<image src="pic-2" width="1" />\n\n그는 집에 갔다.\n',
-        encoding="utf-8",
-    )
-    books = tmp_path / "books"
-    arguments = ["books", "import", str(source), "--slug", "old-book", "--books-dir", str(books)]
-    main([*arguments, *lexicon_options(tmp_path, lexicon_path)])
-    cleaned = (books / "old-book" / "book.md").read_text(encoding="utf-8")
-    assert cleaned == (
-        "![image](cover-1)\n\n# 장\n\n그는 학교에 갔다.\n\n![image](pic-2)\n\n그는 집에 갔다.\n"
-    )
-    output = capsys.readouterr().out
-    assert "1 chapters" in output and "2 image blocks" in output and "result: ok" in output
-    assert not (books / "old-book" / "book.epub").exists()
-    assert source.read_text(encoding="utf-8").startswith("<image")  # the source is not touched
