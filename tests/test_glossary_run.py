@@ -785,7 +785,7 @@ def test_cli_run_takes_its_model_from_role_settings(
     with pytest.raises(SystemExit, match="unknown role"):
         main(["books", "glossary", "run", str(book), "--role", "ambiguity.effort=low"])
     with pytest.raises(SystemExit, match="unknown role"):
-        main(["books", "glossary", "run", str(book), "--role", "words.effort=low"])
+        main(["books", "glossary", "run", str(book), "--role", "rewriter.effort=low"])
 
 
 def test_reasoning_off_is_sent_explicitly():

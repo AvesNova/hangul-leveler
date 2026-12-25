@@ -103,7 +103,7 @@ class TappableUnit(NamedTuple):
     end: int
     resolved: Resolved
     kind: str  # one of `tags.TAPPABLE_KINDS`
-    gloss: str | None = None  # the glossary's meaning of an invented term or a corrected word
+    gloss: str | None = None  # the glossary's meaning of an invented term
 
 
 class PageText(NamedTuple):

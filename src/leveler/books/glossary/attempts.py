@@ -1,4 +1,4 @@
-"""One model call of a glossary pass, recorded whole (shared by the terms and words passes).
+"""One model call of a glossary pass, recorded whole (shared by the passes).
 
 An attempt record holds the request, the reply, the reasoning, usage, cost, host and finish
 reason; `status` is ok, error, cut_off or parse_error. The caller decides whether to try again.

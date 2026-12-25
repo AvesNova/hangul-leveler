@@ -76,10 +76,10 @@ class UnitPopups:
         self.definitions = definitions
 
     def popup(self, kind: str, resolved: Resolved, gloss: str | None = None) -> UnitPopup:
-        """`gloss`: the glossary's English meaning of an invented term or of a corrected word
-        the dictionary lacks; it replaces the generic name label and the dictionary meanings."""
-        if gloss and kind in (tags.KIND_CONTENT, tags.KIND_NAME):
-            return UnitPopup(_PLAIN_NAME if kind == tags.KIND_NAME else "word", (gloss,), True)
+        """`gloss`: the glossary's English meaning of an invented term; it replaces the generic
+        name label."""
+        if gloss and kind == tags.KIND_NAME:
+            return UnitPopup(_PLAIN_NAME, (gloss,), True)
         if kind == tags.KIND_CONTENT:
             meanings = self.meanings(resolved.lemma, resolved.pos)
             return UnitPopup("word", meanings, bool(meanings))

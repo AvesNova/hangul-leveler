@@ -20,7 +20,12 @@ from leveler.books.glossary.ambiguity_prompt import (
     CHOICES,
     item_label,
 )
-from leveler.books.glossary.decisions import USE_TERM, USE_WORD, TermDecision, WordFix
+from leveler.books.glossary.decisions import (
+    USE_TERM,
+    USE_WORD,
+    ReadingCorrection,
+    TermDecision,
+)
 from leveler.books.glossary.reply import ReplyError
 
 
@@ -70,7 +75,7 @@ def _decision(
     if choice == CHOICE_B:
         if homograph:
             return TermDecision(item.key, item.shown, item.word, USE_WORD).to_json(), None
-        return WordFix(item.key, item.word, "wrong_reading", item.other).to_json(), None
+        return ReadingCorrection(item.key, item.word, item.other).to_json(), None
     if homograph:
         return None, "neither for a term"
     if not lemma:
@@ -79,7 +84,7 @@ def _decision(
         return None, "lemma as shown"
     if not is_word(lemma):
         return None, "not a dictionary word"
-    return WordFix(item.key, item.word, "wrong_reading", lemma).to_json(), None
+    return ReadingCorrection(item.key, item.word, lemma).to_json(), None
 
 
 def check_ambiguity_reply(
@@ -88,10 +93,10 @@ def check_ambiguity_reply(
     """Each answer to a decision, or dropped with a reason:
     - the item id is one of the batch's, and the first answer to an item counts;
     - A keeps the reading shown: no decision for a ㄹ item; the story's term for a homograph;
-    - B is the other reading: the ㄹ item's other lemma as a `wrong_reading`; the ordinary word
-      for a homograph;
-    - "neither" on a ㄹ item is a `wrong_reading` to the lemma given, when it is not empty, not
-      the one shown and a word (`Lexicon.is_word`); for a homograph it is dropped.
+    - B is the other reading: a reading correction to the ㄹ item's other lemma; the ordinary
+      word for a homograph;
+    - "neither" on a ㄹ item is a reading correction to the lemma given, when it is not empty,
+      not the one shown and a word (`Lexicon.is_word`); for a homograph it is dropped.
     Items with no valid answer are counted in `unanswered`."""
     by_label = {item_label(number): item for number, item in enumerate(items, start=1)}
     result = CheckedAnswers()

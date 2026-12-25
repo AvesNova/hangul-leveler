@@ -1,19 +1,17 @@
 """What the reader shows once the glossary is applied (docs/glossary.md 3.2 to 3.4): the ONE
-implementation behind the glossary's reader line, the app's chapter view and the evidence
+implementation behind the ambiguity pass's items, the app's chapter view and the evidence
 re-resolution of stored pages.
 
 `shown_units` resolves a block of text with the terms that apply up to its step as the names (a
 term that is no dictionary word from its first use in the text, any other from the step that
 listed it: `GlossaryRun.applies_from`; the Resolver also applies the join rule), then applies
-the ambiguity and words passes' decisions for the sentences of the text (the ambiguity pass's
-first within a sentence), each to its written word in that sentence only:
+the ambiguity pass's decisions for the sentences of the text, each to its written word in that
+sentence only:
 
-- a term that is also a word, decided `word` (ambiguity pass): the term's written word is
-  analysed as ordinary text (a term decided `term`, or not answered, stays a name);
-- wrong_reading (either pass), slang, dialect: the shown lemma becomes the model's lemma (with
-  its gloss);
-- typo: the lemmas of the correct spelling, resolved on its own, are shown;
-- missed_name: the name is shown as a name (with its gloss: an invented term).
+- a term that is also a word, decided `word`: the term's written word is analysed as ordinary
+  text (a term decided `term`, or not answered, stays a name);
+- a reading correction: the shown lemma becomes the lemma the pass decided (사는 shown as 살다,
+  not 사다).
 
 A corrected unit is resolved in the lexicon again, so it carries an entry and a rank for scoring
 wherever its lemma is in the lexicon. Content units are tappable words; a unit that is a term is a
@@ -38,8 +36,8 @@ from leveler.books.annotation.steps import (
 from leveler.books.glossary.decisions import (
     USE_WORD,
     Decisions,
+    ReadingCorrection,
     TermDecision,
-    WordFix,
     sentence_key,
 )
 from leveler.books.glossary.occurrences import resolver_with_terms, unmatched_words
@@ -52,7 +50,6 @@ from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
 
 KIND_CONTENT = "content"
-_CORRECTING = ("wrong_reading", "slang", "dialect")
 
 
 @dataclass(frozen=True)
@@ -62,7 +59,7 @@ class ShownUnit:
     start: int
     end: int
     resolved: Resolved
-    gloss: str | None = None  # an invented term, or a corrected word the dictionary lacks
+    gloss: str | None = None  # of an invented term
     homograph: bool = False  # a term that is also a dictionary word
 
     @property
@@ -79,9 +76,8 @@ class ChapterBeyondList(LookupError):
 
 @dataclass(eq=False)  # compared by identity: a reloaded run is a new glossary (cache keys)
 class GlossaryRun:
-    """A book's active glossary run: the term list, the ambiguity and words passes' decisions
-    (the ambiguity pass's first within a sentence) and where each
-    reader block lies in the run's steps."""
+    """A book's active glossary run: the term list, the ambiguity pass's decisions and where
+    each reader block lies in the run's steps."""
 
     terms: TermList
     decisions: Decisions = field(default_factory=Decisions)
@@ -163,7 +159,7 @@ class GlossaryRun:
         )
         loaded = cls(
             store.terms(),
-            Decisions.from_records(store.ambiguity_records(), store.word_records()),
+            Decisions.from_records(store.ambiguity_records()),
             accepted_through_chapter=active.through_chapter,
         )
         for step in steps:
@@ -223,8 +219,8 @@ def shown_units(
         for decision in glossary.decisions.terms.get(key, ()):
             if decision.use == USE_WORD:
                 units = _as_ordinary_text(units, text, resolver, decision, start, end)
-        for fix in glossary.decisions.words.get(key, ()):
-            units = _apply_fix(units, text, resolver, fix, start, end)
+        for correction in glossary.decisions.readings.get(key, ()):
+            units = _with_corrected_reading(units, text, resolver, correction, start, end)
     return units
 
 
@@ -289,13 +285,19 @@ def _as_ordinary_text(
     return units
 
 
-def _apply_fix(
-    units: list[ShownUnit], text: str, resolver: Resolver, fix: WordFix, start: int, end: int
+def _with_corrected_reading(
+    units: list[ShownUnit],
+    text: str,
+    resolver: Resolver,
+    correction: ReadingCorrection,
+    start: int,
+    end: int,
 ) -> list[ShownUnit]:
-    """The fix for every written word of the sentence [start, end) that is `fix.word`."""
+    """Every written word `correction.word` of the sentence [start, end) shown as
+    `correction.lemma`: one unit over the word's content units, resolved in the lexicon again."""
     for word_start, word_end, word in written_words(text[start:end]):
         word_start, word_end = word_start + start, word_end + start
-        if word != fix.word:
+        if word != correction.word:
             continue
         touched = [u for u in units if u.start < word_end and u.end > word_start]
         if any(u.resolved.unit.category == tags.PROPER for u in touched):
@@ -305,67 +307,18 @@ def _apply_fix(
         morphs = tuple(m for u in content for m in u.resolved.unit.morphs) or (
             Morph(word, "NNG", word_start, word_end),
         )
-        if fix.problem == "missed_name":
-            new = _name_unit(fix, word, word_start, resolver, touched)
-        elif fix.problem == "typo":
-            new = _spelled_units(fix, region, resolver)
-        elif fix.problem in _CORRECTING and fix.lemma:
-            new = [_relemmed(fix, region, morphs, content, resolver)]
-        else:
-            continue
-        if new:
-            units = _replace(units, min(u.start for u in new), max(u.end for u in new), new)
+        pos = content[0].resolved.unit.pos if content else tags.NOUN
+        if correction.lemma.endswith("다") and len(correction.lemma) > 1:
+            pos = tags.PRED
+        unit = Unit(morphs, tags.CONTENT, (Candidate(correction.lemma, pos),), 0)
+        corrected = ShownUnit(*region, resolver.lexicon.resolve(unit, prefer_longest=True))
+        units = _replace(units, *region, [corrected])
     return units
-
-
-def _relemmed(
-    fix: WordFix, region: tuple[int, int], morphs: tuple[Morph, ...], content, resolver: Resolver
-) -> ShownUnit:
-    """One unit over the word's content units, shown as the model's lemma."""
-    pos = content[0].resolved.unit.pos if content else tags.NOUN
-    if fix.lemma.endswith("다") and len(fix.lemma) > 1:
-        pos = tags.PRED
-    unit = Unit(morphs, tags.CONTENT, (Candidate(fix.lemma, pos),), 0)
-    return ShownUnit(
-        *region, resolver.lexicon.resolve(unit, prefer_longest=True), fix.gloss or None
-    )
-
-
-def _spelled_units(fix: WordFix, region: tuple[int, int], resolver: Resolver) -> list[ShownUnit]:
-    """The content units of the correct spelling, resolved on its own, spread over the region."""
-    spelled = [
-        r for r in resolver.resolve(fix.spelling, prefer_longest=True)
-        if r.unit.category == tags.CONTENT
-    ]  # fmt: skip
-    start, end = region
-    shown = []
-    for index, resolved in enumerate(spelled):
-        first = start + (end - start) * index // len(spelled)
-        last = start + (end - start) * (index + 1) // len(spelled)
-        if last > first:
-            morph = resolved.unit.morphs[0]
-            unit = replace(resolved.unit, morphs=(Morph(morph.form, morph.tag, first, last),))
-            shown.append(ShownUnit(first, last, replace(resolved, unit=unit)))
-    return shown
-
-
-def _name_unit(
-    fix: WordFix, word: str, word_start: int, resolver: Resolver, touched: list[ShownUnit]
-) -> list[ShownUnit]:
-    """The missed name, found inside its written word, as a name unit."""
-    found = word.find(fix.lemma) if fix.lemma else -1
-    if found < 0:
-        return []
-    start = word_start + found
-    end = start + len(fix.lemma)
-    morph = Morph(fix.lemma, "NNP", start, end)
-    unit = Unit((morph,), tags.PROPER, (Candidate(fix.lemma, tags.PROPN),), 0)
-    return [ShownUnit(start, end, resolver.lexicon.resolve(unit), fix.gloss or None)]
 
 
 def reader_step(step: Step, glossary: GlossaryRun, base: Resolver) -> list[ReaderUnit]:
     """The step's content units and terms as the reader shows them at this step (terms listed
-    up to and including it, the ambiguity and words passes' decisions applied)."""
+    up to and including it, the ambiguity pass's decisions applied)."""
     shown = []
     for piece, offset in zip(step.pieces, step.piece_offsets(), strict=True):
         for unit in shown_units(piece.text, base, glossary, step.number):

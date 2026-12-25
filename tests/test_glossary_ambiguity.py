@@ -1,7 +1,6 @@
 """The ambiguity questions without a model: the ㄹ flag, items and their windows, answer handling,
-the batches (fake providers), how stored decisions merge with the words pass's and reach the
-words pass's reader lines, the report and the pass over a retold book. Invented Korean text and
-names only."""
+the batches (fake providers), how stored decisions reach the reader view, the report and the
+pass over a retold book. Invented Korean text and names only."""
 
 import json
 import re
@@ -30,7 +29,7 @@ from leveler.books.glossary.ambiguity_prompt import (
 from leveler.books.glossary.ambiguity_reply import check_ambiguity_reply, parse_ambiguity_reply
 from leveler.books.glossary.ambiguity_run import pending_batches, run_batch
 from leveler.books.glossary.calls import Budget, Prices
-from leveler.books.glossary.decisions import TermDecision, WordFix, sentence_key
+from leveler.books.glossary.decisions import ReadingCorrection, TermDecision, sentence_key
 from leveler.books.glossary.reader import GlossaryRun, ReaderUnit, shown_units
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.rewrite_ambiguity import (
@@ -44,7 +43,6 @@ from leveler.books.glossary.rewrite_view import (
 )
 from leveler.books.glossary.store import RunStore, glossary_dir
 from leveler.books.glossary.terms import KIND_NAME, Proposal, TermList
-from leveler.books.glossary.words_run import WordsRequest, run_words_pass
 from leveler.cli import main
 from leveler.rewrite.providers import (
     AnthropicProvider,
@@ -256,15 +254,19 @@ def test_choice_a_keeps_the_shown_reading_and_for_a_term_means_the_term(base):
 def test_choice_b_is_the_other_reading(base):
     checked = check(base, [answer("I1", "B"), answer("I2", "B")])
     assert checked.accepted == [
-        WordFix(sentence_key(SENTENCES[2]), "사는", "wrong_reading", "살다").to_json(),
+        ReadingCorrection(sentence_key(SENTENCES[2]), "사는", "살다").to_json(),
         TermDecision(sentence_key(SENTENCES[3]), "하늘", "하늘을", "word").to_json(),
     ]
+    assert checked.accepted[0] == {  # the stored form of a reading correction
+        "kind": "word", "sentence": SENTENCES[2], "word": "사는", "problem": "wrong_reading",
+        "lemma": "살다", "spelling": "", "gloss": "",
+    }  # fmt: skip
 
 
 def test_neither_is_accepted_for_a_new_word_and_dropped_otherwise(base):
     accepted = check(base, [answer("I1", "neither", "사오다")])
     assert accepted.accepted == [
-        WordFix(sentence_key(SENTENCES[2]), "사는", "wrong_reading", "사오다").to_json()
+        ReadingCorrection(sentence_key(SENTENCES[2]), "사는", "사오다").to_json()
     ]
     for lemma, reason in [
         ("", "no lemma"),
@@ -403,70 +405,46 @@ def test_report_has_a_section_for_a_run_that_holds_ambiguity_records(book, base)
     assert "dropped answers: none" in report and "cut off 0" in report
 
 
-# --- merging with the words pass -----------------------------------------------------------
+# --- the stored decisions in the reader view ------------------------------------------------
 
 S_VERB = "친구가 사는 곳."
 
 
-def stored(record, *items):
-    """A record with the fields the report and the reader read, holding the decisions."""
-    empty = {"attempts": [], "items": [], "problems": [], "choices": {}, "unanswered": 0}
+def ambiguity_record(*accepted):
+    """A record with the fields the report and the reader read, holding the accepted items."""
     return {
-        **empty,
+        "attempts": [],
+        "items": [],
+        "problems": [],
+        "choices": {},
+        "unanswered": 0,
         "status": "ok",
         "step": 1,
+        "batch": 1,
         "time": "2026-01-01T00:00:00Z",
         "chapter": 0,
-        "accepted": [i.to_json() for i in items],
-        **record,
+        "accepted": list(accepted),
     }
 
 
-def ambiguity_record(*items):
-    return stored({"batch": 1}, *items)
-
-
-def words_record(*items):
-    return stored({"piece": 1, "warnings": {}}, *items)
-
-
-def test_glossary_run_applies_ambiguity_decisions_before_the_words_passes(book):
+def test_glossary_run_loads_the_ambiguity_decisions_and_the_reader_applies_them(book, base):
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    first = WordFix(sentence_key(S_VERB), "사는", "wrong_reading", "살다")
-    second = WordFix(sentence_key(S_VERB), "사는", "slang", "살아가다", gloss="live on")
-    store.append_word_record(words_record(second))  # written first, but the words pass's
-    store.append_ambiguity_record(ambiguity_record(first))
-    decisions = GlossaryRun.load(book).decisions
-    assert decisions.words[sentence_key(S_VERB)] == [first, second]
+    without = shown_units(S_VERB, base, GlossaryRun.load(book), 1)
+    assert "사다" in [u.resolved.lemma for u in without]
+    correction = ReadingCorrection(sentence_key(S_VERB), "사는", "살다")
+    store.append_ambiguity_record(ambiguity_record(correction.to_json()))
+    glossary = GlossaryRun.load(book)
+    assert glossary.decisions.readings == {sentence_key(S_VERB): [correction]}
+    lemmas = [u.resolved.lemma for u in shown_units(S_VERB, base, glossary, 1)]
+    assert "살다" in lemmas and "사다" not in lemmas
 
 
-def test_the_words_pass_sees_the_ambiguity_decisions_in_its_reader_lines(book, base):
+def test_a_stored_word_item_that_is_no_reading_correction_is_refused(book):
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    fix = WordFix(sentence_key("친구가 사는 곳."), "사는", "wrong_reading", "살다")
-    store.append_ambiguity_record(ambiguity_record(fix))
-    unmarked = shown_units("친구가 사는 곳.", base, GlossaryRun(store.terms()), 1)
-    assert "사다" in [u.resolved.lemma for u in unmarked]
-    provider = FakeProvider("fake/model", script=['{"words": []}'])
-    request = WordsRequest(book_path=book, model="fake/model", steps=(2, 2))
-    run_words_pass(request, base, provider, lambda s: None, lambda m: None)
-    message = provider.calls[0][1][0]["content"]
-    assert "친구 · 살다 · 곳" in message and "사다" not in message
-
-
-def test_the_words_pass_continues_as_ambiguity_answers_arrive_and_the_report_names_stale_pieces(
-    book, base
-):
-    # production runs the passes a few chapters ahead: new ambiguity answers for later steps
-    # must not stop the words pass, but a piece read before its own step's answers is reported
-    store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    provider = FakeProvider("fake/model", script=['{"words": []}'] * 4)
-    request = WordsRequest(book_path=book, model="fake/model", steps=(2, 2))
-    run_words_pass(request, base, provider, lambda s: None, lambda m: None)
-    fix = WordFix(sentence_key("친구가 사는 곳."), "사는", "wrong_reading", "살다")
-    store.append_ambiguity_record({**ambiguity_record(fix), "step": 2, "time": "9999"})
-    later = WordsRequest(book_path=book, model="fake/model")
-    run_words_pass(later, base, provider, lambda s: None, lambda m: None)  # no refusal
-    assert "pieces read before their step's ambiguity answers: 1 [(2, 1)]" in format_report(store)
+    correction = ReadingCorrection(sentence_key(S_VERB), "사는", "살다")
+    store.append_ambiguity_record(ambiguity_record({**correction.to_json(), "problem": "slang"}))
+    with pytest.raises(ValueError, match="not a reading correction"):
+        GlossaryRun.load(book)
 
 
 # --- rewritten books -----------------------------------------------------------------------

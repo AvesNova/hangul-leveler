@@ -48,7 +48,6 @@ So:
 | 1b. Recall check (model) | through the last chapter the terms pass covers: a verdict for every written form met so far that recurs in the whole book and that nothing explains, so a miss of the terms pass is caught | rounds of batches of forms |
 | 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs; join rule | – |
 | 3. Ambiguity questions (model) | for flagged sentences of the retold sections only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | per published section, parallel batches |
-| 4. Words pass (model, no reasoning) | reader corrections (wrong readings, typos, slang, dialect, missed names), with the ambiguity decisions already applied | any order, parallel pieces |
 
 Making a book's term list is stages 1 and 1b, and it is done a chapter at a time: a list is
 made, checked, accepted and used "through chapter C" (chapters are numbered from 0, as in the
@@ -196,14 +195,13 @@ Passage:
   which a failed step was followed by later steps, cannot be continued: a new run is needed.
   The cost ceiling is checked before every half as before every step.
 
-**Hosting and rate limits.** The passes run from role settings (`terms`, `recall` and `words`,
+**Hosting and rate limits.** The passes run from role settings (`terms` and `recall`,
 `RoleSettings` in `rewrite/roles.py`, changed with `--role ROLE.SETTING=VALUE` like the rewrite
 loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at
-extra-high effort (`xhigh`, measured on the fixed test, section 5) with a 32,000-token limit, the
-words pass does not think (4,000 tokens, not yet measured with this model), and `ambiguity` is as
-in section 3.3. Another endpoint is
+extra-high effort (`xhigh`, measured on the fixed test, section 5) with a 32,000-token limit, and
+`ambiguity` is as in section 3.3. Another endpoint is
 `--role terms.provider=openrouter --role terms.model=MODEL` (`run` takes `terms.*` and
-`recall.*`, `words` takes `words.*`; `leveler rewrite ambiguity` takes `ambiguity.*`). The routing options
+`recall.*`; `leveler rewrite ambiguity` takes `ambiguity.*`). The routing options
 the commands once had for OpenRouter (a precision filter, hosts to avoid) are gone: on OpenRouter
 a call now goes to any eligible host. What section 5 measured about hosts and precisions
 (fp4 against fp8) is history of the first trial. What stays:
@@ -537,13 +535,13 @@ The pass over the original text, its command and the `--no-ambiguity` switch wer
 2026-12-25. A run that holds `ambiguity.jsonl` from then is still read: its decisions apply to
 the original text's sentences, and its report has the section below.
 
-**Why a pass of its own.** Reasoning off misses ㄹ-irregular misreadings: the analyser shows 사는
-as 사다 when it is 살다, or 파는 as 파다 when it is 팔다. Low reasoning finds them, but over whole
-pieces it walks through every sentence: about 20 times the cost of the words pass, and a piece
-hit the 16,000-token cap in every run (section 5). Routing whole pieces to reasoning would not
-help either: ㄹ flags fall in 83% of pieces. So the ambiguity pass asks the question only where
-the code finds it: terms, then ambiguity (low reasoning, flagged sentences only), then words
-(reasoning off).
+**Why flagged words only.** The analyser misreads ㄹ-irregular verbs: it shows 사는 as 사다 when
+it is 살다, or 파는 as 파다 when it is 팔다. A model that reads whole pieces of the text for
+misread words misses them with reasoning off. Low reasoning finds them, but over whole pieces it
+walks through every sentence: about 20 times the cost, and a piece hit the 16,000-token cap in
+every run (section 5). Sending only the pieces that hold a flag would not help either: ㄹ flags
+fall in 83% of pieces. So the ambiguity pass asks the question only where the code finds it: the
+flagged words, each with its sentence and a little context.
 
 **Flags.** Each flag becomes one item with two choices; A is what the reader shows now.
 - **ㄹ pair.** It applies to a content unit shown as a verb or adjective `X다`. All of:
@@ -585,16 +583,19 @@ cut-off, unparseable or failed reply; then the batch is marked failed.
 reason; the rest of the batch is kept.
 - The item id must be one of the batch's; the first answer to an item counts.
 - A: the shown reading. No decision for a ㄹ item; for a homograph `TermDecision(use=term)`.
-- B: the other reading. For a ㄹ item `WordFix(problem=wrong_reading, lemma=other)`; for a
-  homograph `TermDecision(use=word)`.
-- neither: for a ㄹ item `WordFix(problem=wrong_reading, lemma=given)`, accepted only when the
-  lemma is not empty, differs from the shown lemma and is a word (`Lexicon.is_word`); otherwise
-  dropped (no lemma, lemma as shown, not a dictionary word). For a homograph it is dropped.
+- B: the other reading. For a ㄹ item `ReadingCorrection(lemma=other)`; for a homograph
+  `TermDecision(use=word)`.
+- neither: for a ㄹ item `ReadingCorrection(lemma=given)`, accepted only when the lemma is not
+  empty, differs from the shown lemma and is a word (`Lexicon.is_word`); otherwise dropped (no
+  lemma, lemma as shown, not a dictionary word). For a homograph it is dropped.
 - An item with no valid answer has no decision (a homograph stays a name); it is counted.
 
-Records keep the accepted decisions in the same JSON shape as the words records. `reader.py`
-reads `ambiguity.jsonl` first and `words.jsonl` second, so within a sentence the ambiguity
-decisions apply first. A homograph decision names its written word, like a word correction:
+Records keep the accepted decisions as JSON objects (`decisions.py`), each with the sentence's
+text and the written word: a reading correction is `{"kind": "word", "sentence", "word",
+"problem": "wrong_reading", "lemma", "spelling": "", "gloss": ""}` (`problem` is always
+`wrong_reading`, `spelling` and `gloss` always empty; any other `kind: word` item is refused
+when the run is loaded), a homograph decision `{"kind": "term", "sentence", "term", "word",
+"use"}`. A homograph decision names its written word, like a reading correction:
 `use: word` makes the term in that written word of that sentence analysed as ordinary text
 (re-resolved without the term as a name); `use: term` and an unanswered flag stay names. So a
 sentence can use a term both ways (바다는 바다를 좋아한다: the girl, then the sea).
@@ -628,14 +629,6 @@ Thinking is adaptive (the model decides whether to think), and the errors follow
 did not think, so a run should watch the share of calls with reasoning tokens. 0 errors against
 1 in 278 does not separate the default from DeepSeek.
 
-**Words pass after it.** The words pass builds its reader lines from the terms plus the
-ambiguity decisions, so it sees the corrected lemmas. Run each step's ambiguity pass before its
-words pass (production runs both a few chapters ahead of the reader): new ambiguity answers for
-later steps do not stop the words pass, and the report lists any piece read before its own
-step's ambiguity answers, to be re-run. A written word the ambiguity
-pass decided is left alone: the words pass's item for it is dropped ("decided by the ambiguity
-pass"), so it cannot turn a decided "the sea" back into the name.
-
 **Report:** items by kind, answers (A, B, neither, unanswered), decisions, dropped answers by
 reason, cost, tokens, cut-offs and hosts.
 
@@ -645,60 +638,24 @@ every pair right in every window tried, at about 100 to 200 reasoning tokens and
 with no cut-offs. Estimated cost: about 2¢ per novel. Weaknesses: the items were easy, only one
 was a homograph, and the labels are one annotator's.
 
-### 3.4 Words pass
+### 3.4 Reader view
 
-`leveler books glossary words BOOK [--run R] [--steps 1-4] [--concurrency 8] ...`, code in
-`words_prompt.py` (system prompt, version `glossary-v0-words-3`, strict schema, user message),
-`words_reply.py` (parse and content checks), `words_run.py` (the loop), `decisions.py`,
-`reader.py` (application).
+`reader.shown_units` is the one reader view; code in `reader.py`.
 
-- **Pieces:** each step of the terms pass is cut into pieces of about 1,500 characters at block
-  boundaries (`step_pieces`, the step size is the terms run's), sentences by `sentence_spans`.
-  Pieces are independent: a thread pool (`--concurrency`, default 8), any order, resumable (a
-  piece with a record is skipped), every request and reply stored whole in the run's
-  `words.jsonl` with the terms pass's record fields (`system`, `request`, `reply`, usage, cost,
-  host, finish reason). A piece is read with the run's terms as of its step and the ambiguity
-  pass's decisions. Its model is the `words` role (default Haiku 5.5, no thinking, output capped at 4,000
-  tokens; `--role words.SETTING=VALUE`). Constrained JSON as the terms pass. One retry for
-  a cut-off, unparseable or failed reply; then the piece is marked failed.
-- **Request:** each sentence numbered (S1 ...), followed by its reader line: the shown forms of
-  its content words joined by " · ", names and invented terms as 「term」. The system prompt is
-  `WORDS_SYSTEM_PROMPT` verbatim (the reader's fixed rules, what to list: wrong_reading, typo,
-  slang, dialect, missed_name). It knows nothing of homographs: the ambiguity pass settled them.
-- **Checks (drop and log, keep the rest):** the sentence number exists; the word is a whole
-  written word of that sentence (surrounding punctuation ignored); a correction has a lemma (a
-  spelling for a typo; a missed name lies inside its word); a wrong_reading's lemma differs from
-  the shown one; a word that is already a name is not corrected; duplicates keep the first; a
-  correction whose lemma is not
-  a dictionary word (`Lexicon.is_word`) must come with a gloss (otherwise it is usually a
-  compound the reader's split already covers, such as 먹어치우다 for 먹다).
-- **Trial** (pilot steps 1–4, 19 pieces, 0.7¢; about 5¢ for a novel; run before the ambiguity
-  pass existed, with homograph pieces at low reasoning): of 25 corrections kept, most fix common
-  words the analyser reads wrongly (ㄹ-irregular verbs: forms of 살다, 팔다 and 날다 shown as
-  사다, 파 and 나다), sound words split into syllables, and missed invented words; the gloss rule
-  dropped 13, mostly non-dictionary compounds. Run to run, single corrections come and go. The
-  ㄹ-irregular ones are now the ambiguity pass's (section 5 compares reasoning off and low).
-  Stress story: all planted typos, slang and dialect found; homograph decisions without
-  reasoning wrong in 6 of 8 sentences for a man called 하늘, with low reasoning in none, which is
-  why the ambiguity pass uses low reasoning.
-- **Application (`reader.shown_units`, the one reader view):** decisions are stored by the
-  sentence's text and applied to that written word in that sentence only, never spread. A
-  correction (wrong_reading, slang, dialect) shows the model's lemma (with its gloss), a typo the
-  lemmas of its spelling resolved on its own, a missed name a name with its gloss. Corrected
-  units are resolved in the lexicon again, so they keep an entry and rank for scoring.
-- **Consumers:** the glossary's reader line (`reader_step`), the app's chapter view and the
+- **Application:** `ambiguity.jsonl` of the active run is read when the run is loaded. Decisions
+  are stored by the sentence's text and applied to that written word in that sentence only,
+  never spread. A reading correction shows the decided lemma in place of the analyser's; a
+  homograph decision `use: word` shows the term's written word as ordinary text. Corrected units
+  are resolved in the lexicon again, so they keep an entry and rank for scoring. A written word
+  that is a name stays a name.
+- **Consumers:** the ambiguity pass's items (`reader_step`), the app's chapter view and the
   re-resolution of stored page contexts all call `shown_units`. With an active run the app
-  shows names, invented terms with their gloss, homograph decisions (ambiguity pass), corrections and joins, each
-  block with the terms of its step; without one, the plain Resolver output (joins included). The
-  chapter version is a hash of the chapter's text alone (`blocks.section_version`), so
-  bookmarks, marks and popup meanings stay with the chapter when a name, a join or a
-  correction changes its units: a mark goes to the unit that now holds its position, a meaning
-  is shown where its unit still has the same written form and lemma.
-- **Report:** pieces and failed pieces, cost, tokens, hosts, words listed by problem, drops by
-  reason (`report.txt`, `glossary report`, which also shows the ambiguity pass's section).
-- **Old records:** `words.jsonl` records written before the ambiguity pass hold `kind: term`
-  decisions; `Decisions.from_json` still reads them, because the ambiguity pass produces the
-  same decisions.
+  shows names, invented terms with their gloss, the ambiguity pass's decisions (homographs and
+  reading corrections) and joins, each block with the terms of its step; without one, the plain
+  Resolver output (joins included). The chapter version is a hash of the chapter's text alone
+  (`blocks.section_version`), so bookmarks, marks and popup meanings stay with the chapter when
+  a name, a join or a correction changes its units: a mark goes to the unit that now holds its
+  position, a meaning is shown where its unit still has the same written form and lemma.
 
 ## 4. What is removed
 
@@ -768,8 +725,10 @@ was a homograph, and the labels are one annotator's.
   extra-high effort Haiku is inside the range of the DeepSeek runs, at about the same cost. No
   call was cut off (limit 32,000 tokens). Two or three runs a setting is little: the order of
   the three efforts is the finding, not the single counts.
-- **Reasoning off against low reasoning on whole pieces.** The first 4 steps of the pilot novel,
-  the 17 pieces without a homograph, 3 runs each (DeepSeek V4.1 Flash, fp8):
+- **Reasoning off against low reasoning on whole pieces.** The model was sent pieces of about
+  1,500 characters, each sentence with the forms the reader shows for it, and asked to list the
+  words shown wrongly. The first 4 steps of the pilot novel, the 17 pieces without a homograph,
+  3 runs each (DeepSeek V4.1 Flash, fp8):
 
   | | Reasoning off | Low reasoning |
   |---|---|---|
@@ -781,8 +740,8 @@ was a homograph, and the labels are one annotator's.
 
   Low reasoning alone found ㄹ-irregular misreadings: a verb shown as a non-verb syllable, 살다
   shown as 사다, 팔다 shown as 파다, plus a few others. Reasoning off alone found words split
-  into syllables and other splits. Hence two passes: low reasoning only for the ㄹ question,
-  reasoning off for the rest.
+  into syllables and other splits. Hence the ㄹ question is asked with reasoning, and only
+  where the code flags it.
 - **How often the flags occur** (the whole pilot novel: 5,557 sentences, 132 pieces, 28 steps):
   ㄹ-pair flags in 259 sentences (4.7%), but in 110 of 132 pieces (83%): routing whole pieces to
   reasoning would cost almost as much as reasoning everywhere. Homograph flags in about 0.3% of
@@ -811,7 +770,5 @@ was a homograph, and the labels are one annotator's.
 - Real-world place names (파리, 유럽): kept as names, with the description giving the English.
   Alternatively they could be real words with a gloss.
 - Whether a step that fails twice should be re-run once at the end of the book.
-- Whether the words pass needs any thinking at all (the ambiguity pass took the one place it
-  did).
 - Whether the ambiguity pass holds up on hard items: more homographs, and ㄹ forms the analyser
   shows as a non-verb syllable, which the flag does not see.

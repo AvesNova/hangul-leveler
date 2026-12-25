@@ -38,7 +38,6 @@ ANSWERER = "answerer"
 AMBIGUITY = "ambiguity"  # the ambiguity pass, of a source book and of a rewritten book
 RECALL = "recall"  # the recall check of a book's term list
 TERMS = "terms"
-WORDS = "words"
 
 
 @dataclass(frozen=True)
@@ -80,8 +79,6 @@ TERMS_DEFAULT = RoleSettings(effort="xhigh", thinking=True, max_tokens=32_000)
 # The recall check (`books/glossary/recall.py`) gives a short structured judgement per form, as
 # the ambiguity pass does; not measured for this pass as yet.
 RECALL_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
-# The words pass runs without thinking; a small limit makes a runaway reply fail cheaply.
-WORDS_DEFAULT = RoleSettings(max_tokens=4_000)
 
 
 ROLE_SETTINGS = ("provider", "model", "effort", "thinking", "max_tokens")

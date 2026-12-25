@@ -6,7 +6,6 @@
                                          reply whole, what was accepted and dropped
     <glossary dir>/<run id>/recall.jsonl  one record per batch of the recall check, append-only
     <glossary dir>/<run id>/ambiguity.jsonl  one record per batch of the ambiguity pass, append-only
-    <glossary dir>/<run id>/words.jsonl  one record per piece of the words pass, append-only
     <glossary dir>/<run id>/terms.json   the running list after the last recorded step
     <glossary dir>/<run id>/report.txt   the run report
     <glossary dir>/active                the run the reader and the rewriter use and the last
@@ -28,7 +27,7 @@ from pathlib import Path
 from leveler.books.glossary.terms import Proposal, TermList
 from leveler.stored import append_jsonl, read_jsonl, write_whole
 
-# the settings a later pass over a run (the words pass) must keep to continue its records
+# the settings a later pass over a run must keep to continue its records
 IDENTITY_KEYS = ("book_sha256", "model", "settings", "prompt_version", "system_prompt_sha256")
 
 
@@ -103,10 +102,6 @@ class RunStore:
         return self.directory / "recall.jsonl"
 
     @property
-    def words_path(self) -> Path:
-        return self.directory / "words.jsonl"
-
-    @property
     def terms_path(self) -> Path:
         return self.directory / "terms.json"
 
@@ -137,13 +132,6 @@ class RunStore:
 
     def append(self, record: dict) -> None:
         append_jsonl(self.steps_path, record)
-
-    def word_records(self) -> list[dict]:
-        """The words pass's records (one per piece), in the order they were written."""
-        return read_jsonl(self.words_path)
-
-    def append_word_record(self, record: dict) -> None:
-        append_jsonl(self.words_path, record)
 
     def ambiguity_records(self) -> list[dict]:
         """The ambiguity pass's records (one per batch), in the order they were written."""
@@ -254,14 +242,14 @@ def active_run(directory: Path) -> str | None:
 
 def run_stamp(book_path: Path) -> tuple[int | None, ...]:
     """Modification times of everything the book's glossary view is made of (the book, the
-    active pointer, the active run's terms, ambiguity and words records): changes when the view
-    may change."""
+    active pointer, the active run's terms and ambiguity records): changes when the view may
+    change."""
     directory = glossary_dir(book_path)
     run_id = active_run(directory)
     paths = [book_path, directory / "active"]
     if run_id:
         store = RunStore(directory / run_id)
-        paths += [store.terms_path, store.ambiguity_path, store.words_path]
+        paths += [store.terms_path, store.ambiguity_path]
     stamps = []
     for path in paths:
         try:

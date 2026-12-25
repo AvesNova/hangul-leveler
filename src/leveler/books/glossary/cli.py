@@ -1,4 +1,4 @@
-"""`leveler books glossary run | words | report`, registered from `leveler.books.cli`.
+"""`leveler books glossary run | report`, registered from `leveler.books.cli`.
 
 The book is a slug in the books directory or the path of any book markdown file; runs are
 stored in `glossary/` next to it.
@@ -8,7 +8,6 @@ stored in `glossary/` next to it.
     leveler books glossary run my-book                       # to the end of the book
     leveler books glossary run my-book --new-run             # a run of its own (an experiment)
     leveler books glossary run my-book --role terms.provider=openrouter --role terms.model=MODEL
-    leveler books glossary words my-book --steps 1-4         # the words pass
     leveler books glossary report my-book                    # the active run
 
 `run` makes or extends a book's term list (`listing.list_book_terms`): the terms pass as far as
@@ -16,7 +15,7 @@ asked, the recall check through the last chapter the run covers, then acceptance
 chapter; an accepted run becomes, or stays, the book's active list through that chapter by the
 rule in `listing.py`. It continues the book's run in progress (`listing.run_in_progress`: the
 newest run of the present text), or the one `--resume` names; `--new-run` starts another. Each
-pass takes its model from role settings (`terms`, `recall`, `words`; defaults in
+pass takes its model from role settings (`terms`, `recall`; defaults in
 `leveler.rewrite.roles`), changed with `--role ROLE.SETTING=VALUE` (provider, model, effort,
 thinking, max_tokens); a run continues with whatever settings a later call has. The ambiguity
 questions (name or word, ㄹ-irregular readings) are asked of the retold sections, not of the
@@ -39,15 +38,11 @@ from leveler.books.glossary.recall_prompt import RECALL_SCHEMA
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused, RunRequest, StepFailed
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir
-from leveler.books.glossary.words_prompt import WORDS_SCHEMA
-from leveler.books.glossary.words_run import DEFAULT_CONCURRENCY, WordsRequest, run_words_pass
 from leveler.rewrite.roles import (
     RECALL,
     RECALL_DEFAULT,
     TERMS,
     TERMS_DEFAULT,
-    WORDS,
-    WORDS_DEFAULT,
     call_params,
     provider_for,
     role_argument,
@@ -57,7 +52,6 @@ from leveler.rewrite.roles import (
 
 TERMS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, xhigh effort, 32000 tokens"
 RECALL_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens"
-WORDS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, no thinking, 4000 tokens"
 
 
 def _book_path(args: argparse.Namespace) -> Path:
@@ -151,33 +145,6 @@ def _recall_line(outcome: RecallOutcome) -> str:
     )
 
 
-def _words(args: argparse.Namespace) -> None:
-    roles = roles_with(role_overrides(args.role), {WORDS: WORDS_DEFAULT})
-    settings = roles[WORDS]
-    provider = provider_for(settings)
-    request = WordsRequest(
-        book_path=_book_path(args),
-        model=provider.model,
-        settings=asdict(settings),
-        params=call_params(settings, WORDS_SCHEMA),
-        concurrency=args.concurrency,
-        prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
-        max_cost=args.max_cost,
-        steps=args.steps,
-        run=args.run,
-    )
-    try:
-        outcome = run_words_pass(request, _resolver(args), provider)
-    except ResumeRefused as refused:
-        raise SystemExit(str(refused)) from None
-    print(
-        f"run {outcome.run_id}: {outcome.pieces_done} pieces recorded, "
-        f"{len(outcome.failed_pieces)} failed {outcome.failed_pieces or ''}".rstrip()
-    )
-    if outcome.stopped:
-        raise SystemExit(f"stopped: {outcome.stopped}")
-
-
 def _store(args: argparse.Namespace) -> RunStore:
     directory = glossary_dir(_book_path(args))
     run_id = getattr(args, "run", None) or active_run(directory)
@@ -232,18 +199,6 @@ def add_parser(books_sub) -> None:
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
     lexicon_options(p)
     p.set_defaults(handler=_run)
-
-    p = sub.add_parser("words", help="Run the words pass (reader-view corrections) on a run")
-    _book_options(p)
-    p.add_argument("--run", help="Run id whose terms to use (default: the active run)")
-    role_argument(p, "words", WORDS_DEFAULT_TEXT)
-    p.add_argument("--steps", type=step_range, help="Only the pieces of these steps, e.g. 1-4")
-    p.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY, help="Parallel calls")
-    p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
-    p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
-    p.add_argument("--price-output", type=float, help="$ per million output tokens")
-    lexicon_options(p)
-    p.set_defaults(handler=_words)
 
     p = sub.add_parser("report", help="The report of a run (default: the active run)")
     _book_options(p)
