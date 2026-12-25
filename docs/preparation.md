@@ -27,8 +27,15 @@ one rewriter works on a book. Everything else runs as soon as its prerequisites 
 and `wanted` (prepared without being asked). `leveler books add` takes `--reading` with no
 default and marks the book wanted; `leveler books wanted SLUG yes|no` changes the mark. Data
 format 9 gave every stored source book its choice: retold when its `-rewrite` copy exists, else
-as written; only the pilot book wanted. A book read as written is not prepared by the pipeline
-yet: its status says so and every chapter is offered (`states.offered_sections`).
+as written; only the pilot book wanted.
+
+Both readings go through the same pipeline into the reader's book `books/<book>-rewrite/` (the
+name is kept for both): cut into sections, questions, ambiguity answers, per-word record, the
+ready rule, the status, the decisions and the ceilings. The one difference is the retelling of a
+book read as written (`rewrite run --publish` picks the recipe `retelling.AS_WRITTEN_PASSES`):
+its pass `as_written` makes the section's source paragraphs the text, with no rewriter call; the
+facts of the questions are still checked on that text and its quiz answered (two calls), so the
+section has its quiz and its level like any other.
 
 ## States
 

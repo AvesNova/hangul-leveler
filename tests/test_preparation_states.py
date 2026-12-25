@@ -104,7 +104,7 @@ def test_states_are_worked_out_from_what_is_stored(app):
     private = app.state.reader.settings.private_repo
     status = book_status(private, "story")
     assert book_status(private, "story-rewrite").to_json() == status.to_json()
-    assert (status.book, status.reader_book, status.retold) == ("story", "story-rewrite", True)
+    assert (status.book, status.reader_book, status.reading) == ("story", "story-rewrite", RETOLD)
     assert [state.state for state in status.chapter_states[TERM_LIST]] == [DONE, DONE, NOT_STARTED]
     assert [state.state for state in status.chapter_states[BREAKS]] == [NOT_STARTED] * 3
     assert [section.section_id for section in status.sections] == [
@@ -302,20 +302,21 @@ def test_a_failure_is_shown_until_the_part_is_done(app):
         note_failure(private, "story", RECORD, FREE, "no piece")
 
 
-def test_a_book_read_as_written_is_offered_whole_and_not_prepared_by_the_pipeline(app, capsys):
+def test_a_book_read_as_written_is_prepared_like_a_retold_one(app, tmp_path, capsys):
     private = app.state.reader.settings.private_repo
     plain = private / "books" / "plain" / "book.md"
     plain.parent.mkdir(parents=True)
     plain.write_text("# 하나\n\n아침이다.\n\n# 둘\n\n밤이다.\n", encoding="utf-8")
     write_choice(plain.parent, BookChoice(AS_WRITTEN, wanted=False))
-    write_code_records(app.state.reader, "plain", [0])
     status = book_status(private, "plain")
-    assert (status.retold, status.reader_book) == (False, "plain")
-    # one rule with the app: every chapter is offered
-    assert status.ready_sections == 2 == app.state.reader.ready_sections(plain)
-    assert status.counts() == {} and status.to_json()["prepared_by_pipeline"] is False
+    assert (status.reader_book, status.reading) == ("plain-rewrite", AS_WRITTEN)
+    assert status.ready_sections == 0
+    write_book(private / "books", "plain", tmp_path / "run2", [section(0, 1, "아침이다.")])
+    write_code_records(app.state.reader, "plain-rewrite", [0])
+    status = book_status(private, "plain")
+    assert status.ready_sections == 1
     main(["prepare", "status", "plain", "--private-repo", str(private)])
-    assert "the preparation pipeline does not prepare this book" in capsys.readouterr().out
+    assert "plain (as written, read as plain-rewrite): 1 of " in capsys.readouterr().out
 
 
 def test_the_status_command_and_route_say_the_same(app, capsys):

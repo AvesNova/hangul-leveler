@@ -84,6 +84,9 @@ DEFAULT_PASSES = (
     *("natural", "ease", "ease", "fix"),
     *("natural", "fix"),
 )
+# The recipe of a book read as written (preparation/books.py): its source text stands, so the
+# reader reads the book itself, prepared section by section like a retold one.
+AS_WRITTEN_PASSES = ("as_written",)
 # Expected taps a paragraph written again for naturalness may cost above the one it replaces
 # (a guess: 40 paragraphs at the whole margin are 2 taps, 0.4 per 100 eojeol of a section).
 NATURAL_MARGIN = 0.05
@@ -176,6 +179,12 @@ def _whole_text(shop: Workshop, telling: Telling, request: str, kind: str) -> in
     index = telling.add(shop, shop.attempt(paragraphs, kind, reply["note"]))
     telling.kept_words[index] = reply.get("kept_words", [])
     return index
+
+
+def as_written(shop: Workshop, telling: Telling) -> None:
+    """The section's source text stands, with no rewriter call (its facts checked on it)."""
+    attempt = shop.attempt(list(shop.section.paragraphs), "as_written", "as written")
+    telling.standing = telling.working = telling.add(shop, attempt)
 
 
 def draft(shop: Workshop, telling: Telling) -> None:
@@ -329,6 +338,7 @@ def _natural_choice(costs: list[float], missing: list[int]) -> int:
 
 PASSES: dict[str, Callable[[Workshop, Telling], None]] = {
     "natural": natural,
+    "as_written": as_written,
     "draft": draft,
     "ease": ease,
     "fix": fix,
@@ -354,8 +364,8 @@ def retell(shop: Workshop) -> Telling:
     try:
         for name in shop.arm.passes:
             check_pass(name)
-            if not telling.attempts and name != "draft":
-                raise ValueError(f"a recipe starts with a draft, not {name!r}")
+            if not telling.attempts and name not in ("draft", "as_written"):
+                raise ValueError(f"a recipe starts with a draft or as written, not {name!r}")
             spent = shop.calls.budget.spent - shop.spent_before
             if telling.attempts and spent >= shop.arm.cost_limit:
                 telling.choices.append(

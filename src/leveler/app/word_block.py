@@ -484,8 +484,8 @@ class WordBlocks:
     # ---- blocks ---------------------------------------------------------------------------
 
     def experiment_book(self, book: str, chapter: int) -> Path | None:
-        """The path of `book` when it is a rewritten book that has section `chapter`: the
-        experiment runs in rewritten books only."""
+        """The path of `book` when it is a reader's book of the pipeline (retold or as written)
+        that has section `chapter`: the experiment runs in those only."""
         path = self.reader.books().get(book)
         if path is None or rewrite_source(path) is None:
             return None

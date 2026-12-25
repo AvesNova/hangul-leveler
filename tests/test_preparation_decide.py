@@ -1,6 +1,7 @@
 """What starts at a check (preparation/decide.py), on invented statuses: every piece whose
 prerequisites are done, within its part's depth, by its route."""
 
+from leveler.preparation.books import AS_WRITTEN, RETOLD
 from leveler.preparation.decide import WITHOUT_MODEL, Work, decide
 from leveler.preparation.parts import (
     AMBIGUITY,
@@ -34,7 +35,7 @@ def book(published: int, planned: int, chapters: int = 20, per_chapter: int = 2)
     (their chapter parts done), `per_chapter` sections to a source chapter."""
     chapters_cut = (published + planned + per_chapter - 1) // per_chapter
     states = [PartState(DONE)] * chapters_cut + [PartState(NOT_STARTED)] * (chapters - chapters_cut)
-    status = BookStatus("story", "story-rewrite", True, {TERM_LIST: states, BREAKS: list(states)})
+    status = BookStatus("story", "story-rewrite", RETOLD, {TERM_LIST: states, BREAKS: list(states)})
     for number in range(published + planned):
         done = number < published
         parts = {part: PartState(DONE if done else WAITING) for part in PARTS}
@@ -146,9 +147,11 @@ def test_a_chapter_part_at_work_or_waiting_starts_nothing():
     assert TERM_LIST not in due(status, reader=3)
 
 
-def test_a_book_read_as_written_has_nothing_to_prepare_yet():
-    status = BookStatus("plain", "plain", False, {TERM_LIST: [], BREAKS: []})
-    assert decide(status, 0, SETTINGS, True, []) == []
+def test_a_book_read_as_written_is_decided_like_a_retold_one():
+    retold, as_written = book(published=3, planned=6), book(published=3, planned=6)
+    as_written.reading = AS_WRITTEN
+    assert due(as_written, reader=1) == due(retold, reader=1)
+    assert due(as_written, reader=1)  # something to start
 
 
 def test_a_chapter_before_the_one_the_reading_began_at_is_never_due():

@@ -36,13 +36,15 @@ The rows of a retold book are its published sections, then the sections planned 
 chapters whose breaks are rated (`rewrite.sections.cut_sections`, around the published ones),
 numbered on from them. Chapters not yet cut have no rows; the chapter parts are per chapter.
 
-A book is retold or read as written by the owner's choice (books.py). A book to retell that has
-no published section yet has only planned rows, from its first chapter.
+A book is retold or read as written by the owner's choice (books.py); both are prepared alike,
+into the reader's book `<book>-rewrite` (`rewritten_slug`), except that the retelling of a book
+read as written publishes the section's source text as it is, with no rewriter
+(`retelling.AS_WRITTEN_PASSES`). A book with no published section yet has only planned rows,
+from its first chapter.
 
-A section of a retold book is ready when the parts the reader needs (`parts.READER_NEEDS`) are
-done and every section before it is ready (`BookStatus.ready_sections`). A book read as written
-is not prepared by this pipeline yet: every chapter is offered, as the app does
-(`offered_sections`, the one rule of both), and its parts are not shown.
+A section is ready when the parts the reader needs (`parts.READER_NEEDS`) are done and every
+section before it is ready (`BookStatus.ready_sections`; `offered_sections`, the one rule of the
+app and the status).
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_r
 from leveler.books.glossary.store import active_list, active_run, glossary_dir
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug
 from leveler.books.word_record import load_record
-from leveler.preparation.books import AS_WRITTEN, read_choice
+from leveler.preparation.books import read_choice
 from leveler.preparation.locks import at_work
 from leveler.preparation.outcomes import (
     CLEARED,
@@ -135,7 +137,7 @@ class PartState:
 @dataclass
 class SectionStatus:
     number: int  # the section's place in the reader's book (published, or planned after them)
-    section_id: str | None  # None for a chapter of a book read as written
+    section_id: str
     source_chapter: int
     parts: dict[str, PartState]
     published: bool = True
@@ -155,8 +157,8 @@ class SectionStatus:
 @dataclass
 class BookStatus:
     book: str  # the source book's slug
-    reader_book: str  # the book the reader reads: the rewritten copy, or the book itself
-    retold: bool
+    reader_book: str  # the book the reader reads (`<book>-rewrite`)
+    reading: str  # retold or as written (preparation/books.py)
     chapter_states: dict[str, list[PartState]]  # chapter part -> state per source chapter
     sections: list[SectionStatus] = field(default_factory=list)
     at_work: dict[str, list] = field(default_factory=dict)  # part -> pieces being worked on
@@ -188,11 +190,8 @@ class BookStatus:
         return sum(section.published for section in self.sections)
 
     def counts(self) -> dict[str, dict[str, int]]:
-        """part -> state -> how many pieces (chapters for the chapter parts, else sections);
-        none for a book read as written (not prepared by the pipeline)."""
+        """part -> state -> how many pieces (chapters for the chapter parts, else sections)."""
         result: dict[str, dict[str, int]] = {}
-        if not self.retold:
-            return result
         for part in PARTS:
             if part in CHAPTER_PARTS:
                 states = Counter(state.state for state in self.chapter_states[part])
@@ -205,8 +204,7 @@ class BookStatus:
         return {
             "book": self.book,
             "reader_book": self.reader_book,
-            "retold": self.retold,
-            "prepared_by_pipeline": self.retold,
+            "reading": self.reading,
             "source_chapters": len(self.chapter_states[TERM_LIST]),
             "term_list_through": self.term_list_through,
             "at_work": self.at_work,
@@ -356,8 +354,6 @@ def book_status(
     books_dir = private_repo / "books"
     source_path = books_dir / source / "book.md"
     reader_path = books_dir / rewritten_slug(source) / "book.md"
-    if read_choice(source_path.parent).reading == AS_WRITTEN:
-        return _read_as_written(source, source_path)
     info = reader_path.parent / REWRITE_FILE
     # a book to retell that has no section yet: its first is written from the start
     published = (
@@ -371,10 +367,11 @@ def book_status(
     spent = spending(private_repo, source, ids, next_term_step(source_path))
     reader = reader_spending(private_repo, moment, timedelta(hours=settings.reader_window_hours))
     context = _context(private_repo, source, settings, spent, reader, holding, through)
+    choice = read_choice(source_path.parent)
     status = BookStatus(
         source,
         reader_path.parent.name,
-        True,
+        choice.reading,
         _chapter_states(source_path, through, context),
         at_work=context.at_work,
         term_list_through=through,
@@ -596,17 +593,6 @@ def _prepared(source_path: Path, rewrites: Path, planned: list[str]) -> set[str]
         if current[chapter] is not None and record["fingerprint"] == current[chapter]:
             done.add(section_id)
     return done
-
-
-def _read_as_written(source: str, book_path: Path) -> BookStatus:
-    """A book read as written: each chapter is a row, offered as the app offers it
-    (`offered_sections`); its parts are not shown, since the pipeline does not prepare it."""
-    chapters = reader_chapters(book_path)
-    offered = offered_sections(book_path, chapters)
-    status = BookStatus(source, source, False, {TERM_LIST: [], BREAKS: []})
-    for number in range(len(chapters)):
-        status.sections.append(SectionStatus(number, None, number, {}, ready=number < offered))
-    return status
 
 
 def _made_without_model(book_path: Path, chapter: int, title: str, body: str) -> bool:

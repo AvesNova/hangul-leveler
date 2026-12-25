@@ -19,7 +19,7 @@ from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_r
 from leveler.books.word_record import SectionRecord, save_record
 from leveler.cli import main
 from leveler.preparation import work
-from leveler.preparation.books import RETOLD, BookChoice, write_choice
+from leveler.preparation.books import AS_WRITTEN, RETOLD, BookChoice, read_choice, write_choice
 from leveler.preparation.outcomes import (
     FAILED,
     NETWORK_BACK,
@@ -46,7 +46,9 @@ from leveler.rewrite.meanings import DEFAULT_LANGUAGES
 from leveler.rewrite.plan import SectionPlan
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prepared import PREPARED_DIR
+from leveler.rewrite.prompts import PLAN_REWRITER_SYSTEM
 from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID, FakeProvider, ProviderError
+from leveler.rewrite.retelling import AS_WRITTEN_PASSES
 from leveler.rewrite.roles import Calls, roles_with
 from leveler.rewrite.run import SECTIONS_FILE, read_records, rewrite_sections, write_book
 from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
@@ -211,6 +213,9 @@ class Pipeline:
         sections = cut_sections(self.source, chapters, chosen, finished, SectionSizes())
         calls = Calls(roles_with({}), self.run_dir, SpendCeiling(None))
         books = self.repo / "books"
+        # as `rewrite run --publish` chooses its recipe
+        written = read_choice(self.source.parent).reading == AS_WRITTEN
+        passes = AS_WRITTEN_PASSES if written else ("draft",)
         rewrite_sections(
             sections,
             _scorer(),
@@ -218,10 +223,7 @@ class Pipeline:
             BUDGET,
             BOOK,
             lambda chapter: NAMES,
-            {
-                s.id: PlanArm(SectionPlan(s, 0.0, 0.0, ()), "the reader", ("draft",))
-                for s in sections
-            },
+            {s.id: PlanArm(SectionPlan(s, 0.0, 0.0, ()), "the reader", passes) for s in sections},
             1,
             lambda records: write_book(books, BOOK, self.run_dir, records),
             lambda message: None,
@@ -262,6 +264,29 @@ def test_a_wanted_book_is_prepared_from_nothing_to_the_depth_and_follows_the_rea
     retold = [item for item in work_items if item.split()[1] == RETELLING]
     assert len(retold) == 4  # one at a time, each started once
     assert pipeline.ready() == 11 and pipeline.check() == []
+
+
+def test_a_book_read_as_written_is_prepared_alike_with_its_text_as_it_is(pipeline, monkeypatch):
+    write_choice(pipeline.source.parent, BookChoice(AS_WRITTEN, wanted=True))
+    asked: list[str] = []
+
+    def model(system, messages):
+        asked.append(system)
+        return _model(system, messages)
+
+    monkeypatch.setattr(roles, "make_provider", lambda name, m, **o: FakeProvider(m, fn=model))
+    pipeline.preparer.started({})
+    pipeline.run()
+    status = pipeline.status()
+    assert (status.reader_book, status.reading) == (READER_BOOK, AS_WRITTEN)
+    assert pipeline.ready() == 7 and len(pipeline.published_ids()) == 7  # as a retold book
+    assert asked and not [s for s in asked if s.startswith(PLAN_REWRITER_SYSTEM[:40])]
+    source = {p for chapter in book_chapters(pipeline.source) for p in chapter.paragraphs}
+    published = reader_chapters(pipeline.repo / "books" / READER_BOOK / "book.md")
+    shown = [text for _, body in published for text in body.strip().split("\n\n")]
+    assert shown and set(shown) <= source  # word for word
+    info = json.loads((pipeline.repo / "books" / READER_BOOK / "rewrite.json").read_text())
+    assert all(section["quiz"] for section in info["sections"])  # its quiz, as any section's
 
 
 def test_each_piece_calls_by_the_route_its_own_distance_gives(pipeline, monkeypatch):

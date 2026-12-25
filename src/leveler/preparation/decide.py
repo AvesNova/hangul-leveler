@@ -85,13 +85,11 @@ def decide(
     chapter_sections: list[float],
     held: list[str] | None = None,
 ) -> list[Work]:
-    """The work to start now for the retold book of `status`, whose reader last opened section
+    """The work to start now for the book of `status`, whose reader last opened section
     `reader` (None: never opened). `page_view`: the check is a page view of the book.
     `chapter_sections`: the sections each source chapter is expected to become (its length by
     the section size), for the chapters not yet cut. `held`: given, a line is added to it for
     each piece due that waits for money."""
-    if not status.retold:
-        return []
     position = -1 if reader is None else reader
     work: list[Work] = []
     candidates: list[tuple] = []  # (distance, part, piece, state, route)

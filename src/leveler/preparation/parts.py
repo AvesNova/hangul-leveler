@@ -8,8 +8,8 @@ book, four to a section of the text the reader reads:
                 acceptance)
     breaks      the break ratings of the source chapter, from which its sections are cut
     questions   the section's fact checks and held-out quiz, written from the source text
-    retelling   the section retold to the reader's level and published; skipped by design for a
-                book read as written
+    retelling   the section retold to the reader's level and published; of a book read as
+                written, its source text published as it is (no rewriter)
     ambiguity   the ambiguity answers of the text that is read (names or words)
     record      the per-word record of the text that is read (books/word_record.py)
 

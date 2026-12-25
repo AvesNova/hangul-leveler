@@ -44,16 +44,10 @@ MARKS = {
 def format_status(status: BookStatus) -> str:
     """The status as plain text: the book's lines, counts per part and state, then one line per
     section with the reasons of what failed or stopped."""
-    if not status.retold:
-        return (
-            f"{status.book} is read as written: its {len(status.sections)} chapters are offered "
-            f"as they are ({status.ready_sections} of them); the preparation pipeline does not "
-            "prepare this book"
-        )
     through = status.term_list_through
     at_work = "; ".join(f"{part} of {pieces}" for part, pieces in status.at_work.items())
     lines = [
-        f"{status.book} (retold, read as {status.reader_book}): "
+        f"{status.book} ({status.reading.replace('_', ' ')}, read as {status.reader_book}): "
         f"{status.ready_sections} of {len(status.sections)} sections ready",
         "term list through source chapter " + ("none" if through is None else str(through)),
         f"at work: {at_work or 'nothing'}",

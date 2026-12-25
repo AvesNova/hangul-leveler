@@ -292,12 +292,14 @@ def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...],
 def _run(args: argparse.Namespace) -> None:
     from leveler.books.glossary.calls import Budget as SpendCeiling
     from leveler.books.glossary.calls import CostCeilingReached, SpendingStopped
+    from leveler.preparation.books import AS_WRITTEN, read_choice
 
     from .difficulty import ABOVE_LEVEL, AT_LEVEL, BELOW_LEVEL, FAR_ABOVE_LEVEL, Budget
     from .library import Library
     from .plan import BookWords, plan_sections
     from .planned import SECTION_COST_LIMIT, PlanArm
     from .prepared import PREPARED_DIR
+    from .retelling import AS_WRITTEN_PASSES
     from .roles import Calls, roles_with
     from .run import (
         SECTIONS_FILE,
@@ -323,6 +325,8 @@ def _run(args: argparse.Namespace) -> None:
     )
     plan_settings = _plan_settings(args)
     passes, reader_parts, brief = _recipe(args)
+    if args.publish and read_choice(path.parent).reading == AS_WRITTEN:
+        passes = AS_WRITTEN_PASSES  # the reader reads this book as it is written
     cost_limit = SECTION_COST_LIMIT if args.section_cost is None else args.section_cost
     config = run_config(
         args.book,
