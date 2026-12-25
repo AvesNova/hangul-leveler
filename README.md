@@ -152,13 +152,18 @@ or whether it is a card, a probe or an extra item.
   (`books/rewritten.py: current_meanings`), so the card and a tap on the page show the same
   text. When a later use ahead has a clearly different meaning (the two share no word), the
   first such meaning follows after a semicolon: two at most. A word with no stored meaning for
-  any use ahead (it is not in the text ahead, or its section's meanings are missing) shows its
-  dictionary meaning, the `gloss` of its assignment, as every card did before 2026-12-25. One
-  rule for every lane. The card's `item_shown` line keeps what was shown: `card_back` holds
-  the text (`meaning`), its `source` (`meaning_in_context` or `dictionary`), why a dictionary
-  meaning was shown (`fallback`: `no_coming_use` or `no_stored_meaning`), the uses the text
-  came from and where they were looked for. With a meaning in context on show, the dictionary
-  meaning is the first line of the card's Definitions section.
+  any use ahead (its uses are all behind the reader, or the meanings of the sections ahead are
+  missing) shows the meaning the book used last: the stored meaning of its latest use behind
+  the reader that has one, and that one alone, so a card reviewed after the word's last use
+  still says what the book said. Only a word with no stored meaning for any use in the written
+  text (a word that is not in the book, missing meanings) shows its dictionary meaning, the
+  `gloss` of its assignment, as every card did before 2026-12-25. One rule for every lane.
+  The card's `item_shown` line keeps what was shown: `card_back` holds the text (`meaning`),
+  its `source` (`meaning_in_context`: of coming uses; `meaning_in_context_of_last_use`;
+  `dictionary`), why it is not a coming use's (`fallback`: `no_coming_use` or
+  `no_stored_meaning`, null for a coming use's), the uses the text came from, where the coming
+  uses were looked for and how many there were. With a meaning from the text on show, the
+  dictionary meaning is the first line of the card's Definitions section.
 - **A probe item** (the yardstick probe of a word in lanes D and E, which have no cards) is
   screen 1 only: logged, no review.
 - **An extra item** (below) has a reveal three times in ten (`extra_reveal_share`).

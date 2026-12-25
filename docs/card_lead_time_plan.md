@@ -130,20 +130,25 @@ has read no outcome), and without reading any outcome.
   dictionary meanings of the word's dictionary form, chosen by spelling alone (the `gloss`
   logged at assignment). With it the back shows the meaning in context stored for the word's
   next use in the text ahead of the reader, the text a tap on that word will show on the page,
-  followed by at most one clearly different meaning of a later use ahead. A word with no stored meaning
-  for any use ahead (it is not in the text ahead, or its section's meanings are missing) shows
-  the dictionary meanings as before. The dictionary meanings stay on the card, under
-  "Definitions". As built: `src/leveler/app/card_back.py`; README, "The back of a card".
-- **Every lane alike.** The rule looks at the word and the text ahead of the reader, never at
+  followed by at most one clearly different meaning of a later use ahead. A word whose uses
+  are all behind the reader (or whose uses ahead have no stored meaning) shows the meaning of
+  its last use: the stored meaning of its latest use behind the reader that has one, and that
+  one alone, so a card reviewed after the word's last use still says what the book said. Only
+  a word with no stored meaning for any use in the written text (it is not in the book, or its
+  sections' meanings are missing) shows the dictionary meanings as before. The dictionary
+  meanings stay on the card, under "Definitions". As built: `src/leveler/app/card_back.py`;
+  README, "The back of a card".
+- **Every lane alike.** The rule looks at the word and the written text of the book, never at
   the lane, the lead or `first_card`, and it applies to every card from the same moment. What
-  it gives differs with the text: a word of lanes B and C has uses ahead until its last use in
-  the written sections is read, a lane A word (not in the book) has none and keeps the
-  dictionary meanings.
+  it gives differs with the text: a word of lanes B and C is in the text, so its card shows a
+  meaning from the text before and after its last use; a lane A word (not in the book) has no
+  use there and keeps the dictionary meanings.
 - **Why.** The owner flagged three times that a card taught one meaning of a word and the
   book then used another: the back had been written without looking at the text.
 - **What is logged.** The `item_shown` line of every card shown since the change has a
-  `card_back` field: the text shown, its source (`meaning_in_context` or `dictionary`) and,
-  for a dictionary meaning, why (`fallback`). The first such line dates the change in the log.
+  `card_back` field: the text shown, its source (`meaning_in_context` for coming uses,
+  `meaning_in_context_of_last_use` or `dictionary`) and, when it is not a coming use's, why
+  (`fallback`). The first such line dates the change in the log.
   Lines of cards shown before have no such field; those cards showed the `gloss` of the word's
   assignment. No line was rewritten.
 - **What did not change.** Lane assignment, the draw of the lead, which sections count, the

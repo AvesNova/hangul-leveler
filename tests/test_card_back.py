@@ -1,6 +1,7 @@
 """The back of a card: the meaning in context of the word's next coming use, read as the
-reader's popup reads it; the dictionary meaning when there is none; and what the log and the
-page are told. On a made-up rewritten book of three sections."""
+reader's popup reads it; that of its last use when none is ahead; the dictionary meaning when
+the text gives none; and what the log and the page are told. On a made-up rewritten book of
+three sections."""
 
 import json
 from dataclasses import replace
@@ -13,6 +14,7 @@ from leveler.app.card_back import (
     FALLBACK_NO_STORED_MEANING,
     SOURCE_DICTIONARY,
     SOURCE_MEANING_IN_CONTEXT,
+    SOURCE_MEANING_OF_LAST_USE,
     WordUse,
     clearly_different,
     meanings_to_show,
@@ -196,7 +198,48 @@ def test_the_back_is_the_stored_meaning_of_the_next_coming_use_as_the_popup_read
     assert set(book.to_dict()["uses"][0]) == {"chapter", "word_id", "eojeol", "surface", "meaning"}
 
 
-def test_without_a_stored_meaning_for_a_coming_use_the_back_is_the_dictionary_meaning(story):
+def test_with_no_coming_meaning_the_back_is_the_meaning_the_book_used_last(story):
+    backs = story.state.word_blocks.card_backs
+    path = book_path(story)
+    units = {chapter: content_units(story, chapter) for chapter in (1, 2)}
+
+    # every use is behind the reader (the next section is not written yet): the latest use's
+    # meaning, and that one alone, though the uses before it had other meanings
+    school = backs.back(path, "학교", DICTIONARY["학교"], first_section=3)
+    assert (school.meaning, school.source) == ("academy", SOURCE_MEANING_OF_LAST_USE)
+    assert school.fallback == FALLBACK_NO_COMING_USE
+    assert [(shown.chapter, shown.word_id) for shown in school.uses] == [(2, units[2]["학교"][1])]
+    assert (school.coming_uses, school.coming_uses_without_stored_meaning) == (0, 0)
+    assert (school.first_section, school.sections_written) == (3, 3)
+    assert backs.back(path, "친구", DICTIONARY["친구"], 3).meaning == "friends"
+    # in the middle of a section: a use on a page before the one on show is the last use
+    first, second = backs.coming_uses(path, "학교", 2)
+    past_the_first = backs.back(path, "학교", DICTIONARY["학교"], 2, second.eojeol + 1)
+    assert (past_the_first.meaning, past_the_first.uses) == ("academy", (second,))
+    assert backs.last_use_behind(path, "학교", 2, second.eojeol) == first
+    assert backs.last_use_behind(path, "학교", 2, first.eojeol).chapter == 1
+    assert backs.last_use_behind(path, "학교", 1) is None  # section 0 has no stored meanings
+
+    # the latest use has no stored meaning: the latest use that has one
+    store(story, 2, {"친구": ["friends"], "책": ["book"]})  # the model skipped 학교 there
+    earlier = backs.back(path, "학교", DICTIONARY["학교"], first_section=3)
+    assert (earlier.meaning, earlier.source) == (
+        "school (the building)",
+        SOURCE_MEANING_OF_LAST_USE,
+    )
+    assert [(shown.chapter, shown.word_id) for shown in earlier.uses] == [(1, units[1]["학교"][0])]
+    # coming uses without a stored meaning: the last use's meaning too, and the record says why
+    waiting = backs.back(path, "학교", DICTIONARY["학교"], first_section=2)
+    assert (waiting.meaning, waiting.source) == (
+        "school (the building)",
+        SOURCE_MEANING_OF_LAST_USE,
+    )
+    assert waiting.fallback == FALLBACK_NO_STORED_MEANING
+    assert (waiting.coming_uses, waiting.coming_uses_without_stored_meaning) == (2, 2)
+    assert json.loads(json.dumps(waiting.to_dict())) == waiting.to_dict()
+
+
+def test_with_no_stored_meaning_in_the_written_text_the_back_is_the_dictionary_meaning(story):
     backs = story.state.word_blocks.card_backs
     path = book_path(story)
 
@@ -204,17 +247,16 @@ def test_without_a_stored_meaning_for_a_coming_use_the_back_is_the_dictionary_me
     assert (read.meaning, read.source) == ("read; recite", SOURCE_DICTIONARY)
     assert (read.fallback, read.uses) == (FALLBACK_NO_STORED_MEANING, ())
     assert (read.coming_uses, read.coming_uses_without_stored_meaning) == (1, 1)
+    behind = backs.back(path, "읽다", "read; recite", first_section=2)  # behind, the same
+    assert (behind.source, behind.fallback) == (SOURCE_DICTIONARY, FALLBACK_NO_COMING_USE)
 
-    tree = backs.back(path, "나무", "tree; wood", first_section=1)  # nowhere ahead
+    tree = backs.back(path, "나무", "tree; wood", first_section=1)  # nowhere in the book
     assert (tree.meaning, tree.source) == ("tree; wood", SOURCE_DICTIONARY)
-    assert (tree.fallback, tree.coming_uses) == (FALLBACK_NO_COMING_USE, 0)
-
-    # all of the word's uses are behind the reader, or the next section is not written yet
-    gone = backs.back(path, "가다", "go", first_section=2)
-    assert (gone.source, gone.fallback) == (SOURCE_DICTIONARY, FALLBACK_NO_COMING_USE)
-    unwritten = backs.back(path, "학교", DICTIONARY["학교"], first_section=3)
-    assert (unwritten.meaning, unwritten.fallback) == ("school; campus", FALLBACK_NO_COMING_USE)
-    assert (unwritten.first_section, unwritten.sections_written) == (3, 3)
+    assert (tree.fallback, tree.coming_uses, tree.uses) == (FALLBACK_NO_COMING_USE, 0, ())
+    # a word that is in no stored meaning costs no analysis of the sections behind
+    backs.sections.clear()
+    assert backs.back(path, "나무", "tree; wood", first_section=3).source == SOURCE_DICTIONARY
+    assert backs.sections == {}
 
 
 def test_a_stored_meaning_is_used_only_where_the_popup_would_show_it(story):
@@ -224,14 +266,18 @@ def test_a_stored_meaning_is_used_only_where_the_popup_would_show_it(story):
     url = f"/reader/books/{BOOK}/chapters/2"
     assert backs.back(path, "친구", "friend; pal", 2).meaning == "friends"
 
-    # written for a unit with another lemma (an analysis of another day): not this word's
+    # written for a unit with another lemma (an analysis of another day): not this word's;
+    # the back is then the meaning of the last use the popup showed one for
     store(story, 2, STORED[2], lemma="벗")
     assert client.get(url).json()["context"] == {}
     other_lemma = backs.back(path, "친구", "friend; pal", 2)
-    assert (other_lemma.meaning, other_lemma.fallback) == (
-        "friend; pal",
+    assert (other_lemma.meaning, other_lemma.source, other_lemma.fallback) == (
+        "friend",
+        SOURCE_MEANING_OF_LAST_USE,
         FALLBACK_NO_STORED_MEANING,
     )
+    assert other_lemma.uses[0].chapter == 1
+    assert backs.back(path, "친구", "friend; pal", 3).meaning == "friend"  # nor as a last use
     # written for another text of the section
     directory = story.state.reader.settings.private_repo / "books" / BOOK / "meanings"
     entry = {"lemma": "친구", "surface": "친구", "meaning": "companion"}
@@ -239,9 +285,15 @@ def test_a_stored_meaning_is_used_only_where_the_popup_would_show_it(story):
     save_meanings(directory, 2, "words", "0" * 16, "a-model", {unit: entry})
     assert client.get(url).json()["context"] == {}
     assert backs.back(path, "친구", "friend; pal", 2).fallback == FALLBACK_NO_STORED_MEANING
+    assert backs.back(path, "친구", "friend; pal", 3).meaning == "friend"
     # the file is gone: the same; and a file written later is read
     (directory / "02.words.json").unlink()
     assert backs.back(path, "친구", "friend; pal", 2).fallback == FALLBACK_NO_STORED_MEANING
+    assert backs.back(path, "친구", "friend; pal", 1).source == SOURCE_MEANING_IN_CONTEXT
+    (directory / "01.words.json").rename(directory / "kept.json")
+    nowhere = backs.back(path, "친구", "friend; pal", 1)  # no stored meaning in the book now
+    assert (nowhere.meaning, nowhere.source) == ("friend; pal", SOURCE_DICTIONARY)
+    (directory / "kept.json").rename(directory / "01.words.json")
     store(story, 2, {"친구": ["companion"]})
     assert client.get(url).json()["context"] == {unit: "companion"}
     assert backs.back(path, "친구", "friend; pal", 2).meaning == "companion"
@@ -307,7 +359,7 @@ def test_a_card_shows_the_meaning_ahead_and_its_line_says_what_was_shown(story, 
             # the dictionary meaning is not lost: it goes with the item, for "Definitions"
             assert follow_up["dictionary_meaning"] == word.gloss == DICTIONARY[word.word]
             from_text.add(word.word)
-        else:  # not in the text ahead, or there without a stored meaning: as before
+        else:  # no use in the written text has a stored meaning: as before
             assert back["meaning"] == word.gloss and follow_up["dictionary_meaning"] is None
             assert back["source"] == SOURCE_DICTIONARY and back["uses"] == []
             coming = blocks.card_backs.coming_uses(path, word.word, 1)
@@ -373,6 +425,41 @@ def test_a_block_from_the_menu_looks_for_the_next_use_from_the_page_on_show(stor
     at_the_end = next(b for b in blocks.state.blocks.values() if b.chapter == 1)
     assert (at_the_end.first_section_ahead, at_the_end.first_eojeol_ahead) == (2, 0)
     assert blocks.card_back(at_the_end, word).meaning == "school; academy"
+
+
+LAST_USED = {"학교": "academy", "친구": "friends", "책": "book"}
+
+
+def test_a_card_reviewed_after_the_words_last_use_shows_the_meaning_the_book_used(
+    story, story_blocks
+):
+    blocks = story_blocks
+    for chapter in (0, 1):
+        step = blocks.start(BOOK, chapter)
+        while not step.done:
+            step = give(blocks, step, *GOOD)
+    blocks.now.tick(days=30)  # every card is due at the end of the written text
+    before = len(logged(blocks, "item_shown"))
+    step = blocks.start(BOOK, 2)
+    sent = {}  # word -> the item as the page gets it
+    while not step.done:
+        sent[step.item.word] = step.to_dict()["item"]
+        step = give(blocks, step, *GOOD)
+    lines = {line["word"]: line for line in logged(blocks, "item_shown")[before:]}
+    in_card_lanes = {w for w in LAST_USED if blocks.state.words[w].lane in "BC"}
+    assert len(in_card_lanes) == 2 and in_card_lanes <= set(sent)
+    for word in in_card_lanes:
+        back = lines[word]["card_back"]
+        assert back["meaning"] == LAST_USED[word] == sent[word]["follow_up"]["meaning"]
+        assert back["source"] == SOURCE_MEANING_OF_LAST_USE
+        assert back["fallback"] == FALLBACK_NO_COMING_USE and back["coming_uses"] == 0
+        assert [(shown["chapter"], shown["meaning"]) for shown in back["uses"]] == [
+            (2, LAST_USED[word])
+        ]
+        # a meaning from the text: the dictionary meaning goes with the item, as with a coming one
+        assert sent[word]["follow_up"]["dictionary_meaning"] == DICTIONARY[word]
+    sources = {line["card_back"]["source"] for line in lines.values() if line["card_back"]}
+    assert sources == {SOURCE_MEANING_OF_LAST_USE, SOURCE_DICTIONARY}  # words not in the book
 
 
 def test_the_definitions_section_starts_with_the_dictionary_meaning_an_item_carries(story):

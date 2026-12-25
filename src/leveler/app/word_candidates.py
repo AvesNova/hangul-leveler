@@ -4,7 +4,7 @@ nowhere in the book (its source or its retelling).
 
 A candidate needs a frequency rank (for its bucket, and because the learner model can only use
 quiz evidence about ranked words) and a dictionary meaning (its gloss: what its card's back
-shows when the text ahead gives no meaning in context, `app/card_back.py`). No model is called
+shows when the written text gives no meaning in context, `app/card_back.py`). No model is called
 for meanings: a word without a dictionary meaning is left out and counted.
 """
 

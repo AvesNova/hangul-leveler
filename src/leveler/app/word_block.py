@@ -31,11 +31,12 @@ kind, the lane, the lead, the first-card kind or the bucket.
 
 The meaning a card reveals is the one the reader is about to meet (`app/card_back.py`): the
 meaning in context stored for the word's next use in the reading after the block, as the
-reader's popup will show it there, and the word's dictionary meaning (the gloss of its
-assignment) when no use ahead has one. It is decided when the card is shown, by one rule for
+reader's popup will show it there; when no use ahead has one, that of the word's last use
+behind the reader; and the word's dictionary meaning (the gloss of its assignment) only when
+no use in the written text has one. It is decided when the card is shown, by one rule for
 every lane, and logged on the card's `item_shown` line (`card_back`: the text, its source and
-why a dictionary meaning was shown); the page then gets the dictionary meaning too, for the
-card's Definitions section. An extra item reveals its dictionary meaning.
+why it is not a coming use's); with a meaning from the text the page gets the dictionary
+meaning too, for the card's Definitions section. An extra item reveals its dictionary meaning.
 
 Learner evidence (the observation log the learner model is fitted on), on the four buttons:
   - the first showing of a word's card and every extra item are written as ordinary
@@ -60,7 +61,7 @@ from pathlib import Path
 from threading import RLock, Thread
 from uuid import uuid4
 
-from leveler.app.card_back import SOURCE_MEANING_IN_CONTEXT, CardBack, CardBacks
+from leveler.app.card_back import SOURCE_DICTIONARY, CardBack, CardBacks
 from leveler.app.reader import Reader, ReadingLog
 from leveler.app.word_candidates import WordCandidates
 from leveler.books.blocks import page_group_count
@@ -535,7 +536,7 @@ class WordBlocks:
             if back is None:  # shown before backs were logged: the gloss was the back
                 meaning, dictionary_meaning = gloss, None
             else:
-                from_text = back["source"] == SOURCE_MEANING_IN_CONTEXT
+                from_text = back["source"] != SOURCE_DICTIONARY
                 meaning, dictionary_meaning = back["meaning"], gloss if from_text else None
         return ShownItem(showing.id, showing.word, SCREENS_WITH_REVEAL, meaning, dictionary_meaning)
 
@@ -608,8 +609,8 @@ class WordBlocks:
     def card_back(self, block: Block, word: TrackedWord) -> CardBack:
         """What the back of the word's card shows in `block`: the meaning in context of the
         word's next use in the reading after the block and the written sections after it,
-        else the gloss of its assignment (`app/card_back.py`). The same for every lane: the
-        lane is not looked at."""
+        else that of its last use before that reading, else the gloss of its assignment
+        (`app/card_back.py`). The same for every lane: the lane is not looked at."""
         return self.card_backs.back(
             self.reader.books()[block.book],
             word.word,

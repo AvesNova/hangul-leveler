@@ -107,6 +107,17 @@ def chapter_meanings(book_path: Path, chapter: int, version: str, kind: str) -> 
     return record["meanings"]
 
 
+def stored_lemmas(book_path: Path, chapter: int, kind: str) -> frozenset[str]:
+    """The lemmas that have a stored entry of `kind` for the chapter, whichever text of the
+    chapter the entries were written for (empty when there are none): which chapters can hold
+    a stored meaning of a word at all, without analysing them."""
+    path = meanings_file(book_path.parent / MEANINGS_DIR, chapter, kind)
+    if not path.is_file():
+        return frozenset()
+    record = json.loads(path.read_text(encoding="utf-8"))
+    return frozenset(entry["lemma"] for entry in record["meanings"].values())
+
+
 def current_meanings(
     book_path: Path, chapter: int, version: str, kind: str, units: Mapping[str, tuple[str, str]]
 ) -> dict[str, dict]:

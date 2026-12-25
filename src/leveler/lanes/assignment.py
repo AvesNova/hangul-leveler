@@ -55,7 +55,7 @@ class Candidate:
     # a lookup or a check
     tap_chance: float
     # The word's dictionary meaning: what an extra item reveals, and a card when no use of
-    # the word in the text ahead has a stored meaning in context (`app/card_back.py`).
+    # the word in the written text has a stored meaning in context (`app/card_back.py`).
     gloss: str
     plan_group: str | None = None  # the keep group the section's vocabulary plan put it in
 

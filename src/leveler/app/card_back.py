@@ -12,9 +12,14 @@ clearly different meaning (`clearly_different`), the first such meaning is shown
 no more than that (`MEANINGS_IN_CONTEXT_SHOWN`): the card stays short, and what it says first
 is always what the reader meets first.
 
-When no coming use has a stored meaning (the word is not in the text ahead, or the section's
-meanings are missing or were written for other units), the back shows the word's dictionary
-meaning, as cards did before, and the record says so (`CardBack.source`, `CardBack.fallback`).
+When no coming use has a stored meaning (the word's uses are all behind the reader, or the
+meanings of the sections ahead are missing or were written for other units), the back shows
+the meaning the book used last: the stored meaning of the word's latest use behind the reading
+point that has one, and that one alone. A card reviewed after the word's last use then still
+says what the book said. Only when no use of the word anywhere in the written text has a
+stored meaning (a word that is not in the book, missing meanings) does the back show the
+word's dictionary meaning, as cards did before. The record says which of the three it was and
+why (`CardBack.source`, `CardBack.fallback`).
 """
 
 from __future__ import annotations
@@ -25,13 +30,22 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from leveler.app.reader import Reader, revision
-from leveler.books.rewritten import MEANINGS_DIR, WORD_MEANINGS, current_meanings, meanings_file
+from leveler.books.rewritten import (
+    MEANINGS_DIR,
+    WORD_MEANINGS,
+    current_meanings,
+    meanings_file,
+    stored_lemmas,
+)
 from leveler.text import tags
 
+# Where the text of a back comes from: the stored meaning in context of coming uses; that of
+# the word's last use behind the reader; the dictionary.
 SOURCE_MEANING_IN_CONTEXT = "meaning_in_context"
+SOURCE_MEANING_OF_LAST_USE = "meaning_in_context_of_last_use"
 SOURCE_DICTIONARY = "dictionary"
-# Why a back shows the dictionary meaning: the word has no use in the written text ahead, or it
-# has uses there and none of them has a stored meaning.
+# Why a back does not show the meaning of a coming use: the word has no use in the written text
+# ahead, or it has uses there and none of them has a stored meaning.
 FALLBACK_NO_COMING_USE = "no_coming_use"
 FALLBACK_NO_STORED_MEANING = "no_stored_meaning"
 
@@ -69,9 +83,13 @@ class CardBack:
     `card_back` field of the card's `item_shown` line."""
 
     meaning: str  # the text shown
-    source: str  # SOURCE_MEANING_IN_CONTEXT or SOURCE_DICTIONARY
-    fallback: str | None  # with SOURCE_DICTIONARY: FALLBACK_NO_COMING_USE or _NO_STORED_MEANING
-    uses: tuple[WordUse, ...]  # the coming uses whose meanings are shown, in the order shown
+    source: str  # SOURCE_MEANING_IN_CONTEXT, SOURCE_MEANING_OF_LAST_USE or SOURCE_DICTIONARY
+    # Why the text is not a coming use's (FALLBACK_NO_COMING_USE or FALLBACK_NO_STORED_MEANING);
+    # None with SOURCE_MEANING_IN_CONTEXT.
+    fallback: str | None
+    # The uses whose meanings are shown, in the order shown: coming uses, or the one last use
+    # behind the reader; none with SOURCE_DICTIONARY.
+    uses: tuple[WordUse, ...]
     # Where the coming uses were looked for: from this eojeol of this section up to the last
     # written section, and how many there were, with and without a stored meaning.
     first_section: int
@@ -124,7 +142,7 @@ def meanings_to_show(coming: Sequence[WordUse]) -> tuple[WordUse, ...]:
 
 
 class CardBacks:
-    """The backs of cards, through the reader's analysis of the sections ahead."""
+    """The backs of cards, through the reader's analysis of the book's written sections."""
 
     def __init__(self, reader: Reader) -> None:
         self.reader = reader
@@ -132,6 +150,8 @@ class CardBacks:
         # card is shown often and a section is analysed slowly: the uses of a section are made
         # once for its text, its analysis and its stored meanings as they stand.
         self.sections: dict[tuple[Path, int], tuple[tuple, dict[str, tuple[WordUse, ...]]]] = {}
+        # (book file, section) -> (the revision of its stored meanings, the lemmas they hold)
+        self.stored: dict[tuple[Path, int], tuple[int | None, frozenset[str]]] = {}
 
     def back(
         self,
@@ -143,8 +163,8 @@ class CardBacks:
     ) -> CardBack:
         """The back of the card of `word` shown before a reading of the book at `book_path`
         that starts at eojeol `first_eojeol` of section `first_section` (which need not be
-        written yet). `dictionary_meaning`: what the back shows when no coming use has a
-        stored meaning."""
+        written yet). `dictionary_meaning`: what the back shows when no use of the word in the
+        written text, ahead or behind, has a stored meaning."""
         written = len(self.reader.chapters(book_path))
         coming = self.coming_uses(book_path, word, first_section, first_eojeol)
         shown = meanings_to_show(coming)
@@ -154,6 +174,9 @@ class CardBacks:
             meaning = MEANING_SEPARATOR.join(use.meaning for use in shown)
             return CardBack(meaning, SOURCE_MEANING_IN_CONTEXT, None, shown, *searched)
         fallback = FALLBACK_NO_STORED_MEANING if coming else FALLBACK_NO_COMING_USE
+        last = self.last_use_behind(book_path, word, first_section, first_eojeol)
+        if last is not None:
+            return CardBack(last.meaning, SOURCE_MEANING_OF_LAST_USE, fallback, (last,), *searched)
         return CardBack(dictionary_meaning, SOURCE_DICTIONARY, fallback, (), *searched)
 
     def coming_uses(
@@ -167,6 +190,34 @@ class CardBacks:
             uses = self.section_uses(book_path, chapter).get(word, ())
             coming.extend(use for use in uses if use.eojeol >= start)
         return coming
+
+    def last_use_behind(
+        self, book_path: Path, word: str, first_section: int, first_eojeol: int = 0
+    ) -> WordUse | None:
+        """The latest use of `word` before eojeol `first_eojeol` of section `first_section`
+        that has a stored meaning; None when no use behind the reading point has one. Only
+        the sections whose stored meanings hold the word are analysed: a word that is not in
+        the book costs one look at each section's stored lemmas."""
+        written = len(self.reader.chapters(book_path))
+        for chapter in range(min(first_section, written - 1), -1, -1):
+            if word not in self.stored_lemmas(book_path, chapter):
+                continue
+            for use in reversed(self.section_uses(book_path, chapter).get(word, ())):
+                behind = chapter < first_section or use.eojeol < first_eojeol
+                if behind and use.meaning is not None:
+                    return use
+        return None
+
+    def stored_lemmas(self, book_path: Path, chapter: int) -> frozenset[str]:
+        """The lemmas the section's stored word meanings hold, read once per revision of
+        their file."""
+        stored_file = meanings_file(book_path.parent / MEANINGS_DIR, chapter, WORD_MEANINGS)
+        modified = revision(stored_file)
+        kept = self.stored.get((book_path, chapter))
+        if kept is None or kept[0] != modified:
+            kept = (modified, stored_lemmas(book_path, chapter, WORD_MEANINGS))
+            self.stored[book_path, chapter] = kept
+        return kept[1]
 
     def section_uses(self, book_path: Path, chapter: int) -> dict[str, tuple[WordUse, ...]]:
         """lemma -> the content units with that lemma in section `chapter`, in reading order,
