@@ -38,6 +38,7 @@ from leveler.books.glossary.recall_prompt import RECALL_SCHEMA
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused, RunRequest, StepFailed
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir
+from leveler.rewrite.paid import reusing_paid_work
 from leveler.rewrite.roles import (
     RECALL,
     RECALL_DEFAULT,
@@ -64,6 +65,17 @@ def _book_path(args: argparse.Namespace) -> Path:
     if not path.is_file():
         raise SystemExit(f"{path} does not exist")
     return path
+
+
+def _booking(book_path: Path):
+    """The ledger a book's term-list calls are booked in: that of a book stored in a private
+    repository's `books/`, else none (a text given by its path)."""
+    from leveler.preparation.ledger import Booking
+    from leveler.preparation.parts import TERM_LIST
+
+    if book_path.parent.parent.name != "books":
+        return None
+    return Booking(book_path.parents[2], book_path.parent.name, TERM_LIST)
 
 
 def _resolver(args: argparse.Namespace):
@@ -112,10 +124,12 @@ def _run(args: argparse.Namespace) -> None:
         steps=args.steps,
         through_chapter=args.through_chapter,
         resume=resume,
+        booking=_booking(book_path),
     )
     resolver = _resolver(args)
     try:
-        listing = list_book_terms(request, recall_model, resolver, provider, recall_provider)
+        with reusing_paid_work():  # a run continued after a crash pays for no reply twice
+            listing = list_book_terms(request, recall_model, resolver, provider, recall_provider)
     except (ResumeRefused, StepFailed, RecallFailed, RunNotAccepted) as refused:
         raise SystemExit(str(refused)) from None
     outcome = listing.terms

@@ -549,6 +549,7 @@ def test_cli_run_asks_the_recall_check_with_its_role_settings(
         for (s, _), p in zip(provider.calls, provider.params, strict=True)
         if s == RECALL_SYSTEM_PROMPT
     ]
+    params.pop("batch_slot")  # the command reuses paid replies: each call holds a batch slot
     assert params == {
         "max_tokens": 16000,
         "effort": "high",

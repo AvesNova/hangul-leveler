@@ -32,6 +32,8 @@ from leveler.books.glossary.rewrite_view import (
     source_run_id,
 )
 from leveler.books.rewritten import rewrite_source
+from leveler.preparation.ledger import Booking
+from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import Provider
 from leveler.stored import append_jsonl
 from leveler.text.resolver import Resolver
@@ -47,6 +49,7 @@ class RewriteAmbiguityRequest:
     prices: Prices = field(default_factory=Prices)
     max_cost: float | None = None
     sections: frozenset[str] | None = None  # only these section ids (None: every section)
+    booking: Booking | None = None  # the ledger the calls are booked in; None: not booked
 
 
 @dataclass
@@ -96,6 +99,7 @@ def run_rewrite_ambiguity_pass(
     outcome = RewriteAmbiguityOutcome(run_id)
     path = rewrite_ambiguity_path(request.book_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    log = CallLog(path.parent, request.booking)  # with its batches, beside the records
     with ThreadPoolExecutor(max_workers=max(request.concurrency, 1)) as pool:
         futures = {
             pool.submit(
@@ -107,6 +111,8 @@ def run_rewrite_ambiguity_pass(
                 sleep,
                 base.lexicon.is_word,
                 request.params,
+                log,
+                f"{section_id}/{batch.index}",
             ): section_id
             for section_id, batch in batches
         }

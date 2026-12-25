@@ -26,11 +26,13 @@ from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, Prices
 from leveler.books.glossary.store import now
 from leveler.books.glossary.terms import TermList
+from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import Provider
 from leveler.text.resolver import Resolver
 
 BATCH_SIZE = 7  # items per call: measured with no loss against single items, far cheaper
 ATTEMPTS_PER_BATCH = 2  # the first call and one retry
+AMBIGUITY_ROLE = "ambiguity"  # the role of the pass's calls in the call log and the ledger
 DEFAULT_CONCURRENCY = 8
 
 
@@ -62,11 +64,14 @@ def run_batch(
     prices: Prices,
     sleep: Callable[[float], None],
     is_word: Callable[[str], bool],
-    params: dict | None = None,
+    params: dict | None,
+    log: CallLog,
+    label: str,
 ) -> dict:
     """The record of one batch: its attempts and, when one succeeded, what was accepted and
     dropped. `params` are the per-call settings of the provider. Raises CostCeilingReached before
-    the first call when the ceiling could be passed."""
+    the first call when the ceiling could be passed. Each attempt's call is logged to `log`
+    under `label` as soon as it returns, and a batch it submits is noted (`attempts.ask`)."""
     budget.check()
     user = user_message(batch.items)
     attempts: list[dict] = []
@@ -81,6 +86,9 @@ def run_batch(
             sleep,
             parse_ambiguity_reply,
             params,
+            log=log,
+            label=label,
+            role=AMBIGUITY_ROLE,
         )
         attempts.append(attempt)
         if attempt["status"] == "ok":

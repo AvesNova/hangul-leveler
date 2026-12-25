@@ -11,19 +11,17 @@ collected (`paid.py`).
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 
-from leveler.books.glossary.calls import CUT_OFF_REASONS, Budget, call_with_retries
-from leveler.stored import append_jsonl, write_whole
+from leveler.books.glossary.calls import CUT_OFF_REASONS, Budget
+from leveler.preparation.ledger import Booking
 
-from .paid import CALLS_FILE, COLLECTED, PaidWork, request_digest
+from .paid import CallLog, paid_call
 from .providers import Completion, Provider, cost_usd, make_provider
 
 REWRITER = "rewriter"
@@ -167,43 +165,6 @@ def call_params(settings: RoleSettings, schema: dict | None = None) -> dict:
     return params
 
 
-# While `reusing_paid_work` is active: the paid work of each directory calls are logged to, one
-# `PaidWork` per directory for the whole process, so that it is read before any `Calls` of the
-# process has logged there (the writer of a section and its thread preparing the next section
-# log to the same directory). Module-level for the same reason as `_direct_needed`.
-_paid_work: dict[Path, PaidWork] | None = None
-_paid_work_lock = Lock()
-
-
-@contextmanager
-def reusing_paid_work() -> Iterator[None]:
-    """`Calls` made inside the block answer a request from its directory's call log when the
-    same request was answered there before this process started, and collect the batches an
-    earlier process submitted and never read (`paid.py`). For work that is started again after
-    a crash; a command run on purpose to get new answers must stay outside."""
-    global _paid_work
-    previous, _paid_work = _paid_work, {}
-    try:
-        yield
-    finally:
-        _paid_work = previous
-
-
-def _paid_work_of(directory: Path) -> PaidWork | None:
-    if _paid_work is None:
-        return None
-    with _paid_work_lock:
-        key = directory.resolve()
-        if key not in _paid_work:
-            _paid_work[key] = PaidWork(directory)
-        return _paid_work[key]
-
-
-# One lock for every write to a run's `prompts/`, shared by all `Calls` of the process: the
-# writer of a section and its thread preparing the next section log to the same directory.
-_log_lock = Lock()
-
-
 class ReplyCutOff(RuntimeError):
     """The reply stopped at the output limit."""
 
@@ -224,14 +185,15 @@ class Calls:
         directory: Path,
         budget: Budget,
         provider_factory: Callable[[RoleSettings], Provider] | None = None,
+        booking: Booking | None = None,
     ):
         self.roles = roles
+        self.booking = booking
         self.directory = directory
         self.budget = budget
         self.provider_factory = provider_factory or provider_for
         self.providers: dict[str, Provider] = {}
         self._lock = Lock()  # guards the provider cache and the reuse counts
-        self.paid = _paid_work_of(directory)
         self.reused = 0
         self.reused_cost = 0.0
 
@@ -240,31 +202,6 @@ class Calls:
             if role not in self.providers:
                 self.providers[role] = self.provider_factory(self.roles[role])
             return self.providers[role]
-
-    def _save_prompt(self, system: str) -> str:
-        digest = hashlib.sha256(system.encode()).hexdigest()[:12]
-        path = self.directory / "prompts" / f"{digest}.txt"
-        with _log_lock:
-            if not path.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                write_whole(path, system)
-        return digest
-
-    def _reused(self, stored: dict) -> Completion:
-        """The completion of a stored call record, charged and counted."""
-        self.budget.charge(stored["cost_usd"])
-        with self._lock:
-            self.reused += 1
-            self.reused_cost += stored["cost_usd"]
-        return Completion(
-            text=stored["reply"],
-            model=stored["model"],
-            stop_reason=stored["stop_reason"],
-            usage=stored["usage"],
-            request_id=stored["request_id"],
-            reasoning=stored["reasoning"],
-            batch=stored["batch"],
-        )
 
     def reuse_note(self) -> str:
         """For a progress line: how much came from the log, empty when nothing did."""
@@ -287,47 +224,34 @@ class Calls:
         params = call_params(settings, schema)
         if system_cache_ttl:
             params["system_cache_ttl"] = system_cache_ttl
-        request = request_digest(asdict(settings), system, messages, schema)
-        slot = None
-        if self.paid is not None:
-            stored = self.paid.reply(section, request)
-            if stored is not None:
-                return self._reused(stored)
-            params["batch_slot"] = slot = self.paid.batch_slot(request)
-        self.budget.check()
-        started = datetime.now(UTC)
-        result = call_with_retries(self._provider(role), system, messages, params)
-        completion = result.completion
-        cost = cost_usd(completion.model, completion.usage, completion.batch)
-        if cost is None:
-            cost = cost_usd(settings.model, completion.usage, completion.batch) or 0.0
-        self.budget.charge(cost)
-        record = {
-            "time": started.isoformat(timespec="seconds"),
-            "section": section,
-            "role": role,
-            "settings": asdict(settings),
-            "system": self._save_prompt(system),
-            "messages": messages,
-            "schema": schema is not None,
-            "reply": completion.text,
-            "reasoning": completion.reasoning,
-            "model": completion.model,
-            "stop_reason": completion.stop_reason,
-            "usage": completion.usage,
-            "batch": completion.batch,
-            "cost_usd": cost,
-            "latency_ms": round(result.latency_ms),
-            "network_errors": result.network_errors,
-            "request_id": completion.request_id,
-            "request": request,
-        }
-        append_jsonl(self.directory / CALLS_FILE, record)
-        if slot is not None and completion.batch:
-            slot.ended(completion.request_id, COLLECTED)  # only now: the reply is in the log
-        if completion.stop_reason in CUT_OFF_REASONS:
+
+        def cost_of(completion: Completion) -> float:
+            cost = cost_usd(completion.model, completion.usage, completion.batch)
+            if cost is None:
+                cost = cost_usd(settings.model, completion.usage, completion.batch) or 0.0
+            return cost
+
+        reply = paid_call(
+            CallLog(self.directory, self.booking),
+            section,
+            role,
+            asdict(settings),
+            self._provider(role),
+            system,
+            messages,
+            params,
+            cost_of,
+            before_paying=self.budget.check,
+        )
+        self.budget.charge(reply.cost_usd)
+        if reply.reused:
+            with self._lock:
+                self.reused += 1
+                self.reused_cost += reply.cost_usd
+            return reply.completion
+        if reply.completion.stop_reason in CUT_OFF_REASONS:
             raise ReplyCutOff(f"{role} reply for {section} stopped at the output limit")
-        return completion
+        return reply.completion
 
     def json(
         self,

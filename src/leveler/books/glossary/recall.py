@@ -30,6 +30,7 @@ checked before every call; when it is reached the check stops and the records so
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections.abc import Callable
@@ -64,6 +65,8 @@ from leveler.books.glossary.store import (
     sha256_text,
 )
 from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Proposal, TermList
+from leveler.preparation.ledger import Booking
+from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import Provider
 from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
@@ -73,12 +76,20 @@ EXAMPLES_PER_FORM = 3  # sentences of the book sent with a form
 EXAMPLE_CHARACTERS = 300  # longest sentence sent whole; longer ones are cut to a window
 MAX_ROUNDS = 3  # in one call of the check
 ATTEMPTS_PER_BATCH = 2  # the first call and one retry
+RECALL_ROLE = "recall"  # the role of the check's calls in the call log and the ledger
 _WHITESPACE = re.compile(r"\s+")
 
 
 class RecallFailed(RuntimeError):
     """A single form could not be judged in two tries; the check is stopped (its failed record
     is in `recall.jsonl`)."""
+
+
+def recall_label(round_number: int, forms: list[str]) -> str:
+    """The label a recall call is logged and booked under: its round and the forms it asks
+    about (what tells its batch from the others of the round)."""
+    digest = hashlib.sha256(" ".join(forms).encode("utf-8")).hexdigest()[:12]
+    return f"recall-{round_number}-{digest}"
 
 
 @dataclass(frozen=True)
@@ -113,6 +124,7 @@ class RecallRequest:
     run: str | None = None  # run id (default: the active run)
     directory: Path | None = None  # default: glossary/ next to the book
     through_chapter: int | None = None  # ask about chapters 0 to this one (None: the last)
+    booking: Booking | None = None  # the ledger the calls are booked in; None: not booked
 
 
 @dataclass
@@ -228,6 +240,9 @@ class _Check:
                         self.sleep,
                         parse_recall_reply(forms),
                         self.request.params,
+                        log=CallLog(self.store.directory, self.request.booking),
+                        label=recall_label(self.round, forms),
+                        role=RECALL_ROLE,
                     )
                 )
                 if attempts[-1]["status"] == "ok":

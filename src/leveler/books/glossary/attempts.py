@@ -2,6 +2,11 @@
 
 An attempt record holds the request, the reply, the reasoning, usage, cost, host and finish
 reason; `status` is ok, error, cut_off or parse_error. The caller decides whether to try again.
+
+An attempt's call goes through `rewrite.paid.paid_call`: its reply is in the
+log's `calls.jsonl` as soon as it is in hand (not only once the step or batch it belongs to is
+recorded), it is booked in the book's ledger, a batch it submits is noted, and inside
+`reusing_paid_work` a reply paid for by an earlier process is reused.
 """
 
 from __future__ import annotations
@@ -13,11 +18,22 @@ from leveler.books.glossary.calls import (
     CUT_OFF_REASONS,
     Budget,
     CallFailed,
+    CallResult,
     Prices,
-    call_with_retries,
 )
 from leveler.books.glossary.store import now
+from leveler.rewrite.paid import CallLog, paid_call
 from leveler.rewrite.providers import Completion, Provider, cost_usd
+
+
+def attempt_cost(completion: Completion, prices: Prices) -> float:
+    """US dollars of a reply: the provider's billed cost or the Anthropic price table, else the
+    pass's own prices."""
+    usage = completion.usage
+    computed = cost_usd(completion.model, usage, completion.batch)
+    if computed is not None:
+        return computed
+    return prices.cost(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
 
 
 def attempt_record(
@@ -35,8 +51,6 @@ def attempt_record(
     usage = completion.usage
     input_tokens, output_tokens = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
     billed = usage.get("cost_usd")
-    # the provider's billed cost, else the Anthropic price table, else the pass's own prices
-    computed = cost_usd(completion.model, usage, completion.batch)
     return {
         **record,
         "reply": completion.text,
@@ -51,7 +65,7 @@ def attempt_record(
         "cached_input_tokens": usage.get("cached_input_tokens", 0),
         "output_tokens": output_tokens,
         "reasoning_tokens": usage.get("reasoning_tokens", 0),
-        "cost_usd": computed if computed is not None else prices.cost(input_tokens, output_tokens),
+        "cost_usd": attempt_cost(completion, prices),
         "cost_source": "billed" if billed is not None else "price table",
     }
 
@@ -65,15 +79,33 @@ def ask(
     prices: Prices,
     sleep: Callable[[float], None],
     parse: Callable[[str], Any],
-    params: dict | None = None,
+    params: dict | None,
+    *,
+    log: CallLog,
+    label: str,
+    role: str,
 ) -> dict:
     """One attempt: call the model and `parse` its reply (raising ValueError when it is not the
     answer). `params` are the per-call settings the provider takes (effort, thinking, schema,
     max_tokens). The record's `status` is ok (with the parsed answer under `parsed`), error, cut_off
-    or parse_error. A request the API refuses is raised."""
+    or parse_error. A request the API refuses is raised. The call is logged to `log` under
+    `label` and booked as the pass `role` (see the module docstring)."""
+    messages = [{"role": "user", "content": user}]
     try:
-        result = call_with_retries(
-            provider, system, [{"role": "user", "content": user}], params or {}, sleep
+        reply = paid_call(
+            log,
+            label,
+            role,
+            {"provider": provider.name, "model": provider.model},
+            provider,
+            system,
+            messages,
+            params or {},
+            lambda completion: attempt_cost(completion, prices),
+            sleep=sleep,
+        )
+        result = CallResult(
+            reply.completion, reply.network_errors, reply.rate_limit_waits, reply.latency_ms
         )
     except CallFailed as failure:
         if not failure.retryable:

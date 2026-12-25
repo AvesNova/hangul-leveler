@@ -44,6 +44,7 @@ from leveler.books.glossary.rewrite_view import (
 from leveler.books.glossary.store import RunStore, glossary_dir
 from leveler.books.glossary.terms import KIND_NAME, KIND_UPDATE, Proposal, TermList
 from leveler.cli import main
+from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import (
     AnthropicProvider,
     Completion,
@@ -343,7 +344,10 @@ def ask_batches(book, base, provider, steps):
     chosen = [step for step in book_steps(BOOK) if step.number in steps]
     batches = pending_batches(chosen, store.terms(), base, set())
     asking = (provider, Budget(None), Prices(), lambda seconds: None, base.lexicon.is_word)
-    return [run_batch(batch, *asking) for batch in batches], store
+    log = CallLog(store.directory)
+    return [
+        run_batch(batch, *asking, None, log, f"batch-{batch.index}") for batch in batches
+    ], store
 
 
 def test_batches_hold_every_request_and_the_decisions(book, base, monkeypatch):

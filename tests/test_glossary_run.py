@@ -54,6 +54,7 @@ from leveler.books.glossary.store import (
 )
 from leveler.books.glossary.terms import TermList
 from leveler.cli import main
+from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import (
     Completion,
     FakeProvider,
@@ -429,7 +430,9 @@ def test_a_step_that_fails_whole_is_asked_in_halves(long_book, base):
     assert "cut in parts: 1" in format_report(store)
 
 
-def test_run_step_leaves_the_callers_list_alone_and_folds_parts_on_a_copy(long_book, base):
+def test_run_step_leaves_the_callers_list_alone_and_folds_parts_on_a_copy(
+    long_book, base, tmp_path
+):
     from leveler.books.annotation.steps import book_steps
     from leveler.books.glossary.calls import Budget
     from leveler.books.glossary.terms import TermList
@@ -439,7 +442,8 @@ def test_run_step_leaves_the_callers_list_alone_and_folds_parts_on_a_copy(long_b
         "fake/model", script=[BAD, BAD, as_json(FIRST_HALF), as_json(SECOND_HALF)]
     )
     terms = TermList()
-    record = run_step(step, terms, base, provider, Budget(), Prices(), lambda s: None)
+    log = CallLog(tmp_path / "calls")
+    record = run_step(step, terms, base, provider, Budget(), Prices(), lambda s: None, None, log)
     assert len(terms) == 0 and record["listed_before"] == 0 and record["parts"] == 2
     assert [item["term"] for item in record["accepted"]] == [
         "도윤", "푸른달 서점", "루미나크", "푸른달", "도윤",
@@ -767,7 +771,9 @@ def test_cli_run_takes_its_model_from_role_settings(
     main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
           "--data-dir", str(tmp_path)])  # fmt: skip
     assert made[0] == ("anthropic", "claude-haiku-5-5")
-    assert provider.params[0] == {
+    # the command reuses paid replies, so each call holds a slot for the batch it may submit
+    sent = {key: value for key, value in provider.params[0].items() if key != "batch_slot"}
+    assert sent == {
         "max_tokens": 32000,
         "effort": "xhigh",
         "thinking": True,

@@ -5,9 +5,15 @@ import json
 import pytest
 
 from leveler.books.glossary.calls import Budget, CostCeilingReached
-from leveler.rewrite.paid import BATCHES_FILE, CALLS_FILE, COLLECTED, request_digest
+from leveler.rewrite.paid import (
+    BATCHES_FILE,
+    CALLS_FILE,
+    COLLECTED,
+    request_digest,
+    reusing_paid_work,
+)
 from leveler.rewrite.providers import AnthropicProvider, Completion, FakeProvider
-from leveler.rewrite.roles import Calls, ReplyCutOff, RoleSettings, reusing_paid_work
+from leveler.rewrite.roles import Calls, ReplyCutOff, RoleSettings
 from leveler.stored import read_jsonl
 
 ROLES = {"writer": RoleSettings(provider="fake", model="m")}

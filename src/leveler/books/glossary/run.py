@@ -68,11 +68,14 @@ from leveler.books.glossary.store import (
     sha256_text,
 )
 from leveler.books.glossary.terms import Proposal, TermList
+from leveler.preparation.ledger import Booking
+from leveler.rewrite.paid import CallLog
 from leveler.rewrite.providers import Provider
 from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
 
 ATTEMPTS_PER_STEP = 2  # the first call and one retry
+TERMS_ROLE = "terms"  # the role of the terms pass's calls in the call log and the ledger
 
 
 class ResumeRefused(RuntimeError):
@@ -105,6 +108,7 @@ class RunRequest:
     through_chapter: int | None = None  # stop after this chapter (0-based, as in the reader)
     resume: str | None = None  # run id to continue
     directory: Path | None = None  # default: glossary/ next to the book
+    booking: Booking | None = None  # the ledger the calls are booked in; None: not booked
 
 
 @dataclass
@@ -159,9 +163,12 @@ def _ask_until_ok(
     prices: Prices,
     sleep: Callable[[float], None],
     params: dict | None,
+    log: CallLog,
+    label: str,
 ) -> dict | None:
     """Up to `ATTEMPTS_PER_STEP` attempts (their `kinds`), appended to `attempts`; the
-    successful one (its parsed proposals under `parsed`), or None when every attempt failed."""
+    successful one (its parsed proposals under `parsed`), or None when every attempt failed.
+    Each attempt's call is logged under `label` as soon as it returns (`attempts.ask`)."""
     for number in range(ATTEMPTS_PER_STEP):
         attempt = ask(
             kinds[number],
@@ -173,6 +180,9 @@ def _ask_until_ok(
             sleep,
             parse_reply,
             params,
+            log=log,
+            label=label,
+            role=TERMS_ROLE,
         )
         attempts.append(attempt)
         if attempt["status"] == "ok":
@@ -194,7 +204,8 @@ def run_step(
     budget: Budget,
     prices: Prices,
     sleep: Callable[[float], None],
-    params: dict | None = None,
+    params: dict | None,
+    log: CallLog,
 ) -> dict:
     """The record of one step: its attempts and what was accepted and dropped, or status
     `failed` with `failure` when the whole step and its halves all failed. `params` are the
@@ -215,7 +226,7 @@ def run_step(
         "problems": [],
         "warnings": {},
     }
-    asking = (attempts, provider, budget, prices, sleep, params)
+    asking = (attempts, provider, budget, prices, sleep, params, log, f"step-{step.number}")
     try:
         record.update(_ask_step(step, terms, base, asking))
     except CostCeilingReached as stop:
@@ -339,6 +350,7 @@ def run_terms_pass(
     _refuse_a_hole(store, records)
     done = {record["step"] for record in records if record["status"] == "ok"}
     budget = Budget(request.max_cost)
+    log = CallLog(store.directory, request.booking)  # every paid reply, as soon as it is in hand
     outcome = RunOutcome(store.run_id)
     failure: str | None = None
     for step in steps:
@@ -346,7 +358,7 @@ def run_terms_pass(
             continue
         try:
             record = run_step(
-                step, terms, base, provider, budget, request.prices, sleep, request.params
+                step, terms, base, provider, budget, request.prices, sleep, request.params, log
             )
         except StepStopped as stop:
             # its paid attempts are kept; the step is asked again

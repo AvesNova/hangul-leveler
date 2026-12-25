@@ -1,5 +1,11 @@
-"""What the calls of one directory have already paid for, so that a writer started again after a
-crash, a kill or a reboot asks for nothing twice.
+"""Paid model calls: the one function that makes them (`paid_call`), and what the calls of one
+directory have already paid for, so that a process started again after a crash, a kill or a
+reboot asks for nothing twice.
+
+Every paid call, of every pass (the rewrite loop's `Calls`, and the term list's and ambiguity
+passes' attempts), goes through `paid_call`: its full record is appended to its directory's
+`calls.jsonl` as soon as the reply is in hand, and then one line to the book's ledger
+(preparation/ledger.py) when the work is booked to a book and a part.
 
   calls.jsonl    every finished call (roles.py) with `request`, a digest of everything that was
                  sent: the same request met again is answered from its record
@@ -22,14 +28,19 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
-from leveler.books.glossary.calls import CUT_OFF_REASONS
-from leveler.stored import append_jsonl, complete_lines, read_jsonl
+from leveler.books.glossary.calls import CUT_OFF_REASONS, call_with_retries
+from leveler.preparation.ledger import Booking, book_call, is_booked
+from leveler.stored import append_jsonl, complete_lines, read_jsonl, write_whole
 
-from .providers import BatchSlot
+from .providers import BatchSlot, Completion, Provider
 
 CALLS_FILE = "calls.jsonl"
 BATCHES_FILE = "batches.jsonl"
@@ -127,3 +138,193 @@ class PaidWork:
             owed = self._owed.get(request)
             batch_id = owed.pop(0) if owed else None
         return RecordedBatchSlot(self.directory / BATCHES_FILE, request, batch_id)
+
+
+# While `reusing_paid_work` is active: the paid work of each directory calls are logged to, one
+# `PaidWork` per directory for the whole process, so that it is read before any call of the
+# process has logged there (the writer of a section and its thread preparing the next section
+# log to the same directory). Module-level, like `roles.calling_in_batches`.
+_paid_work: dict[Path, PaidWork] | None = None
+_paid_work_lock = Lock()
+
+
+@contextmanager
+def reusing_paid_work() -> Iterator[None]:
+    """Calls made inside the block answer a request from its directory's call log when the
+    same request was answered there before this process started, and collect the batches an
+    earlier process submitted and never read. For work that is started again after a crash; a
+    command run on purpose to get new answers must stay outside."""
+    global _paid_work
+    previous, _paid_work = _paid_work, {}
+    try:
+        yield
+    finally:
+        _paid_work = previous
+
+
+def paid_work_of(directory: Path) -> PaidWork | None:
+    """The paid work of `directory` while `reusing_paid_work` is active, else None."""
+    if _paid_work is None:
+        return None
+    with _paid_work_lock:
+        key = directory.resolve()
+        if key not in _paid_work:
+            _paid_work[key] = PaidWork(directory)
+        return _paid_work[key]
+
+
+# One lock for every write to a directory's `prompts/`, shared by all calls of the process.
+_prompt_lock = Lock()
+
+
+def save_prompt(directory: Path, system: str) -> str:
+    """Keep the system prompt once, as `prompts/<digest>.txt` in `directory`; its digest."""
+    digest = hashlib.sha256(system.encode()).hexdigest()[:12]
+    path = directory / "prompts" / f"{digest}.txt"
+    with _prompt_lock:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_whole(path, system)
+    return digest
+
+
+@dataclass(frozen=True)
+class CallLog:
+    """Where paid calls are logged (`directory`'s `calls.jsonl`) and booked (`booking`, None for
+    calls that are no book's work, such as tests)."""
+
+    directory: Path
+    booking: Booking | None = None
+
+
+@dataclass
+class PaidReply:
+    completion: Completion
+    cost_usd: float
+    reused: bool  # answered from the log: paid for by an earlier process
+    network_errors: list[str] = field(default_factory=list)  # survived
+    rate_limit_waits: list[float] = field(default_factory=list)
+    latency_ms: float = 0.0
+
+
+def completion_of_record(stored: dict) -> Completion:
+    """The completion a stored call record holds."""
+    return Completion(
+        text=stored["reply"],
+        model=stored["model"],
+        stop_reason=stored["stop_reason"],
+        usage=stored["usage"],
+        request_id=stored["request_id"],
+        reasoning=stored["reasoning"],
+        batch=stored["batch"],
+    )
+
+
+def _book_if_unbooked(log: CallLog, stored: dict) -> None:
+    """Book a stored reply whose ledger line is missing: the reply reaches the call log before
+    the ledger, so a process stopped between the two left it paid for and unbooked."""
+    path = log.directory / CALLS_FILE
+    label = stored["section"]
+    if is_booked(
+        log.booking, request_id=stored["request_id"], log=path, label=label, started=stored["time"]
+    ):
+        return
+    started = datetime.fromisoformat(stored["time"])
+    finished = started + timedelta(milliseconds=stored["latency_ms"])
+    book_call(
+        log.booking,
+        label=label,
+        role=stored["role"],
+        model=stored["model"],
+        usage=stored["usage"],
+        cost_usd=stored["cost_usd"],
+        batch=stored["batch"],
+        started=stored["time"],
+        finished=finished.isoformat(timespec="seconds"),
+        log=path,
+        request_id=stored["request_id"],
+    )
+
+
+def paid_call(
+    log: CallLog,
+    label: str,
+    role: str,
+    settings: dict,
+    provider: Provider,
+    system: str,
+    messages: list[dict],
+    params: dict,
+    cost_of: Callable[[Completion], float],
+    before_paying: Callable[[], None] = lambda: None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> PaidReply:
+    """One call under `label`: answered from the directory's log when `reusing_paid_work` is
+    active and the same request was paid for before, else made (`call_with_retries`, which
+    raises `CallFailed`) after `before_paying()` (a cost ceiling's check). A batch the call
+    submits is noted in `batches.jsonl`, so a process stopped while it waits leaves it to be
+    collected. The reply's full record is appended to `calls.jsonl` as soon as it is in hand,
+    then its ledger line. `settings` are the role's settings, part of the request's identity."""
+    request = request_digest(settings, system, messages, params.get("schema"))
+    log.directory.mkdir(parents=True, exist_ok=True)
+    paid = paid_work_of(log.directory)
+    call_params = dict(params)
+    slot = None
+    if paid is not None:
+        stored = paid.reply(label, request)
+        if stored is not None:
+            if log.booking is not None:
+                _book_if_unbooked(log, stored)  # its process may have stopped before booking it
+            return PaidReply(completion_of_record(stored), stored["cost_usd"], reused=True)
+        call_params["batch_slot"] = slot = paid.batch_slot(request)
+    before_paying()
+    started = datetime.now(UTC)
+    result = call_with_retries(provider, system, messages, call_params, sleep)
+    finished = _now()
+    completion = result.completion
+    cost = cost_of(completion)
+    record = {
+        "time": started.isoformat(timespec="seconds"),
+        "section": label,
+        "role": role,
+        "settings": settings,
+        "system": save_prompt(log.directory, system),
+        "messages": messages,
+        "schema": params.get("schema") is not None,
+        "reply": completion.text,
+        "reasoning": completion.reasoning,
+        "model": completion.model,
+        "stop_reason": completion.stop_reason,
+        "usage": completion.usage,
+        "batch": completion.batch,
+        "cost_usd": cost,
+        "latency_ms": round(result.latency_ms),
+        "network_errors": result.network_errors,
+        "request_id": completion.request_id,
+        "request": request,
+    }
+    append_jsonl(log.directory / CALLS_FILE, record)
+    if slot is not None and completion.batch:
+        slot.ended(completion.request_id, COLLECTED)  # only now: the reply is in the log
+    if log.booking is not None:
+        book_call(
+            log.booking,
+            label=label,
+            role=role,
+            model=completion.model,
+            usage=completion.usage,
+            cost_usd=cost,
+            batch=completion.batch,
+            started=record["time"],
+            finished=finished,
+            log=log.directory / CALLS_FILE,
+            request_id=completion.request_id,
+        )
+    return PaidReply(
+        completion,
+        cost,
+        reused=False,
+        network_errors=result.network_errors,
+        rate_limit_waits=result.rate_limit_waits,
+        latency_ms=result.latency_ms,
+    )

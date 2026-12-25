@@ -104,6 +104,7 @@ def list_book_terms(
         run=terms.run_id,
         directory=terms_request.directory,
         through_chapter=through,
+        booking=terms_request.booking,
     )
     outcome.recall = run_recall_check(recall_request, base, recall_provider, sleep, progress)
     if outcome.recall.stopped:

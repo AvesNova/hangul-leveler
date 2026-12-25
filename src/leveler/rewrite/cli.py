@@ -12,6 +12,8 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
+from leveler.preparation import parts
+
 from .roles import DEFAULT_ROLES, role_argument, role_overrides
 
 
@@ -31,6 +33,22 @@ def library_settings(args: argparse.Namespace):
         cache_dir=args.cache_dir,
         private_repo=args.private_repo,
     )
+
+
+def _booking(args: argparse.Namespace, source_book: str, part: str):
+    """Where the paid calls of this command are booked: the ledger of `source_book`, as `part`
+    (preparation/parts.py)."""
+    from leveler.preparation.ledger import Booking
+
+    return Booking(library_settings(args).private_repo, source_book, part)
+
+
+def _source_slug(book_path: Path) -> str:
+    """The source book of a rewritten book, or the book itself."""
+    from leveler.books.rewritten import rewrite_source
+
+    source = rewrite_source(book_path)
+    return (source or book_path).parent.name
 
 
 def _chosen_chapters(args: argparse.Namespace, library):
@@ -90,7 +108,12 @@ def _breaks(args: argparse.Namespace) -> None:
     directory = path.parent / "breaks"
     directory.mkdir(parents=True, exist_ok=True)
     roles = roles_with(role_overrides(args.role), {SEGMENTER: DEFAULT_SEGMENTER})
-    calls = Calls(roles, directory, SpendCeiling(args.max_cost))
+    calls = Calls(
+        roles,
+        directory,
+        SpendCeiling(args.max_cost),
+        booking=_booking(args, args.book, parts.BREAKS),
+    )
     for index in chosen:
         title, paragraphs = chapters[index].title, chapters[index].paragraphs
         if has_ratings(path.parent, index, paragraphs) and not args.again:
@@ -279,20 +302,20 @@ def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...],
     from .retelling import DEFAULT_PASSES, check_pass
 
     passes = tuple(args.passes.split(",")) if args.passes else DEFAULT_PASSES
-    parts = tuple(args.reader.split(",")) if args.reader else DEFAULT_PARTS
+    reader_parts = tuple(args.reader.split(",")) if args.reader else DEFAULT_PARTS
     try:
         for name in passes:
             check_pass(name)
     except ValueError as error:
         raise SystemExit(str(error)) from None
-    unknown = [part for part in parts if part not in READER_PARTS]
+    unknown = [part for part in reader_parts if part not in READER_PARTS]
     if unknown:
         raise SystemExit(f"unknown --reader parts {unknown}; parts: {', '.join(READER_PARTS)}")
     brief = tuple(args.brief.split(",")) if args.brief else ()
     unknown = [part for part in brief if part not in BRIEF_PARTS]
     if unknown:
         raise SystemExit(f"unknown --brief parts {unknown}; parts: {', '.join(BRIEF_PARTS)}")
-    return passes, parts, brief
+    return passes, reader_parts, brief
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -352,7 +375,10 @@ def _run(args: argparse.Namespace) -> None:
         print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
     finished = read_records(run_dir / SECTIONS_FILE)
     sections = _plan_sections(path, chapters, chosen, finished, sizes)
-    calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
+    part = parts.RETELLING if args.publish else parts.EXPERIMENT  # only the reading run publishes
+    calls = Calls(
+        roles, run_dir, SpendCeiling(args.max_cost), booking=_booking(args, args.book, part)
+    )
     # planned against what the rewriter aims at, as its drafts are checked
     plans = plan_sections(
         scorer,
@@ -418,7 +444,7 @@ def _next(args: argparse.Namespace) -> None:
 
     Made to be stopped at any moment and started again: a network or server outage is waited
     out (`calls.waiting_out_outages`), and a process started after one that was stopped reuses
-    every reply that one was given and collects the batches it left (`roles.reusing_paid_work`),
+    every reply that one was given and collects the batches it left (`paid.reusing_paid_work`),
     so it goes on from where the other stopped and pays for nothing twice."""
     from contextlib import ExitStack
 
@@ -436,7 +462,8 @@ def _next(args: argparse.Namespace) -> None:
         written_sections,
     )
     from .library import Library
-    from .roles import calling_in_batches, reusing_paid_work
+    from .paid import reusing_paid_work
+    from .roles import calling_in_batches
 
     if args.until_ahead is not None and args.until_ahead < 1:
         raise SystemExit("--until-ahead must be at least 1")
@@ -575,7 +602,12 @@ def _prepare_after(
         if load_preparation(directory, following, current) is not None:
             return
         run_dir.mkdir(parents=True, exist_ok=True)
-        calls = Calls(roles, run_dir, SpendCeiling(args.max_cost))
+        calls = Calls(
+            roles,
+            run_dir,
+            SpendCeiling(args.max_cost),
+            booking=_booking(args, args.book, parts.QUESTIONS),
+        )
         preparation = prepare_section(calls, following, context)
         store_preparation(directory, following, current, preparation)
         print(
@@ -796,6 +828,7 @@ def _mend_quotes(args: argparse.Namespace) -> None:
         roles_with(role_overrides(args.role)),
         run_dir / MEND_DIRECTORY,
         SpendCeiling(args.max_cost),
+        booking=_booking(args, args.book, parts.RETELLING),
     )
     outcome = MendOutcome()
     with nullcontext() if args.list else only_writer_of(run_dir):
@@ -855,6 +888,7 @@ def _ambiguity(args: argparse.Namespace) -> None:
         params=call_params(settings, AMBIGUITY_SCHEMA),
         max_cost=args.max_cost,
         sections=sections,
+        booking=_booking(args, source.parent.name, parts.AMBIGUITY),
     )
     resolver = library.reader.resolver(revision(library.settings.lexicon))
     outcome = run_rewrite_ambiguity_pass(request, resolver, provider)
@@ -881,7 +915,12 @@ def _quiz_filter(args: argparse.Namespace) -> None:
         raise SystemExit(f"{args.run_dir} has no finished sections")
     out = args.run_dir / "quiz-filter-recheck"
     out.mkdir(exist_ok=True)
-    calls = Calls(roles_with(role_overrides(args.role)), out, SpendCeiling(args.max_cost))
+    calls = Calls(
+        roles_with(role_overrides(args.role)),
+        out,
+        SpendCeiling(args.max_cost),
+        booking=_booking(args, args.run_dir.parent.name, parts.EXPERIMENT),
+    )
     for record in records.values():
         if args.section and record["id"] not in args.section:
             continue
@@ -942,7 +981,12 @@ def _meanings(args: argparse.Namespace) -> None:
     )
     calls_dir = path.parent / RECORDS_DIR / "calls"
     calls_dir.mkdir(parents=True, exist_ok=True)
-    calls = Calls(roles, calls_dir, SpendCeiling(args.max_cost))
+    calls = Calls(
+        roles,
+        calls_dir,
+        SpendCeiling(args.max_cost),
+        booking=_booking(args, _source_slug(path), parts.RECORD),
+    )
     lexicon_revision = revision(reader.settings.lexicon)
     kinds = args.kind or [WORDS, GRAMMAR]
     for index in args.chapter:
