@@ -57,10 +57,11 @@ leveler learner check --report PATH      # the model's checks: held-out words, l
 leveler app                              # the web app on http://127.0.0.1:8765
 ```
 
-`score`, `explain`, `rewrite` and `learner check` need the learner model, which is fitted to the
-observation log `data/external/learner/observations.jsonl` (private data repository) and the
-KRDict facts in `data/external/glosses/`. The fit takes a few seconds and is cached in
-`data/user/cache/`; it is refitted automatically when the log changes.
+`score`, `explain`, `rewrite` and `learner check` need a learner model, fitted to the observation
+log `data/external/learner/observations.jsonl` (private data repository) and the KRDict facts in
+`data/external/glosses/`; the model behind `score`, `explain` and `rewrite` also uses the reading
+log. A fit takes a few seconds and is cached in `data/user/cache/`; it is refitted automatically
+when its evidence changes.
 
 ### The app
 
@@ -82,7 +83,7 @@ of the highlight to it, and a note can be added. Flags go to
 `reader/passage_flags.jsonl` in the private repository, each with its text and paragraph.
 
 What a quiz asks is set in `src/leveler/learner/quiz_types.py` (draw, follow-up paths and their
-probabilities, whether the multiple choice offers "I don't know"). The server plans a session once
+probabilities). The server plans a session once
 (and keeps the next plan of each type ready in the background); the phone walks each word's screens
 in `static/quiz.js` and queues the answers in localStorage until the server confirms them
 (`POST /quiz/sessions`, `.../answers`, `.../finish`, `GET .../summary`). Backups never block: the
@@ -354,9 +355,11 @@ without a good rewrite. Each rule is documented again where it lives.
    스럽, ...) is marked `partial` and never counts as known. Dropping a purely
    grammatical suffix (하다, 되다, 들, 님, 쯤, 씩, 째, 끼리, ...) keeps a full match.
    `explain` shows which lookup matched.
-6. **Score** (`text/scorer.py`). The learner model gives θ, the chance of recalling the word, for each unit's lemma
-   (from the posterior for words the learner was tested on, from the dictionary features for
-   all others; 0 for a partial match or an unranked word). Coverage
+6. **Score** (`text/scorer.py`). The learner model gives θ for each unit's word: the chance of
+   reading it without a tap (the shared continuous strength model, from the word's own answers and
+   reading outcomes where there are any, from the dictionary features for all others). A Hangul
+   word with no lexicon match gets the estimate for a word without a rank; θ is 0 for a partial
+   match, foreign script, hanja and a matched word with no rank. Coverage
    is the expected number of known content tokens divided by the number of
    content tokens. **With no content tokens coverage is `null`, not 100%.**
 7. **Validity** (`text/validity.py`). Every score carries a record a gate can reject
@@ -371,7 +374,7 @@ without a good rewrite. Each rule is documented again where it lives.
 | Tokens | Example | Treatment | Why |
 |---|---|---|---|
 | Nouns, pronouns, numerals, verbs, adjectives, adverbs, determiners, interjections, roots | 학교, 먹다, 빨리 | **counted**, looked up | the words the reader must know |
-| Proper nouns *not* on the names list | 구글, 웹툰, 뷁뛇 (Kiwi: NNP) | **counted**, lexicon rank if any, else unknown | Kiwi tags anything unfamiliar NNP; trusting it let any word leave the count |
+| Proper nouns *not* on the names list | 구글, 웹툰, 뷁뛇 (Kiwi: NNP) | **counted**, lexicon rank if any, else the model's estimate for a word without a rank | Kiwi tags anything unfamiliar NNP; trusting it let any word leave the count |
 | Proper noun + 하다/되다 | 구글하다 | **counted** even if the name is listed | it is a predicate |
 | Foreign script (SL), hanja (SH) | epistemology, 學校, TV | **counted as unknown**, never looked up | replacing a hard word with English or hanja must not raise coverage |
 | Bound nouns outside the grammatical list | 킬로그램, 발짝, 움큼 | **counted**, looked up | they are vocabulary |
@@ -409,8 +412,10 @@ it in `SOURCES`. The data files and their provenance are listed in
 
 ## The learner model
 
-`leveler.learner` estimates θ, the chance the learner recalls word w, for any word. One function
-serves every command: `LearnerModel.word_recall(word)`.
+`leveler.learner` estimates θ, the chance the learner recalls word w, for any word. Text scoring,
+the reader and rewriting use the shared continuous strength model
+(`learner/current_strength.py`); the three-class quiz model described below serves the results page
+and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3).
 
 - **Observations** (`learner/observations.py`): an append-only JSONL log, one line per question
   asked (the word, what was pressed, the follow-up that was asked and how it was drawn, any manual
@@ -420,16 +425,16 @@ serves every command: `LearnerModel.word_recall(word)`.
   of speech, level, topic; "no entry" is its own category, and a 하다/되다/시키다 word with a noun
   stem borrows the stem's facts).
 - **Three classes** (`learner/class_model.py`): each word is unknown, learning or known. The
-  features give the class probabilities (an ordered logit); every answer (first tap, self-grade,
-  multiple-choice pick) is evidence with its own probabilities per class, estimated by EM, and
+  features give the class probabilities (an ordered logit); every answer (first tap, self-grade)
+  is evidence with its own probabilities per class, estimated by EM, and
   made-up words (always unknown) anchor the guessing rates. θ is the chance of a "knew"
-  self-grade, averaged over the word's class probabilities. The model is fitted to all answers,
-  and `leveler learner check` scores it on held-out words (`learner/model_checks.py`).
-- **Item generation** for the coming quiz: made-up words (`learner/made_up_words.py`, one jamo
+  self-grade, averaged over the word's class probabilities. The model is fitted to the quiz
+  answers (a real word's answers after the first one that showed its meaning are left out), and
+  `leveler learner check` scores it on held-out words (`learner/model_checks.py`).
+- **Item generation** for the quiz: made-up words (`learner/made_up_words.py`, one jamo
   or syllable of a real word changed, in no word list, not readable by Kiwi, and not one jamo away
-  from another top-10,000 word) and the item bank (`learner/item_bank.py`: testable words,
-  glosses, and five-option multiple choices whose wrong options share no content word with any
-  meaning of the word).
+  from another top-10,000 word) and the item bank (`learner/item_bank.py`: testable words and
+  their glosses).
 - **Glosses** (`text/lexicon/glosses.py`, meanings only, never ranks): with the private data
   checkout, `data/external/glosses/krdict_glosses.csv`, built from the
   [한국어기초사전 (KRDict)](https://krdict.korean.go.kr) dump of the National Institute
@@ -439,8 +444,7 @@ serves every command: `LearnerModel.word_recall(word)`.
   (연기 smoke / acting / delay) get no gloss unless `master_words.csv` says which one
   is meant, because a learner who knows the other one would fail the check. Where KRDict
   has nothing, the LLM-generated glosses in `data/external/glosses/master_words.csv` cover
-  about 3,000 common words. Without the checkout there are no glosses. Options in one check
-  always come from the same source.
+  about 3,000 common words. Without the checkout there are no glosses.
 
 ## Rewriting
 
