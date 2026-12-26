@@ -127,6 +127,13 @@ def test_a_batch_call_waits_for_the_batch_and_costs_half():
     assert cost_usd("any", {"cost_usd": 0.25}, True) == 0.25  # a billed cost is the cost
 
 
+def test_a_batch_result_carries_the_thinking_it_reports():
+    result = succeeded()
+    result.message.usage.output_tokens_details = SimpleNamespace(thinking_tokens=60_000)
+    completion = ask(provider(FakeClient(["ended"], [result]), lambda: False))
+    assert completion.batch and completion.usage["reasoning_tokens"] == 60_000
+
+
 def test_a_direct_call_is_not_flagged_as_a_batch():
     client = FakeClient([], [])
     completion = ask(provider(client, lambda: True))

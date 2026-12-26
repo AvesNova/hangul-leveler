@@ -35,6 +35,7 @@ def test_a_paid_call_is_booked_once_and_a_reused_reply_is_not_booked_again(tmp_p
     assert line["book"] == "invented-book" and line["part"] == BREAKS
     assert line["label"] == "invented-book/0/breaks" and line["role"] == "segmenter"
     assert (line["input_tokens"], line["output_tokens"], line["cost_usd"]) == (1000, 200, 0.01)
+    assert line["reasoning_tokens"] is None  # the reply did not report its thinking
     assert line["route"] == "direct" and line["queued"] == "2026-01-01T00:00:00+00:00"
     assert line["started"] <= line["finished"]
     assert line["log"] == "books/invented-book/breaks/calls.jsonl"
@@ -46,6 +47,52 @@ def test_a_paid_call_is_booked_once_and_a_reused_reply_is_not_booked_again(tmp_p
         assert provider.calls == [] and calls.reused == 1
     assert len(read_ledger(ledger_path(tmp_path, "invented-book"))) == 1
     assert spent(read_ledger(ledger_path(tmp_path, "invented-book")), BREAKS) == 0.01
+
+
+def test_the_thinking_a_reply_reports_is_in_the_call_log_the_ledger_and_the_attempt(tmp_path):
+    log = CallLog(tmp_path / "run", Booking(tmp_path, "invented-book", TERM_LIST))
+    thought = Completion("목록", "m", "end_turn", USAGE | {"reasoning_tokens": 150})
+    attempt = glossary_ask(log, FakeProvider(script=[thought]))
+    assert attempt["reasoning_tokens"] == 150
+    (record,) = read_jsonl(tmp_path / "run" / CALLS_FILE)
+    assert record["usage"]["reasoning_tokens"] == 150
+    (line,) = read_ledger(ledger_path(tmp_path, "invented-book"))
+    assert (line["output_tokens"], line["reasoning_tokens"]) == (200, 150)
+
+
+def test_a_reported_zero_and_no_report_of_the_thinking_stay_apart(tmp_path):
+    """0 is a count the provider gave; null in the attempt and the ledger says it gave none."""
+    log = CallLog(tmp_path / "run", Booking(tmp_path, "invented-book", TERM_LIST))
+    script = [Completion("목록", "m", "end_turn", USAGE | {"reasoning_tokens": 0}), reply("목록")]
+    provider = FakeProvider(script=script)
+    attempts = [glossary_ask(log, provider) for _ in script]
+    assert [attempt["reasoning_tokens"] for attempt in attempts] == [0, None]
+    lines = read_ledger(ledger_path(tmp_path, "invented-book"))
+    assert [line["reasoning_tokens"] for line in lines] == [0, None]
+
+
+def test_a_reply_stored_without_its_thinking_is_reused_and_booked_as_not_reported(
+    tmp_path, monkeypatch
+):
+    """A reply logged before the thinking was recorded, whose process stopped before booking it."""
+    from leveler.rewrite import paid
+
+    log = CallLog(tmp_path / "run", Booking(tmp_path, "invented-book", TERM_LIST))
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, reusing_paid_work(), pytest.raises(KeyboardInterrupt):
+        patch.setattr(paid, "book_call", stopped)
+        glossary_ask(log, FakeProvider(script=[reply("목록")]))
+    (record,) = read_jsonl(tmp_path / "run" / CALLS_FILE)
+    assert "reasoning_tokens" not in record["usage"]
+
+    with reusing_paid_work():
+        attempt = glossary_ask(log, FakeProvider(script=[]))
+    assert attempt["reply"] == "목록" and attempt["reasoning_tokens"] is None
+    (line,) = read_ledger(ledger_path(tmp_path, "invented-book"))
+    assert line["reasoning_tokens"] is None
 
 
 def test_a_reply_logged_and_never_booked_is_booked_when_it_is_reused(tmp_path, monkeypatch):

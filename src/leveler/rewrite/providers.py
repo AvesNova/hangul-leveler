@@ -112,7 +112,8 @@ class Completion:
     # input_tokens, output_tokens; anthropic: cache_read_input_tokens,
     # cache_creation_input_tokens (all writes), cache_creation_1h_input_tokens (the 1-hour
     # writes among them, when any); openai-compatible when reported: cached_input_tokens,
-    # reasoning_tokens, cost_usd (billed US dollars, OpenRouter)
+    # cost_usd (billed US dollars, OpenRouter); both, when reported: reasoning_tokens (the
+    # thinking among output_tokens)
     usage: dict[str, float] = field(default_factory=dict)
     request_id: str | None = None
     provider: str | None = None  # the host that served it (OpenRouter reports it)
@@ -439,6 +440,9 @@ def completion_of(message, request_id: str | None, batch: bool) -> Completion:
     }
     if getattr(u, "cache_creation", None) and u.cache_creation.ephemeral_1h_input_tokens:
         usage["cache_creation_1h_input_tokens"] = u.cache_creation.ephemeral_1h_input_tokens
+    thinking_tokens = getattr(getattr(u, "output_tokens_details", None), "thinking_tokens", None)
+    if thinking_tokens is not None:
+        usage["reasoning_tokens"] = thinking_tokens
     return Completion(
         text=text,
         model=message.model,

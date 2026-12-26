@@ -565,6 +565,25 @@ def priced(text: str) -> Completion:
     return Completion(text, "m", "end_turn", {"cost_usd": 0.01})
 
 
+def test_the_report_tells_no_thinking_from_thinking_not_reported(book, base):
+    def thought(tokens: int | None) -> Completion:
+        usage = {} if tokens is None else {"reasoning_tokens": tokens}
+        return Completion(BAD, "m", "end_turn", {"cost_usd": 0.01} | usage)
+
+    def report_of(tokens: list) -> str:
+        with pytest.raises(StepFailed):
+            run(book, base, FakeProvider("fake/model", script=[thought(n) for n in tokens]))
+        store = max(
+            (RunStore(path.parent) for path in glossary_dir(book).glob("*/run.json")),
+            key=lambda store: store.run_path.stat().st_mtime_ns,
+        )
+        return format_report(store)
+
+    assert "(thinking not reported)" in report_of([None, None])
+    assert "(thinking 0)" in report_of([0, 0])
+    assert "(thinking 40, not reported by 1 of 2 replies)" in report_of([40, None])
+
+
 def test_a_step_that_fails_whole_is_asked_in_halves(long_book, base):
     script = [BAD, BAD, as_json(FIRST_HALF), as_json(SECOND_HALF), as_json(LAST_CHAPTER)]
     provider = FakeProvider("fake/model", script=script)

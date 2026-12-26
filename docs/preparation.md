@@ -339,15 +339,18 @@ attempts. As soon as a reply is in hand its full record is appended to its direc
 `calls.jsonl` (with `prompts/`), and a batch it submits is noted in `batches.jsonl`, so a process
 stopped at any moment loses no paid reply: inside `reusing_paid_work` the next process is
 answered from the log and collects owed batches. Then one line goes to the book's ledger,
-`rewrites/<book>/ledger.jsonl` (`preparation/ledger.py`): book, part, label, role, model, tokens,
-cost, batch or direct, queued, started, finished, the raw log and the request id. Booking is
-exactly-once: a reused reply is not booked again, unless its request id (or, without one, its
-log, label and start) is not in the ledger, as when a process stopped between the call log and
-the ledger; then it is booked by the process that reuses it. Typed experiments are booked as
-`experiment`.
+`rewrites/<book>/ledger.jsonl` (`preparation/ledger.py`): book, part, label, role, model, tokens
+(the thinking among the output tokens too), cost, batch or direct, queued, started, finished, the
+raw log and the request id. Booking is exactly-once: a reused reply is not booked again, unless its
+request id (or, without one, its log, label and start) is not in the ledger, as when a process
+stopped between the call log and the ledger; then it is booked by the process that reuses it. Typed
+experiments are booked as `experiment`.
 
 Known and left as is: the reuse digest of a glossary attempt covers its provider, model, prompts
 and schema, not its effort or output limit, so a run started again with only those changed
 reuses the earlier replies.
 
 Data format 8 seeded each book's ledger from the logs written before it (queued is null there).
+Data format 10 added the thinking tokens (`reasoning_tokens`; null where the reply did not report
+them, as in every Anthropic call booked before it) and made them null instead of 0 in the glossary
+attempts of those calls.

@@ -15,6 +15,9 @@ A line:
     label           the call's label in its raw log: a section id, `<book>/<chapter>/breaks`, ...
     role, model
     input_tokens, cached_input_tokens, output_tokens
+    reasoning_tokens
+                    the thinking among output_tokens (billed like the rest of them), as the
+                    provider reported it; null when the reply did not say
     cost_usd        US dollars, as billed (a batch call at half price)
     route           "batch" or "direct"
     queued          when the work the call belongs to began (its process or step started), UTC;
@@ -94,6 +97,7 @@ def book_call(
         "input_tokens": usage.get("input_tokens", 0),
         "cached_input_tokens": usage.get("cached_input_tokens", 0),
         "output_tokens": usage.get("output_tokens", 0),
+        "reasoning_tokens": usage.get("reasoning_tokens"),
         "cost_usd": cost_usd,
         "route": BATCH if batch else DIRECT,
         "queued": booking.queued,

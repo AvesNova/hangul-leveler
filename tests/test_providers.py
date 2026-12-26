@@ -1,10 +1,11 @@
 """Provider adapters, without a network."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from leveler.rewrite.providers import cost_usd
+from leveler.rewrite.providers import completion_of, cost_usd
 
 # --- providers without a network -------------------------------------------------
 
@@ -66,7 +67,10 @@ def test_anthropic_provider_request_and_usage():
                     {
                         "type": "message_delta",
                         "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                        "usage": {"output_tokens": 7},
+                        "usage": {
+                            "output_tokens": 7,
+                            "output_tokens_details": {"thinking_tokens": 3},
+                        },
                     },
                 ),
                 ("message_stop", {"type": "message_stop"}),
@@ -87,6 +91,7 @@ def test_anthropic_provider_request_and_usage():
         "output_tokens": 7,
         "cache_read_input_tokens": 900,
         "cache_creation_input_tokens": 0,
+        "reasoning_tokens": 3,
     }
     body = seen["body"]
     assert seen["path"] == "/v1/messages" and body["stream"] is True
@@ -112,6 +117,31 @@ def test_anthropic_provider_request_and_usage():
         "format": {"type": "json_schema", "schema": schema},
     }
     assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
+
+
+@pytest.mark.parametrize(
+    ("details", "recorded"),
+    [
+        ({}, {}),  # the usage has no details
+        ({"output_tokens_details": None}, {}),
+        ({"output_tokens_details": SimpleNamespace(thinking_tokens=None)}, {}),
+        ({"output_tokens_details": SimpleNamespace(thinking_tokens=0)}, {"reasoning_tokens": 0}),
+        ({"output_tokens_details": SimpleNamespace(thinking_tokens=5)}, {"reasoning_tokens": 5}),
+    ],
+)
+def test_the_thinking_of_an_anthropic_reply_is_kept_only_when_it_is_reported(details, recorded):
+    usage = SimpleNamespace(
+        input_tokens=12,
+        output_tokens=7,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+        **details,
+    )
+    message = SimpleNamespace(
+        content=[], model="claude-haiku-5-5", stop_reason="end_turn", usage=usage
+    )
+    kept = completion_of(message, None, batch=False).usage
+    assert {key: kept[key] for key in kept if key == "reasoning_tokens"} == recorded
 
 
 def test_cost_from_usage_and_prices():

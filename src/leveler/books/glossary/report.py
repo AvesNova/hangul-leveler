@@ -25,6 +25,24 @@ def _sum(attempts: list[dict], name: str) -> float:
     return sum(attempt.get(name) or 0 for attempt in attempts)
 
 
+def _thinking(attempts: list[dict]) -> int | None:
+    """The thinking tokens the replies among `attempts` reported; None when none reported any
+    count (which is not the same as 0)."""
+    counts = [attempt["reasoning_tokens"] for attempt in attempts if "reply" in attempt]
+    reported = [count for count in counts if count is not None]
+    return sum(reported) if reported else None
+
+
+def _thinking_total(attempts: list[dict]) -> str:
+    """`_thinking` in words, with how many replies did not report theirs."""
+    total = _thinking(attempts)
+    if total is None:
+        return "not reported"
+    replies = [attempt for attempt in attempts if "reply" in attempt]
+    silent = sum(reply["reasoning_tokens"] is None for reply in replies)
+    return f"{total}, not reported by {silent} of {len(replies)} replies" if silent else f"{total}"
+
+
 def format_report(store: RunStore) -> str:
     """The terms pass's report, then the recall check's and the ambiguity pass's when the run
     has them."""
@@ -118,7 +136,7 @@ def format_ambiguity_report(store: RunStore) -> str:
             f"tokens: input {_sum(attempts, 'input_tokens'):.0f} "
             f"(cached {_sum(attempts, 'cached_input_tokens'):.0f}), "
             f"output {_sum(attempts, 'output_tokens'):.0f} "
-            f"(thinking {_sum(attempts, 'reasoning_tokens'):.0f})",
+            f"(thinking {_thinking_total(attempts)})",
             f"calls: {len(attempts)}; cut off {statuses['cut_off']}, "
             f"unparseable {statuses['parse_error']}, errors {statuses['error']}",
             "hosts: "
@@ -179,7 +197,7 @@ def _terms_report(store: RunStore) -> str:
         f"tokens: input {_sum(attempts, 'input_tokens'):.0f} "
         f"(cached {_sum(attempts, 'cached_input_tokens'):.0f}), "
         f"output {_sum(attempts, 'output_tokens'):.0f} "
-        f"(thinking {_sum(attempts, 'reasoning_tokens'):.0f})",
+        f"(thinking {_thinking_total(attempts)})",
         f"calls: {len(attempts)}; retried steps: "
         f"{sum(len(record['attempts']) > 1 for record in records)} "
         f"(cut in parts: {sum(record.get('parts', 0) > 0 for record in records)}); "
@@ -200,9 +218,10 @@ def _terms_report(store: RunStore) -> str:
         last = record["attempts"][-1]
         step_attempts = record["attempts"]
         host = last.get("provider") or "?"
+        thinking = _thinking(step_attempts)
         lines.append(
             f"{record['step']:>4} {record['chapter']:>7} {record['characters']:>5} "
-            f"{record['status']:<7} {_sum(step_attempts, 'reasoning_tokens'):>8.0f}  "
+            f"{record['status']:<7} {'-' if thinking is None else thinking:>8}  "
             f"${_sum(step_attempts, 'cost_usd'):<8.4f} "
             f"{_sum(step_attempts, 'latency_ms') / 1000:>7.1f} {host} / {len(record['accepted'])}"
         )

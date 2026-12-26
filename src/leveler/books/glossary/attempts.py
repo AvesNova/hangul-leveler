@@ -63,7 +63,7 @@ def attempt_record(
         "input_tokens": input_tokens,
         "cached_input_tokens": usage.get("cached_input_tokens", 0),
         "output_tokens": output_tokens,
-        "reasoning_tokens": usage.get("reasoning_tokens", 0),
+        "reasoning_tokens": usage.get("reasoning_tokens"),  # None: the reply did not report it
         "cost_usd": attempt_cost(completion, prices),
         "cost_source": "billed" if billed is not None else "price table",
     }
