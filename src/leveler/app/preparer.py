@@ -111,7 +111,10 @@ class Preparer:
     ) -> None:
         """Start the preparation thread: check the chosen books, then every `look_seconds`
         check the books whose page was shown and probe what is due, and every
-        `publish_seconds` publish their status, until `stop`."""
+        `publish_seconds` publish their status, until `stop`. A server that does not prepare
+        (`prepare_books` false) starts no thread: it reads no settings and no book's status."""
+        if self.inputs is None:
+            return
         self._thread = threading.Thread(
             target=self._run,
             args=(last_shown, look_seconds, publish_seconds),

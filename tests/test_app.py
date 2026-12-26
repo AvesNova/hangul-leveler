@@ -3,6 +3,7 @@
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -508,7 +509,7 @@ def test_the_server_checks_at_start_then_probes_until_shutdown(settings, monkeyp
 
     monkeypatch.setattr(preparer, "started", lambda self, last_shown: calls.append("started"))
     monkeypatch.setattr(preparer, "probe_due", probe_due)
-    created.append(create_app(settings, probe_look_seconds=0.01))
+    created.append(create_app(replace(settings, prepare_books=True), probe_look_seconds=0.01))
     with TestClient(created[0]) as client:
         deadline = time.time() + 10
         while len(calls) < 3 and time.time() < deadline:
@@ -519,3 +520,15 @@ def test_the_server_checks_at_start_then_probes_until_shutdown(settings, monkeyp
     count = len(calls)
     time.sleep(0.1)
     assert len(calls) == count
+
+
+def test_a_server_that_does_not_prepare_has_no_preparation_and_shows_nothing(settings, monkeypatch):
+    from leveler.preparation import settings as settings_module
+
+    base = settings_module.PreparationSettings()
+    clashing = replace(base, ceilings_usd={**base.ceilings_usd, "retelling": 1.0})
+    monkeypatch.setattr(settings_module, "PreparationSettings", lambda: clashing)
+    with TestClient(create_app(settings)) as client:  # without --prepare
+        preparer = client.app.state.preparer
+        assert preparer._thread is None and preparer.trouble() == []
+        assert "preparation" not in client.get("/").text.lower()
