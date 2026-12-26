@@ -16,6 +16,17 @@ vocabulary quiz's plan item (the word and its list of screens) and runs it with 
 screen code. Every decision is made here and written to the append-only log `word_lanes.jsonl`
 next to the reading log.
 
+The page holds one item ahead (`lanes.block`, "One item ahead"): every reply names the item
+on show and the item decided after it, so the page shows the next item at the tap and posts
+the answer behind it. Each item is decided and logged (`item_shown`) when it is sent: at the
+answer to the item two before it, or when the block starts. With nothing decided after the
+item on show (the rule gives nothing more, or after a card, rarely, nothing can be decided
+before its answer) the page waits for the reply to its answer, and the server decides again
+then: the block ends only at that answer (`last` in the reply is the page's hint that it
+probably will). An item sent and never put on screen (the block ended while the page held
+it) is counted out by the block's `block_end` (`lanes/state.py`) and is no showing, no
+exposure and no probe.
+
 Every item is the app's one item, the same as on the vocabulary quiz page: the word with the
 four answers (unknown / familiar / guess / known), and, when the item has a reveal, the
 meaning with a second tap (unknown / known). Whether it has a reveal is fixed and logged
@@ -54,8 +65,10 @@ from __future__ import annotations
 import json
 import random
 import secrets
-from collections.abc import Callable
-from dataclasses import asdict, dataclass
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import RLock, Thread
@@ -71,9 +84,10 @@ from leveler.lanes.assignment import SectionDraw, draw_section
 from leveler.lanes.block import (
     LEFT_BY_DECISION,
     LEFT_LEECH,
-    SHOWN_EXTRA,
+    SHOWN_EXTRA_REASONS,
     block_generator,
     cards_left,
+    draw_item_after,
     draw_next_item,
     is_leech,
     left_over,
@@ -119,9 +133,23 @@ from leveler.learner.reading_events import read_reading_events
 from leveler.learner.reading_evidence import PageView, page_views, page_words
 from leveler.learner.screen_times import ScreenTimes, check_local_time
 from leveler.scheduling.fsrs7 import Grade
+from leveler.stored import append_jsonl
 from leveler.text.tags import KIND_CONTENT
 
 LOG_FILE = "word_lanes.jsonl"
+REFUSED_FILE = "refused_word_block_requests.jsonl"  # beside it: what the block refused
+
+
+@contextmanager
+def past_the_checks() -> Iterator[None]:
+    """Where a request has passed its checks and is being recorded: a ValueError raised here is
+    a fault of the server (500), not a refusal of the request (422, kept by `refuse`)."""
+    try:
+        yield
+    except ValueError as error:
+        raise RuntimeError(f"word block: {error}") from error
+
+
 OBSERVATION_SOURCE = "word-block"
 # The source and the selection design of an extra item's answer in the observation log.
 EXTRA_OBSERVATION_SOURCE = "word-block-extra"
@@ -181,10 +209,14 @@ class AnsweredItem:
 
 @dataclass(frozen=True)
 class Step:
-    """What the page gets after each request, and nothing else: the item to show next (None:
-    the block is over and the reader goes on to the next section) and the one before it."""
+    """What the page gets after each request, and nothing else: the item on show (None: the
+    block is over and the reader goes on to the next section), the item decided after it
+    (`next_item`) or whether the block ends after it (`last`; neither: the next item is
+    decided when its answer arrives), and the item answered before it."""
 
     item: ShownItem | None = None
+    next_item: ShownItem | None = None
+    last: bool = False
     previous: AnsweredItem | None = None
 
     @property
@@ -195,6 +227,8 @@ class Step:
         return {
             "done": self.done,
             "item": self.item.to_dict() if self.item else None,
+            "next": self.next_item.to_dict() if self.next_item else None,
+            "last": self.last,
             "previous": self.previous.to_dict() if self.previous else None,
         }
 
@@ -315,7 +349,7 @@ class WordBlocks:
             )
             fields = {"reading_seconds": seconds, **expected}
             block = self.open_block(book, chapter, TRIGGER_SECTION_END, now, fields, returns)
-            return self.next_step(block, now)
+            return self.first_items(block, now)
 
     def study_now(self, book: str, chapter: int, position: int) -> Step:
         """The first item of a block the reader started from the menu while reading the page
@@ -354,44 +388,54 @@ class WordBlocks:
                 )
                 return Step()
             block = self.open_block(book, chapter, TRIGGER_MENU, now, expected, returns)
-            return self.next_step(block, now)
+            return self.first_items(block, now)
 
     def answer(
         self, showing_id: str, answer: str, self_grade: str | None, times: ScreenTimes
     ) -> Step:
         """What the reader did on the item on show, and when each screen was shown and
         tapped: the first tap (`answer`: unknown, familiar, guess or known) and, when the
-        item has a reveal, the second (`self_grade`: unknown or known). Returns the next
-        item. An item is answered once: a second answer to it (the reply to the first was
-        lost on the way) changes nothing and gets the same next item."""
+        item has a reveal, the second (`self_grade`: unknown or known). Decides the item
+        after the next one and returns the step that shows the next one. An item is answered
+        once: a second answer to it (the reply to the first was lost on the way) changes
+        nothing and gets the step as it stands. Raises ValueError for an answer to an item
+        held ahead, which the page has not shown."""
         with self.lock:
             showing, block = self.showing(showing_id)
             now = self.now()
-            if not showing.done and not block.ended:
+            records = not showing.done and not block.ended
+            if records:
+                if showing is not block.on_show():
+                    raise ValueError("the item answered is not the one on show")
                 check_answer(self.shown_item(showing), answer, self_grade, times)
-                if showing.item == ITEM_CARD:
-                    self.finish_card(showing, block, answer, self_grade, times, now)
-                elif showing.item == ITEM_EXTRA:
-                    self.finish_extra(showing, block, answer, self_grade, times, now)
-                else:
-                    self.finish_probe(showing, answer, times, now)
-            return self.current_step(block, now)
+            with past_the_checks():
+                if records:
+                    if showing.item == ITEM_CARD:
+                        self.finish_card(showing, block, answer, self_grade, times, now)
+                    elif showing.item == ITEM_EXTRA:
+                        self.finish_extra(showing, block, answer, self_grade, times, now)
+                    else:
+                        self.finish_probe(showing, answer, times, now)
+                    self.after_answer(block, now)
+                return self.current_step(block, now)
 
     def correct(
         self, showing_id: str, field: str, new: str, number: int, corrected_at: str
-    ) -> None:
+    ) -> Step:
         """The reader went back and changed one tap of a finished item to `new` (`field`:
         "answer" for the first tap, "self_grade" for the second). `number` tells the
         corrections of one item apart, so one that is sent again is taken once;
         `corrected_at` is the phone's local time. A card is graded again and its review
         computed again (and it is set aside if that makes it a leech); a probe item's logged
-        answer changes and nothing else. Raises ValueError for a change that cannot be
+        answer changes and nothing else. An item already sent ahead stays what it is. Returns
+        the block's step as it stands then. Raises ValueError for a change that cannot be
         made."""
         with self.lock:
             showing, block = self.showing(showing_id)
             correction = Correction(f"{showing.id}-correction-{number}", number, corrected_at)
             if correction.key in showing.corrections:
-                return
+                with past_the_checks():
+                    return self.current_step(block, self.now())
             if not showing.done:
                 raise ValueError("the item has not been answered yet")
             if showing.answer_scale != FOUR_BUTTON_SCALE:
@@ -403,45 +447,63 @@ class WordBlocks:
             old = taps[field]
             if new not in offered_values(field, showing.with_reveal):
                 raise ValueError(f"{field} cannot be changed from {old!r} to {new!r}")
-            if new == old:
-                return
-            taps[field] = new
-            tracked = self.state.words.get(showing.word)  # None for an extra item
-            review_fields = {}
-            if showing.item == ITEM_CARD:
-                review_fields = self.review_again(showing, block, taps, field, old, correction)
-            elif showing.item == ITEM_EXTRA:
-                record = self.evidence_correction(
-                    showing.observation,
-                    EXTRA_OBSERVATION_SOURCE,
-                    block,
-                    correction,
-                    field,
-                    old,
-                    new,
-                )
-                review_fields = {"observation_correction": record.id if record else None}
-            self.write(
-                events.KIND_ANSWER_CORRECTION,
-                self.now(),
-                block=block.id,
-                showing=showing.id,
-                word=showing.word,
-                lane=tracked.lane if tracked else None,
-                item=showing.item,
-                correction=correction.key,
-                number=number,
-                corrected_at=corrected_at,
-                field=field,
-                old=old,
-                new=new,
-                answer_scale=FOUR_BUTTON_SCALE,
-                answer=taps[FIELD_ANSWER],
-                self_grade=taps[FIELD_SELF_GRADE],
-                **review_fields,
+            if showing.item == ITEM_CARD and new != old:
+                self.check_latest_review(showing)
+            with past_the_checks():
+                return self.corrected(showing, block, taps, field, old, new, correction)
+
+    def corrected(
+        self,
+        showing: Showing,
+        block: Block,
+        taps: dict,
+        field: str,
+        old: str,
+        new: str,
+        correction: Correction,
+    ) -> Step:
+        """`correct` once the change is known to be one that can be made: it is recorded."""
+        if new == old:
+            return self.current_step(block, self.now())
+        taps[field] = new
+        tracked = self.state.words.get(showing.word)  # None for an extra item
+        review_fields = {}
+        if showing.item == ITEM_CARD:
+            review_fields = self.review_again(showing, block, taps, field, old, correction)
+        elif showing.item == ITEM_EXTRA:
+            record = self.evidence_correction(
+                showing.observation,
+                EXTRA_OBSERVATION_SOURCE,
+                block,
+                correction,
+                field,
+                old,
+                new,
             )
-            if showing.item == ITEM_CARD:
-                self.set_aside_if_leech(showing, block, self.now())
+            review_fields = {"observation_correction": record.id if record else None}
+        self.write(
+            events.KIND_ANSWER_CORRECTION,
+            self.now(),
+            block=block.id,
+            showing=showing.id,
+            word=showing.word,
+            lane=tracked.lane if tracked else None,
+            item=showing.item,
+            correction=correction.key,
+            number=correction.number,
+            corrected_at=correction.corrected_at,
+            field=field,
+            old=old,
+            new=new,
+            answer_scale=FOUR_BUTTON_SCALE,
+            answer=taps[FIELD_ANSWER],
+            self_grade=taps[FIELD_SELF_GRADE],
+            **review_fields,
+        )
+        now = self.now()
+        if showing.item == ITEM_CARD:
+            self.set_aside_if_leech(showing, block, now)
+        return self.current_step(block, now)
 
     def flag(
         self, showing_id: str, flagged: bool, note: str | None, number: int, flagged_at: str
@@ -474,12 +536,30 @@ class WordBlocks:
             )
 
     def leave(self, showing_id: str) -> Step:
-        """The reader chose to go on reading: the block ends, what is left stays due."""
+        """The reader chose to go on reading, with the item `showing_id` the last on screen
+        (on show, or answered while the page waited for the next): the block ends, what is
+        left stays due, and the items after that one were never on screen. Raises ValueError
+        for an item held ahead, which the page has not shown."""
         with self.lock:
-            _, block = self.showing(showing_id)
+            showing, block = self.showing(showing_id)
             if not block.ended:
-                self.end_block(block, END_LEFT, self.now())
+                later = block.showings[block.showings.index(showing) + 1 :]
+                if showing is block.ahead() or any(other.done for other in later):
+                    raise ValueError("the item named is not the last one on screen")
+                with past_the_checks():
+                    self.end_block(block, END_LEFT, self.now(), last_on_screen=showing)
             return Step()
+
+    def refuse(self, action: str, request: dict, reason: str) -> None:
+        """Keep a request the page sent and the block refused (an answer, a correction or
+        Later), with the reason, in `refused_word_block_requests.jsonl` beside the log: the
+        page drops it and says so, and this is its record. Such a refusal does not happen in
+        normal use."""
+        entry = {"received": self.now().isoformat(), "action": action, "reason": reason}
+        with self.lock:
+            self.log.parent.mkdir(parents=True, exist_ok=True)
+            append_jsonl(self.log.parent / REFUSED_FILE, {**entry, "request": request})
+        print(f"refused a word-block {action}: {reason}", file=sys.stderr)
 
     # ---- blocks ---------------------------------------------------------------------------
 
@@ -556,38 +636,72 @@ class WordBlocks:
             dictionary_meaning,
         )
 
-    def step(self, block: Block, showing: Showing) -> Step:
-        """The step that shows `showing`, with the item finished last before it in the block."""
+    def step(self, block: Block) -> Step:
+        """The step of an open block with an item on show: that item, what follows it and the
+        item finished last before it. `last` is a hint: nothing is decided after a filler on
+        show, so the block will end at its answer unless the rule then finds more (after a
+        card with nothing decided, the next item is decided at its answer)."""
+        on_show, ahead = block.on_show(), block.ahead()
         finished = [earlier for earlier in block.showings if earlier.done]
         previous = None
         if finished:
             last = finished[-1]
             previous = AnsweredItem(self.shown_item(last), last.answer, last.self_grade)
-        return Step(self.shown_item(showing), previous)
+        return Step(
+            self.shown_item(on_show),
+            self.shown_item(ahead) if ahead else None,
+            ahead is None and on_show.item != ITEM_CARD,
+            previous,
+        )
 
     def current_step(self, block: Block, now: datetime) -> Step:
-        """Where a block stands: the item still on show (the page was reloaded, or the reply
-        that named it was lost on the way), else the next one."""
+        """Where a block stands: the item on show and what follows it (the page was reloaded,
+        or the reply that named them was lost on the way). A block with no item on show (one
+        of before items were decided ahead) gets its next items now."""
         if block.ended:
             return Step()
-        pending = block.pending()
-        return self.step(block, pending) if pending else self.next_step(block, now)
+        return self.step(block) if block.on_show() else self.first_items(block, now)
 
-    def next_step(self, block: Block, now: datetime) -> Step:
-        """Draw and log the block's next item, or end the block when nothing can be shown."""
-        draw = draw_next_item(self.state, block, now, self.settings)
+    def first_items(self, block: Block, now: datetime) -> Step:
+        """Decide the item to show and the one after it, in a block with none on show (a new
+        block, or the next item after a card was left to its answer); end the block when
+        nothing can be shown."""
+        if self.decide(block, now) is None:
+            self.end_by_rule(block, now)
+            return Step()
+        self.decide(block, now)
+        return self.step(block)
+
+    def after_answer(self, block: Block, now: datetime) -> None:
+        """After the answer to the item on show: decide the item after the next one. With
+        nothing decided after the answered item, the rule decides again now: the next item and
+        the one after it, or the end of the block."""
+        if block.on_show() is not None:
+            self.decide(block, now)
+        else:
+            self.first_items(block, now)
+
+    def end_by_rule(self, block: Block, now: datetime) -> None:
+        """End a block that has nothing more to show, saying whether cards were held back."""
+        left = cards_left(self.state, block, now, self.settings)
+        held_back = any(card["reason"] in LEFT_BY_DECISION for card in left)
+        self.end_block(block, END_CARDS_HELD_BACK if held_back else END_EMPTY, now)
+
+    def decide(self, block: Block, now: datetime) -> Showing | None:
+        """Draw and log the item to follow the block's last one (`lanes.block.draw_item_after`).
+        None when no item is logged: the rule ends the block there (after the item on show, or
+        now when none is on show), or, after a card on show, nothing can be decided before its
+        answer."""
+        draw = draw_item_after(self.state, block, now, self.settings)
         extra = extra_has_reveal = None
-        if draw.reason == SHOWN_EXTRA:
+        if draw is not None and draw.reason in SHOWN_EXTRA_REASONS:
             drawn = self.draw_extra_item(block)
             if drawn is None:  # no word to fill the wait with: the rule goes on without
-                draw = draw_next_item(self.state, block, now, self.settings, False)
+                draw = draw_item_after(self.state, block, now, self.settings, False)
             else:
                 extra, extra_has_reveal = drawn
-        if draw.reason is None:
-            left = cards_left(self.state, block, now, self.settings)
-            held_back = any(card["reason"] in LEFT_BY_DECISION for card in left)
-            self.end_block(block, END_CARDS_HELD_BACK if held_back else END_EMPTY, now)
-            return Step()
+        if draw is None or draw.reason is None:
+            return None
         item = draw.item
         tracked = self.state.words[item.word] if item else None
         if item is None:
@@ -620,7 +734,7 @@ class WordBlocks:
                 else None
             ),
         )
-        return self.step(block, self.state.showings[showing_id])
+        return self.state.showings[showing_id]
 
     def card_back(self, block: Block, word: TrackedWord) -> CardBack:
         """What the back of the word's card shows in `block`: the meaning in context of the
@@ -664,7 +778,19 @@ class WordBlocks:
         }
         return extra, with_reveal
 
-    def end_block(self, block: Block, reason: str, now: datetime) -> None:
+    def end_block(
+        self, block: Block, reason: str, now: datetime, last_on_screen: Showing | None = None
+    ) -> None:
+        """Log the end of a block. The items put on screen are those up to `last_on_screen`
+        (by default the item on show, or every item when none is): the items the server
+        knows were on screen. The ones after it were held ahead by the page, and what is left
+        is counted as if they had never been decided. An item held ahead that the page did
+        show, while the answer before it never arrived, counts as not shown."""
+        last_on_screen = last_on_screen or block.on_show()
+        on_screen = block.showings
+        if last_on_screen is not None:
+            on_screen = block.showings[: block.showings.index(last_on_screen) + 1]
+        shown = replace(block, showings=on_screen)
         self.write(
             events.KIND_BLOCK_END,
             now,
@@ -673,9 +799,9 @@ class WordBlocks:
             elapsed_seconds=(now - block.started).total_seconds(),
             seconds_on_screen=block.seconds_spent(),
             expected_return_seconds=block.expected_return_seconds,
-            showings=len(block.showings),
-            left=left_over(self.state, block, now),
-            cards_left=cards_left(self.state, block, now, self.settings),
+            showings=len(on_screen),
+            left=left_over(self.state, shown, now),
+            cards_left=cards_left(self.state, shown, now, self.settings),
         )
 
     def expected_return(self, book_path: Path, chapter: int, reading_seconds: float) -> dict:
@@ -948,6 +1074,15 @@ class WordBlocks:
         self.record_evidence(record)
         return record
 
+    def check_latest_review(self, showing: Showing) -> None:
+        """Raises ValueError when the card's word was reviewed again since: only a word's
+        latest review can be computed again."""
+        memory = self.state.words[showing.word].memory
+        if memory is None or memory.last_review != datetime.fromisoformat(
+            showing.card_answer["time"]
+        ):
+            raise ValueError("the word was reviewed again after this card")
+
     def review_again(
         self,
         showing: Showing,
@@ -962,13 +1097,10 @@ class WordBlocks:
         before, elapsed time, desired retention and fuzz draw as the review it replaces). The
         change to a card that was written as evidence (the word's first showing) also goes to
         the learner's observation log as a correction of that answer, the way the vocabulary
-        quiz records one. Raises ValueError when the word was reviewed again since: only a
-        word's latest review can be computed again."""
+        quiz records one. Assumes `check_latest_review` passed."""
         word = self.state.words[showing.word]
         card = showing.card_answer
         reviewed_at = datetime.fromisoformat(card["time"])
-        if word.memory is None or word.memory.last_review != reviewed_at:
-            raise ValueError("the word was reviewed again after this card")
         before = CardMemory.from_dict(card["memory_before"]) if card["memory_before"] else None
         grade = card_grade(taps[FIELD_ANSWER], taps[FIELD_SELF_GRADE])
         memory, elapsed_days = review(

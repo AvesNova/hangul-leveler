@@ -1,12 +1,14 @@
 """The five-lane experiment's pure parts: grades, the scheduler wrapper and its fuzz, the
 random assignment, reading reviews with their estimated times, and the block's next item."""
 
+import copy
 import math
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import numpy as np
 import pytest
 
 from leveler.lanes.assignment import BUCKETS, Candidate, bucket_quotas, draw_section
@@ -15,6 +17,8 @@ from leveler.lanes.block import (
     card_item,
     card_timing,
     cards_left,
+    draw_after_card_on_show,
+    draw_item_after,
     draw_next_item,
     new_card_has_started,
     recall_at,
@@ -794,6 +798,201 @@ def test_extra_items_have_no_limit_and_only_a_missing_filler_ends_the_wait():
     assert not hasattr(SETTINGS, "extra_items_per_block")
 
 
+# ---- one item ahead: the item after the one on show is decided before its answer ---------
+
+
+def answer_showing(state: LaneState, showing: str, taps: tuple[str, str], at: datetime) -> None:
+    """Answer the card on show `showing` with `taps` at `at` (its showing was logged)."""
+    word = state.showings[showing].word
+    answered = {"kind": "card_answer", "block": "b1", "showing": showing, "word": word}
+    answered |= {"answer_scale": FOUR_BUTTON_SCALE, "answer": taps[0], "self_grade": taps[1]}
+    grade = card_grade(*taps)
+    review_fields = card_review(grade, state.words[word].memory, (at - START).total_seconds())
+    state.apply(answered | {"screens": []} | review_fields)
+
+
+def log_draw(state: LaneState, draw, number: int) -> str:
+    """Log the showing a draw names in the block "b1" (an extra item for an extra's draw)."""
+    if draw.item is None:
+        show_extra(state, number)
+        return f"x{number}"
+    return show(state, draw.item.word, draw.item.item, draw.item.probe)
+
+
+EVERY_ANSWER = [(first, second) for first in FOUR_BUTTON_ANSWERS for second in SECOND_TAPS]
+
+
+def random_block_state(generator: np.random.Generator) -> LaneState:
+    """A block "b1" with one to five cards of lanes A, B and C (some new, some with a memory
+    from reviews days before, some with their word's probe due; lane C words read again in
+    the next section at a random time) and up to two probe items of lane E."""
+    words, memories = [], {}
+    for number in range(int(generator.integers(1, 6))):
+        lane = "ABC"[int(generator.integers(3))]
+        probe_days = 0.0 if generator.random() < 0.3 else 3.0
+        if lane == "A":
+            words.append(tracked(f"c{number}", lane, probe_days=probe_days))
+        else:
+            words.append(tracked(f"c{number}", lane, "lead", probe_days, lead_sections=0))
+        if generator.random() < 0.6:  # answered before: due, better early or left
+            first_at = START - timedelta(days=float(generator.uniform(0.5, 20.0)))
+            memory, _ = review(None, Grade.GOOD, first_at, 0.80, 0.5)
+            if generator.random() < 0.5:
+                again_at = first_at + timedelta(hours=float(generator.uniform(1.0, 48.0)))
+                memory, _ = review(memory, Grade.GOOD, again_at, 0.80, 0.5)
+            memories[f"c{number}"] = memory
+    for number in range(int(generator.integers(0, 3))):
+        words.append(
+            tracked(f"p{number}", "E", probe_days=0.0 if generator.random() < 0.6 else 3.0)
+        )
+    state = state_with(words)
+    block = state.blocks["b1"]
+    for word, memory in memories.items():
+        state.words[word].memory = memory
+    for word in state.words.values():
+        if word.lane == "C" and generator.random() < 0.7:
+            block.reading_review_returns[word.word] = float(generator.uniform(30.0, 1800.0))
+    return state
+
+
+def test_the_item_after_a_card_on_show_is_the_same_for_every_answer_to_it():
+    """Random blocks (`random_block_state`) answered with random taps on a clock that moves by
+    seconds, and now and then by hours or days. At every decision made while a card is on
+    show, unanswered, the item decided is compared with what the ordinary rule gives at that
+    moment once the card is answered, for each of the eight answers: the draw of step 1 is
+    the same card; a card sent ahead as better early is better early (and not waiting)
+    whatever the answer; and a filler or such a card is decided only when no answer would
+    leave another card showable."""
+    seen = Counter()
+    for seed in range(300):
+        generator = np.random.default_rng(seed)
+        state = random_block_state(generator)
+        block = state.blocks["b1"]
+        at = START
+        for number in range(60):
+            on_show = block.on_show()
+            if on_show is None:  # the block's start, or after a card with nothing ahead
+                draw = draw_next_item(state, block, at, SETTINGS)
+                if draw.reason is None:
+                    break
+                log_draw(state, draw, number)
+                continue
+            if block.ahead() is None:
+                draw = draw_item_after(state, block, at, SETTINGS, generator.random() < 0.9)
+                if on_show.item == ITEM_CARD:
+                    for taps in EVERY_ANSWER:
+                        answered = copy.deepcopy(state)
+                        answer_showing(answered, on_show.id, taps, at)
+                        answered_block = answered.blocks["b1"]
+                        ordinary = draw_next_item(answered, answered_block, at, SETTINGS)
+                        if draw is not None and draw.step == 1:
+                            assert (ordinary.item.word, ordinary.reason, ordinary.step) == (
+                                draw.item.word,
+                                draw.reason,
+                                1,
+                            )
+                        else:
+                            assert ordinary.step != 1
+                        if draw is not None and draw.reason == "better_early_ahead":
+                            items = block_items(answered, answered_block, at, SETTINGS)
+                            (card,) = [item for item in items if item.word == draw.item.word]
+                            assert card.early and not card.waiting
+                    case = "step 1" if draw and draw.step == 1 else draw and draw.reason
+                    seen[case] += 1
+                if draw is not None and draw.reason is not None:
+                    log_draw(state, draw, number)
+                elif on_show.item != ITEM_CARD:  # nothing more for now: the block ends here
+                    break
+            step = float(generator.integers(1, 40))
+            if generator.random() < 0.05:
+                step += float(generator.choice([3600.0, 6 * 3600.0, 3 * 86400.0]))
+            at += timedelta(seconds=step)
+            if on_show.item == ITEM_CARD:
+                answer_showing(state, on_show.id, EVERY_ANSWER[generator.integers(8)], at)
+            elif on_show.item == ITEM_PROBE:
+                probe = {"kind": "probe_answer", "showing": on_show.id, "word": on_show.word}
+                probe |= {"answer_scale": FOUR_BUTTON_SCALE, "answer": "known"}
+                state.apply(probe | {"self_grade": None, "screens": []})
+            else:
+                extra = {"kind": "extra_answer", "showing": on_show.id, "observation": None}
+                extra |= {"answer_scale": FOUR_BUTTON_SCALE, "answer": "known"}
+                state.apply(extra | {"self_grade": None, "screens": []})
+    # every case was met, many times
+    cases = ("step 1", "better_early_ahead", "spacer_ahead", "extra_ahead", None)
+    assert min(seen[case] for case in cases) > 20
+
+
+def test_a_card_on_show_is_held_back_whatever_its_answer_and_a_filler_follows_it():
+    state = state_with([tracked("a", "A"), tracked("e", "E", probe_days=3.0)])
+    block = state.blocks["b1"]
+    show(state, "a")  # a new card on show: not answered, no memory yet
+    (card,) = [item for item in block_items(state, block, START, SETTINGS) if item.word == "a"]
+    assert (card.showable, card.waiting, card.left_because) == (False, False, "spacing")
+    # no other card: an extra item, since the probe is not due (probe times are measured)
+    draw = draw_item_after(state, block, START, SETTINGS)
+    assert (draw.item, draw.reason, draw.step) == (None, "extra_ahead", 2)
+    assert draw.candidates["probes_due"] == 0
+    # its probe due: the probe item, before any extra item
+    state.words["e"].probe_due = START
+    draw = draw_item_after(state, block, START, SETTINGS)
+    assert (draw.item.word, draw.reason, draw.step) == ("e", "spacer_ahead", 2)
+    # no probe due and no extra item: nothing is decided before the card's answer
+    state.words["e"].probe_due = START + timedelta(days=3)
+    assert draw_item_after(state, block, START, SETTINGS, extra_item_can_be_drawn=False) is None
+    # deciding ahead of an answer needs the card to be held back by spacing
+    with pytest.raises(ValueError, match="spacing"):
+        draw_after_card_on_show(state, block, START, replace(SETTINGS, items_between_showings=0))
+
+
+def test_a_card_better_early_is_sent_ahead_before_any_filler_unless_it_is_due_soon():
+    state = state_with([tracked("a", "A"), tracked("b", "A"), tracked("e", "E", probe_days=0.0)])
+    block = state.blocks["b1"]
+    failed, _ = review(None, Grade.AGAIN, START, 0.80, 0.5)
+    memory, _ = review(failed, Grade.GOOD, START + timedelta(seconds=40), 0.80, 0.5)
+    state.words["b"].memory = memory
+    show(state, "a")  # a new card on show, not answered yet
+    now = memory.due - timedelta(minutes=8)  # "b" is better early, not due within the minute
+    draw = draw_item_after(state, block, now, SETTINGS)
+    assert (draw.item.word, draw.reason, draw.step) == ("b", "better_early_ahead", 3)
+    assert draw.candidates["better_early"] == 1 and draw.candidates["probes_due"] == 1
+    # due within the minute, it waits for its time as by the ordinary rule: a filler first
+    draw = draw_item_after(state, block, memory.due - timedelta(seconds=30), SETTINGS)
+    assert (draw.item.word, draw.reason, draw.step) == ("e", "spacer_ahead", 2)
+
+
+def test_after_a_filler_on_show_the_ordinary_rule_decides_and_skips_the_probe_on_show():
+    state = state_with([tracked("a", "A")] + [tracked(e, "E", probe_days=0.0) for e in "ef"])
+    block = state.blocks["b1"]
+    answer_card(state, "a", Grade.AGAIN, 0.0)
+    shown = show(state, "e", ITEM_PROBE)  # a probe item on show, not answered yet
+    draw = draw_item_after(state, block, START, SETTINGS)
+    assert draw == draw_next_item(state, block, START, SETTINGS)
+    # the card waits (spacing): the other due probe fills it, never the one on show again
+    assert (draw.item.word, draw.reason, draw.step) == ("f", "spacer", 2)
+    assert draw.candidates["probes_due"] == 1
+    assert block.on_show().id == shown and block.ahead() is None
+    show(state, "f", ITEM_PROBE)
+    assert (block.on_show().word, block.ahead().word) == ("e", "f")
+
+
+def test_a_block_end_drops_the_item_held_ahead_from_the_block():
+    state = state_with([tracked("a", "A"), tracked("b", "A")])
+    block = state.blocks["b1"]
+    answer_card(state, "a", Grade.GOOD, 0.0)
+    on_show, ahead = show(state, "b"), show(state, "a")  # the second never reached the screen
+    end = {"kind": "block_end", "time": START.isoformat(), "block": "b1", "showings": 2}
+    state.apply(end | {"reason": "left_by_reader", "cards_left": []})
+    assert [showing.id for showing in block.showings] == ["s1", on_show]
+    assert state.showings[ahead].withdrawn and not state.showings[on_show].withdrawn
+    assert block.on_show().id == on_show and block.ahead() is None
+    # a count that is not the items' is an error: more than were logged, or a finished one
+    for showings in (4, 0):
+        other = state_with([tracked("a", "A")])
+        answer_card(other, "a", Grade.GOOD, 0.0)
+        with pytest.raises(ValueError, match="on screen"):
+            other.apply(end | {"reason": "left_by_reader", "showings": showings})
+
+
 def test_a_word_whose_readings_are_reviews_is_judged_at_its_next_reading():
     """The same memory state in two words; one is read 600 seconds into the next section."""
     state = state_with(
@@ -1006,7 +1205,7 @@ def test_lines_from_the_time_of_the_cap_replay_and_their_settings_are_read_by_no
     block = state.blocks["b1"]
     now = START + timedelta(seconds=200)
     capped = {"word": "a", "reason": "cap", "can_be_shown": False, "showings_in_block": 3}
-    end = {"kind": "block_end", "time": now.isoformat(), "block": "b1"}
+    end = {"kind": "block_end", "time": now.isoformat(), "block": "b1", "showings": 3}
     state.apply(end | {"reason": "cards_left_for_after_the_reading", "cards_left": [capped]})
     assert block.ended and block.card_failures("a") == 3
     # under the rule of today the same card would be waited for: only spacing holds it back

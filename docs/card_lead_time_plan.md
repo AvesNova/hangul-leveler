@@ -208,3 +208,97 @@ has read no outcome), and without reading any outcome.
 - **What did not change.** Lane assignment, the draw of the lead, which sections count, the
   scheduler, its grades and every card's memory, and the logged outcomes. The change is by
   date and not by arm.
+
+### 2026-12-26: the word block decides each item one item ahead
+
+Made on 2026-12-26 KST at N = 9 counted sections, before the first look (look 0: the analysis
+has read no outcome), and without reading any outcome.
+
+- **What changed.** Until this change the server decided each item of a word block when the
+  answer to the item before it arrived, and the page waited for that reply before showing it.
+  With it the page holds the item after the one on show and shows it at the tap: each item is
+  decided when the answer to the item two before it arrives (the first two when the block
+  starts), while the item before it is on show and unanswered (`src/leveler/lanes/block.py`,
+  "One item ahead"; README, "The word block"). After a probe item or an extra item on show the
+  ordinary rule decides. After a card on show it decides too when another card is showable
+  (step 1): spacing holds the card on show back whatever its answer, so the draw is the same
+  for every answer. When no other card is showable the item ahead is drawn whatever the
+  answer: a card that is better early, let through by spacing and not due within the waiting
+  window, uniformly (reason `better_early_ahead`); else a due probe item, uniformly
+  (`spacer_ahead`); else an extra item (`extra_ahead`). A probe item that is not due yet is
+  never drawn. When no extra item can be had either (an empty pool, or no learner model) the
+  item is decided at the card's answer as before, and the page waits.
+- **The end of a block is decided at the answer to its last item.** When the rule gives
+  nothing after the item on show, nothing is sent after it; the page waits for the reply to
+  its answer, and at that answer the rule decides again. So a card that fell due or became
+  better early while that item was on screen is shown in the block as before the change, and
+  a block open when the change was deployed cannot end early. A block whose last item is a
+  card ends with one filler after it.
+- **What the replay says.** A replay of the log as it stood (22 blocks, 1478 card answers,
+  1812 items shown; pooled, by no lane, lead or `first_card`), each decision made on the
+  logged state at the moment it would now be made: of the 1478 decisions after a card on show,
+  1331 are the draw of step 1, 105 send a better-early card ahead, 16 a probe item and 26 an
+  extra item; the fallback never occurs (the extra pool held at least 23,574 words). Every
+  card sent ahead as better early was shown later in the same block anyway. A filler sent ahead
+  where the block really had none adds an item: 16 in all (0.9 % of the 1812 items; 0.8 a block
+  on average over the 20 blocks with a card, at most 2), 11 of them before a block's end. In 36
+  decisions the better-early card takes the place of a filler the block really showed, which
+  can save an item. The replay does not follow how one change moves the items after it.
+- **The page.** At the tap the page shows the item it holds and sends the answer in the
+  background; it is at most one item beyond what the server has taken, and an item answered
+  before then waits, marked, with "Saving…" after 0.3 seconds. Answers, corrections and Later
+  wait in one ordered outbox in the browser (separate for the dev view), sent in order and
+  again after 1 s doubling to 15 s, without limit, until the server takes them; flags have a
+  queue of their own and hold nothing back. Later closes the block at once and is sent behind
+  what waits. Once a send has failed, inside a block or while one opens, the panel says that
+  the server cannot be reached and offers to go on reading, until a send succeeds. A block
+  opens only once the outbox is empty. So an entry that keeps getting a server error (5xx) is
+  sent again without end and holds every entry behind it, and every block after it needs "Go
+  on reading" until the server is fixed; such a block is skipped with that sign on the panel.
+- **What cannot happen in normal use takes one path.** An answer, correction or Later that
+  the server refuses for good (4xx), an answer or correction this page waits on that another
+  tab sent while this page was not sending it itself, or an answer this browser cannot store,
+  shows a notice that stays until the reader dismisses it, and the block stops on this page
+  without its end: reading goes on and the block is not asked for again. The server still has
+  the block open: opening the same section's block again (a reload at its end) takes it up at
+  the item the server has on show, which can be one whose answer the server refused (it was not
+  saved) but never one whose answer it took; the next block that opens ends it as another
+  block started, and what was left in it stays due. A refused entry is dropped by the page and kept by the server, with
+  the reason, in `reader/refused_word_block_requests.jsonl` (one refused before it reaches the
+  block, for a malformed body, is only in the server's console); the entries behind it are
+  still sent in order, each handled the same way. An error once a request is recorded is a
+  server error (500), not a refusal.
+- **The first screen of every item ignores taps for 600 ms**, and any tap whose press began
+  before the item appeared; the 250 ms guard on the second screen is gone.
+- **Every lane alike.** The rule looks at the items of the block, never at the lane, the lead
+  or `first_card`, and it applies to every block from the same moment. The change is by date
+  and not by arm.
+- **What is logged.** An `item_shown` line is now written when the item is decided and sent,
+  one item before it is on screen: its time is the time of the answer to the item two before
+  it, and in the log it comes before the answer line of the item before it. When an item was
+  on screen, and for how long, is in its answer's screen times from the phone as before, so
+  `seconds_on_screen` keeps its meaning. A `block_end` line's `showings` counts the items the
+  server knows were on screen: up to the item named by Later, or the item on show when another
+  block started. An item held ahead then was not shown, and the state drops it from its block
+  (`Showing.withdrawn`): it is no showing anywhere, in the lead-time analysis neither, its word
+  is no extra word if it was an extra item, and the health check counts such items
+  (`items_held_ahead_never_shown`). The count can be wrong in two ways, both rare. An item
+  held ahead that the page did show while the answer before it never reached the server counts
+  as not shown. And when the reader goes on reading while the request that opens a block is
+  still under way, the server may open a block the page never shows: its first item counts as
+  on screen when the next block replaces it, and if that item is an extra item its word stays
+  used. In every block before this change `showings` equals the number of items shown, so no
+  line was rewritten. The reasons `better_early_ahead`, `spacer_ahead` and `extra_ahead` date
+  the change in the log.
+- **Answers that arrive late.** A card's review is timed when its answer reaches the server,
+  as before. With the end confirmed by the server, an answer normally arrives within a
+  reconnect of its tap; one that arrives late (the reader left with Later and the answer was
+  still waiting, or the phone went on reading offline) is timed at its arrival, which can put a
+  card review after a reading that really came later than it. Such answers can be found in the
+  log from the line's time against the phone's `answered_at` in its screen times.
+- **The candidate list of extra items** is rebuilt in the background after a fit or a new
+  section; until then the previous list is served, without the words the book uses now. A
+  rebuild that fails is raised at the next draw.
+- **What did not change.** Lane assignment, the draw of the lead, which sections count, the
+  scheduler and its grades, the fields of the answer and review lines and when a review is
+  timed (at the answer's arrival, as above), and every definition in this plan.

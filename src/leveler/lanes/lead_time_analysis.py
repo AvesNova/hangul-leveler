@@ -250,6 +250,8 @@ def check_log(events: Sequence[dict]) -> dict:
         "sections_of_this_design_finished": len(
             ends & {(event["book"], event["chapter"]) for event in of_this_design}
         ),
+        # decided one ahead and sent, then never on screen: the block ended first
+        "items_held_ahead_never_shown": sum(s.withdrawn for s in state.showings.values()),
     }
 
 

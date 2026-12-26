@@ -527,12 +527,14 @@ function turn(direction) {
       keepNextReady(); // again while the quiz is answered: the newest copy of what comes next
       const section = data;
       // The block waits for the page times just logged: its length follows them.
-      // After a block that showed items the server is asked once more: the next section may
-      // have been written meanwhile, and its words then get a block of their own before it.
+      // After a block that showed items and came to its end the server is asked once more: the
+      // next section may have been written meanwhile, and its words then get a block of their
+      // own before it. A block stopped by a fault is not asked for again: reading goes on.
       const wordBlock = (askAgain = true) => {
-        void openWordBlock(section, (_message, shown) => {
+        void openWordBlock(section, (message, ended) => {
           syncReadingClock();
-          if (shown && askAgain) wordBlock(false); else go();
+          if (message) flashStatus(message);
+          if (ended && askAgain) wordBlock(false); else go();
         }, queueSent());
         syncReadingClock();
       };

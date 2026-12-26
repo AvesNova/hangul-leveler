@@ -65,9 +65,14 @@
     </section>
     <section id="word-block" class="word-block" aria-label="Words" hidden>
       <p id="word-block-status" class="word-block-status" role="status"></p>
+      <button type="button" id="word-block-go-on" class="choice" hidden>Go on reading</button>
       <div id="word-block-session" class="session" hidden>
         {% include "item_screens.html" %}
       </div>
+    </section>
+    <section id="word-block-notice" class="word-block-notice" role="alert" hidden>
+      <p id="word-block-notice-text" class="word-block-notice-text"></p>
+      <button type="button" id="word-block-notice-dismiss" class="choice">OK</button>
     </section>
     <section id="end-of-text" class="end-of-text" aria-label="End of the written text" hidden>
       <p id="end-of-text-message" class="end-of-text-message" role="status"></p>

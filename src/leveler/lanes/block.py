@@ -61,7 +61,7 @@ At a decision
   - a card set aside as a leech is neither;
   - a probe item (lanes D and E) is due when its time has come.
 
-The next item:
+The next item (the ordinary rule):
   1. one of the showable cards, uniformly;
   2. else, if a card is waiting, a gap filler (time passes and an other item is shown, so the
      waiting card can come back in this block): one of the due probe items, uniformly
@@ -73,6 +73,29 @@ The next item:
      extra item) is a waiting card left for after the reading ("spacing", or
      "no_spacer_before_due" for one that was not due yet).
 Every decision starts again at step 1.
+
+One item ahead (from 2026-12-26). The page holds the item after the one on show, so that it
+appears at the tap with no wait for the server: each item is decided when the answer to the
+item two before it arrives (the first two items of a block when it starts), while the item
+before it is still on show, unanswered. The item on show counts as a showing for spacing,
+and a probe item on show is not drawn again. What follows depends on the item on show:
+  - a probe item or an extra item: its answer changes no card, so the ordinary rule decides,
+    and a decision to end the block ends it after that item is answered;
+  - a card: its answer can change what the ordinary rule gives. When another card is
+    showable (step 1) nothing does: the card on show is held back by spacing whatever its
+    grade, and the draw is that of step 1. When none is, the item ahead is drawn without the
+    card's answer: one of the cards that are better early, let through by spacing and not
+    waiting (a card due within `seconds_worth_waiting` is shown when it is due, as by the
+    ordinary rule), uniformly ("better_early_ahead"; another card's standing does not depend
+    on this card's answer); else one of the due probe items, uniformly ("spacer_ahead");
+    else an extra item ("extra_ahead"). The ordinary rule decides again after it. A probe
+    item that is not due yet is never drawn: probe times are measured. When no extra item can
+    be had either,
+    nothing is decided ahead: the item after the card is decided when its answer arrives,
+    by the ordinary rule (the page waits for it).
+The end of a block is never decided ahead. When the rule gives nothing after the item on show,
+nothing is sent after it, and at its answer the ordinary rule decides again: the block ends
+then, or goes on (a card fell due, or became better early, while the item was on screen).
 """
 
 from __future__ import annotations
@@ -102,6 +125,13 @@ SHOWN_BETTER_EARLY = "better_early"
 SHOWN_PROBE = "probe"
 SHOWN_SPACER = "spacer"  # a due probe item shown to fill the wait for a card
 SHOWN_EXTRA = "extra"  # an extra item shown to fill the wait for a card when no probe is due
+# Decided while a card is on show, unanswered, and no other card is showable: a card that is
+# better early, else a due probe item, else an extra item, so that the card's answer decides
+# nothing ahead of it.
+SHOWN_BETTER_EARLY_AHEAD = "better_early_ahead"
+SHOWN_SPACER_AHEAD = "spacer_ahead"
+SHOWN_EXTRA_AHEAD = "extra_ahead"
+SHOWN_EXTRA_REASONS = (SHOWN_EXTRA, SHOWN_EXTRA_AHEAD)  # the service draws the word of these
 
 # Why a card is not shown (again) in the block.
 LEFT_DUE_AFTER_RETURN = "due_after_return"
@@ -245,6 +275,10 @@ def card_item(
     if word.memory is None:
         if not new_card_has_started(word, block):
             return None
+        if spacing_holds_back(word.word, block, settings):  # on show, not answered yet
+            return BlockItem(
+                word.word, ITEM_CARD, SHOWN_NEW, left_because=LEFT_SPACING, probe=probe_due
+            )
         return BlockItem(word.word, ITEM_CARD, SHOWN_NEW, showable=True, probe=probe_due)
     timing = card_timing(
         word.memory, now, block.return_seconds(word.word), settings.desired_retention
@@ -275,14 +309,15 @@ def block_items(
     state: LaneState, block: Block, now: datetime, settings: LaneSettings
 ) -> list[BlockItem]:
     """Every due probe item and every card the block knows of, shown now or held back, in
-    the order words were tracked."""
+    the order words were tracked. A probe item on show (unanswered) is not due again."""
+    on_show = {showing.word for showing in block.showings if not showing.done}
     items = []
     for word in state.words.values():
         if word.lane in CARD_LANES:
             card = card_item(word, block, now, settings)
             if card is not None:
                 items.append(card)
-        elif probe_waits(word, now):
+        elif probe_waits(word, now) and word.word not in on_show:
             items.append(BlockItem(word.word, ITEM_PROBE, SHOWN_PROBE))
     return items
 
@@ -293,6 +328,70 @@ def block_generator(block: Block) -> np.random.Generator:
     return np.random.default_rng([block.seed, len(block.showings)])
 
 
+def candidate_counts(items: list[BlockItem], block: Block) -> dict[str, int]:
+    """How many items of each kind a decision saw (logged with it)."""
+    return {
+        "probes_due": sum(item.item == ITEM_PROBE for item in items),
+        "cards_with_probe_due": sum(item.probe for item in items),
+        "showable": sum(item.showable for item in items),
+        "waiting": sum(item.waiting for item in items),
+        "better_early": sum(item.early for item in items),
+        "extra_items_shown": sum(showing.item == ITEM_EXTRA for showing in block.showings),
+        "set_aside": sum(item.left_because == LEFT_LEECH for item in items),
+    }
+
+
+def draw_item_after(
+    state: LaneState,
+    block: Block,
+    now: datetime,
+    settings: LaneSettings,
+    extra_item_can_be_drawn: bool = True,
+) -> Draw | None:
+    """The item to follow the block's last one (module docstring, "One item ahead"): by the
+    ordinary rule, unless a card is on show unanswered (`draw_after_card_on_show`). None only
+    when a card is on show and nothing can be decided before its answer."""
+    on_show = block.on_show()
+    if on_show is not None and on_show.item == ITEM_CARD:
+        return draw_after_card_on_show(state, block, now, settings, extra_item_can_be_drawn)
+    return draw_next_item(state, block, now, settings, extra_item_can_be_drawn)
+
+
+def draw_after_card_on_show(
+    state: LaneState,
+    block: Block,
+    now: datetime,
+    settings: LaneSettings,
+    extra_item_can_be_drawn: bool = True,
+) -> Draw | None:
+    """The item after the card on show, decided before its answer and the same for every
+    answer: the draw of step 1 when another card is showable (spacing holds the card on show
+    back whatever its grade), else a card that is better early, let through by spacing and
+    not due within the waiting window, else a filler (a due probe item, else an extra item);
+    None when there is none (`extra_item_can_be_drawn` False, no card better early and no
+    probe item due)."""
+    if settings.items_between_showings < 1:
+        raise ValueError("deciding ahead of a card's answer needs spacing of at least one item")
+    items = block_items(state, block, now, settings)
+    candidates = candidate_counts(items, block)
+    showable = [item for item in items if item.showable]
+    # a card due within the waiting window is shown when due, as by the ordinary rule
+    early = [item for item in items if item.early and not item.waiting]
+    probes = [item for item in items if item.item == ITEM_PROBE]
+    if showable:
+        item = showable[int(block_generator(block).integers(len(showable)))]
+        return Draw(item, item.standing, 1, candidates)
+    if early:
+        item = early[int(block_generator(block).integers(len(early)))]
+        return Draw(item, SHOWN_BETTER_EARLY_AHEAD, 3, candidates)
+    if probes:
+        item = probes[int(block_generator(block).integers(len(probes)))]
+        return Draw(item, SHOWN_SPACER_AHEAD, 2, candidates)
+    if extra_item_can_be_drawn:
+        return Draw(None, SHOWN_EXTRA_AHEAD, 2, candidates)
+    return None
+
+
 def draw_next_item(
     state: LaneState,
     block: Block,
@@ -300,23 +399,15 @@ def draw_next_item(
     settings: LaneSettings,
     extra_item_can_be_drawn: bool = True,
 ) -> Draw:
-    """The next item of the block by the five steps of the module's rule, drawn with
-    `block_generator`. `extra_item_can_be_drawn` is False when the service found no word for
-    an extra item: a waiting card then gets no filler unless a probe item is due."""
+    """The next item of the block by the five steps of the module's ordinary rule, drawn
+    with `block_generator`. `extra_item_can_be_drawn` is False when the service found no word
+    for an extra item: a waiting card then gets no filler unless a probe item is due."""
     items = block_items(state, block, now, settings)
     probes = [item for item in items if item.item == ITEM_PROBE]
     showable = [item for item in items if item.showable]
     waiting = [item for item in items if item.waiting]
     early = [item for item in items if item.early]
-    candidates = {
-        "probes_due": len(probes),
-        "cards_with_probe_due": sum(item.probe for item in items),
-        "showable": len(showable),
-        "waiting": len(waiting),
-        "better_early": len(early),
-        "extra_items_shown": sum(showing.item == ITEM_EXTRA for showing in block.showings),
-        "set_aside": sum(item.left_because == LEFT_LEECH for item in items),
-    }
+    candidates = candidate_counts(items, block)
     if showable:
         step, choices = 1, showable
     elif waiting and probes:
@@ -352,7 +443,7 @@ def cards_left(state: LaneState, block: Block, now: datetime, settings: LaneSett
     reason it would have been shown for, and the card left on show unanswered as
     "on_show_unanswered"."""
     shown_in_block = {showing.word for showing in block.showings if showing.item == ITEM_CARD}
-    pending = block.pending()
+    pending = block.on_show()
     left = []
     for item in block_items(state, block, now, settings):
         if item.item != ITEM_CARD:

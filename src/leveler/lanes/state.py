@@ -27,6 +27,17 @@ takes from it only that the item was shown and finished, a card's grade and memo
 screen times. Fields that only older lines hold besides (a word's `probe_verified`, a block's
 time budget, the caps on showings and extra items, "cap" reasons) are read by nothing.
 
+Items are decided one ahead (`lanes/block.py`): an `item_shown` line is written when its item
+is decided and sent to the page, at the server's time of that decision, which is the answer to
+the item two before it (or the block's start, for its first two items); the page puts it on
+screen at the tap that answers the item before it. So a block's last `item_shown` can be of an
+item that never reached the screen: the reader left the block, or another one started, while
+it was held. Its `block_end` says how many of the block's items were put on screen
+(`showings`, counted in log order: the items the server knows were on screen); the state
+drops the rest from the block (`Showing.withdrawn`) and nothing reads them as shown; a
+withdrawn extra item's word is no extra word, so it can be drawn or assigned later. In a
+block of before 2026-12-26 every item was on screen and `showings` counts them all.
+
 The `item_shown` line of a card holds what its back showed as the word's meaning and where
 that came from (`card_back`, written by `app/card_back.py`; None for an item that is no card).
 The key was added on 2026-12-25 and no line was rewritten: a card's line without it is of a
@@ -123,7 +134,9 @@ class ExtraItem:
 
 @dataclass
 class Showing:
-    """One time an item was put on screen."""
+    """One item decided and sent to the page (`shown_at`: when it was decided, from
+    2026-12-26 one item before it is on screen). One sent ahead and never put on screen is
+    `withdrawn` when its block ends, and is then no showing of its block."""
 
     id: str
     block: str
@@ -152,6 +165,9 @@ class Showing:
     card_back: dict | None = None
     # a finished item's screens with the page visible, as the page timed them
     seconds_on_screen: float = 0.0
+    # Sent to the page ahead and never put on screen: the block ended first (its `block_end`
+    # counts the items that were). Not one of the block's showings.
+    withdrawn: bool = False
 
 
 @dataclass
@@ -214,10 +230,15 @@ class Block:
         whose grade, after any corrections, is Again."""
         return sum(showing.grade == Grade.AGAIN for showing in self.finished_cards(word))
 
-    def pending(self) -> Showing | None:
-        """The showing still on screen, if the last one was never finished."""
-        last = self.showings[-1] if self.showings else None
-        return last if last is not None and not last.done else None
+    def on_show(self) -> Showing | None:
+        """The item on screen: the first one not finished (None when every item is). The
+        items after it were decided ahead and are held by the page."""
+        return next((showing for showing in self.showings if not showing.done), None)
+
+    def ahead(self) -> Showing | None:
+        """The item decided after the one on show and held by the page, if there is one."""
+        unfinished = [showing for showing in self.showings if not showing.done]
+        return unfinished[1] if len(unfinished) > 1 else None
 
 
 class LaneState:
@@ -299,7 +320,27 @@ class LaneState:
             self.block_of_section[block.book, block.chapter] = block.id
 
     def _apply_block_end(self, event: dict) -> None:
-        self.blocks[event["block"]].ended = True
+        """The block is over; the items after the `showings` that were put on screen were
+        never on it (module docstring)."""
+        block = self.blocks[event["block"]]
+        block.ended = True
+        on_screen = event["showings"]
+        withdrawn = block.showings[on_screen:]
+        if on_screen > len(block.showings) or any(showing.done for showing in withdrawn):
+            raise ValueError(
+                f"word lanes log: block_end of {block.id} counts {on_screen} items on screen "
+                f"of {len(block.showings)} (line id {event.get('id')})"
+            )
+        del block.showings[on_screen:]
+        for showing in withdrawn:
+            showing.withdrawn = True
+            if showing.item == ITEM_EXTRA:  # never shown: its word can be drawn or assigned
+                self.extra_items.pop(showing.id, None)
+                if not any(
+                    other.item == ITEM_EXTRA and other.word == showing.word and not other.withdrawn
+                    for other in self.showings.values()
+                ):
+                    self.extra_words.discard(showing.word)
 
     def _apply_item_shown(self, event: dict) -> None:
         showing = Showing(

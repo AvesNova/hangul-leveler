@@ -252,15 +252,24 @@ def test_a_card_word_stored_under_an_identity_the_dictionary_no_longer_has_is_re
 def start_with_the_two_cards(blocks: WordBlocks) -> Step:
     """Start the block after the first section and leave the two words spelled 눈 as the only
     words with cards: in the lane whose readings are reviews, taught before their section.
+    The lanes are set once the words are assigned, before the block's first decision.
     Returns the step that shows one of them."""
-    step = blocks.start(BOOK, 0)
-    for word in blocks.state.words.values():
-        if word.word in (EYE, SNOW):
-            word.lane, word.first_card, word.lead_sections = "C", "lead", 0
-        else:
-            word.lane = "E"
-    if word_on_show(blocks, step) not in (EYE, SNOW):  # on screen when the others were taken
-        step = give(blocks, step, *GOOD)
+    assign = blocks.assign_sections
+
+    def assign_then_keep(*args):
+        assign(*args)
+        for word in blocks.state.words.values():
+            if word.word in (EYE, SNOW):
+                word.lane, word.first_card, word.lead_sections = "C", "lead", 0
+            else:
+                word.lane = "E"
+
+    blocks.assign_sections = assign_then_keep
+    try:
+        step = blocks.start(BOOK, 0)
+    finally:
+        del blocks.assign_sections
+    assert word_on_show(blocks, step) in (EYE, SNOW)
     return step
 
 
@@ -270,7 +279,8 @@ def test_the_two_words_have_separate_cards_that_show_one_spelling_and_their_own_
     assert {EYE, SNOW} <= set(blocks.state.words)  # both are tracked, each under its identity
     sent = {}  # distinct word -> the item as the page gets it
     while not step.done:
-        sent[word_on_show(blocks, step)] = step.item
+        if blocks.state.showings[step.item.showing].item == "card":  # not the fillers between
+            sent[word_on_show(blocks, step)] = step.item
         step = give(blocks, step, *GOOD)
     assert set(sent) == {EYE, SNOW}
     for word in (EYE, SNOW):

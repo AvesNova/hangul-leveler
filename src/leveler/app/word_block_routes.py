@@ -1,14 +1,19 @@
 """The word block's endpoints: JSON for the page's script (`static/word_block.js`).
 
-The server decides every item (`app/word_block.py`), so there is no plan to send ahead as
-the vocabulary quiz does: the page asks for the block's item, runs its screens with the
-quiz's screen code, posts what the reader did in one request and gets the next item. Every
-reply is one step: `{"done", "item", "previous"}`, where an item is `{"showing", "word",
-"follow_up": {"screens", "meaning", "dictionary_meaning"}}` (a quiz plan item's shape, with the
-opaque id of what is on show; `dictionary_meaning` is the word's dictionary meaning when
-`meaning` is the one the book uses, else null) and `previous` is the item answered before it
-with its two taps, for "Change the last answer". The reader's menu opens a block of what is
-due now ("study-now"); a done first step there means nothing is due.
+The server decides every item (`app/word_block.py`), one ahead of the page: the page asks
+for the block's first step, runs the item's screens with the quiz's screen code, shows the
+item held after it at the reader's last tap and posts what the reader did in one request,
+whose reply is the next step. Every reply to the block's requests (start, study-now, answer,
+correction) is one step: `{"done", "item", "next", "last", "previous"}`, where `item` is the
+item on show, `next` the item decided after it or null, `last` whether the block ends after
+`item` (`next` null and `last` false: the item after it is decided at its answer, and the
+page waits for that reply), and `previous` the item answered before `item` with its two taps,
+for "Change the last answer". An item is `{"showing", "word", "follow_up": {"screens",
+"meaning", "dictionary_meaning"}}` (a quiz plan item's shape, with the opaque id of the
+showing; `dictionary_meaning` is the word's dictionary meaning when `meaning` is the one the
+book uses, else null). The reader's menu opens a block of what is due now ("study-now"); a
+done first step there means nothing is due. An answer, correction or Later the block refuses
+(404, 422) is kept on record (`WordBlocks.refuse`); the page drops it and says so.
 """
 
 from __future__ import annotations
@@ -76,6 +81,13 @@ def word_blocks_of(request: Request) -> WordBlocks:
     return state.dev_word_blocks if request.url.path.startswith("/dev/") else state.word_blocks
 
 
+def refused(blocks: WordBlocks, action: str, body, status: int, reason: str) -> HTTPException:
+    """Keep a refused answer, correction or Later on record (`WordBlocks.refuse`) and return the
+    error for the page, which shows it and closes the block."""
+    blocks.refuse(action, body.model_dump(), reason)
+    return HTTPException(status_code=status, detail=reason)
+
+
 def step_reply(step: Step) -> JSONResponse:
     return JSONResponse(step.to_dict(), headers=PRIVATE)
 
@@ -99,29 +111,31 @@ def study_now(request: Request, book: BookId, chapter: int, body: StudyNowBody):
 
 @router.post("/word-block/answer")
 def answer_item(request: Request, body: AnswerBody):
-    """Record the item on show as answered; the reply is the next item. Sending the same
-    answer again is harmless: it is recorded once and gets the same reply."""
+    """Record the item on show as answered; the reply is the next step. Sending the same
+    answer again is harmless: it is recorded once and gets the step as it stands."""
+    blocks = word_blocks_of(request)
     try:
         times = ScreenTimes.from_dict(body.screen_times.model_dump())
-        step = word_blocks_of(request).answer(body.showing, body.answer, body.self_grade, times)
+        step = blocks.answer(body.showing, body.answer, body.self_grade, times)
     except UnknownShowing as error:
-        raise HTTPException(status_code=404, detail="Nothing is on show") from error
+        raise refused(blocks, "answer", body, 404, "Nothing is on show") from error
     except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        raise refused(blocks, "answer", body, 422, str(error)) from error
     return step_reply(step)
 
 
 @router.post("/word-block/correction")
 def correct_item(request: Request, body: CorrectionBody):
-    """Record a change to a tap of the item answered last ("Change the last answer").
-    Sending the same correction again is harmless."""
+    """Record a change to a tap of the item answered last ("Change the last answer"); the
+    reply is the block's step as it stands. Sending the same correction again is harmless."""
+    blocks = word_blocks_of(request)
     try:
-        word_blocks_of(request).correct(body.showing, body.field, body.new, body.number, body.time)
+        step = blocks.correct(body.showing, body.field, body.new, body.number, body.time)
     except UnknownShowing as error:
-        raise HTTPException(status_code=404, detail="No such item") from error
+        raise refused(blocks, "correction", body, 404, "No such item") from error
     except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    return JSONResponse({"recorded": True}, headers=PRIVATE)
+        raise refused(blocks, "correction", body, 422, str(error)) from error
+    return step_reply(step)
 
 
 @router.post("/word-block/flag")
@@ -140,9 +154,13 @@ def flag_item(request: Request, body: FlagBody):
 
 @router.post("/word-block/later")
 def leave_block(request: Request, body: ShowingBody):
-    """Go on reading now: the block ends and what is left stays due."""
+    """Go on reading now, with `showing` the last item on screen: the block ends and what is
+    left stays due."""
+    blocks = word_blocks_of(request)
     try:
-        step = word_blocks_of(request).leave(body.showing)
+        step = blocks.leave(body.showing)
     except UnknownShowing as error:
-        raise HTTPException(status_code=404, detail="Nothing is on show") from error
+        raise refused(blocks, "later", body, 404, "Nothing is on show") from error
+    except ValueError as error:
+        raise refused(blocks, "later", body, 422, str(error)) from error
     return step_reply(step)

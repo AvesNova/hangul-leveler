@@ -14,6 +14,10 @@ export const storage = {
   write(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* memory copy still works */ }
   },
+  // For a queue with no copy in memory: a write that fails throws.
+  writeOrThrow(key, value) {
+    localStorage.setItem(key, JSON.stringify(value));
+  },
   remove(key) {
     try { localStorage.removeItem(key); } catch { /* nothing to remove */ }
   },

@@ -239,6 +239,54 @@ draw is random and seeded, so the log reproduces it. The next item:
 4. else a due probe item (every due probe item is shown before a block ends);
 5. else the block ends.
 
+The page holds one item ahead, so the next item appears at the tap with no wait for the
+server (from 2026-12-26; `block.py`, "One item ahead"). Each item is decided when the answer to
+the item two before it arrives (the first two when the block starts), while the item before it
+is still on show, unanswered; the item on show counts as a showing for spacing. After a probe
+item or an extra item on show the rule above decides. After a card on show it decides too when
+another card is showable (step 1); when none is, the item ahead is drawn whatever the card's
+answer turns out to be: a card that is better early, let through by spacing and not due within
+the minute, uniformly (`better_early_ahead`); else a due probe item, uniformly
+(`spacer_ahead`); else an extra item (`extra_ahead`). A probe item that is not due yet is never
+drawn. When no extra item can be had either, the item after the card is decided at its answer
+and the page waits.
+
+The end of a block is never decided ahead: when the rule gives nothing after the item on show,
+nothing is sent after it, and the page waits for the reply to its answer. At that answer the
+rule decides again, so a card that fell due or became better early while the item was on screen
+is still shown in the block. A block whose last item is a card so ends with one filler after it.
+
+On the page (`static/word_block_flow.js`, tested with Node in `tests/js`) the answer is sent in
+the background. The page shows at most one item beyond what the server has taken: an item
+answered before the reply to the answer before it came waits, its button marked and "Saving…"
+shown after 0.3 seconds, and meanwhile two answers can be stored unsent. Answers, corrections
+and "Later" wait in one ordered outbox in localStorage (the real reader and the dev view each
+have their own), kept by id so that two tabs keep each other's entries, and are sent in order,
+again after 1 s, doubling to 15 s, without limit, until the server takes them; the server takes
+a repeated one once. Flags have a queue of their own and never hold anything back. Once a send
+has failed, the panel says "The server cannot be reached. Trying again…" and offers "Go on
+reading" (Later), inside a block as while one opens, until a send succeeds. "Later" closes the
+block at once and is sent behind what waits. A block opens only once the outbox is empty. So an
+entry that keeps failing with a server error (5xx) holds every entry behind it, and every block
+after it needs "Go on reading", until the server is fixed; it is never dropped.
+
+Three things do not happen in normal use and take one loud path: a notice that stays at the
+top of the page (over a later panel too) until OK dismisses it, and the block stops on this
+page without its end. Reading goes on and the block is not asked for again. The server still
+has it open: opening the same section's block again (a reload at its end) takes it up at the
+item the server has on show, which can be one whose answer the server refused (it was not
+saved) but never one whose answer it took; the next block that opens ends it as another block
+started, and what was left in it stays due. One of the three is
+an answer, correction or Later the server refuses for good (4xx): the page drops it, the server
+keeps it in `refused_word_block_requests.jsonl` beside the word-lanes log with the reason (a
+malformed request is refused before it reaches the block, and only the server's console says
+why), and the entries behind it are still sent in order, each handled the same way. An error
+once the request has been recorded is a server error (500), not a refusal. Another is an answer
+or correction this page waits on that another tab sent, while this page is not sending it
+itself: the notice says the cards were continued elsewhere. The last is an answer this browser
+cannot store (storage is the only copy of what waits): it is not shown as answered and the
+notice says so. A flag the server refuses is let go.
+
 An extra item is a word that is not tracked, drawn uniformly from the quiz-bank words that
 occur nowhere in the book and were never an extra item, and shown like any item (for three in
 ten with the reveal). Its answer
@@ -247,13 +295,24 @@ word, and its word is never assigned to a lane later. A block shows as many as i
 take; only when no word can be drawn (the pool is empty, or there is no learner model to list
 it with) is a waiting card left for after the reading.
 
-Each `item_shown` line says why the item was shown (`new`, `due`, `better_early`, `probe`,
-`spacer`, `extra`), at which step, how many items of each kind the decision saw, the card's
+Each `item_shown` line is written when the item is decided and sent to the page (from
+2026-12-26: at the answer to the item two before it, so its time, the state's
+`Showing.shown_at`, is one item earlier than the item appears, and the line comes before the
+answer to the item before it); when it was on screen is in its answer's screen times, from the
+phone. It says why the item was shown (`new`, `due`, `better_early`, `probe`, `spacer`,
+`extra`, `better_early_ahead`, `spacer_ahead`, `extra_ahead`), at which step, how many items of each kind the decision saw, the card's
 due time and its recall now and at its next opportunity, and for an extra item the draw of its
 word; each `block_end` line lists the cards not shown again, each with its reason
 (`due_after_return`, `closer_after_reading`, `spacing`, `no_spacer_before_due`, `leech`; `cap`
 in blocks from the time a card was shown three times at most), its showings and failures in the
-block, and the same numbers.
+block, and the same numbers. Its `showings` counts the items the server knows were put on
+screen: up to the item the reader left on ("Later"), or the item on show when another block
+started. An item held ahead then was not shown, and the state drops it from the block
+(`Showing.withdrawn`), so it counts as no showing anywhere, the lead-time analysis included;
+a withdrawn extra item's word stays free to be drawn or assigned. An item held ahead that the
+page did show while the answer before it never reached the server also counts as not shown;
+and a block the server opened while the reader went on reading (the opening request was still
+under way) counts its first item as shown when the next block replaces it.
 
 Every command takes `--json`. `FILE` may be
 `-` to read from stdin.
@@ -479,6 +538,11 @@ uv run ruff check . && uv run ruff format --check . && uv run pytest
 The tests use only committed data. They do not need the gitignored full Kimchi
 list. `kiwipiepy` is pinned exactly because a different Kiwi model can change
 the scores.
+
+The suite also needs `node` on the path (tested with Node 22.22): the word block page's
+exchange with the server (`static/word_block_flow.js`) is tested in JavaScript
+(`tests/js`, Node's own test runner, no packages), run by `tests/test_word_block_page.py`.
+Without `node` that test fails; it is not skipped.
 
 A test run has a memory budget: `PEAK_MEMORY_BUDGET_MEBIBYTES` in `tests/conftest.py`,
 2300 MiB of resident memory for the pytest process (a full run peaks near 1500 MiB, about

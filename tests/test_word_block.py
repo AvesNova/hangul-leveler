@@ -20,12 +20,12 @@ from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.reader import revision
 from leveler.app.settings import AppSettings
-from leveler.app.word_block import Step, WordBlocks
+from leveler.app.word_block import REFUSED_FILE, Step, WordBlocks
 from leveler.app.word_candidates import WordCandidates
 from leveler.books.blocks import page_group_count
 from leveler.books.word_record import SectionRecord, save_record
 from leveler.lanes.assignment import Candidate
-from leveler.lanes.block import block_generator, draw_next_item, recall_at
+from leveler.lanes.block import block_generator, draw_item_after, draw_next_item, recall_at
 from leveler.lanes.lead_time_analysis import check_log
 from leveler.lanes.memory import fuzz_delta, review
 from leveler.lanes.settings import LaneSettings
@@ -56,6 +56,7 @@ GOOD = ("known", "known")
 HARD = ("guess", "known")
 AGAIN = ("unknown", "unknown")
 FAMILIAR = ("familiar", "unknown")  # Again too: familiar is no claim to know the meaning
+ANSWER_KINDS = ("card_answer", "probe_answer", "extra_answer")
 
 
 class Clock:
@@ -280,16 +281,29 @@ def read_page(
     return shown
 
 
-def block_with_cards_of(blocks: WordBlocks, count: int) -> tuple[Step, list[str]]:
-    """Start the first block and leave `count` lane A words as the only words with cards.
-    Returns the step that shows one of them, and the words."""
-    step = blocks.start(BOOK, 0)
-    keep = words_of(blocks, "A")[:count]
-    for word in blocks.state.words.values():
-        if word.word not in keep:
-            word.lane = "E"
-    if word_on_show(blocks, step) not in keep:  # the item on screen when the others were taken away
-        step = give(blocks, step, *GOOD)
+def block_with_cards_of(blocks: WordBlocks, count: int, prepare=None) -> tuple[Step, list[str]]:
+    """Start the first block with `count` lane A words as the only words with cards: the others
+    are taken out once the words are assigned, before the block's first decision, and so is
+    whatever `prepare(kept words)` changes. Returns the step that shows one of them (with the
+    item decided after it), and the words."""
+    assign = blocks.assign_sections
+    keep: list[str] = []
+
+    def assign_then_keep(*args):
+        assign(*args)
+        keep.extend(words_of(blocks, "A")[:count])
+        for word in blocks.state.words.values():
+            if word.word not in keep:
+                word.lane = "E"
+        if prepare is not None:
+            prepare(keep)
+
+    blocks.assign_sections = assign_then_keep
+    try:
+        step = blocks.start(BOOK, 0)
+    finally:
+        del blocks.assign_sections
+    assert word_on_show(blocks, step) in keep
     return step, keep
 
 
@@ -479,8 +493,12 @@ def test_a_block_shows_new_cards_once_when_known_and_lanes_d_and_e_never(blocks)
     expected = {
         word.word for word in state.words.values() if word.lane in "ABC" and card_started(word, 0)
     }
-    assert set(shown) == expected and len(shown) == len(expected)
-    assert not {state.words[word].lane for word in shown} & {"D", "E"}
+    cards = [word for word in shown if word in state.words]
+    assert set(cards) == expected and len(cards) == len(expected)
+    assert not {state.words[word].lane for word in cards} & {"D", "E"}
+    # the last card had no other card to come after it: while it was on show an extra item
+    # was decided, which the block ends after (no probe is due)
+    assert shown[:-1] == cards and shown_lines(blocks)[-1] == ("extra", "extra_ahead")
     answers = logged(blocks, "card_answer")
     assert {answer["grade"] for answer in answers} == {"GOOD"}
     for answer in answers:
@@ -497,7 +515,7 @@ def test_a_block_shows_new_cards_once_when_known_and_lanes_d_and_e_never(blocks)
     # every card shown is listed with why it is not shown again: due long after the return
     assert {card["word"] for card in end["cards_left"]} == expected
     assert {card["reason"] for card in end["cards_left"]} == {"due_after_return"}
-    for shown_event in logged(blocks, "item_shown"):
+    for shown_event in logged(blocks, "item_shown")[:-1]:
         assert shown_event["reason"] == "new" and shown_event["due"] is None
         assert (shown_event["answer_scale"], shown_event["with_reveal"]) == (FOUR_BUTTONS, True)
         assert shown_event["probe"] is False and "format" not in shown_event
@@ -544,8 +562,10 @@ def test_failed_cards_come_back_spaced_by_two_other_items_until_they_are_set_asi
         assert answer["memory_after"]["interval_days"] * 86400 < 60  # no minimum interval
     again = [event for event in logged(blocks, "item_shown") if event["memory"] is not None]
     assert {event["reason"] for event in again} <= {"due", "better_early"}
-    # the last cards had no other card left to space them: extra items did
-    assert shown_lines(blocks)[-2:] == [("extra", "extra"), ("card", "due")]
+    # the last cards had no other card left to space them: extra items did, and one was
+    # decided while the last card was on show, which the block ends after
+    assert ("extra", "extra") in shown_lines(blocks)
+    assert shown_lines(blocks)[-2:] == [("card", "due"), ("extra", "extra_ahead")]
     assert len(logged(blocks, "card_set_aside")) == cards
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "cards_left_for_after_the_reading"
@@ -560,7 +580,6 @@ def test_failed_cards_come_back_spaced_by_two_other_items_until_they_are_set_asi
 def test_a_card_failed_seven_times_keeps_coming_back_and_the_eighth_failure_sets_it_aside(blocks):
     step, (keep,) = block_with_cards_of(blocks, 1)
     block = blocks.state.blocks[blocks.state.block_of_section[BOOK, 0]]
-    before = len(logged(blocks, "item_shown")) - 1
     shown = []
     for failures in range(1, 8):
         while word_on_show(blocks, step) != keep:  # the fillers: nothing else is left
@@ -573,23 +592,28 @@ def test_a_card_failed_seven_times_keeps_coming_back_and_the_eighth_failure_sets
         assert not step.done and word_on_show(blocks, step) != keep
         assert block.card_failures(keep) == failures
     assert shown.count(keep) == 7 and not logged(blocks, "card_set_aside")
-    # two extra items between any two showings, each a word of its own
-    assert [index for index, word in enumerate(shown) if word == keep] == list(range(0, 19, 3))
-    assert len(set(shown)) == 13
-    lines = logged(blocks, "item_shown")[before:]
-    assert [(line["item"], line["reason"]) for line in lines[:4]] == [
+    # extra items between any two showings, each a word of its own: one decided while the
+    # card is on show, then as many as spacing and its due time take. The first failure is
+    # due 35 seconds later, so it takes three; a repeated failure is due at once, so two.
+    assert [index for index, word in enumerate(shown) if word == keep] == [0, *range(4, 20, 3)]
+    assert len(set(shown)) == 14
+    lines = logged(blocks, "item_shown")
+    assert [(line["item"], line["reason"]) for line in lines[:5]] == [
         ("card", "new"),
+        ("extra", "extra_ahead"),
         ("extra", "extra"),
         ("extra", "extra"),
         ("card", "due"),
     ]
+    # the last decision: after the filler decided while the seventh showing was on show
+    assert (lines[-2]["reason"], lines[-1]["reason"]) == ("extra_ahead", "extra")
     assert lines[-1]["candidates"] == {
         "probes_due": 0,
         "cards_with_probe_due": 0,
         "showable": 0,
         "waiting": 1,
         "better_early": 0,
-        "extra_items_shown": 12,
+        "extra_items_shown": 14,
         "set_aside": 0,
     }
     for _ in range(2):  # the two fillers before the eighth showing
@@ -599,7 +623,10 @@ def test_a_card_failed_seven_times_keeps_coming_back_and_the_eighth_failure_sets
     memory_before = blocks.state.words[keep].memory
     blocks.now.tick(seconds=20)
     failed_at = blocks.now()
-    assert give(blocks, step, *AGAIN).done  # the eighth failure: no filler, the block ends
+    # the eighth failure: the filler decided while it was on show is the block's last item
+    step = give(blocks, step, *AGAIN)
+    assert step.last and step.next_item is None and logged(blocks, "card_set_aside")
+    assert give(blocks, step, *FAMILIAR).done
 
     memory = blocks.state.words[keep].memory
     expected, _ = review(memory_before, Grade.AGAIN, failed_at, 0.80, 0.5)
@@ -618,8 +645,7 @@ def test_a_card_failed_seven_times_keeps_coming_back_and_the_eighth_failure_sets
     assert (left["word"], left["reason"], left["can_be_shown"]) == (keep, "leech", False)
     assert (left["showings_in_block"], left["failures_in_block"]) == (8, 8)
     assert left["due"] == memory.due.isoformat()
-    assert end["left"]["due_cards"] == 0  # due 36 seconds after the failure, as ever
-    assert len(logged(blocks, "item_shown")) - before == 8 + 14
+    assert len(logged(blocks, "item_shown")) == 8 + 16 == end["showings"]
 
     # the state rebuilt from the log sets it aside too
     replayed = LaneState.from_log(blocks.log)
@@ -648,9 +674,12 @@ def test_a_typical_new_card_fails_comes_back_when_due_and_then_waits_for_hours(b
     failed = word_on_show(blocks, step)
     policy = answers_in_turn(failed, [AGAIN, GOOD])
     shown = run_block(blocks, step, policy, seconds_per_item=20.0)
-    # two other items, forty seconds: the failed card (interval 36 seconds) is due
-    assert shown[0] == shown[3] == failed and len(shown) == 4
-    back = logged(blocks, "item_shown")[-1]
+    # the two other cards; while the third is on show the failed card (interval 35 seconds)
+    # is not due yet, so an extra item comes next, and after it the failed card is due. The
+    # last card on show gets an extra item after it too, and the block ends there.
+    assert shown[0] == shown[4] == failed and len(shown) == 6
+    assert [shown_lines(blocks)[index] for index in (3, 5)] == [("extra", "extra_ahead")] * 2
+    back = logged(blocks, "item_shown")[4]
     assert (back["word"], back["reason"]) == (failed, "due")
     assert datetime.fromisoformat(back["due"]) <= datetime.fromisoformat(back["time"])
     assert back["candidates"] == {
@@ -659,14 +688,14 @@ def test_a_typical_new_card_fails_comes_back_when_due_and_then_waits_for_hours(b
         "showable": 1,
         "waiting": 0,
         "better_early": 0,
-        "extra_items_shown": 0,
+        "extra_items_shown": 1,
         "set_aside": 0,
     }
     assert back["step"] == 1 and back["return_seconds"] == 1800.0
     assert back["recall_now"] < 0.80 and back["expected_return_seconds"] == 1800.0
     # answered Good, it is due hours later: after the return, half an hour away
     memory = blocks.state.words[failed].memory
-    assert timedelta(hours=5) < memory.due - blocks.now() < timedelta(hours=8)
+    assert timedelta(hours=5) < memory.due - blocks.now() < timedelta(hours=10)
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "nothing_left" and end["expected_return_seconds"] == 1800.0
     assert {card["word"] for card in end["cards_left"]} == set(keep)
@@ -722,31 +751,41 @@ def shown_lines(blocks: WordBlocks, after: int = 0) -> list[tuple[str, str]]:
 
 def test_a_single_failed_card_gets_extra_items_until_it_can_be_shown_again(blocks, app):
     step, (keep,) = block_with_cards_of(blocks, 1)
-    before = len(logged(blocks, "item_shown"))
     pool = blocks.candidates.out_of_text(None, set(blocks.state.words))
+    # decided at the block's start, while the card was on show: no other card, no probe due
+    assert step.next_item is not None and not step.last
     blocks.now.tick(seconds=20)
-    step = give(blocks, step, *AGAIN)  # due 36 seconds later; no probe is due
+    step = give(blocks, step, *AGAIN)  # due 35 seconds later; no probe is due
     shown = [keep]
-    for _ in range(2):  # two other items, forty seconds: spaced, and due
+    while word_on_show(blocks, step) != keep:  # spaced by two items, then until it is due
         shown.append(word_on_show(blocks, step))
         blocks.now.tick(seconds=20)
         step = give(blocks, step, *FAMILIAR)
-    shown.append(word_on_show(blocks, step))
-    assert shown[3] == keep and len(set(shown)) == 3  # never the same word twice running
-    assert shown_lines(blocks, before) == [("extra", "extra")] * 2 + [("card", "due")]
-    first, second = logged(blocks, "item_shown")[before : before + 2]
-    assert (first["step"], first["lane"], first["memory"]) == (2, None, None)
-    assert first["candidates"] == {
-        "probes_due": 0,
-        "cards_with_probe_due": 0,
-        "showable": 0,
-        "waiting": 1,
-        "better_early": 0,
-        "extra_items_shown": 0,
-        "set_aside": 0,
-    }
-    # the word: not tracked, drawn uniformly from the out-of-text words, never drawn again
-    for number, line in enumerate((first, second)):
+    shown.append(keep)
+    assert len(shown) == 5 and len(set(shown)) == 4  # never the same word twice running
+    assert shown_lines(blocks) == [
+        ("card", "new"),
+        ("extra", "extra_ahead"),
+        ("extra", "extra"),
+        ("extra", "extra"),
+        ("card", "due"),
+        ("extra", "extra_ahead"),  # decided as the card came back on show
+    ]
+    blocks.now.tick(seconds=5)
+    step = give(blocks, step, *GOOD)
+    assert step.last  # the extra item decided while the card was on show is the last
+    blocks.now.tick(seconds=5)
+    assert give(blocks, step, *FAMILIAR).done
+    lines = [line for line in logged(blocks, "item_shown") if line["item"] == "extra"]
+    # an extra item decided while the card is on show saw it neither showable nor waiting;
+    # the ordinary rule after it saw it waiting
+    nothing = dict.fromkeys(("probes_due", "cards_with_probe_due", "showable", "waiting"), 0)
+    nothing |= {"better_early": 0, "extra_items_shown": 0, "set_aside": 0}
+    assert lines[0]["candidates"] == nothing
+    assert lines[1]["candidates"] == nothing | {"waiting": 1, "extra_items_shown": 1}
+    for number, line in enumerate(lines):
+        assert (line["step"], line["lane"], line["memory"]) == (2, None, None)
+        # the word: not tracked, drawn uniformly from the out-of-text words, never drawn again
         extra = line["extra"]
         assert extra["word"] == line["word"] and line["word"] not in blocks.state.words
         assert extra["pool_size"] == len(pool) - number
@@ -757,21 +796,21 @@ def test_a_single_failed_card_gets_extra_items_until_it_can_be_shown_again(block
         assert extra["with_reveal_probability"] == (0.30 if line["with_reveal"] else 0.70)
         assert "verified" not in extra and "with_reveal" not in extra
         assert (line["answer_scale"], line["probe"]) == (FOUR_BUTTONS, False)
-    assert first["word"] in {c.word for c in pool} and blocks.state.extra_words == set(shown[1:3])
+    words = [line["word"] for line in lines]
+    assert words[0] in {c.word for c in pool} and blocks.state.extra_words == set(words)
+    assert words[:3] == shown[1:4]
     answers = logged(blocks, "extra_answer")
-    assert [answer["word"] for answer in answers] == shown[1:3]
-    blocks.now.tick(seconds=5)
-    assert give(blocks, step, *GOOD).done
+    assert [answer["word"] for answer in answers] == words
     end = logged(blocks, "block_end")[0]
-    assert end["reason"] == "nothing_left"
+    assert end["reason"] == "nothing_left" and end["showings"] == 6
     assert [card["reason"] for card in end["cards_left"]] == ["due_after_return"]
     # its answers are quiz evidence like any other, and say where they come from
     evidence = read_log(app.state.settings.observations).observations
     extras = [o for o in evidence if o.source.startswith("word-block-extra/")]
     # each names the spelling that was shown and the distinct word it is evidence about
-    assert [o.word for o in extras] == [blocks.spelling(word) for word in shown[1:3]]
-    assert [o.distinct_word for o in extras] == shown[1:3]
-    for observation, answer, line in zip(extras, answers, (first, second), strict=True):
+    assert [o.word for o in extras] == [blocks.spelling(word) for word in words]
+    assert [o.distinct_word for o in extras] == words
+    for observation, answer, line in zip(extras, answers, lines, strict=True):
         assert observation.id == answer["observation"] == f"word-block-extra-{line['showing']}"
         assert observation.kind == "vocabulary_answer" and observation.answer == "familiar"
         assert observation.answer_scale == FOUR_BUTTONS == answer["answer_scale"]
@@ -792,8 +831,10 @@ def test_a_single_failed_card_gets_extra_items_until_it_can_be_shown_again(block
 
 
 def test_a_single_failed_card_is_left_with_reason_spacing_when_no_filler_can_be_had(blocks):
-    step, (keep,) = block_with_cards_of(blocks, 1)
-    without_extra_items(blocks)
+    step, (keep,) = block_with_cards_of(blocks, 1, lambda keep: without_extra_items(blocks))
+    # nothing could be decided ahead of the card's answer: no other card, no probe due and
+    # no extra item, so the next item is decided at the answer (the page waits for it)
+    assert step.next_item is None and not step.last
     blocks.now.tick(seconds=3)
     assert give(blocks, step, *AGAIN).done  # the reading is the spacer
     assert [event["word"] for event in logged(blocks, "item_shown")].count(keep) == 1
@@ -814,14 +855,14 @@ def test_extra_items_have_no_limit_and_about_three_in_ten_have_a_reveal(blocks):
     """With a clock that stands still a failed card never falls due: extra items go on, far
     past the twenty a block once showed at most, until the card is due."""
     step, (keep,) = block_with_cards_of(blocks, 1)
-    before = len(logged(blocks, "item_shown"))
     step = give(blocks, step, *AGAIN)
     sent = []
     for _ in range(45):
         assert not step.done and word_on_show(blocks, step) != keep
         sent.append(step.to_dict()["item"])
         step = give(blocks, step, *GOOD)
-    lines = logged(blocks, "item_shown")[before:-1]
+    # the extra items on show in turn; the first was decided while the card was on show
+    lines = logged(blocks, "item_shown")[1:46]
     assert [line["item"] for line in lines] == ["extra"] * 45
     assert [line["candidates"]["extra_items_shown"] for line in lines] == list(range(45))
     words = [line["word"] for line in lines]
@@ -829,13 +870,16 @@ def test_extra_items_have_no_limit_and_about_three_in_ten_have_a_reveal(blocks):
     assert "extra_items_per_block" not in logged(blocks, "block_start")[0]["settings"]
     assert "showings_per_card_per_block" not in logged(blocks, "block_start")[0]["settings"]
     assert logged(blocks, "block_start")[0]["settings"]["leech_failures_per_block"] == 8
-    # time passes: after one more filler the card is due, and shown
+    # time passes: the card is due, and decided after the filler already on show
     blocks.now.tick(seconds=40)
     step = give(blocks, step, *GOOD)
+    assert word_on_show(blocks, step) != keep and step.next_item.word == blocks.spelling(keep)
+    step = give(blocks, step, *GOOD)
     assert word_on_show(blocks, step) == keep and step.item.screens == WITH_REVEAL
-    assert give(blocks, step, *GOOD).done
+    step = give(blocks, step, *GOOD)
+    assert step.last and give(blocks, step, *GOOD).done
     end = logged(blocks, "block_end")[0]
-    assert end["reason"] == "nothing_left" and end["showings"] == before + 47
+    assert end["reason"] == "nothing_left" and end["showings"] == 1 + 47 + 1 + 1
     # what the page got: the one item, with a reveal for about three in ten
     shapes = Counter()
     for item, line in zip(sent, lines, strict=True):
@@ -853,60 +897,71 @@ def test_extra_items_have_no_limit_and_about_three_in_ten_have_a_reveal(blocks):
 
 
 def test_a_card_due_in_forty_seconds_gets_fillers_until_it_is_due(blocks):
-    step, (keep,) = block_with_cards_of(blocks, 1)
-    (probed,) = make_probes_due(blocks, 1, [keep])
-    before = len(logged(blocks, "item_shown"))
+    probed = set()
+    step, (keep,) = block_with_cards_of(
+        blocks, 1, lambda keep: probed.update(make_probes_due(blocks, 1, keep))
+    )
     blocks.now.tick(seconds=10)
     failed_at = blocks.now()
-    step = give(blocks, step, *AGAIN)  # due 36 seconds later
+    step = give(blocks, step, *AGAIN)  # due 35 seconds later
     shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=10.0)
-    lines = logged(blocks, "item_shown")[before:]
-    # the due probe first, then extra items: two fillers for the spacing, two more for the time
+    lines = logged(blocks, "item_shown")[1:]
+    # the due probe first (decided while the new card was on show), then extra items until the
+    # card is due; each is decided one item before it is shown, so the card is decided at the
+    # answer to the last-but-one filler, 40 seconds after the failure
     assert [(line["item"], line["reason"]) for line in lines] == [
-        ("probe", "spacer"),
+        ("probe", "spacer_ahead"),
+        ("extra", "extra"),
         ("extra", "extra"),
         ("extra", "extra"),
         ("extra", "extra"),
         ("card", "due"),
+        ("extra", "extra_ahead"),
     ]
-    assert shown[0] == probed and shown[-1] == keep and len(set(shown)) == 5
-    assert [line["candidates"]["waiting"] for line in lines[:4]] == [1] * 4
-    assert [line["step"] for line in lines] == [2, 2, 2, 2, 1]
-    assert datetime.fromisoformat(lines[-1]["time"]) == failed_at + timedelta(seconds=40)
+    assert {shown[0]} == probed and shown[-2] == keep and len(set(shown)) == 7
+    assert [line["candidates"]["waiting"] for line in lines[:5]] == [0, 1, 1, 1, 1]
+    assert [line["step"] for line in lines] == [2, 2, 2, 2, 2, 1, 2]
+    assert datetime.fromisoformat(lines[-2]["time"]) == failed_at + timedelta(seconds=40)
     assert logged(blocks, "block_end")[0]["reason"] == "nothing_left"
 
 
 def test_probes_fill_the_wait_before_any_extra_item_and_the_rest_come_at_the_end(blocks):
-    step, (keep,) = block_with_cards_of(blocks, 1)
-    probed = make_probes_due(blocks, 4, [keep])
-    before = len(logged(blocks, "item_shown"))
+    probed = set()
+    step, (keep,) = block_with_cards_of(
+        blocks, 1, lambda keep: probed.update(make_probes_due(blocks, 4, keep))
+    )
     blocks.now.tick(seconds=20)
     step = give(blocks, step, *AGAIN)
     shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=20.0)
-    assert shown[2] == keep and set(shown) == probed | {keep}
-    assert shown_lines(blocks, before) == [
+    assert shown[3] == keep and set(shown) == probed | {keep} and len(shown) == 5
+    # a due probe is the filler decided while a card is on show; the last one is shown so
+    assert shown_lines(blocks, 1) == [
+        ("probe", "spacer_ahead"),
         ("probe", "spacer"),
         ("probe", "spacer"),
         ("card", "due"),
-        ("probe", "probe"),
-        ("probe", "probe"),
+        ("probe", "spacer_ahead"),
     ]
-    assert [line["step"] for line in logged(blocks, "item_shown")[before:]] == [2, 2, 1, 4, 4]
+    assert [line["step"] for line in logged(blocks, "item_shown")[1:]] == [2, 2, 2, 1, 2]
     assert not blocks.state.extra_items and not logged(blocks, "extra_answer")
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "nothing_left" and end["left"]["probes"] == 0
 
 
 def test_every_due_probe_is_shown_and_no_extra_item_when_no_card_is_waiting(blocks):
-    step, (keep,) = block_with_cards_of(blocks, 1)
-    probed = make_probes_due(blocks, 3, [keep])
-    before = len(logged(blocks, "item_shown"))
+    probed = set()
+    step, (keep,) = block_with_cards_of(
+        blocks, 1, lambda keep: probed.update(make_probes_due(blocks, 3, keep))
+    )
     shown = run_block(blocks, step, lambda word: GOOD, seconds_per_item=2.0)
     assert shown == [keep, *shown[1:]] and set(shown[1:]) == probed
-    lines = logged(blocks, "item_shown")[before:]
+    lines = logged(blocks, "item_shown")[1:]
+    # the first decided while the card was on show; a probe item on show is not due again
     assert [(line["item"], line["reason"], line["step"]) for line in lines] == [
-        ("probe", "probe", 4)
-    ] * 3
+        ("probe", "spacer_ahead", 2),
+        ("probe", "probe", 4),
+        ("probe", "probe", 4),
+    ]
     assert [line["candidates"]["probes_due"] for line in lines] == [3, 2, 1]
     assert not blocks.state.extra_items
     end = logged(blocks, "block_end")[0]
@@ -918,7 +973,7 @@ def test_a_word_that_was_an_extra_item_is_never_assigned_to_a_lane(blocks, app):
     step = give(blocks, step, *AGAIN)
     run_block(blocks, step, lambda word: GOOD, seconds_per_item=20.0)
     extras = blocks.state.extra_words
-    assert len(extras) == 2
+    assert len(extras) == 4
     asked_with = []
     out_of_text = blocks.candidates.out_of_text
 
@@ -971,7 +1026,7 @@ def test_extra_items_of_the_dev_view_are_no_evidence(app, lexicon):
     step = give(dev, step, *AGAIN)
     run_block(dev, step, lambda word: GOOD, seconds_per_item=20.0)
     answers = logged(dev, "extra_answer")
-    assert len(answers) == 2 and {answer["observation"] for answer in answers} == {None}
+    assert len(answers) == 4 and {answer["observation"] for answer in answers} == {None}
     assert not app.state.settings.observations.exists()
 
 
@@ -1086,11 +1141,16 @@ def test_no_amount_of_time_ends_a_block(blocks):
     new_cards = {
         word.word for word in state.words.values() if word.lane in "ABC" and card_started(word, 0)
     }
-    assert set(shown) == new_cards and len(shown) == len(new_cards) > 10
+    # every new card, then the extra item decided while the last was on show
+    assert set(shown[:-1]) == new_cards and len(shown) - 1 == len(new_cards) > 10
+    assert shown[-1] in state.extra_words
     end = logged(blocks, "block_end")[0]
     assert end["reason"] == "nothing_left" and end["showings"] == len(shown)
     assert end["elapsed_seconds"] == 1200.0 * len(shown)
-    assert end["seconds_on_screen"] == pytest.approx(600.0 * len(shown))  # two screens
+    screens = sum(
+        len(answer["screens"]) for kind in ANSWER_KINDS for answer in logged(blocks, kind)
+    )
+    assert end["seconds_on_screen"] == pytest.approx(300.0 * screens)
     assert end["seconds_on_screen"] > 10 * expected["expected_return_seconds"]
     assert end["left"] == {"probes": 0, "due_cards": 0, "new_cards": 0}
 
@@ -1115,8 +1175,94 @@ def test_the_reader_can_leave_a_block_and_what_is_left_stays_due(blocks):
     # the cards the block had shown: the failed one, and the one left on show
     reasons = {card["word"]: card["reason"] for card in end["cards_left"]}
     assert reasons == {failed: "spacing", word_on_show(blocks, step): "on_show_unanswered"}
+    # the card held ahead never reached the screen: the block counts it out, and it is still
+    # a new card that this block could have shown, and no showing of its word
+    held = blocks.state.showings[step.next_item.showing]
+    assert end["showings"] == 2 and len(logged(blocks, "item_shown")) == 3
+    assert held.withdrawn and held not in blocks.state.blocks[end["block"]].showings
+    assert blocks.state.words[held.word].memory is None and held.word not in reasons
+    replayed = LaneState.from_log(blocks.log)
+    assert replayed.showings == blocks.state.showings and replayed.showings[held.id].withdrawn
     assert blocks.start(BOOK, 0).done
     assert not blocks.start(BOOK, 1).done
+
+
+def test_an_item_held_ahead_is_no_showing_whichever_way_the_block_ends(blocks, app):
+    # the reader leaves while the page waits after an answer: neither item after it was shown
+    step = blocks.start(BOOK, 0)
+    answered = step.item.showing
+    step = give(blocks, step, *GOOD)
+    with pytest.raises(ValueError, match="not the last one on screen"):
+        blocks.leave(step.next_item.showing)  # held ahead: the page never showed it
+    with pytest.raises(ValueError, match="not the one on show"):
+        give(blocks, Step(step.next_item), *GOOD)  # nor can it be answered before it
+    blocks.leave(answered)
+    end = logged(blocks, "block_end")[0]
+    assert end["showings"] == 1 and len(logged(blocks, "item_shown")) == 3
+    assert [s.id for s in blocks.state.blocks[end["block"]].showings] == [answered]
+    assert "on_show_unanswered" not in {card["reason"] for card in end["cards_left"]}
+    # another block replaces one with an item held ahead: the item on show was shown, the
+    # item held was not
+    blocks.now.tick(minutes=30)
+    step = blocks.study_now(BOOK, 1, 0)
+    blocks.start(BOOK, 1)
+    replaced = logged(blocks, "block_end")[1]
+    assert replaced["reason"] == "another_block_started" and replaced["showings"] == 1
+    assert blocks.state.showings[step.next_item.showing].withdrawn
+    assert not blocks.state.showings[step.item.showing].withdrawn
+    # the lead-time analysis reads the log as it is, and counts what was held and not shown
+    assert check_log(read_events(blocks.log))["items_held_ahead_never_shown"] == 3
+    assert LaneState.from_log(blocks.log).showings == blocks.state.showings
+
+
+def test_an_extra_item_held_ahead_and_never_shown_leaves_its_word_free(blocks):
+    step, _ = block_with_cards_of(blocks, 1)
+    held = blocks.state.showings[step.next_item.showing]
+    assert held.item == "extra"  # one card: a filler is sent after it
+    word = held.word
+    assert word in blocks.state.extra_words
+    blocks.leave(step.item.showing)  # the card was the last on screen
+    assert held.withdrawn and word not in blocks.state.extra_words
+    assert held.id not in blocks.state.extra_items
+    # so it can be drawn as an extra item again, and be assigned to a lane (both leave out
+    # the tracked words and the extra words)
+    excluded = set(blocks.state.words) | blocks.state.extra_words
+    pool = blocks.candidates.out_of_text_at_hand(BOOK, excluded)
+    assert word in {candidate.word for candidate in pool}
+    assert LaneState.from_log(blocks.log).extra_words == blocks.state.extra_words
+
+
+def test_the_end_of_a_block_is_decided_at_the_answer_to_its_last_item(blocks):
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    blocks.now.tick(seconds=5)
+    step = give(blocks, step, *GOOD)  # due after the reading: nothing more after the filler
+    assert step.last and step.next_item is None  # the page's hint: it waits for the server
+    blocks.now.tick(seconds=5)
+    corrected = blocks.correct(step.previous.item.showing, "self_grade", "unknown", 1, CORRECTED_AT)
+    # a correction decides nothing: the item on show is answered first
+    assert corrected.item == step.item and corrected.next_item is None
+    shown = len(logged(blocks, "item_shown"))
+    # failed now: at the filler's answer the rule finds the card waiting, and the block goes on
+    after = give(blocks, corrected, *GOOD)
+    assert not after.done and len(logged(blocks, "item_shown")) == shown + 2
+    assert not logged(blocks, "block_end")
+    step = until_on_show(blocks, after, keep, seconds_per_item=60.0)
+    step = give(blocks, step, *GOOD)
+    assert step.last
+    assert give(blocks, step, *GOOD).done  # nothing changed while the filler was on screen
+    assert logged(blocks, "block_end")[0]["reason"] == "nothing_left"
+
+
+def test_a_card_that_fell_due_while_the_last_item_was_on_screen_is_shown_in_the_block(blocks):
+    step, (keep,) = block_with_cards_of(blocks, 1)
+    step = give(blocks, step, *GOOD)
+    assert step.last
+    blocks.now.tick(days=30)  # the filler stays on screen for long: the card is due again
+    after = give(blocks, step, *GOOD)
+    assert not after.done and not logged(blocks, "block_end")
+    assert keep in run_block(blocks, after, lambda word: GOOD)
+    (again,) = [line for line in logged(blocks, "item_shown")[2:] if line["word"] == keep]
+    assert again["reason"] in ("due", "probe")  # its probe may be due as well
 
 
 # ---- a block started from the menu ---------------------------------------------------------
@@ -1200,8 +1346,8 @@ def test_a_block_from_the_menu_shows_the_items_a_block_at_a_section_end_would(bl
     section_end = Block("trial", BOOK, 0, blocks.now(), 1800.0, 0, "section_end")
     expected = draw_next_item(blocks.state, section_end, blocks.now(), blocks.settings)
     first = blocks.study_now(BOOK, 1, 0)
-    shown = logged(blocks, "item_shown")[-1]
-    assert shown["showing"] == first.item.showing
+    shown, ahead = logged(blocks, "item_shown")[-2:]  # the first item and the one after it
+    assert (shown["showing"], ahead["showing"]) == (first.item.showing, first.next_item.showing)
     assert shown["candidates"] == expected.candidates
     assert expected.candidates["showable"] > 10 and expected.candidates["probes_due"] > 0
 
@@ -1511,11 +1657,12 @@ def test_every_draw_of_a_block_can_be_made_again_from_the_log(blocks):
     run_block(blocks, blocks.start(BOOK, 1), fail_once, seconds_per_item=1.0)
     state, settings = LaneState(), LaneSettings()
     reasons = Counter()
-    for event in read_events(blocks.log):
+    events = read_events(blocks.log)
+    for number, event in enumerate(events):
         # the state as the log gives it up to this line draws the item the line names
         if event["kind"] in ("item_shown", "block_end"):
             block = state.blocks[event["block"]]
-            draw = draw_next_item(state, block, datetime.fromisoformat(event["time"]), settings)
+            draw = draw_item_after(state, block, datetime.fromisoformat(event["time"]), settings)
         if event["kind"] == "item_shown":
             assert (draw.reason, draw.step) == (event["reason"], event["step"])
             assert draw.candidates == event["candidates"]
@@ -1530,18 +1677,32 @@ def test_every_draw_of_a_block_can_be_made_again_from_the_log(blocks):
                 assert event["with_reveal"] == (event["item"] == "card")
             reasons[event["reason"]] += 1
         if event["kind"] == "block_end":
-            assert draw.item is None
+            assert block.on_show() is None  # every item was answered, the block was done
         state.apply(event)
+        decisions = ("item_shown", "block_end", *ANSWER_KINDS)  # not a leech's record
+        following = next((e for e in events[number + 1 :] if e["kind"] in decisions), None)
+        if event["kind"] in ANSWER_KINDS and following["kind"] != "item_shown":
+            block = state.blocks[event["block"]]
+            draw = draw_item_after(state, block, datetime.fromisoformat(event["time"]), settings)
+            if following["kind"] == "block_end":  # the rule ended the block at this answer
+                assert draw.reason is None and block.on_show() is None
+                reasons["end"] += 1
+            else:  # nothing after the filler on show for now: decided again at its answer
+                assert draw.reason is None and block.on_show().item != "card"
+                reasons["nothing ahead"] += 1
     assert comparable(state) == comparable(blocks.state)
-    assert reasons["new"] and reasons["probe"] and reasons["due"]
-    assert reasons["spacer"] and reasons["extra"]
+    assert reasons["new"] and reasons["probe"] and reasons["due"] and reasons["end"] >= 2
+    assert reasons["nothing ahead"] >= 2
+    assert reasons["spacer"] + reasons["spacer_ahead"] and reasons["extra"] + reasons["extra_ahead"]
 
 
 def test_an_answer_posted_twice_is_recorded_once(blocks):
     step = blocks.start(BOOK, 0)
     following = give(blocks, step, *GOOD)
     assert give(blocks, step, *AGAIN) == following  # the first answer stands; the same reply
-    assert len(logged(blocks, "card_answer")) == 1 and len(logged(blocks, "item_shown")) == 2
+    # the first two at the start, the third at the answer
+    assert len(logged(blocks, "card_answer")) == 1 and len(logged(blocks, "item_shown")) == 3
+    assert following.item == step.next_item
     assert logged(blocks, "card_answer")[0]["grade"] == "GOOD"
     assert following.item.showing != step.item.showing
     assert following.previous.item == step.item
@@ -1670,7 +1831,8 @@ def test_a_later_showing_of_a_card_is_the_same_item_graded_by_its_two_taps(
     # the learner's evidence: each word's first showing wrote an observation, this one none
     evidence = read_log(app.state.settings.observations)
     assert evidence.observations == evidence_before
-    assert [o.id for o in evidence_before] == [e["observation"] for e in cards_before]
+    of_cards = [o for o in evidence_before if o.source.startswith("word-block/")]
+    assert [o.id for o in of_cards] == [e["observation"] for e in cards_before]
     assert {o.answer_scale for o in evidence_before} == {FOUR_BUTTONS}
     assert item.showing not in json.dumps([o.to_dict() for o in evidence.observations])
 
@@ -1831,7 +1993,8 @@ def test_a_corrected_card_is_reviewed_again_as_if_the_new_grade_was_given_then(
     # and the rest of the block follows the corrected grade: a failed card comes back
     rest = run_block(blocks, current, lambda word: GOOD, seconds_per_item=10.0)
     assert others <= set(rest) and len(rest) == len(set(rest))
-    assert set(rest) - others == ({word} if grade == Grade.AGAIN else set())
+    cards = {shown for shown in rest if shown in blocks.state.words}  # not the extra items
+    assert cards - others == ({word} if grade == Grade.AGAIN else set())
 
 
 def test_a_correction_of_a_later_review_starts_from_the_memory_before_it(blocks):
@@ -1992,14 +2155,18 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
     assert response.json()["previous"] is None
     sent = [client.get(f"/reader/books/{BOOK}/chapters/1").text]
     items = {}  # showing -> the item as the page got it
+    held = None  # the item the page got to show after the one on show
     while True:
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         sent.append(response.text + json.dumps(dict(response.headers)))
         step = response.json()
-        assert set(step) == {"done", "item", "previous"}
+        assert set(step) == {"done", "item", "next", "last", "previous"}
         if step["done"]:
             break
         item = step["item"]
+        assert held is None or item == held  # the item held is the one shown next
+        held = step["next"]
+        assert step["last"] == (held is None)  # never left to the answer here: fillers abound
         # a quiz plan item's shape and the opaque id of the showing
         assert set(item) == {"showing", "word", "follow_up"}
         assert set(item["follow_up"]) == {"screens", "meaning", "dictionary_meaning"}
@@ -2014,7 +2181,7 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
         response = client.post("/reader/word-block/answer", json=body)
         again = client.post("/reader/word-block/answer", json=body)  # sent twice: taken once
         assert again.status_code == 200 and again.json() == response.json()
-    assert step == {"done": True, "item": None, "previous": None}
+    assert step == {"done": True, "item": None, "next": None, "last": False, "previous": None}
     for text in sent:
         assert not MARKERS.search(text), MARKERS.search(text)
     shown = {event["showing"]: event for event in logged(blocks, "item_shown")[-len(items) :]}
@@ -2027,6 +2194,8 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
     # reveal and one without, whatever the item is (a new card, a card that is a probe, ...)
     bare = Counter()
     for showing, item in items.items():
+        if shown[showing]["item"] == "extra":  # the block's last, after its last card
+            continue
         word = blocks.state.words[shown[showing]["word"]]
         assert item["word"] == blocks.spelling(word.word)  # the page gets the spelling
         text = json.dumps(item, ensure_ascii=False).replace(showing, "ID")
@@ -2045,6 +2214,35 @@ def test_nothing_sent_to_the_page_says_what_an_item_is(blocks, app):
     assert client.post("/reader/word-block/answer", json=unknown).status_code == 404
     assert client.post("/reader/word-block/answer", json={"showing": "x"}).status_code == 422
     assert client.post("/reader/word-block/later", json={"showing": "x"}).status_code == 404
+    # the block's refusals are kept on record, with the request (a malformed one is refused
+    # before it reaches the block: the server's console says why)
+    refused = [json.loads(line) for line in blocks.log.with_name(REFUSED_FILE).open()]
+    assert [(r["action"], r["reason"]) for r in refused] == [
+        ("answer", "Nothing is on show"),
+        ("later", "Nothing is on show"),
+    ]
+    assert refused[0]["request"]["showing"] == "0" * 32
+    assert refused[0]["received"] == blocks.now().isoformat()  # the service's own clock
+
+
+def test_only_a_request_refused_before_anything_is_written_is_a_refusal(blocks, app):
+    """An answer the block's checks refuse is a refusal (422, on record); a ValueError once
+    the answer is written is the server's fault (500), and no refusal: the answer was saved."""
+    client = TestClient(app, raise_server_exceptions=False)
+    step = client.get(f"/reader/books/{BOOK}/chapters/0/word-block").json()
+    held = posted_answer(step["next"], *GOOD)
+    assert client.post("/reader/word-block/answer", json=held).status_code == 422
+    assert len(blocks.log.with_name(REFUSED_FILE).read_text().splitlines()) == 1
+
+    def broken(block, now):
+        raise ValueError("a fault after the answer line")
+
+    blocks.after_answer = broken
+    answered = posted_answer(step["item"], *GOOD)
+    assert client.post("/reader/word-block/answer", json=answered).status_code == 500
+    answers = [event for event in read_events(blocks.log) if event["kind"].endswith("_answer")]
+    assert [event["showing"] for event in answers] == [step["item"]["showing"]]
+    assert len(blocks.log.with_name(REFUSED_FILE).read_text().splitlines()) == 1
 
 
 def bare_item(item: dict, gloss: str) -> str:
@@ -2065,8 +2263,7 @@ HIDDEN = re.compile(
 
 def test_every_item_is_one_of_two_shapes_and_never_says_what_kind_it_is(blocks, app):
     client = TestClient(app)
-    step, (keep,) = block_with_cards_of(blocks, 1)
-    make_probes_due(blocks, 8, [keep])
+    step, (keep,) = block_with_cards_of(blocks, 1, lambda keep: make_probes_due(blocks, 8, keep))
     url = f"/reader/books/{BOOK}/chapters/0/word-block"
     sent = {}  # showing -> the item as the page got it
 
@@ -2098,11 +2295,16 @@ def test_every_item_is_one_of_two_shapes_and_never_says_what_kind_it_is(blocks, 
     assert set(kinds) == {("probe", False), ("extra", True), ("extra", False)}
     assert kinds["probe", False] == 8
     blocks.now.tick(seconds=40)
+    item = answer(item, *FAMILIAR)  # the card is due: decided after the filler on show
+    assert item["word"] != front
     item = answer(item, *FAMILIAR)
     # the same card again: the same item as its first showing, but for the id
     assert item["word"] == front and item["follow_up"] == first["follow_up"]
     assert bare_item(item, gloss) == bare_item(first, gloss)
-    assert answer(item, *GOOD) is None  # known: due after the reading, the block is over
+    # known: due after the reading; the filler decided while it was on show is the last
+    item = answer(item, *GOOD)
+    assert blocks.state.showings[item["showing"]].item == "extra"
+    assert answer(item, *FAMILIAR) is None
 
     shapes = {}  # has a reveal -> the bare JSONs sent for such items
     for showing, item in sent.items():
@@ -2175,17 +2377,22 @@ def test_the_page_posts_both_taps_of_a_repeated_card_and_a_correction_of_them(bl
         assert refused.status_code == 422
     assert len(logged(blocks, "card_answer")) == cards_before + 1
     blocks.now.tick(seconds=20)
-    done = client.post("/reader/word-block/answer", json=body)
-    assert done.status_code == 200 and done.json() == client.post(
-        "/reader/word-block/answer", json=body
-    ).json() == {"done": True, "item": None, "previous": None}
+    after = client.post("/reader/word-block/answer", json=body)
+    assert (
+        after.status_code == 200
+        and after.json() == client.post("/reader/word-block/answer", json=body).json()
+    )
+    assert after.json()["last"] and after.json()["next"] is None  # one filler, then the end
+    filler = posted_answer(after.json()["item"], *FAMILIAR)
+    done = {"done": True, "item": None, "next": None, "last": False, "previous": None}
+    assert client.post("/reader/word-block/answer", json=filler).json() == done
     card = logged(blocks, "card_answer")[-1]
     assert (card["answer"], card["self_grade"], card["grade"]) == ("known", "known", "GOOD")
     correction = {"showing": again["showing"], "field": "answer", "new": "guess"}
     correction |= {"number": 1765962009000, "time": CORRECTED_AT}
     for _ in range(2):
         response = client.post("/reader/word-block/correction", json=correction)
-        assert response.status_code == 200 and response.json() == {"recorded": True}
+        assert response.status_code == 200 and response.json() == done  # the block is over
     (line,) = logged(blocks, "answer_correction")
     assert (line["old"], line["new"], line["grade"]) == ("known", "guess", "HARD")
     wrong_corrections = [
@@ -2209,7 +2416,16 @@ def test_the_page_posts_a_correction_of_the_item_answered_last(blocks, app):
     correction |= {"number": 1765962009000, "time": CORRECTED_AT}
     for _ in range(2):  # sent twice: taken once
         response = client.post("/reader/word-block/correction", json=correction)
-        assert response.status_code == 200 and response.json() == {"recorded": True}
+        # the reply is the step as it stands: the same items, the corrected taps before them
+        assert response.status_code == 200
+        assert (response.json()["item"], response.json()["next"]) == (
+            step.json()["item"],
+            step.json()["next"],
+        )
+        assert response.json()["previous"]["responses"] == {
+            "answer": "known",
+            "self_grade": "unknown",
+        }
         assert response.headers["cache-control"] == "no-store"
         assert not MARKERS.search(response.text)
     (line,) = logged(blocks, "answer_correction")
@@ -2312,6 +2528,25 @@ def test_a_log_with_flags_loads_again_and_flags_change_no_state(blocks, app):
     assert len(logged(blocks, "item_flag")) == 3
     # the lead-time look's reader of the log takes the file too
     check_log(read_events(blocks.log))
+
+
+def test_the_page_keeps_what_it_sends_under_the_keys_of_its_reader(app):
+    """The real reader and the dev view keep their own outboxes (`reader_mode.stateKey`), so an
+    answer of one is never posted to the other's word blocks. How the outbox is sent is tested
+    in tests/js (test_word_block_page.py)."""
+    script = TestClient(app).get("/static/word_block.js").text
+    for name in ("word-block-outbox", "word-block-flags"):
+        assert f'stateKey("{name}")' in script
+    assert "localStorage" not in script
+
+
+def test_a_stopped_block_is_not_asked_for_again(app):
+    """After a section the reader asks for one more block only when the one before showed
+    items and came to its end; a block stopped by a fault (`ended` false in the flow) is not
+    asked for again, or the same block would come back at once."""
+    script = TestClient(app).get("/static/reader.js").text
+    assert "if (ended && askAgain) wordBlock(false); else go();" in script
+    assert "if (shown" not in script
 
 
 def test_the_flag_is_part_of_the_card_on_every_page_that_shows_it(app):
