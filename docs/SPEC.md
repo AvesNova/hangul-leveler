@@ -388,8 +388,10 @@ later models can learn timing and forgetting.
   Unknown or Familiar none was: **New · Recognise**, whether the word is recognised now that
   its meaning is seen. The tap is stored as `unknown` / `known` under either name, next to the
   first, never instead of it; a model reads it together with the first tap, and a card is
-  graded Good or Hard only after a right recall (Known then Right, Guess then Right). Taps in
-  the first 250 ms after the reveal are ignored. Nothing else moves between the two screens.
+  graded Good or Hard only after a right recall (Known then Right, Guess then Right). The
+  second screen takes a tap at once; a new item's first screen takes none for its first
+  600 ms, nor one whose press began before it appeared. Nothing else moves between the two
+  screens.
   Whether an item has a reveal is decided before the answer and logged.
 - **The three buttons used before** (Know · Familiar · New, then Match · Miss after Know or
   Recognized · New after the others) are no longer asked. Their answers stay in the log as

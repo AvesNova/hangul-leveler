@@ -2426,7 +2426,9 @@ def test_the_quiz_page_and_the_reader_share_the_item_screens(app):
     gone = ("item-label", "show-answer", "recall-row", "grade-row", "data-recalled", "data-grade")
     assert not [name for name in gone if name in quiz]
     screens = client.get("/static/quiz_screens.js").text
-    assert "export const SECOND_TAP_GUARD_MS = 250;" in screens
+    # a new item's first screen ignores taps for a while; the second screen takes them at once
+    assert "export const NEW_ITEM_GUARD_MS = 600;" in screens and "SECOND_TAP_GUARD" not in screens
+    assert "pressStartedAt < shownAt" in screens
     assert "SCREENS = { answer, reveal };" in screens
     # Unknown under Unknown, Known under the other three answers
     style = client.get("/static/style.css").text

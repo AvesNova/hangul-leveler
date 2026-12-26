@@ -98,6 +98,9 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .leave .link[hidden] { display: inline-block; visibility: hidden; }
 .leave .link { min-height: 2.25rem; padding: 0 0.5rem; font-size: 0.85rem; }
 .choice.selected { outline: 3px solid var(--ink); outline-offset: 2px; }
+/* A row that takes no tap for now: a new item's first moments, or a wait for the server. A
+   placeholder look; the tapped button keeps its outline (.selected). */
+.button-row.inactive .choice { opacity: 0.45; }
 .review-box { margin-top: 1rem; }
 .review { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
 .review li { display: grid; gap: 0.1rem; padding: 0.6rem 0.8rem; background: var(--surface);

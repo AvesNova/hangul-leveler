@@ -8,10 +8,19 @@
 
 const element = (id) => document.getElementById(id);
 const ZONES = ["answer-row", "second-row", "next"];
-// For this long after the meaning appears, taps on the second taps are ignored: they stand
-// where the first tap just landed, and a bounce of that tap must not answer the second
-// screen. Short enough that a deliberate second tap never meets it.
-export const SECOND_TAP_GUARD_MS = 250;
+// For this long after a new item's first screen appears its buttons take no tap, and look
+// inactive: a tap meant for the item before (a second tap repeated, a press that began before
+// the item appeared) must not answer an item the reader has not read. Measured on the owner's
+// phone (1,808 first taps): four under 0.5 s (5, 197, 239 and 425 ms), then none until 950 ms;
+// the 1st percentile was 1,212 ms. The second screen has no guard: a quick second tap after
+// the first is deliberate (Known twice), and the menu can lower it afterwards.
+export const NEW_ITEM_GUARD_MS = 600;
+
+// When the last press on the page began (pointerdown's time, on the clock of performance.now):
+// a click whose press began before the item appeared is not an answer to it.
+let pressStartedAt = -Infinity;
+document.addEventListener("pointerdown", (event) => { pressStartedAt = event.timeStamp; }, true);
+let guardTimer = null;
 
 // Shows only the given action zones (the buttons at the bottom).
 function showZones(...visible) {
@@ -35,17 +44,32 @@ export function clearItem(item) {
   hideDictionary();
   element("next").textContent = "Next";
   for (const button of document.querySelectorAll(".selected")) button.classList.remove("selected");
+  setInactive(false);
   showZones();
 }
 
-// Screen 1: the word and the four answers. The tap is the first answer.
+// Shows the buttons as taking no tap (`inactive`), or as taking taps again. A page that waits
+// for the server marks them so too; no tap is taken while they are.
+export function setInactive(inactive) {
+  clearTimeout(guardTimer);
+  for (const id of ZONES) element(id).classList.toggle("inactive", inactive);
+}
+
+// Screen 1: the word and the four answers. The tap is the first answer, once the guard is
+// over; `done(button)` is told which button took it.
 function answer(item, responses, done) {
   showZones("answer-row");
+  const shownAt = performance.now();
+  setInactive(true);
+  guardTimer = setTimeout(() => setInactive(false), NEW_ITEM_GUARD_MS);
   for (const button of element("answer-row").children) {
-    onTap(button, () => {
+    onTap(button, (event) => {
+      if (performance.now() - shownAt < NEW_ITEM_GUARD_MS) return;
+      // a click from the keyboard (detail 0) has no press
+      if (event.detail !== 0 && pressStartedAt < shownAt) return;
       responses.answer = button.dataset.answer;
       responses.response_ms = Math.round(performance.now() - responses.shownAt);
-      done();
+      done(button);
     });
   }
 }
@@ -60,17 +84,15 @@ function labelSecondTaps(firstAnswer) {
   }
 }
 
-// Screen 2: the meaning and the two second taps, in the place of the four answers.
+// Screen 2: the meaning and the two second taps, in the place of the four answers; no guard.
 function reveal(item, responses, done) {
   showMeaning(item);
   labelSecondTaps(responses.answer);
   showZones("second-row");
-  const revealedAt = performance.now();
   for (const button of element("second-row").children) {
     onTap(button, () => {
-      if (performance.now() - revealedAt < SECOND_TAP_GUARD_MS) return;
       responses.self_grade = button.dataset.second;
-      done();
+      done(button);
     });
   }
 }

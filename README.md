@@ -142,8 +142,11 @@ Every item, here and in the vocabulary quiz, is the same one or two screens:
   the first under Unknown, the second under Familiar, Guess and Known. After Guess or Known
   they read Wrong and Right (was the meaning in mind the right one?), after Unknown or Familiar
   New and Recognise (is the word recognised now that its meaning is seen?); either way the tap
-  is stored as `unknown` or `known`, next to the first, and never replaces it. Taps in the first
-  250 ms of the screen are ignored (`SECOND_TAP_GUARD_MS` in `static/quiz_screens.js`).
+  is stored as `unknown` or `known`, next to the first, and never replaces it. The second
+  screen takes a tap at once.
+- **A new item's first screen** takes no tap for its first 600 ms, nor a tap whose press began
+  before it appeared, and its buttons look inactive meanwhile (`NEW_ITEM_GUARD_MS` in
+  `static/quiz_screens.js`; on the owner's phone no deliberate first tap came sooner).
 
 Whether an item has a reveal is decided by the server before the answer and logged
 (`with_reveal`). The page is told nothing else about an item: never the lane, the lead,

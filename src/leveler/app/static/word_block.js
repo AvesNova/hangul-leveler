@@ -13,7 +13,7 @@
 
 import { base } from "/static/reader_mode.js";
 import {
-  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, showDictionary, showFlag,
+  CHOICE_OF, SCREENS, clearItem, editPrevious, newResponses, setInactive, showDictionary, showFlag,
 } from "/static/quiz_screens.js";
 import { Timeline, localIsoNow } from "/static/quiz_timeline.js";
 import { postJson } from "/static/quiz_queue.js";
@@ -21,6 +21,8 @@ import { postJson } from "/static/quiz_queue.js";
 const element = (id) => document.getElementById(id);
 const SLOW_MS = 400; // the panel appears only if the first item takes longer than this
 const NOT_SAVED = "Could not save. Tap again.";
+const SAVING_SHOWN_AFTER_MS = 300; // a wait for the server says so once it is this long
+const SAVING = "Saving\u2026";
 
 let open = false;
 let finished = null;
@@ -168,8 +170,9 @@ function showScreen() {
 
 // A screen is done. After the last one the answer is sent; if sending fails the screen stays
 // and the next tap sends the same answer again, so none is lost and none goes on unsaved.
-function advance() {
+function advance(button) {
   if (busy) return;
+  button?.classList.add("selected"); // the tap was taken, even while the server is waited for
   if (!unsent) {
     const screens = item.follow_up.screens;
     timeline.answer(CHOICE_OF[screens[screenIndex]](responses));
@@ -185,15 +188,22 @@ function advance() {
 }
 
 // Runs one exchange with the server; a failure leaves the screen as it is and says so.
+// While it runs the buttons look inactive (taps are dropped) and, after a moment, the status
+// line says the page is saving.
 async function whileBusy(exchange) {
   if (busy) return;
   busy = true;
   showStatus("");
+  setInactive(true);
+  const saying = setTimeout(() => showStatus(SAVING), SAVING_SHOWN_AFTER_MS);
   try {
     await exchange();
+    if (element("word-block-status").textContent === SAVING) showStatus("");
   } catch {
     showStatus(NOT_SAVED);
+    setInactive(false); // the screen stays, and the next tap sends again
   } finally {
+    clearTimeout(saying);
     busy = false;
   }
 }
