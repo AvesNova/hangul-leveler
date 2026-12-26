@@ -41,7 +41,9 @@ run `listing.run_in_progress` gives (the newest accepted run of the present text
 newest of it, else a new run), within its ceiling as any extension; once that run is accepted it
 becomes the active list, and `glossary/replacements.jsonl` gets one line: the old run, the new
 run, `first_section` (the number of sections published until then: the first one prepared with
-the new list) and the reason. The questions of planned sections, which hold the old list's
+the new list) and the reason. The line is written before the pointer, and not written again
+when the last line already names the same two runs, so a process stopped between the two
+leaves a log that the next try completes. The questions of planned sections, which hold the old list's
 names in their fingerprint, are then asked again by themselves.
 
 **A replacement never reaches back into published sections.** Their per-word records are frozen

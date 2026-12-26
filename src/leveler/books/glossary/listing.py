@@ -40,6 +40,7 @@ from leveler.books.glossary.store import (
     glossary_dir,
     list_of_another_text,
     record_replacement,
+    replacements,
     set_active,
 )
 from leveler.rewrite.providers import Provider
@@ -135,7 +136,11 @@ def activate(book_path: Path, directory: Path, run_id: str, through: int) -> str
     """Make accepted run `run_id` the book's active list through chapter `through` when the rule
     of the module says so: the book has no list, the list is this run, or the list was made
     from another text of the book (it is then replaced, and the replacement logged). Returns
-    why it was not made active, or None when it was."""
+    why it was not made active, or None when it was.
+
+    The log line is written before the pointer: a process stopped between the two leaves the
+    line and the old pointer, so the call that activates the run again finds its line already
+    there (the last one, of the same two runs) and does not write it twice."""
     active = active_list(directory)
     replaced = None if active is None else list_of_another_text(book_path, directory)
     if active is not None and active.run_id != run_id and replaced is None:
@@ -143,15 +148,13 @@ def activate(book_path: Path, directory: Path, run_id: str, through: int) -> str
             f"the book's active list is run {active.run_id}, of the present text; an accepted "
             "run of the same text does not replace it"
         )
-    set_active(directory, run_id, through)
     if active is None or active.run_id != run_id:
-        record_replacement(
-            directory,
-            None if active is None else active.run_id,
-            run_id,
-            published_sections(book_path),
-            replaced or "the book's first accepted list",
-        )
+        old_run = None if active is None else active.run_id
+        logged = replacements(directory)
+        if not logged or (logged[-1]["old_run"], logged[-1]["new_run"]) != (old_run, run_id):
+            reason = replaced or "the book's first accepted list"
+            record_replacement(directory, old_run, run_id, published_sections(book_path), reason)
+    set_active(directory, run_id, through)
     return None
 
 

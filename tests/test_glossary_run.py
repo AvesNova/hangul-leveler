@@ -26,6 +26,7 @@ from leveler.books.annotation.steps import (
     last_chapter,
     listed_through_chapter,
 )
+from leveler.books.glossary import listing
 from leveler.books.glossary.acceptance import (
     RECURRING_USES,
     SMALLEST_JUDGED_TEXT,
@@ -290,6 +291,10 @@ def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(
     ) in format_report(store)
 
 
+def changed_text(book):
+    book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
+
+
 def test_a_list_of_another_text_is_replaced_and_the_replacement_logged(book, base):
     """The book's text changed since its list was made: the first accepted run of the present
     text replaces it, with a line naming both runs and the first section made with it."""
@@ -299,7 +304,7 @@ def test_a_list_of_another_text_is_replaced_and_the_replacement_logged(book, bas
     (book.parent.parent / "story-rewrite" / "rewrite.json").write_text(
         json.dumps({"sections": sections}), encoding="utf-8"
     )
-    book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
+    changed_text(book)
     reason = list_of_another_text(book)
     assert first.terms.run_id in reason and "another text" in reason
     assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) is None  # no run of this text yet
@@ -312,6 +317,32 @@ def test_a_list_of_another_text_is_replaced_and_the_replacement_logged(book, bas
         (first.terms.run_id, second.terms.run_id),
     ]
     assert lines[1]["first_section"] == 2 and lines[1]["reason"] == reason
+
+
+def test_a_replacement_stopped_between_its_log_line_and_its_pointer_is_finished_once(
+    book, base, monkeypatch
+):
+    first, _ = run(book, base, scripted())
+    changed_text(book)
+    real = listing.set_active
+
+    def stopped(*arguments):
+        raise KeyboardInterrupt("the process was stopped")
+
+    monkeypatch.setattr(listing, "set_active", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        run(book, base, scripted())
+    directory = glossary_dir(book)
+    assert active_run(directory) == first.terms.run_id  # the pointer was not written
+    assert replacements(directory)[-1]["old_run"] == first.terms.run_id  # the line was
+    monkeypatch.setattr(listing, "set_active", real)
+    provider = scripted()
+    again, _ = run(book, base, provider, resume=run_in_progress(book, DEFAULT_STEP_CHARACTERS))
+    assert again.activated and provider.calls == [] and list_of_another_text(book) is None
+    assert [(line["old_run"], line["new_run"]) for line in replacements(directory)] == [
+        (None, first.terms.run_id),
+        (first.terms.run_id, again.terms.run_id),
+    ]  # written once
 
 
 def test_the_run_a_list_is_continued_in_is_the_active_one_or_the_newest_accepted(book, base):
