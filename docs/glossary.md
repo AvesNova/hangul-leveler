@@ -270,13 +270,14 @@ RUN` names the run.
 (`store.ActiveList`; before 2026-12-25 it held the run id alone and a list was active for the
 whole book or not at all). Which run becomes active is a rule of the code, with no command and
 no switch: a book's first accepted run, and from then on that same run as it is accepted through
-later chapters. An accepted run of a book whose active list is another run of the present text is
-kept and not activated (an experiment's, `--new-run`). A list made from another text of the book
-is used for no new work and is replaced by the first accepted run of the present text, with a
-line in `glossary/replacements.jsonl`; the sections published before keep what was made for
-them (docs/preparation.md, "When the term list is replaced"). A run that fails acceptance stays on disk, the command exits non-zero, and the active list
-stays as it was. A run that stops early (a cost ceiling) or covers no whole chapter from the
-book's start is neither judged nor activated.
+later chapters. An accepted run of a book whose active list is another run of the present text
+is kept and not activated (an experiment's, `--new-run`). A list made from another text of the
+book is used for no new work and is replaced by the first accepted run of the present text that
+the preparation could have made itself (its default terms settings and present prompt), with a
+line in `glossary/replacements.jsonl`; the sections published before keep what was made for them
+(docs/preparation.md, "When the term list is replaced"). A run that fails acceptance stays on
+disk, the command exits non-zero, and the active list stays as it was. A run that stops early (a
+cost ceiling) or covers no whole chapter from the book's start is neither judged nor activated.
 
 **Using a partial list.** The reader and the rewriter read chapter c with the active list only
 when c is at most `through_chapter`. Asking for a later chapter raises `ChapterBeyondList`

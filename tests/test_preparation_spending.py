@@ -30,6 +30,8 @@ def test_a_record_call_of_an_unknown_kind_fails_loudly():
 
 def test_the_term_list_is_counted_as_the_step_it_goes_on_with(tmp_path):
     from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
+    from leveler.books.glossary.listing import pipeline_terms_settings
+    from leveler.books.glossary.prompt import PROMPT_VERSION, SYSTEM_PROMPT
     from leveler.books.glossary.store import RunStore, glossary_dir, sha256_text
     from leveler.preparation.spending import Spending, next_term_step
     from leveler.text.names import normalise
@@ -40,11 +42,13 @@ def test_the_term_list_is_counted_as_the_step_it_goes_on_with(tmp_path):
     assert next_term_step(book) is None  # no run yet: a new one, nothing spent on it
     store = RunStore(glossary_dir(book) / "run-1")
     text = sha256_text(normalise(book.read_text(encoding="utf-8")))
-    store.create(
+    store.create(  # a run of the preparation's own settings and prompt
         {
             "run_id": "run-1",
             "book_sha256": text,
-            "settings": {"step_characters": DEFAULT_STEP_CHARACTERS},
+            "settings": {**pipeline_terms_settings(), "step_characters": DEFAULT_STEP_CHARACTERS},
+            "prompt_version": PROMPT_VERSION,
+            "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
         }
     )
     for step, status in ((1, "ok"), (2, "ok"), (3, "failed")):

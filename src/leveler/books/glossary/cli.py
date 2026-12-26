@@ -14,8 +14,9 @@ stored in `glossary/` next to it.
 asked, the recall check through the last chapter the run covers, then acceptance through that
 chapter; an accepted run becomes, or stays, the book's active list through that chapter by the
 rule in `listing.py`. It continues the book's run in progress (`listing.run_in_progress`: the
-active run, or when the active list is of another text the newest accepted run of the present
-text), or the one `--resume` names; `--new-run` starts another. Each
+active run, or when the active list is of another text or there is none the newest accepted run
+of the present text that this call's settings could have started), or the one `--resume`
+names; `--new-run` starts another. Each
 pass takes its model from role settings (`terms`, `recall`; defaults in
 `leveler.rewrite.roles`), changed with `--role ROLE.SETTING=VALUE` (provider, model, effort,
 thinking, max_tokens); a run continues with whatever settings a later call has. The ambiguity
@@ -114,7 +115,7 @@ def _run(args: argparse.Namespace) -> None:
     )
     resume = args.resume
     if resume is None and not args.new_run:
-        resume = run_in_progress(book_path, args.step_characters)
+        resume = run_in_progress(book_path, args.step_characters, asdict(settings))
     request = RunRequest(
         book_path=book_path,
         model=provider.model,

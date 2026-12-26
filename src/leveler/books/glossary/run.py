@@ -309,6 +309,17 @@ def _open_store(request: RunRequest, directory: Path, run: dict) -> RunStore:
     return store
 
 
+def made_like(run: dict, settings: dict) -> bool:
+    """Whether the run of `run` (its run.json) was started with the role settings `settings`
+    and the present prompt: a run that a call with these settings could have started itself."""
+    started = {key: value for key, value in run["settings"].items() if key != "step_characters"}
+    return (
+        started == settings
+        and run.get("prompt_version") == PROMPT_VERSION
+        and run.get("system_prompt_sha256") == sha256_text(SYSTEM_PROMPT)
+    )
+
+
 def made_with(request: RunRequest) -> dict:
     """What a step record says about how it was made, beside its prompt version: the model
     asked, its role settings and the hash of the prompt's text."""
@@ -393,13 +404,22 @@ def run_terms_pass(
     return outcome
 
 
-def _refuse_a_hole(store: RunStore, records: list[dict]) -> None:
-    """A run in which a step failed and later steps were recorded after it (made before a failed
-    step stopped the run) has a hole: it cannot be continued."""
+def hole(records: list[dict]) -> int | None:
+    """The first step of a run that failed while later steps were recorded after it (made before
+    a failed step stopped the run): the run cannot be continued. None when there is none."""
     ok = {record["step"] for record in records if record["status"] == "ok"}
     failed = [record["step"] for record in records if record["status"] == "failed"]
-    for step in failed:
-        if step not in ok and any(record["step"] > step for record in records):
-            raise ResumeRefused(
-                f"{store.run_id} went on past failed step {step}: a new run is needed"
-            )
+    return next(
+        (
+            step
+            for step in failed
+            if step not in ok and any(record["step"] > step for record in records)
+        ),
+        None,
+    )
+
+
+def _refuse_a_hole(store: RunStore, records: list[dict]) -> None:
+    step = hole(records)
+    if step is not None:
+        raise ResumeRefused(f"{store.run_id} went on past failed step {step}: a new run is needed")

@@ -38,7 +38,7 @@ from leveler.books.glossary.acceptance import (
     unexplained_uses,
 )
 from leveler.books.glossary.calls import Prices, timed_call
-from leveler.books.glossary.listing import run_in_progress
+from leveler.books.glossary.listing import pipeline_terms_settings, run_in_progress
 from leveler.books.glossary.prompt import PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.reader import GlossaryRun
 from leveler.books.glossary.report import format_report
@@ -291,6 +291,9 @@ def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(
     ) in format_report(store)
 
 
+PIPELINE = pipeline_terms_settings()  # the role settings the preparation makes lists with
+
+
 def changed_text(book):
     book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
 
@@ -298,7 +301,7 @@ def changed_text(book):
 def test_a_list_of_another_text_is_replaced_and_the_replacement_logged(book, base):
     """The book's text changed since its list was made: the first accepted run of the present
     text replaces it, with a line naming both runs and the first section made with it."""
-    first, _ = run(book, base, scripted())
+    first, _ = run(book, base, scripted(), settings=PIPELINE)
     (book.parent.parent / "story-rewrite").mkdir()
     sections = [{"id": f"ch00-s0{number}-x"} for number in (1, 2)]
     (book.parent.parent / "story-rewrite" / "rewrite.json").write_text(
@@ -308,7 +311,7 @@ def test_a_list_of_another_text_is_replaced_and_the_replacement_logged(book, bas
     reason = list_of_another_text(book)
     assert first.terms.run_id in reason and "another text" in reason
     assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) is None  # no run of this text yet
-    second, _ = run(book, base, scripted())  # made through the normal list making
+    second, _ = run(book, base, scripted(), settings=PIPELINE)  # the normal list making
     assert second.activated and list_of_another_text(book) is None
     assert active_list(glossary_dir(book)) == ActiveList(second.terms.run_id, 2)
     lines = replacements(glossary_dir(book))
@@ -322,7 +325,7 @@ def test_a_list_of_another_text_is_replaced_and_the_replacement_logged(book, bas
 def test_a_replacement_stopped_between_its_log_line_and_its_pointer_is_finished_once(
     book, base, monkeypatch
 ):
-    first, _ = run(book, base, scripted())
+    first, _ = run(book, base, scripted(), settings=PIPELINE)
     changed_text(book)
     real = listing.set_active
 
@@ -331,13 +334,15 @@ def test_a_replacement_stopped_between_its_log_line_and_its_pointer_is_finished_
 
     monkeypatch.setattr(listing, "set_active", stopped)
     with pytest.raises(KeyboardInterrupt):
-        run(book, base, scripted())
+        run(book, base, scripted(), settings=PIPELINE)
     directory = glossary_dir(book)
     assert active_run(directory) == first.terms.run_id  # the pointer was not written
     assert replacements(directory)[-1]["old_run"] == first.terms.run_id  # the line was
     monkeypatch.setattr(listing, "set_active", real)
     provider = scripted()
-    again, _ = run(book, base, provider, resume=run_in_progress(book, DEFAULT_STEP_CHARACTERS))
+    again, _ = run(book, base, provider, settings=PIPELINE, resume=run_in_progress(
+        book, DEFAULT_STEP_CHARACTERS
+    ))  # fmt: skip
     assert again.activated and provider.calls == [] and list_of_another_text(book) is None
     assert [(line["old_run"], line["new_run"]) for line in replacements(directory)] == [
         (None, first.terms.run_id),
@@ -346,22 +351,61 @@ def test_a_replacement_stopped_between_its_log_line_and_its_pointer_is_finished_
 
 
 def test_the_run_a_list_is_continued_in_is_the_active_one_or_the_newest_accepted(book, base):
-    first, _ = run(book, base, scripted())
-    experiment, _ = run(book, base, scripted())  # another run of the same text, not active
-    assert experiment.not_activated and run_in_progress(book, DEFAULT_STEP_CHARACTERS) == (
+    first, _ = run(book, base, scripted(), settings=PIPELINE)
+    other, _ = run(book, base, scripted(), settings=PIPELINE)  # the same text, not active
+    assert other.not_activated and run_in_progress(book, DEFAULT_STEP_CHARACTERS) == (
         first.terms.run_id
     )  # the active run, not the newest
-    book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
-    accepted, _ = run(book, base, scripted())
+    changed_text(book)
+    accepted, _ = run(book, base, scripted(), settings=PIPELINE)
     # as before replacements were automatic: the old text's list still active
     set_active(glossary_dir(book), first.terms.run_id, 2)
-    stopped, _ = run(book, base, FakeProvider(fn=costly_reply), max_cost=0.005)
+    costly = FakeProvider(fn=costly_reply)
+    stopped, _ = run(book, base, costly, settings=PIPELINE, max_cost=0.005)
     assert stopped.terms.stopped and stopped.acceptance is None  # newer, never accepted
     assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == accepted.terms.run_id
     provider = scripted()
-    resumed, _ = run(book, base, provider, resume=accepted.terms.run_id)
+    resumed, _ = run(book, base, provider, settings=PIPELINE, resume=accepted.terms.run_id)
     assert provider.calls == [] and resumed.activated  # nothing asked again: $0
     assert replacements(glossary_dir(book))[-1]["new_run"] == accepted.terms.run_id
+
+
+def test_a_run_of_other_settings_is_neither_continued_nor_activated_in_a_replacement(book, base):
+    """An experiment's runs of the present text (another model) are left alone: the list is
+    replaced by a run of the preparation's own settings, made anew when there is none."""
+    first, _ = run(book, base, scripted(), settings=PIPELINE)
+    changed_text(book)
+    elsewhere = {**PIPELINE, "model": "another-model"}
+    set_active(glossary_dir(book), first.terms.run_id, 2)
+    partial, _ = run(book, base, scripted(), settings=elsewhere, through_chapter=0)
+    set_active(glossary_dir(book), first.terms.run_id, 2)
+    experiment, _ = run(book, base, scripted(), settings=elsewhere)
+    assert experiment.acceptance["passed"] and not experiment.activated
+    assert "not made with the preparation's settings" in experiment.not_activated
+    assert partial.terms.run_id != experiment.terms.run_id
+    assert active_run(glossary_dir(book)) == first.terms.run_id
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) is None  # neither: a fresh run
+    # what the experiment's own command (its settings) would continue
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS, elsewhere) == experiment.terms.run_id
+    fresh, _ = run(book, base, scripted(), settings=PIPELINE)
+    assert fresh.activated and fresh.terms.run_id not in (
+        partial.terms.run_id,
+        experiment.terms.run_id,
+    )
+
+
+def test_a_run_with_a_hole_is_not_the_one_a_replacement_continues(book, base):
+    first, _ = run(book, base, scripted(), settings=PIPELINE)
+    changed_text(book)
+    set_active(glossary_dir(book), first.terms.run_id, 2)
+    broken, store = run(book, base, scripted(), settings=PIPELINE, through_chapter=1)
+    set_active(glossary_dir(book), first.terms.run_id, 2)  # (it was activated through 1)
+    records = store.records()
+    records[0] = {**records[0], "status": "failed", "accepted": []}  # as the old code left it
+    store.steps_path.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8"
+    )
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) is None  # it cannot be continued
 
 
 def costly_reply(system, messages):
@@ -418,8 +462,11 @@ def test_a_later_chapter_that_fails_acceptance_leaves_the_list_usable_as_far_as_
     replies = {**REPLIES, "둘째 장": {}}
     outcome, store = run(book, base, scripted(replies), through_chapter=0)
     assert outcome.activated
-    with pytest.raises(RunNotAccepted, match="acceptance through chapter 1 of chapters 0 to 2"):
+    with pytest.raises(
+        RunNotAccepted, match="acceptance through chapter 1 of chapters 0 to 2"
+    ) as stop:
         run(book, base, scripted(replies), resume=outcome.terms.run_id, through_chapter=1)
+    assert "what lets the list go on is a change to the terms pass" in str(stop.value)
     assert not store.run()["acceptance"]["passed"]
     assert active_list(glossary_dir(book)) == ActiveList(outcome.terms.run_id, 0)
 

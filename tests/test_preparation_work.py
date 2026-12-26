@@ -16,7 +16,8 @@ from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
 from leveler.books.blocks import reader_chapters, text_version
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.glossary.calls import SpendingStopped
-from leveler.books.glossary.listing import activate
+from leveler.books.glossary.listing import activate, pipeline_terms_settings
+from leveler.books.glossary.prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from leveler.books.glossary.reader import GlossaryRun, names_up_to
 from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_run_id
 from leveler.books.glossary.store import (
@@ -25,6 +26,7 @@ from leveler.books.glossary.store import (
     glossary_dir,
     list_of_another_text,
     replacements,
+    sha256_text,
 )
 from leveler.books.glossary.terms import KIND_NAME, Term, TermList
 from leveler.books.word_record import SectionRecord, save_record
@@ -240,8 +242,13 @@ class Pipeline:
         directory = glossary_dir(self.source)
         store = RunStore(directory / "20260102-000000-present")
         text = book_text_sha256(self.source)
-        settings = {"step_characters": DEFAULT_STEP_CHARACTERS}
-        store.create({"book_sha256": text, "settings": settings, "acceptance": {"passed": True}})
+        settings = {**pipeline_terms_settings(), "step_characters": DEFAULT_STEP_CHARACTERS}
+        made = {
+            "prompt_version": PROMPT_VERSION,
+            "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
+        }
+        accepted = {"acceptance": {"passed": True}}
+        store.create({"book_sha256": text, "settings": settings, **made, **accepted})
         names = [*NAMES, NEW_NAME]
         store.write_terms(TermList([Term(term, KIND_NAME, "a test term", 1, 0) for term in names]))
         through = len(book_chapters(self.source)) - 1

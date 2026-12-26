@@ -37,14 +37,21 @@ A list of another text (`store.list_of_another_text`) is done for no chapter, so
 reads it starts: the questions, retelling, ambiguity answers and record of every section wait,
 and the status says why in one line (`term_list_replacing`, on the home page too). Answers
 and prepared questions made with it no longer count. The term-list piece then continues the
-run `listing.run_in_progress` gives (the newest accepted run of the present text, else the
-newest of it, else a new run), within its ceiling as any extension; once that run is accepted it
+run `listing.run_in_progress` gives, within its ceiling as any extension: of the runs of the
+present text that the piece could have made itself (started with the terms role's default
+settings and the present prompt, `run.made_like`) and that have no hole, the newest accepted,
+else the newest, else a new run. A run of other settings (an experiment's, `--role`) is never
+continued or activated in a replacement; what tells it apart is only its settings and prompt,
+so an experiment run with the defaults counts as the piece's own. Once the run is accepted it
 becomes the active list, and `glossary/replacements.jsonl` gets one line: the old run, the new
 run, `first_section` (the number of sections published until then: the first one prepared with
 the new list) and the reason. The line is written before the pointer, and not written again
 when the last line already names the same two runs, so a process stopped between the two
-leaves a log that the next try completes. The questions of planned sections, which hold the old list's
-names in their fingerprint, are then asked again by themselves.
+leaves a log that the next try completes. The one dead end: the piece's own run of the present
+text fails acceptance. The piece then stops for good with the numbers and what lets it go on
+(a change to the terms pass, which starts a new run, or to the acceptance limits). The questions
+of planned sections, which hold the old list's names in their fingerprint, are then asked again
+by themselves.
 
 **A replacement never reaches back into published sections.** Their per-word records are frozen
 and are what the page, the cards and the learner read; their ambiguity part stays done by the
