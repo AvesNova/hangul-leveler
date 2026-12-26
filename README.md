@@ -191,6 +191,8 @@ showing is always its first review.
 The first showing of a word's card and every extra item are also written to the observation
 log as four-button vocabulary answers (sources `word-block/...` and `word-block-extra/...`).
 Later showings of a card and probe items are not: their lines in the word-lanes log hold them.
+A card that a repair (`card_repair`) started again as a new one writes none either: only a word's
+first finished card ever is such an answer.
 
 Every `item_shown`, answer and `answer_correction` line names the scale its taps are on
 (`answer_scale`). Lines of the three retired formats keep what was pressed, under
@@ -226,6 +228,14 @@ meaning was needed) is Again. However often the word is opened on that occurrenc
 review, timed at the first tap after the last undo (an untapped word at an estimated time). A
 meeting is reviewed once, when the next block starts; a mark made on it after that reaches the
 learner model only.
+
+A card whose word, meaning or reviews turn out to be wrong is put right by a `card_repair` line in
+the log, never by editing old lines (`src/leveler/lanes/state.py`): it gives the distinct word the
+card stands for (`word_after`), its dictionary meaning, its memory computed again from the reviews
+that really were of that word (null: the card starts again as a new one), and whether the card is
+closed for good; it names the lines whose reviews were left out and why. The app writes no such
+line itself, and an answer given before a repair can no longer be corrected. Data format 11 added
+this line.
 
 There is no cap on how often a card is shown in a block: the schedule alone decides. A card
 that keeps failing stays due and comes back; it leaves the block when it is passed and its next

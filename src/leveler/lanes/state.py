@@ -6,7 +6,14 @@ the state is always exactly what the log says: `LaneState.from_log(path)` rebuil
 
 Lines are never rewritten. A change of mind about an answered item is an `answer_correction`
 line that carries the item's taps and, for a card, its grade and the word's memory as they
-are after the change. Lines are read in the current shape only: a log in an older shape is
+are after the change. A card whose word, meaning or reviews turn out to be wrong is put right
+by a `card_repair` line, which says everything the change does: the distinct word the card
+stands for from then on (`word_after`; the word it had is `word`), its dictionary meaning
+(`gloss`), its memory computed again without the reviews that were not of that word
+(`memory_after`; None when none is left, and the card starts again as a new one), whether the
+card is closed (`closed`: never shown again, its readings no reviews), and, as a record, the ids
+of the lines whose reviews were left out, each with the reason (`reviews_left_out`). Those lines
+stay in the log as they are. Lines are read in the current shape only: a log in an older shape is
 converted once. A line of a kind this module does not know is an error. One kind is a
 record that changes no state (`RECORD_ONLY_KINDS`): a request for the cards due now that had
 nothing to show. An item flag (`item_flag`: a note for the developers) carries nothing for
@@ -64,6 +71,7 @@ KIND_CARD_ANSWER = "card_answer"
 KIND_PROBE_ANSWER = "probe_answer"
 KIND_EXTRA_ANSWER = "extra_answer"
 KIND_ANSWER_CORRECTION = "answer_correction"
+KIND_CARD_REPAIR = "card_repair"
 KIND_READING_REVIEW = "reading_review"
 KIND_OUT_OF_TEXT_WORD_SEEN = "out_of_text_word_seen"
 KIND_CARD_SET_ASIDE = "card_set_aside"
@@ -116,8 +124,14 @@ class TrackedWord:
     assigned_at: datetime
     probe_due: datetime
     probe_done: bool = False
-    memory: CardMemory | None = None  # None until the word's first card is answered
+    # None until the word's first card is answered, and after a `card_repair` that left no review.
+    memory: CardMemory | None = None
+    card_answered: bool = False  # a card of the word was finished, whatever a repair did since
     seen_in_text: bool = False  # an out-of-text word that turned up in a read section
+    card_closed: bool = False  # by a `card_repair`: the card is never shown again
+    # The time of the word's latest `card_repair`. An answer given before it cannot be
+    # corrected: the memory its line holds is one the repair replaced.
+    repaired_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -388,6 +402,7 @@ class LaneState:
         showing.grade = Grade[event["grade"]]
         showing.card_answer = event
         word = self.words[event["word"]]
+        word.card_answered = True
         word.memory = CardMemory.from_dict(event["memory_after"])
         if showing.probe:
             word.probe_done = True
@@ -409,6 +424,37 @@ class LaneState:
         if event["item"] == ITEM_CARD:
             showing.grade = Grade[event["grade"]]
             self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
+
+    def _apply_card_repair(self, event: dict) -> None:
+        """A card put right (module docstring). Raises ValueError when an item of the word is
+        waiting for its answer, whose line would undo the repair, or when the card is given a
+        word that is tracked already."""
+        old, new = event["word"], event["word_after"]
+        line = f"(line id {event.get('id')})"
+        if any(
+            showing.word == old and not showing.done
+            for block in self.blocks.values()
+            if not block.ended
+            for showing in block.showings
+        ):
+            raise ValueError(f"word lanes log: card_repair of {old}, which is on show {line}")
+        if new != old and (new in self.words or new in self.extra_words):
+            raise ValueError(f"word lanes log: card_repair gives {old} the used word {new} {line}")
+        word = self.words[old]
+        word.word, word.gloss, word.card_closed = new, event["gloss"], event["closed"]
+        after = event["memory_after"]
+        word.memory = CardMemory.from_dict(after) if after else None
+        word.repaired_at = datetime.fromisoformat(event["time"])
+        if new != old:  # in its place: the words keep the order they were tracked in
+            self.words = {tracked.word: tracked for tracked in self.words.values()}
+            for showing in self.showings.values():
+                if showing.word == old:
+                    showing.word = new
+            for block in self.blocks.values():
+                if old in block.set_aside:
+                    block.set_aside = block.set_aside - {old} | {new}
+                if old in block.reading_review_returns:
+                    block.reading_review_returns[new] = block.reading_review_returns.pop(old)
 
     def _apply_item_flag(self, event: dict) -> None:
         self.flag_keys.add(event["flag"])

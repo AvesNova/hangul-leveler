@@ -335,7 +335,7 @@ lane.
   of `lanes/lead_time_analysis.py` from outside the command and are reported as exploratory.
   The command is rewritten with the new plan.
 
-### 2026-12-26: one review per meeting
+### 2026-12-26: one review per meeting, and cards put right
 
 Made on 2026-12-26 KST during the trial run (the amendment above), whose data is open.
 
@@ -357,5 +357,11 @@ Made on 2026-12-26 KST during the trial run (the amendment above), whose data is
   stored occurrences, they are one meeting now, as in the learner model. A unit that counts as a
   content word now and did not when its page was shown is a first meeting too, as the learner
   model already had it; in the trial data none of these is a tracked word in its assigned section.
+- **Cards can be put right by a line of their own** (`card_repair`, `lanes/state.py`): the word a
+  card stands for, its dictionary meaning, its memory without the reviews that were of another
+  word, or its closing. Such a card can have a second "first" card, after its reviews of another
+  word were left out; the learner's observation log gets a word's first finished card only, so
+  nothing from the second. An analysis over trial data must read these lines; the real experiment's
+  words are assigned after them.
 - **What did not change.** What an untapped occurrence counts as, the grades, the scheduler, lane
   assignment, the draw of the lead and which sections count.

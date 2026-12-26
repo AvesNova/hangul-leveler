@@ -1548,6 +1548,79 @@ def test_a_block_opened_in_the_middle_of_a_page_leaves_the_page_for_a_later_bloc
     assert [r["outcome"] for r in logged(blocks, "reading_review")] == ["tap"]
 
 
+def test_a_repaired_card_takes_no_correction_of_an_older_answer_and_a_closed_one_no_reading(blocks):
+    step = blocks.start(BOOK, 0)
+    run_block(blocks, step, lambda word: GOOD)
+    reviewed, closed = words_of(blocks, "C", chapter=0)[:2]
+    blocks.now.tick(hours=1)
+    for word, is_closed in ((reviewed, False), (closed, True)):
+        tracked_word = blocks.state.words[word]
+        blocks.write(
+            "card_repair",
+            blocks.now(),
+            word=word,
+            word_after=word,
+            gloss=tracked_word.gloss,
+            closed=is_closed,
+            memory_after=None if is_closed else tracked_word.memory.to_dict(),
+        )
+    showing = next(s for s in blocks.state.showings.values() if s.word == reviewed)
+    with pytest.raises(ValueError, match="repaired after this answer"):
+        blocks.correct(showing.id, "answer", "unknown", 1, "2026-12-16T12:00:00.000+09:00")
+    blocks.now.tick(hours=1)
+    read_page(blocks, 1, [*map(blocks.spelling, (reviewed, closed)), "끝"])
+    blocks.start(BOOK, 1)
+    assert [r["word"] for r in logged(blocks, "reading_review")] == [reviewed]
+    assert comparable(LaneState.from_log(blocks.log)) == comparable(blocks.state)
+
+
+def restarted_card(blocks: WordBlocks) -> tuple[Step, str]:
+    """A lane A word answered in the first block and then started again by a repair, and the
+    step of a block opened later that shows its card as a new one."""
+    step, (word,) = block_with_cards_of(blocks, 1)
+    run_block(blocks, step, lambda word: GOOD)
+    blocks.now.tick(hours=1)
+    gloss = blocks.state.words[word].gloss
+    repair = dict(word=word, word_after=word, gloss=gloss, closed=False, memory_after=None)
+    blocks.write("card_repair", blocks.now(), **repair)
+    blocks.loaded = None  # a restart: what follows is known from the log alone
+    for other in blocks.state.words.values():
+        if other.word != word:
+            other.lane, other.probe_done = "E", True
+    blocks.now.tick(hours=1)
+    step = blocks.study_now(BOOK, 1, 0)
+    assert word_on_show(blocks, step) == word
+    return step, word
+
+
+def test_a_card_started_again_by_a_repair_writes_no_second_first_answer_to_the_evidence(
+    blocks, app
+):
+    step, word = restarted_card(blocks)
+    evidence = read_log(app.state.settings.observations).observations
+    of_the_word = [o for o in evidence if o.distinct_word == word]
+    assert len(of_the_word) == 1  # its first card ever
+    give(blocks, step, *GOOD)
+    answered = [card for card in logged(blocks, "card_answer") if card["word"] == word][-1]
+    assert (answered["memory_before"], answered["observation"]) == (None, None)
+    assert blocks.state.words[word].memory is not None
+    after = read_log(app.state.settings.observations).observations
+    assert [o for o in after if o.distinct_word == word] == of_the_word
+
+
+def test_an_answer_given_after_a_repair_can_be_corrected(blocks):
+    step, word = restarted_card(blocks)
+    showing = step.item.showing
+    give(blocks, step, *GOOD)
+    good = blocks.state.words[word].memory
+    blocks.correct(showing, "self_grade", "unknown", 1, "2026-12-16T12:00:00.000+09:00")
+    (correction,) = logged(blocks, "answer_correction")
+    assert (correction["grade"], correction["memory_before"]) == ("AGAIN", None)
+    assert correction["observation_correction"] is None
+    assert blocks.state.words[word].memory.due < good.due
+    assert comparable(LaneState.from_log(blocks.log))[0][word] == blocks.state.words[word]
+
+
 def test_an_out_of_text_word_that_turns_up_in_a_read_page_is_logged_and_keeps_its_lane(blocks):
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     stray = words_of(blocks, "E")[0]

@@ -20,6 +20,7 @@ from leveler.lanes.block import (
     draw_after_card_on_show,
     draw_item_after,
     draw_next_item,
+    left_over,
     new_card_has_started,
     recall_at,
 )
@@ -1287,6 +1288,81 @@ def test_an_item_flag_line_is_taken_and_changes_nothing_but_its_own_key():
     state.apply(line | {"flag": f"{showing}-flag-1", "flagged": True, "note": "odd"})
     assert (dict(state.blocks), dict(state.showings), dict(state.words)) == before
     assert state.flag_keys == {f"{showing}-flag-1"}
+
+
+def card_repair(state: LaneState, word: str, **changes) -> dict:
+    """A `card_repair` line of `word` that changes nothing but `changes`."""
+    tracked_word = state.words[word]
+    line = {"id": "r", "kind": "card_repair", "time": (START + timedelta(days=1)).isoformat()}
+    line |= {"word": word, "word_after": word, "gloss": tracked_word.gloss, "closed": False}
+    line |= {"memory_after": tracked_word.memory.to_dict() if tracked_word.memory else None}
+    return line | changes
+
+
+def test_a_repair_replaces_the_memory_and_the_meaning_and_can_start_the_card_again():
+    state = state_with([tracked("a", "A"), tracked("b", "A")])
+    answer_card(state, "a", Grade.GOOD, 0.0)
+    first = state.words["a"].memory
+    answer_card(state, "a", Grade.AGAIN, 40.0)
+    untouched = state.words["b"]
+    state.apply(card_repair(state, "a", memory_after=first.to_dict(), gloss="its own"))
+    assert (state.words["a"].memory, state.words["a"].gloss) == (first, "its own")
+    state.apply(card_repair(state, "a", memory_after=None))
+    assert state.words["a"].memory is None and state.words["b"] == untouched
+    for _ in range(SETTINGS.items_between_showings):  # it was shown in this block already
+        show_other(state)
+    assert ("a", ITEM_CARD, "new") in showable(state, START + timedelta(days=1))
+
+
+def test_a_repair_can_give_the_card_another_word_in_its_place():
+    state = state_with([tracked(word, "A") for word in "abc"])
+    answer_card(state, "b", Grade.GOOD, 0.0)
+    memory = state.words["b"].memory
+    state.apply(card_repair(state, "b", word_after="b2"))
+    assert list(state.words) == ["a", "b2", "c"]
+    assert (state.words["b2"].word, state.words["b2"].memory) == ("b2", memory)
+    assert [showing.word for showing in state.showings.values()] == ["b2"]
+    answer_card(state, "b2", Grade.GOOD, 5000.0)  # and it goes on under its new name
+    assert state.blocks["b1"].finished_cards("b2") == list(state.showings.values())
+    with pytest.raises(ValueError, match="used word"):
+        state.apply(card_repair(state, "a", word_after="c"))
+
+
+def test_a_repair_that_renames_a_word_renames_it_in_its_blocks_too():
+    state = state_with([tracked("a", "C", "lead", lead_sections=0), tracked("b", "A")])
+    block = state.blocks["b1"]
+    block.reading_review_returns.update({"a": 60.0, "b": 90.0})
+    state.apply({"kind": "card_set_aside", "block": "b1", "word": "a"})
+    state.apply(card_repair(state, "a", word_after="a2"))
+    assert block.set_aside == {"a2"}
+    assert block.reading_review_returns == {"a2": 60.0, "b": 90.0}
+    assert block.return_seconds("a2") == 60.0
+
+
+def test_a_repair_cannot_give_a_card_a_word_that_was_an_extra_item():
+    state = state_with([tracked("a", "A")])
+    show_other(state)
+    (extra,) = state.extra_words
+    with pytest.raises(ValueError, match="used word"):
+        state.apply(card_repair(state, "a", word_after=extra))
+    assert "a" in state.words
+
+
+def test_a_closed_card_is_never_shown_again_nor_counted_as_left():
+    state = state_with([tracked("a", "A", probe_days=0.0), tracked("b", "A", probe_days=0.0)])
+    answer_card(state, "a", Grade.AGAIN, 0.0)
+    state.apply(card_repair(state, "a", closed=True, memory_after=None))
+    later = START + timedelta(days=1)
+    assert [word for word, _, _ in showable(state, later)] == ["b"]
+    left = left_over(state, state.blocks["b1"], later)
+    assert left == {"probes": 1, "due_cards": 0, "new_cards": 1}
+
+
+def test_a_card_waiting_for_its_answer_cannot_be_repaired():
+    state = state_with([tracked("a", "A")])
+    show(state, "a")
+    with pytest.raises(ValueError, match="on show"):
+        state.apply(card_repair(state, "a"))
 
 
 def test_a_correction_line_replaces_the_taps_the_grade_and_the_memory_of_a_card():

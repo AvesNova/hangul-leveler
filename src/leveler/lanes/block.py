@@ -260,8 +260,9 @@ def is_leech(word: str, block: Block, settings: LaneSettings) -> bool:
 def card_item(
     word: TrackedWord, block: Block, now: datetime, settings: LaneSettings
 ) -> BlockItem | None:
-    """The card of a word as the block sees it now; None when the word has no card or its
-    first card has not started (its probe, if due, waits with it).
+    """The card of a word as the block sees it now; None when the word has no card, its card
+    was closed by a repair, or its first card has not started (its probe, if due, waits with
+    it).
 
     A card set aside as a leech is left for that, whatever its schedule says. Any other card
     with a memory state that neither the schedule nor a due probe wants before the reading
@@ -269,7 +270,7 @@ def card_item(
     schedule's reason. One that is wanted can be held back by spacing; "spacing" is so the
     reason of a card just failed, whose recall is all but 1 at that moment (the comparison of
     now and the return says nothing then)."""
-    if word.lane not in CARD_LANES:
+    if word.lane not in CARD_LANES or word.card_closed:
         return None
     probe_due = probe_waits(word, now)
     if word.memory is None:
@@ -428,9 +429,9 @@ def draw_next_item(
 def left_over(state: LaneState, block: Block, now: datetime) -> dict[str, int]:
     """Counts of what a block that ends now leaves for later blocks, whatever held it back."""
     words = list(state.words.values())
-    cards = [word for word in words if word.lane in CARD_LANES]
+    cards = [word for word in words if word.lane in CARD_LANES and not word.card_closed]
     return {
-        "probes": sum(probe_waits(word, now) for word in words),
+        "probes": sum(probe_waits(word, now) for word in words if not word.card_closed),
         "due_cards": sum(w.memory is not None and w.memory.due <= now for w in cards),
         "new_cards": sum(w.memory is None and new_card_has_started(w, block) for w in cards),
     }

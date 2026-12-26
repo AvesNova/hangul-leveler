@@ -54,7 +54,9 @@ Learner evidence (the observation log the learner model is fitted on), on the fo
     vocabulary-quiz answers;
   - a probe item is never written (it is the experiment's yardstick);
   - a later showing of a card is not written: the word was taught in the block, often minutes
-    before, and the lanes log keeps the showing in full (`card_answer`).
+    before, and the lanes log keeps the showing in full (`card_answer`). That holds for a
+    card a `card_repair` line started again as a new one too: the evidence takes a word's first
+    finished card ever and no second "first" answer (`TrackedWord.card_answered`).
 
 Clocks: cards and blocks use the server's clock; reading reviews use the times the phone
 logged for pages and taps. Both are written to the log.
@@ -890,7 +892,7 @@ class WordBlocks:
         into the reading is met after k / length of the seconds)."""
         if not length:
             return []
-        words = [w.word for w in self.state.words.values() if w.lane == READING_REVIEW_LANE]
+        words = [w.word for w in self.state.words.values() if readings_are_reviews(w)]
         positions = self.candidates.first_occurrences(book_path, chapter, words, start)
         seconds_per_eojeol = seconds / length
         return [
@@ -917,7 +919,7 @@ class WordBlocks:
         """Grade a card from its two taps, update the word's memory with the real elapsed
         time and log it: a review, whether it is the word's first showing or a later one.
         The first showing is also written as ordinary vocabulary-quiz evidence (the module
-        docstring says why a later one is not). A card failed for the
+        docstring says why a later one is not, nor the first after a repair). A card failed for the
         `leech_failures_per_block`-th time in the block is set aside."""
         word = self.state.words[showing.word]
         grade = card_grade(answer, self_grade)
@@ -926,7 +928,7 @@ class WordBlocks:
             word.memory, grade, now, self.settings.desired_retention, draw
         )
         observation = None
-        if self.record_evidence is not None and word.memory is None:
+        if self.record_evidence is not None and not word.card_answered:
             observation = Observation(
                 id=f"{OBSERVATION_SOURCE}-{showing.id}",
                 time=now.isoformat(timespec="milliseconds"),
@@ -1075,12 +1077,15 @@ class WordBlocks:
         return record
 
     def check_latest_review(self, showing: Showing) -> None:
-        """Raises ValueError when the card's word was reviewed again since: only a word's
-        latest review can be computed again."""
-        memory = self.state.words[showing.word].memory
-        if memory is None or memory.last_review != datetime.fromisoformat(
-            showing.card_answer["time"]
-        ):
+        """Raises ValueError when the card's word was reviewed again since, or its card was
+        repaired since: only a word's latest review can be computed again, from the memory its
+        line holds."""
+        word = self.state.words[showing.word]
+        answered_at = datetime.fromisoformat(showing.card_answer["time"])
+        if word.repaired_at is not None and word.repaired_at > answered_at:
+            raise ValueError("the card was repaired after this answer")
+        memory = word.memory
+        if memory is None or memory.last_review != answered_at:
             raise ValueError("the word was reviewed again after this card")
 
     def review_again(
@@ -1164,7 +1169,7 @@ class WordBlocks:
                         page_turned=view.completed_at.isoformat(),
                     )
             if not any(
-                identity in state.words and state.words[identity].lane == READING_REVIEW_LANE
+                identity in state.words and readings_are_reviews(state.words[identity])
                 for identity in words.values()
             ):
                 continue
@@ -1172,7 +1177,7 @@ class WordBlocks:
                 word = state.words.get(reading.word)
                 if (
                     word is not None
-                    and word.lane == READING_REVIEW_LANE
+                    and readings_are_reviews(word)
                     and state.meetings_reviewed.isdisjoint(reading.meetings)
                     and reading.time >= word.assigned_at
                 ):
@@ -1303,6 +1308,11 @@ class WordBlocks:
             rewrite_run=rewrite_run(book_path),
             **assignment_fields(draw, excluded, now),
         )
+
+
+def readings_are_reviews(word: TrackedWord) -> bool:
+    """Whether a meeting with the word while reading is a review of its card."""
+    return word.lane == READING_REVIEW_LANE and not word.card_closed
 
 
 def extra_observation(
