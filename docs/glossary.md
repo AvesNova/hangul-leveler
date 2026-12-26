@@ -1,24 +1,9 @@
 # Glossary V0
 
-Status: adopted design, being built. It replaces glossary-4, whose design document is in the git
-history (`docs/glossary.md` before this version) and whose runs are kept in the private repo.
+## 1. What it is
 
-## 1. Why change
-
-Glossary-4 runs Kiwi first, collects candidates, and asks a model to type each candidate and judge
-every known term, step by step in order. Measured on the first four steps of a real novel:
-
-- **The names pass sees only Kiwi's candidates.** A name Kiwi parses as ordinary words (하늘, or a
-  foreign name split into syllables) or a name of several words is missed unless the model adds it unprompted.
-- **New names are split in their own step**, because the reader gets names only from earlier
-  steps.
-- **Output is heavy.** Keys, a verdict for every known term, a description per term, confidences;
-  most of the names pass's output and thinking is bookkeeping.
-- **One failed step degrades every later one**, because each step builds on the glossary state of
-  the step before.
-- **Thinking is unbounded.** At reasoning effort "low", DeepSeek V4.1 Flash thought until it hit
-  the 16,000-token output limit on most calls of real text (8,000-character steps, and even
-  1,000-character pieces). Prompt changes moved the numbers but did not make it reliable.
+The glossary is each book's list of names and invented words, with a short description of each,
+made by a model reading the book in order. Code: `src/leveler/books/glossary/`.
 
 ## 2. What the glossary is for
 
@@ -27,18 +12,20 @@ The error budget follows from its consumers:
 | Consumer | Needs | Cost of an error |
 |---|---|---|
 | Level and gap estimates | correct dictionary forms, counted over occurrences | weighted by occurrence count |
-| Reader (tap a word) | dictionary form; "name" for names; a gloss for invented terms | one wrong popup per occurrence |
+| Reader (tap a word) | dictionary form; for a name its description, for an invented term its gloss and description | one wrong popup per occurrence |
 | Flashcards, quizzes | which units are vocabulary | a bogus unit (솔 from 솔미) or a name gets drilled |
-| Rewriter (later) | which terms to keep unchanged; who or what they are | a name simplified, slang standardised |
+| Rewriter | which terms to keep unchanged | a name simplified, slang standardised |
 
 So:
 - **Frequent terms must be right; one-off errors are cheap.** Names recur (one name: 47
   occurrences in four steps); most typos and slang occur once. Scoring is weighted by
   occurrences.
-- **Names show as "name" in the reader.** The hint button (a description behind a tap) is dropped
-  for V0.
-- **Descriptions stay, but short.** The rewriter, and the hint button if it comes back, need them.
-  They are written once per term and updated only when something important changes.
+- **A tap shows what the text so far says.** A tap on a name shows "name" with the term's
+  description; on an invented term, its gloss and description; with neither, just "name". No
+  description comes from text the reader has not reached (section 4).
+- **Descriptions are short.** They are written once per term and updated only when something
+  important changes. The reader's popup and the ambiguity questions use them; the rewriter gets
+  the terms alone.
 
 ## 3. The pipeline
 
@@ -47,25 +34,25 @@ So:
 | 1. Terms pass (model) | per step: new names and invented terms, with a gloss or a short description, as constrained JSON | in order, with the running list as input |
 | 1b. Recall check (model) | through the last chapter the terms pass covers: a verdict for every written form met so far that recurs in the whole book and that nothing explains, so a miss of the terms pass is caught | rounds of batches of forms |
 | 2. Code | find occurrences by string; feed the terms to the reader before Kiwi; flag homographs; join rule | – |
-| 3. Ambiguity questions (model) | for flagged sentences of the retold sections only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | per published section, parallel batches |
+| 3. Ambiguity questions (model) | for flagged sentences of the published sections (retold or as written) only: which of two readings a word has (a ㄹ-irregular verb or a term that is also a word) | per published section, parallel batches |
 
 Making a book's term list is stages 1 and 1b, and it is done a chapter at a time: a list is
 made, checked, accepted and used "through chapter C" (chapters are numbered from 0, as in the
 reader's URL), and extended later without asking about earlier chapters again, so a book can be
-read as far as its list reaches. The ambiguity questions are asked of the text the
-reader reads, the retold sections (section 3.3); they were asked of the original text too until
-2026-12-25, when that pass left list-making (section 3.3, "History").
+read as far as its list reaches. The preparation extends a list through the chapter of the
+section it is preparing (docs/preparation.md). The ambiguity questions are asked of the text the
+reader reads, the published sections, retold or as written (section 3.3).
 
-Steps are the existing 8,000-character steps (`book_steps`).
+Steps are pieces of a chapter of at most 8,000 characters (`book_steps`).
 
 ### 3.1 Terms pass
 
 In order, one call per step. The input is the running list and the passage. The output is the
 terms that are new or changed in this step, and nothing for unchanged terms.
 
-The model never writes positions or keys. A step that fails stops the run (below): intake runs
-with nobody watching, so a step is never skipped silently, and every later step's running list
-holds everything before it.
+The model never writes positions or keys. A step that fails stops the run (below): the list is
+made with nobody watching, so a step is never skipped silently, and every later step's running
+list holds everything before it.
 
 **Output format: constrained JSON.** The reply is a JSON object with decoding constrained to the
 schema below (OpenRouter `response_format` `json_schema` with `strict`, plus `require_parameters`
@@ -178,11 +165,11 @@ Passage:
 - titles (and aliases of titles) stay on the list, so the model knows them, but are not terms:
   `term_set(unmatched)` leaves them out, so the analyser reads their dictionary words and the
   scorer counts them. A title's words that the resolver matches to no dictionary entry are
-  names (룰러 of 로드 룰러: a transliteration is read by sounding it out; added 2026-12-13). Names inside a title are
-  listed as names.
+  names (룰러 of 로드 룰러: a transliteration is read by sounding it out). Names inside a title
+  are listed as names.
 - gloss and description: English, within length (kept and counted when over).
-- **A failed step is asked in halves, then stops the run.** A reply that is cut off, fails to
-  parse or errors is retried once. If the whole step still fails, it is cut in two (at block
+- **A failed step is asked in halves, then stops the run.** A reply that is cut off or fails to
+  parse is retried once. If the whole step still fails, it is cut in two (at block
   boundaries, about half its characters each; a step of one block cannot be cut) and each half is
   asked in order, again with one retry. The list sent with the second half holds what the first
   half was accepted. The step's record then holds the halves' items together (`parts`: how many
@@ -191,29 +178,29 @@ Passage:
   record has status `failed` and nothing accepted (a step is taken whole or not at all), its paid
   attempts stay in the run, `run.json` says which step failed and why under `stopped`, the report
   is written, and the command exits non-zero without activating the run. `--resume` asks that step again (a step is done only with an `ok` record;
-  the failed record stays, and its cost stays in the totals). A run made before this rule, in
-  which a failed step was followed by later steps, cannot be continued: a new run is needed.
+  the failed record stays, and its cost stays in the totals). A run in which a failed step is
+  followed by records of later steps cannot be continued: a new run is needed.
   The cost ceiling is checked before every half as before every step.
 
-**Hosting and rate limits.** The passes run from role settings (`terms` and `recall`,
+**Models, hosts and failed requests.** The passes run from role settings (`terms` and `recall`,
 `RoleSettings` in `rewrite/roles.py`, changed with `--role ROLE.SETTING=VALUE` like the rewrite
 loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at
 extra-high effort (`xhigh`, measured on the fixed test, section 5) with a 32,000-token limit, and
 `ambiguity` is as in section 3.3. Another endpoint is
 `--role terms.provider=openrouter --role terms.model=MODEL` (`run` takes `terms.*` and
-`recall.*`; `leveler rewrite ambiguity` takes `ambiguity.*`). The routing options
-the commands once had for OpenRouter (a precision filter, hosts to avoid) are gone: on OpenRouter
-a call now goes to any eligible host. What section 5 measured about hosts and precisions
-(fp4 against fp8) is history of the first trial. What stays:
-- **Backoff only when the provider refuses:** the existing network retries (2 to 64 seconds),
-  then 30, 60, 120 and 240 seconds before the step is failed.
+`recall.*`; `leveler rewrite ambiguity` takes `ambiguity.*`). The commands do not route by host
+or precision: on OpenRouter a call goes to any eligible host.
+- **A failed request is not asked again inside a pass** (no connection, a rate limit, a refusal):
+  the command ends with the kind of the failure, and run again it goes on where it stopped.
+  `books glossary run` and the preparation then reuse every reply paid for. The preparation decides when to try again
+  (docs/preparation.md).
 - **A fixed test, rerun on any change** (model, settings, prompt) and monthly: the pilot's
   first four steps, scored against the reference terms (a few cents a run). A new model is
   adopted only if it scores as well.
-- **Monitoring on every run:** per call, the host, thinking tokens, retries, and terms per 1,000
-  characters, so drift shows in the run report.
+- **Monitoring on every run:** per step, the host, thinking tokens, cost and time, and over the
+  run the retried steps and terms per 1,000 characters, so drift shows in the run report.
 
-**Acceptance through a chapter.** Intake runs with nobody watching, so whether a list may be
+**Acceptance through a chapter.** A list is made with nobody watching, so whether it may be
 used is decided by numbers that code computes, with no model call (`acceptance.py`). A list is
 made a chapter at a time, so a run is judged "through chapter C": once every step of chapters 0
 to C has a successful record and the recall check (below) has been asked through C. The verdict
@@ -267,9 +254,8 @@ list and asks nothing about the chapters done; `--new-run` starts a run of its o
 RUN` names the run.
 
 **The active list.** `glossary/active` holds one JSON line, `{"run": RUN, "through_chapter": C}`
-(`store.ActiveList`; before 2026-12-25 it held the run id alone and a list was active for the
-whole book or not at all). Which run becomes active is a rule of the code, with no command and
-no switch: a book's first accepted run, and from then on that same run as it is accepted through
+(`store.ActiveList`). Which run becomes active is a rule of the code, with no command and no
+switch: a book's first accepted run, and from then on that same run as it is accepted through
 later chapters. An accepted run of a book whose active list is another run of the present text
 is kept and not activated (an experiment's, `--new-run`). A list made from another text of the
 book is used for no new work and is replaced by the first accepted run of the present text that
@@ -282,9 +268,9 @@ cost ceiling) or covers no whole chapter from the book's start is neither judged
 **Using a partial list.** The reader and the rewriter read chapter c with the active list only
 when c is at most `through_chapter`. Asking for a later chapter raises `ChapterBeyondList`
 (`reader.py`: the reader's chapter analysis, the rewriter's terms of a chapter and its names
-list, and the view of a retold book that holds a section of such a chapter); before, a block
-with no step was silently read with every term. One reading is exempt, by name: the count of
-where words stand in the whole book (`rewrite/plan.py`, `SectionScorer.for_counting`) reads the
+list, and the view of a published book that holds a section of such a chapter). One reading is
+exempt, by name: the count of where
+words stand in the whole book (`rewrite/plan.py`, `SectionScorer.for_counting`) reads the
 chapters beyond the list with the list so far, so a name not yet listed is counted as a word
 there. Those counts are corrected when the list reaches the chapter.
 
@@ -396,16 +382,15 @@ extension asked only the new chapter's 2 steps and left the first 4 records as t
 **A run's identity.** A run is one text of a book cut into steps of one size: `book_sha256` and
 `settings.step_characters` in `run.json`. Those two fix which passage a step number names, so a
 run of another text or step size is refused (`ResumeRefused`) and a new run is needed. The model,
-its role settings and the prompt are not part of the identity (they were until 2026-12-25, when a
-run refused to continue with any other). A list is made a chapter at a time while a book is read,
-over weeks, and the settings change meanwhile; refusing would restart every book in progress at
-every change. So a run goes on with the settings of the call that continues it, earlier steps
-stay as made, and every step record names what made it: `model`, `settings`, `prompt_version`,
+its role settings and the prompt are not part of the identity. A list is made a chapter at a time
+while a book is read, over weeks, and the settings change meanwhile; refusing would restart every
+book in progress at every change. So a run goes on with the settings of the call that continues
+it, earlier steps stay as made, and every step record names what made it: `model`, `settings`, `prompt_version`,
 `system_prompt_sha256`, beside the model that answered and the whole prompt in each attempt. The
 recall check's records do the same. `run.json` keeps the settings the run, and its recall check,
 were started with; the report says so and counts the steps by model and prompt. The model in a
 run's id is the one it was started with: a name, not a description. What this costs: two runs
-of one book can no longer be compared as "model A against model B" by their ids alone; an
+of one book cannot be compared as "model A against model B" by their ids alone; an
 experiment that compares settings starts a new run for each (a run is new unless `--resume`
 names one).
 
@@ -413,8 +398,8 @@ names one).
 step is done, and the rewriter needs the terms of a chapter before it starts it. The chapters a
 run has listed are those whose steps, and every earlier step, have a successful record
 (`steps.listed_through_chapter`); a list is used through the last of them it is accepted
-through. How many chapters ahead of the reader the list should be made (the margin) is not fixed
-in code: the caller chooses `--through-chapter`. What a margin buys is measured below.
+through. There is no margin of chapters in code: the caller chooses `--through-chapter`. What a
+margin would buy is measured above.
 
 #### Recall check
 
@@ -447,7 +432,7 @@ a rewriter reads is the same as if the terms pass had found it there.
 - **Sizes.** 20 forms a call; 3 example sentences a form (the first, the middle and the last use,
   repeats dropped) of at most 300 characters, a longer one cut to a window that holds the form,
   with `…` at a cut end; at most 3 rounds in one call of the check (rounds are numbered through
-  the run; the limit was over all calls of a run while a run was checked once). A round asks
+  the run). A round asks
   about every form without a verdict; adding a name can change how the text around it is read,
   so the next round recomputes the forms. A form with a verdict is never asked again, so
   extending the check by a chapter asks only about the forms new to it.
@@ -487,8 +472,8 @@ such a word gets its meaning is an open question.
 - **Occurrences, as words only:** an occurrence of a term counts only when both hold:
   - **It starts a word:** the character before it is the start of the text, whitespace,
     punctuation or a quotation mark, never a letter or digit. Without this rule, a short term
-    matches inside other words. The old runs listed 비 (a piece of a split name), which string
-    matching finds inside 신비, 구비 and 대비: 26 false hits in four steps.
+    matches inside other words: the one-syllable 비 (a piece of a split name) would match inside
+    신비, 구비 and 대비, 26 false hits in four steps of the pilot novel.
   - **Only particles, the copula or endings follow it within the word:** Kiwi tags the rest of
     the written word as J, VCP or E (도윤은, 도윤에게, 도윤이었다).
 
@@ -510,7 +495,7 @@ such a word gets its meaning is an open question.
   (only a frequency-list row without a rank or beyond 30,000: the lists are scraped from text and
   hold Kiwi's own non-words, 떠다 at rank 62,911) or `none`. `Lexicon.is_word` is dictionary or
   frequent. The Resolver's lemma repair treats tail and none as suspect (an alternative must be
-  strictly more frequent); the homograph flag and the join rule use `is_word`. `has_lemma` is gone.
+  strictly more frequent); the homograph flag and the join rule use `is_word`.
 - **Join rule (in the Resolver, so the app reader, scorer, quizzes and glossary all get it):**
   within one written word (no space), a run of units that starts at a content unit, continues
   with content units, auxiliary verbs (VX) and connective endings (EC), and ends at a content
@@ -524,21 +509,15 @@ such a word gets its meaning is an open question.
 
 ### 3.3 Ambiguity questions
 
-Asked of the retold sections of a book (`leveler rewrite ambiguity`, and so the preparation; "On a
-rewritten book" below). Code in `ambiguity.py` (flags and items), `ambiguity_prompt.py` (system
+Asked of the published sections of a book, retold or as written (`leveler rewrite ambiguity`, and
+so the preparation; "On a rewritten book" below). Code in `ambiguity.py` (flags and items), `ambiguity_prompt.py` (system
 prompt, version `glossary-v0-ambiguity`, strict schema, user message), `ambiguity_reply.py`
 (parse and answer handling), `ambiguity_run.py` (the batches), `rewrite_ambiguity.py` (the pass
-over a retold book).
+over a book's published sections).
 
-**History: the pass over the original text.** Built on 2026-12-09, when the original text was
-what was read, as a step of `books glossary run` and a command of its own
-(`books glossary ambiguity`), with records in the run's `ambiguity.jsonl`. The retold sections
-got their own pass on 2026-12-17. A decision is keyed by the exact text of its sentence, and a
-retelling changes almost every sentence, so the original text's decisions reached the reader in
-1 word position of 20,408 (measured 2026-12-25); none of the four active lists has such records.
-The pass over the original text, its command and the `--no-ambiguity` switch were removed on
-2026-12-25. A run that holds `ambiguity.jsonl` from then is still read: its decisions apply to
-the original text's sentences, and its report has the section below.
+A run's own `ambiguity.jsonl`, of questions asked about the original text, is still read where
+there is one: its decisions apply to the original text's sentences, and the run report has a
+section on it. No command writes one.
 
 **Why flagged words only.** The analyser misreads ㄹ-irregular verbs: it shows 사는 as 사다 when
 it is 살다, or 파는 as 파다 when it is 팔다. A model that reads whole pieces of the text for
@@ -580,9 +559,9 @@ line with the marked word, and the `(context)` line after. The system prompt tel
 judge only the marked word and to answer `A`, `B` or `neither` (then with a dictionary form in
 `lemma`). The reply is constrained JSON, `{"answers": [{"item", "choice", "lemma"}]}`. Defaults:
 the `ambiguity` role's defaults (below, `--role ambiguity.SETTING=VALUE`). A thread pool
-(`--concurrency`, default 8), any order, resumable (a batch with a record is skipped), every
+of 8 (`DEFAULT_CONCURRENCY`), any order, resumable (a batch with a record is skipped), every
 request and reply stored whole with the fields of the other passes' records. One retry for a
-cut-off, unparseable or failed reply; then the batch is marked failed.
+cut-off or unparseable reply; then the batch is marked failed.
 
 **Answers.** Each answer is checked and turned into a decision, or dropped and logged with its
 reason; the rest of the batch is kept.
@@ -647,30 +626,31 @@ was a homograph, and the labels are one annotator's.
 
 `reader.shown_units` is the one reader view; code in `reader.py`.
 
-- **Application:** `ambiguity.jsonl` of the active run is read when the run is loaded. Decisions
-  are stored by the sentence's text and applied to that written word in that sentence only,
+- **Application:** the decisions are read when the list is loaded: for a book's published sections, those of
+  its own `glossary/ambiguity.jsonl` made with the source book's active run, then the source
+  run's. Decisions are stored by the sentence's text and applied to that written word in that sentence only,
   never spread. A reading correction shows the decided lemma in place of the analyser's; a
   homograph decision `use: word` shows the term's written word as ordinary text. Corrected units
   are resolved in the lexicon again, so they keep an entry and rank for scoring. A written word
   that is a name stays a name.
 - **Consumers:** the ambiguity pass's items (`reader_step`), the app's chapter view and the
   re-resolution of stored page contexts all call `shown_units`. With an active run the app
-  shows names, invented terms with their gloss, the ambiguity pass's decisions (homographs and
-  reading corrections) and joins, each block with the terms of its step; without one, the plain
+  shows names and invented terms (a tap shows gloss and description), the ambiguity pass's
+  decisions (homographs and reading corrections) and joins, each block with the terms of its step; without one, the plain
   Resolver output (joins included). The chapter version is a hash of the chapter's text alone
   (`blocks.section_version`), so bookmarks and marks stay with the chapter when a name, a join
   or a correction changes its units: a mark goes to the unit that now holds its position.
-- **Read text:** the reader view is what a section's per-word record is made from (§3.5). Once
+- **Read text:** the reader view is what a section's per-word record is made from (section 4). Once
   a text has its record, the app shows the record's units, not `shown_units`: a later change
   of the terms list or the analysis no longer changes a text that was ready to read.
 
-### 3.5 The per-word record
+## 4. The per-word record
 
 Code in `books/word_record.py` (the record, its store) and `rewrite/meanings.py` (the step that
 writes it). One record per section of text the reader reads, `books/<slug>/words/NN.json`,
-written once when the section is ready: for a retold section after the ambiguity pass, for a
-section read as the book has it by the same command (`leveler rewrite meanings BOOK --chapter
-N`). It replaces the words pass (deleted) and the stored popup meanings.
+written once when the section is ready: for a published section (retold or as written) after the
+ambiguity pass, and for a chapter of the source book itself by the same command (`leveler rewrite meanings BOOK --chapter
+N`).
 
 - **What an entry says:** the position, the text as written, the kind (`word`, `unknown`,
   `name`, `invented`, `grammar`), the dictionary form and word class, the distinct word
@@ -682,7 +662,7 @@ N`). It replaces the words pass (deleted) and the stored popup meanings.
   the term list's as it stood at the step the passage lies in (section 3.1 keeps every update
   with its step; the first description of a term updated since is read from the record of the
   step that listed it), never a later one; of a name the words call found, what the call said.
-  A retold section shows less: what the list said at its last step that ends at or before the
+  A published section shows less: what the list said at its last step that ends at or before the
   end of the part of the source the section retells, so that nothing written with later text
   in view is shown, not even text later in the same chapter (which terms are names still goes
   by the end of the source chapter). The part is found from the section's id, which holds a
@@ -714,25 +694,15 @@ N`). It replaces the words pass (deleted) and the stored popup meanings.
   `app/card_back.py`). A text without a record (a draft, a section not ready) is analysed by
   code: every word the most basic word of its spelling, no meanings in context.
 
-## 4. What is removed
-
-- Candidates, candidate keys and the per-candidate type decision.
-- Per-occurrence annotations, known-term verdicts (`same` / `update` for every known term),
-  confidences.
-- The `unsure` type.
-- The one-step description lag. Descriptions are written from the text so far and shown only to
-  the rewriter. The hint button is out of V0.
-- The order dependency of readings and occurrences on earlier steps.
-
 ## 5. Evaluation
 
-- **Trial (this proposal):** the terms pass alone on the first four steps of the pilot novel, with
+- **Trial:** the terms pass alone on the first four steps of the pilot novel, with
   DeepSeek V4.1 Flash and Claude Haiku 5.5, each with thinking at low and off. Measured:
   - thinking tokens per call, cut-offs, cost;
-  - the lists, compared with every name and invented term the glossary-4 runs on the same steps
+  - the lists, compared with every name and invented term the runs of glossary-4 (the earlier, candidate-based glossary) on the same steps
     found (their union, a noisy reference): what each finds that the other doesn't.
 - **Trial result, five runs** of the chosen setting (DeepSeek V4.1 Flash, low reasoning,
-  constrained JSON; every call was served by one fp4 host, see section 3.1), coverage counted
+  constrained JSON; every call was served by one fp4 host), coverage counted
   as occurrences of the reference terms (338 in four steps,
   excluding two split-name fragments):
 
@@ -762,11 +732,10 @@ N`). It replaces the words pass (deleted) and the stored popup meanings.
 
   Coverage is the same within run-to-run noise. fp8 costs about 2.8 times as much (higher prices
   and more tokens), about 10¢ for a novel, still far inside the budget, and with several eligible
-  hosts it was never rate-limited. That trial's default was fp8; the commands no longer
-  route by precision (section 3.1).
+  hosts it was never rate-limited.
 - **Claude Haiku 5.5 on the fixed test (2026-12-25).** The pilot's first four steps through the
   Anthropic API, thinking on, constrained JSON, against the three stored DeepSeek V4.1 Flash runs
-  of the same steps (low reasoning, fp8). The reference here is every term of the glossary-4
+  of the same steps (low reasoning, fp8). The reference here is every term of the glossary-4 (the earlier, candidate-based glossary)
   runs, 370 occurrences; 28 of them (two fragments of split names) are listed by no run and are
   left out, which leaves 342. Missed occurrences of the 342:
 
@@ -826,6 +795,5 @@ N`). It replaces the words pass (deleted) and the stored popup meanings.
 
 - Real-world place names (파리, 유럽): kept as names, with the description giving the English.
   Alternatively they could be real words with a gloss.
-- Whether a step that fails twice should be re-run once at the end of the book.
 - Whether the ambiguity pass holds up on hard items: more homographs, and ㄹ forms the analyser
   shows as a non-verb syllable, which the flag does not see.
