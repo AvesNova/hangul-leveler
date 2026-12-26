@@ -37,7 +37,7 @@ from leveler.lanes.settings import LaneSettings
 from leveler.learner.reading_events import BOOK
 from leveler.scheduling.fsrs7 import Grade
 from leveler.text.lexicon.words import WordIndex, spelled
-from reading_snapshots import page_snapshot_fields
+from reading_snapshots import alignment_of_page, page_snapshot_fields
 from test_reading_log import _SNAPSHOT_FIELDS, shown_event
 
 START = datetime(2026, 12, 21, 9, 0, tzinfo=UTC)
@@ -146,15 +146,9 @@ def reading_events_of(chapter: int, opened: dict[str, bool]) -> list:
     return events
 
 
-def words_of_made_up_page(shown) -> dict[str, str]:
-    """word id -> the distinct word of each occurrence of a made-up page: the word spelled as
-    the page's stored dictionary form (the made-up words are in no dictionary)."""
-    return {occurrence: spelled(lemma) for occurrence, lemma in shown.lemmas.items()}
-
-
 def first_meetings(reading: list) -> dict:
     """The first meetings of made-up reading events."""
-    return first_meetings_from_reading(reading, words_of_made_up_page)
+    return first_meetings_from_reading(reading, alignment_of_page)
 
 
 def made_up_experiment(
@@ -184,18 +178,21 @@ def test_a_meeting_with_another_word_of_the_same_spelling_is_no_first_meeting():
     eye, snow = "krdict:101", "krdict:102"
 
     def the_page_holds(word_of_the_spelling: str):
-        """A page resolver's answer: the page's 눈 is `word_of_the_spelling`."""
-        return lambda shown: {
-            occurrence: word_of_the_spelling if lemma == "눈" else spelled(lemma)
-            for occurrence, lemma in shown.lemmas.items()
-        }
+        """The alignment of a page whose 눈 is `word_of_the_spelling`."""
+        return lambda shown: alignment_of_page(
+            shown,
+            {
+                occurrence: word_of_the_spelling if lemma == "눈" else spelled(lemma)
+                for occurrence, lemma in shown.lemmas.items()
+            },
+        )
 
     meetings = first_meetings_from_reading(reading, the_page_holds(eye))
     assert set(meetings) == {(BOOK, 1, eye), (BOOK, 1, spelled("가"))}  # the snow was not met
     assert meetings[BOOK, 1, eye].opened and not meetings[BOOK, 1, spelled("가")].opened
     assert (BOOK, 1, eye) not in first_meetings_from_reading(reading, the_page_holds(snow))
     # an occurrence the page's units do not hold as a content word is no meeting
-    assert first_meetings_from_reading(reading, lambda shown: {}) == {}
+    assert first_meetings_from_reading(reading, lambda shown: alignment_of_page(shown, {})) == {}
 
 
 def never_read():

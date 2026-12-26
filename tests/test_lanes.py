@@ -45,10 +45,15 @@ from leveler.learner.observations import (
     THREE_BUTTON_SCALE,
 )
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_evidence import page_views
+from leveler.learner.reading_evidence import (
+    ResolvedSpan,
+    align_occurrences,
+    page_views,
+    unit_outcomes,
+)
 from leveler.scheduling.fsrs7 import STABILITY_MAX, Grade, initial_state, interval_for_retention
 from leveler.text.lexicon.words import spelled
-from reading_snapshots import page_snapshot_fields
+from reading_snapshots import alignment_of_page, page_snapshot_fields
 
 START = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
 SETTINGS = LaneSettings()
@@ -310,15 +315,9 @@ def page(marks: list[tuple[float, str, str]], seconds: float = 100.0, words=WORD
     return view
 
 
-def words_of(view) -> dict[str, str]:
-    """word id -> the distinct word of each occurrence of a made-up page: the word spelled as
-    the page's stored dictionary form."""
-    return {occurrence: spelled(lemma) for occurrence, lemma in view.shown.lemmas.items()}
-
-
 def reviews_of(view) -> list:
     """The reading reviews of a made-up page, each occurrence the word spelled as written."""
-    return page_reading_reviews(view, words_of(view))
+    return page_reading_reviews(view, alignment_of_page(view.shown))
 
 
 def seconds_of(reviews) -> list[tuple[str, str, float, bool]]:
@@ -368,20 +367,56 @@ def test_a_tap_out_of_reading_order_is_a_review_but_not_an_anchor():
     assert (spelled("다"), "no_tap", round(50 * 0.4 / 0.6, 3), True) in reviews
 
 
-def test_each_tap_on_one_occurrence_is_its_own_review_graded_by_what_it_led_to():
-    marks = [(20.0, "tap", "0:10"), (40.0, "tap", "0:10"), (45.0, "check", "0:10")]
-    reviews = [r for r in seconds_of(reviews_of(page(marks))) if r[0] == spelled("나")]
-    assert reviews == [(spelled("나"), "tap", 20.0, False), (spelled("나"), "check", 40.0, False)]
-    times = [r.time for r in reviews_of(page(marks)) if r.word == spelled("나")]
-    assert len(set(times)) == len(times) == 2
+@pytest.mark.parametrize(
+    ("marks", "outcome", "at"),
+    [
+        ("tap", "tap", 20.0),
+        ("tap check", "check", 20.0),
+        ("tap tap", "tap", 20.0),  # opened, closed, opened again
+        ("tap tap check", "check", 20.0),
+        ("tap check tap", "tap", 20.0),  # the check taken back, or looked up after all
+        ("tap check tap check", "check", 20.0),
+        ("tap undo", "no_tap", None),
+        ("tap tap undo", "no_tap", None),
+        ("tap check undo", "no_tap", None),
+        ("tap undo tap", "tap", 40.0),  # the misclick is not when the word was looked up
+        ("tap undo tap tap check", "check", 40.0),
+    ],
+)
+def test_a_meeting_is_one_review_by_the_last_mark_as_the_learner_model_reads_it(marks, outcome, at):
+    """The marks are made on one occurrence, 10 seconds apart from second 20 on."""
+    made = [(20.0 + 10 * i, kind, "0:10") for i, kind in enumerate(marks.split())]
+    view = page(made)
+    (review,) = [r for r in seconds_of(reviews_of(view)) if r[0] == spelled("나")]
+    estimated = at is None
+    assert (review[1], review[3]) == (outcome, estimated)
+    if not estimated:
+        assert review[2] == at
+    learner = unit_outcomes(view, alignment_of_page(view.shown))
+    assert [o.outcome for o in learner if o.word_ids == ("0:10",)] == [outcome]
 
 
-def test_an_undone_tap_is_no_review_and_a_check_taken_back_is_one_again():
-    undone = page([(20.0, "tap", "0:10"), (22.0, "undo", "0:10")])
-    assert (spelled("나"), "no_tap", 20.0, True) in seconds_of(reviews_of(undone))
-    taken_back = page([(20.0, "tap", "0:10"), (25.0, "check", "0:10"), (30.0, "tap", "0:10")])
-    reviews = [r for r in seconds_of(reviews_of(taken_back)) if r[0] == spelled("나")]
-    assert reviews == [(spelled("나"), "tap", 20.0, False)]
+@pytest.mark.parametrize(
+    ("marks", "outcome", "at"),
+    [
+        ([], "no_tap", None),
+        ([(30.0, "tap", "0:10")], "tap", 30.0),
+        ([(20.0, "tap", "0:0"), (21.0, "check", "0:0"), (30.0, "tap", "0:10")], "tap", 30.0),
+        ([(20.0, "tap", "0:0"), (30.0, "tap", "0:10"), (31.0, "check", "0:10")], "tap", 20.0),
+        ([(20.0, "tap", "0:0"), (21.0, "undo", "0:0")], "no_tap", None),
+    ],
+)
+def test_stored_occurrences_that_are_one_unit_now_are_one_meeting(marks, outcome, at):
+    """The page stored a word cut in two; its text's units hold it whole."""
+    view = page(marks)
+    whole = ResolvedSpan(0, view.shown.spans["0:10"][1], "가나", word="krdict:7")
+    alignment = align_occurrences(view.shown, [whole])
+    (review,) = [r for r in page_reading_reviews(view, alignment) if r.word == "krdict:7"]
+    assert (review.outcome, review.occurrence) == (outcome, "0:0")
+    assert review.occurrences == ("0:0", "0:10")
+    assert review.meetings == {(review.page_view, "0:0"), (review.page_view, "0:10")}
+    if at is not None:
+        assert review.time == START + timedelta(seconds=at)
 
 
 def test_a_reading_is_a_review_of_the_distinct_word_its_occurrence_is():
@@ -389,7 +424,7 @@ def test_a_reading_is_a_review_of_the_distinct_word_its_occurrence_is():
     eye, snow = "krdict:101", "krdict:102"
     view = page([(30.0, "tap", "0:0")], words={"0:0": "눈", "0:10": "가", "0:20": "눈"})
     words = {"0:0": eye, "0:10": spelled("가"), "0:20": snow}
-    reviews = page_reading_reviews(view, words)
+    reviews = page_reading_reviews(view, alignment_of_page(view.shown, words))
     assert {(r.word, r.occurrence, r.outcome) for r in reviews} == {
         (eye, "0:0", "tap"),
         (spelled("가"), "0:10", "no_tap"),
@@ -398,11 +433,14 @@ def test_a_reading_is_a_review_of_the_distinct_word_its_occurrence_is():
     assert len(reviews) == 3
     # an occurrence that is no content word in the page's units gives no review
     without_the_first = {occurrence: word for occurrence, word in words.items() if word != eye}
-    assert [(r.word, r.outcome) for r in page_reading_reviews(view, without_the_first)] == [
+    assert [
+        (r.word, r.outcome)
+        for r in page_reading_reviews(view, alignment_of_page(view.shown, without_the_first))
+    ] == [
         (spelled("가"), "no_tap"),
         (snow, "no_tap"),
     ]
-    assert page_reading_reviews(view, {}) == []
+    assert page_reading_reviews(view, alignment_of_page(view.shown, {})) == []
 
 
 def test_reading_time_of_a_section_caps_a_page_left_open():

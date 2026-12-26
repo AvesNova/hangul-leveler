@@ -256,7 +256,8 @@ class LaneState:
         self.extra_items: dict[str, ExtraItem] = {}  # by the id of the showing
         # The words that were extra items: never drawn again, never assigned to a lane.
         self.extra_words: set[str] = set()
-        self.reading_reviews: set[str] = set()  # ids of the reading reviews already logged
+        # The meetings whose review is logged (`ReadingReview.meetings`: page view, occurrence).
+        self.meetings_reviewed: set[tuple[str, str]] = set()
         self.flag_keys: set[str] = set()  # the item flags already logged (nothing else reads them)
 
     @classmethod
@@ -416,7 +417,7 @@ class LaneState:
         self.blocks[event["block"]].set_aside.add(event["word"])
 
     def _apply_reading_review(self, event: dict) -> None:
-        self.reading_reviews.add(event["review"])
+        self.meetings_reviewed.add((event["page_view"], event["occurrence"]))
         if event["applied"]:
             self.words[event["word"]].memory = CardMemory.from_dict(event["memory_after"])
 

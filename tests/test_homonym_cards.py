@@ -26,7 +26,7 @@ from leveler.learner.event_replay import QUIZ, observed_word, occasions
 from leveler.learner.observations import read_log
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.reading_events import read_reading_events
-from leveler.learner.reading_evidence import page_words
+from leveler.learner.reading_evidence import page_alignment
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.rewrite.run import write_book
 from leveler.scheduling.fsrs7 import Grade
@@ -384,7 +384,7 @@ def test_a_reading_of_the_other_word_of_the_spelling_is_no_review_of_a_tracked_w
     reader = homonyms.state.reader
     meetings = first_meetings_from_reading(
         read_reading_events(blocks.reading_log.path),
-        lambda shown: page_words(shown, reader.units_of_shown_page),
+        lambda shown: page_alignment(shown, reader.units_of_shown_page),
     )
     assert meetings[BOOK, 1, EYE].opened is True
     assert meetings[BOOK, 1, SNOW].opened is False

@@ -104,7 +104,7 @@ def _lead_time_look(args: argparse.Namespace) -> None:
     )
     from leveler.lanes.state import KIND_ASSIGNMENT, read_events
     from leveler.learner.reading_events import read_reading_events
-    from leveler.learner.reading_evidence import page_words
+    from leveler.learner.reading_evidence import page_alignment
 
     reader_directory = args.private_repo / "reader"
     lane_log = args.lane_log or reader_directory / LOG_FILE
@@ -114,7 +114,7 @@ def _lead_time_look(args: argparse.Namespace) -> None:
     def first_meetings():
         return first_meetings_from_reading(
             read_reading_events(reading_log),
-            lambda shown: page_words(shown, reader.units_of_shown_page),
+            lambda shown: page_alignment(shown, reader.units_of_shown_page),
         )
 
     lane_events = read_events(lane_log)

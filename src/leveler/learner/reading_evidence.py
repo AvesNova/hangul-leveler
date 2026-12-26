@@ -112,10 +112,9 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
     return Alignment(units, unaligned, excluded)
 
 
-def page_words(shown: ReadingEvent, resolve_page: PageResolver) -> dict[str, str]:
-    """word id -> the distinct word it is, for the occurrences a page logged that are content
-    words in the units `resolve_page` gives for it."""
-    return align_occurrences(shown, resolve_page(shown)).words
+def page_alignment(shown: ReadingEvent, resolve_page: PageResolver) -> Alignment:
+    """How the occurrences a page logged map onto the units `resolve_page` gives for it."""
+    return align_occurrences(shown, resolve_page(shown))
 
 
 # Outcomes of an occurrence, from the reader's last action on it (see PageView.outcome).

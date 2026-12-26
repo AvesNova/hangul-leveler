@@ -25,8 +25,7 @@ The primary model is a logistic regression with an offset, fitted by Newton's me
 with p the forecast logged at assignment. A stratum whose units all have one outcome is left
 out of the fit: its intercept runs to infinity and it says nothing about g. The first meeting
 of a word in its section comes from `page_reading_reviews` (the reviews the reading gives the
-scheduler): the occurrence whose earliest review is first, opened when any of its reviews is a
-tap or a check.
+scheduler, one per meeting): the earliest one, opened when it is a tap or a check.
 """
 
 from __future__ import annotations
@@ -59,7 +58,7 @@ from leveler.lanes.state import (
 )
 from leveler.learner.observations import FOUR_BUTTON_SCALE
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_evidence import NO_TAP, page_views
+from leveler.learner.reading_evidence import NO_TAP, Alignment, page_views
 
 LEADS = (0, 2, 4, 6)
 SECTIONS_PER_LOOK = 15
@@ -326,30 +325,23 @@ def check_units(words: Sequence[AssignedWord]) -> list[AssignedWord]:
 
 def first_meetings_from_reading(
     reading_events: Sequence[ReadingEvent],
-    words_of_page: Callable[[ReadingEvent], Mapping[str, str]],
+    alignment_of_page: Callable[[ReadingEvent], Alignment],
 ) -> dict[WordKey, FirstMeeting]:
     """Each word's first meeting in its own section, from the reviews the reading gives the
     scheduler (`page_reading_reviews`: glossed words and grammar-point members yield none).
-    `words_of_page`: a page's "shown" event -> word id -> the distinct word of each content
-    occurrence (`reading_evidence.page_words`): a word is the distinct word its card teaches,
-    so a meeting with another word of the same spelling is no meeting with it.
-    The first meeting is the occurrence whose earliest review is first; it is opened when
-    any of its reviews is a tap or a check."""
+    `alignment_of_page`: a page's "shown" event -> how its stored occurrences map onto the
+    content units of its text and their distinct words (`reading_evidence.page_alignment`): a
+    word is the distinct word its card teaches, so a meeting with another word of the same
+    spelling is no meeting with it. A meeting is one review; the first meeting is the word's
+    first one in time, opened when it is a tap or a check."""
     from leveler.lanes.reading_reviews import page_reading_reviews
 
-    occurrences: dict[WordKey, dict[tuple[str, str], list]] = {}
+    meetings: dict[WordKey, FirstMeeting] = {}
     for view in page_views(reading_events):
-        for review in page_reading_reviews(view, words_of_page(view.shown)):
+        for review in page_reading_reviews(view, alignment_of_page(view.shown)):
             key = review.book, review.chapter, review.word
-            occurrences.setdefault(key, {}).setdefault(
-                (review.page_view, review.occurrence), []
-            ).append(review)
-    meetings = {}
-    for key, by_occurrence in occurrences.items():
-        first = min(by_occurrence.values(), key=lambda reviews: min(r.time for r in reviews))
-        meetings[key] = FirstMeeting(
-            any(review.outcome != NO_TAP for review in first), min(r.time for r in first)
-        )
+            if key not in meetings or review.time < meetings[key].time:
+                meetings[key] = FirstMeeting(review.outcome != NO_TAP, review.time)
     return meetings
 
 

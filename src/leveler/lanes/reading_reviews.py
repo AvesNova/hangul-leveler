@@ -9,35 +9,60 @@ occurrence, and nothing in between. Those are the anchors of where the reader wa
     anchor only);
   - the page turned, at the end of the page's text.
 
-An occurrence nobody tapped is one review, graded Good, at a time interpolated between the
-two anchors around it in proportion to its place in the text: an estimate, marked as one.
-Every tap is a review of its own at its real time: Again when it led to the meaning, Hard
-when the reader then marked it "just checking"; a tap undone as a misclick is no review. A tap
-that takes a "just checking" mark back turns that review into Again instead of adding one.
+One meeting is one review. A meeting is one content unit of the page's text, as its units are
+now, read for the first time. The meetings and their outcomes are the learner model's own
+(`reading_evidence.unit_outcomes`): several stored occurrences that lie in one unit now (an
+older analysis cut a word in two) are one meeting, and the reader's last mark on an occurrence,
+in any view of the section until another chapter is opened, says how it went, however often the
+word was opened:
+
+  no tap, or the last mark an undo (a misclick)   Good
+  the last mark "just checking"                   Hard: thought about, and known
+  the last mark a tap                             Again: the meaning was needed
+
+So tap, close, tap again, "just checking" is one Hard, and tap, "just checking", tap (the
+check taken back, or the word looked up after all) is one Again. A review of an occurrence
+that was opened is timed at the first tap after the last undo: the reader tried to recall the
+word then, and what they saw after it is no second try. One nobody tapped, or whose taps were
+undone, has a time interpolated between the two anchors around it in proportion to its place
+in the text: an estimate, marked as one.
+
+A meeting is reviewed once, with its marks as they are when a block takes the readings in
+(`WordBlocks.take_readings`). A mark made on it after that, by going back in the section after
+the block, reaches the learner model and not the scheduler. A block opened from the menu in
+the middle of a page leaves that page for a later block while it has not been turned forward
+yet. When it was (the reader flipped past it, or came back to it) and its text counts as read,
+every untapped word on it is taken in as not tapped, and a tap made on one of them after the
+block reaches the learner model but not the scheduler.
 
 Only the words a view counts, text read for the first time, yield reviews
-(`reading_evidence.PageView`), as for the learner model. Occurrences shown with an inline
-English gloss, and content words looked up only as part of a grammar point, yield none.
+(`reading_evidence.PageView`). Words shown with an inline English gloss, and content words
+looked up only as part of a grammar point, yield none.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 
-from leveler.books.rewritten import glossed_word_spans
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_evidence import CHECK, NO_TAP, TAP, PageView, seconds_on_screen
-from leveler.text.tags import KIND_CONTENT
+from leveler.learner.reading_evidence import (
+    GLOSSED,
+    NO_TAP,
+    Alignment,
+    PageView,
+    seconds_on_screen,
+    unit_outcomes,
+)
 
 
 @dataclass(frozen=True)
 class ReadingReview:
     """One review a reading gives the scheduler."""
 
-    word: str  # the lemma the occurrence had when shown
-    occurrence: str  # its word id on the page
+    word: str  # the distinct word the unit is
+    occurrence: str  # its word id on the page: the first of the stored occurrences in the unit
     page_view: str
     book: str
     chapter: int
@@ -47,7 +72,15 @@ class ReadingReview:
     position: float  # the occurrence's place in the page's text, from 0 to 1
     page_shown: datetime
     page_turned: datetime
-    tap_event: str | None = None  # the id of the tap event, for a tap
+    occurrences: tuple[str, ...]  # every stored occurrence in the unit
+    tap_event: str | None = None  # the id of the tap event that opened it, for a check or tap
+
+    @property
+    def meetings(self) -> set[tuple[str, str]]:
+        """What is reviewed once: the page view that read the unit with each stored occurrence
+        in it. One of them is in the log when the meeting was reviewed, also when the units
+        were cut otherwise then."""
+        return {(self.page_view, occurrence) for occurrence in self.occurrences}
 
     @property
     def id(self) -> str:
@@ -91,72 +124,50 @@ def interpolated_time(anchors: Sequence[tuple[float, datetime]], position: float
     return anchors[-1][1]
 
 
-def _tap_reviews(marks: Sequence[ReadingEvent]) -> list[tuple[ReadingEvent, str]] | None:
-    """(tap event, outcome) for the taps on one occurrence that stand as reviews, in time
-    order; None when the occurrence is no evidence (a converted old tap on attached grammar)."""
-    reviews: list[tuple[ReadingEvent, str]] = []
-    previous_kind = None
-    for mark in marks:
-        if mark.attachment_tap:
-            return None
-        if mark.kind == "tap":
-            if previous_kind == "check" and reviews:
-                reviews[-1] = (reviews[-1][0], TAP)  # the check was taken back
-            else:
-                reviews.append((mark, TAP))
-        elif mark.kind == "check" and reviews:
-            reviews[-1] = (reviews[-1][0], CHECK)
-        elif mark.kind == "undo" and reviews:
-            reviews.pop()
-        previous_kind = mark.kind
-    return reviews
+def _opening_mark(marks: Sequence[ReadingEvent]) -> ReadingEvent:
+    """The first mark after the last undo, of the marks on an occurrence in time order, the
+    last of which is no undo: the tap that opened it."""
+    undone = max((index for index, mark in enumerate(marks) if mark.kind == "undo"), default=-1)
+    return marks[undone + 1]
 
 
-def page_reading_reviews(view: PageView, words: Mapping[str, str]) -> list[ReadingReview]:
-    """Every review the words a view counts give (`PageView.counted_words`), in time order.
-    `words`: word id -> the distinct word each content occurrence of the page is
-    (`reading_evidence.page_words`); an occurrence it does not hold gives no review."""
+def page_reading_reviews(view: PageView, alignment: Alignment) -> list[ReadingReview]:
+    """The reviews the words a view counts give (`PageView.counted_words`), one per content unit
+    at most, in time order. `alignment`: how the page's stored occurrences map onto its units
+    (`reading_evidence.page_alignment`)."""
     if not view.first_reading:
         return []
     shown = view.shown
     positions = _positions(shown)
     anchors = page_anchors(view)
-    glossed = glossed_word_spans(shown.context_text)
-    in_grammar_point = {
-        word for mark in view.marks_events for word in mark.construction or () if word != mark.word
-    }
     reviews = []
-    for occurrence, (start, _end) in shown.spans.items():
-        if occurrence not in view.counted_words or shown.kinds[occurrence] != KIND_CONTENT:
+    for meeting in unit_outcomes(view, alignment):
+        if meeting.outcome == GLOSSED:
             continue
-        if occurrence not in words:
-            continue
-        if any(gloss_start <= start < gloss_end for gloss_start, gloss_end in glossed):
-            continue
-        marks = [mark for mark in view.marks_events if mark.word == occurrence]
-        if not marks and occurrence in in_grammar_point:
-            continue
-        taps = _tap_reviews(marks)
-        if taps is None:
-            continue
-        base = ReadingReview(
-            words[occurrence],
-            occurrence,
+        first = meeting.word_ids[0]
+        review = ReadingReview(
+            meeting.unit.word,
+            first,
             str(shown.page_view),
             shown.book,
             shown.chapter,
-            NO_TAP,
-            interpolated_time(anchors, positions[occurrence]),
+            meeting.outcome,
+            interpolated_time(anchors, positions[first]),
             True,
-            positions[occurrence],
+            positions[first],
             shown.time,
             view.completed_at,
+            meeting.word_ids,
         )
-        if not taps:
-            reviews.append(base)
-        for tap, outcome in taps:
-            real = replace(base, outcome=outcome, time=tap.time, estimated=False)
-            reviews.append(replace(real, tap_event=str(tap.id)))
+        if meeting.outcome != NO_TAP:
+            opened = (
+                _opening_mark([mark for mark in view.marks_events if mark.word == occurrence])
+                for occurrence in meeting.word_ids
+                if view.outcome(occurrence) == meeting.outcome
+            )
+            tap = min(opened, key=lambda mark: mark.time)
+            review = replace(review, time=tap.time, estimated=False, tap_event=str(tap.id))
+        reviews.append(review)
     return sorted(reviews, key=lambda review: review.time)
 
 

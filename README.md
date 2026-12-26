@@ -217,6 +217,16 @@ The next opportunity is the next block, at now + T. For the lane whose readings 
 when the block starts, and logged in `block_start` (`reading_review_returns`). This is the
 only place where the lane enters a decision.
 
+In lane C one meeting with the word while reading is one review of its card
+(`src/leveler/lanes/reading_reviews.py`). A meeting is one unit of the text that is the card's
+distinct word, read for the first time, exactly as the learner model counts them, and the reader's
+last mark on it says how it went, as the learner model reads the same marks: not tapped, or the
+tap undone as a misclick, is Good; "just checking" is Hard; a tap that was left standing (the
+meaning was needed) is Again. However often the word is opened on that occurrence, it is one
+review, timed at the first tap after the last undo (an untapped word at an estimated time). A
+meeting is reviewed once, when the next block starts; a mark made on it after that reaches the
+learner model only.
+
 There is no cap on how often a card is shown in a block: the schedule alone decides. A card
 that keeps failing stays due and comes back; it leaves the block when it is passed and its next
 review falls after the reading. One thing delays it: a word comes back only after two other

@@ -334,3 +334,28 @@ lane.
   sections on and only at the four looks. Analyses of the trial data are run with the functions
   of `lanes/lead_time_analysis.py` from outside the command and are reported as exploratory.
   The command is rewritten with the new plan.
+
+### 2026-12-26: one review per meeting
+
+Made on 2026-12-26 KST during the trial run (the amendment above), whose data is open.
+
+- **One meeting is one review.** Until this change every tap on an occurrence was a review of its
+  own, so an occurrence tapped twice and then marked "just checking" gave the scheduler Again and
+  then Hard. Now an occurrence gives one review, by the reader's last mark on it, as the learner
+  model reads it (`lanes/reading_reviews.py`): no tap or an undo Good, "just checking" Hard, a tap
+  Again, timed at the first tap after the last undo.
+- **What it changes in this plan's outcome.** A first meeting is opened when its one review is a
+  tap or a check. That differs from before only where a word was tapped more than once and the last
+  mark was an undo: before, the earlier tap still counted as opened; now the meeting is not opened.
+- **A meeting is reviewed once**, at the first block after it. Before, a tap made on it later in
+  the same section added a review.
+- **Marks made after that block still count for "opened".** The outcome of this plan is read from
+  the whole reading log when an analysis runs: a first meeting the reader looks up after a block
+  took it in as not tapped, before opening another chapter, is opened here, though the scheduler
+  keeps the Good it was given.
+- **A unit of the text is one meeting.** Where an older analysis had cut one word into several
+  stored occurrences, they are one meeting now, as in the learner model. A unit that counts as a
+  content word now and did not when its page was shown is a first meeting too, as the learner
+  model already had it; in the trial data none of these is a tracked word in its assigned section.
+- **What did not change.** What an untapped occurrence counts as, the grades, the scheduler, lane
+  assignment, the draw of the lead and which sections count.

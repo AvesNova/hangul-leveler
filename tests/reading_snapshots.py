@@ -3,7 +3,8 @@
 import re
 
 from leveler.learner.reading_events import ReadingEvent
-from leveler.learner.reading_evidence import ResolvedSpan
+from leveler.learner.reading_evidence import Alignment, ResolvedSpan
+from leveler.text.lexicon.words import spelled
 
 
 def page_snapshot_fields(lemmas: dict[str, str], analysis_version: str = "test") -> dict:
@@ -35,3 +36,17 @@ def word_per_token_resolver(shown: ReadingEvent) -> list[ResolvedSpan]:
         ResolvedSpan.unresolved(match.start(), match.end(), match.group())
         for match in re.finditer(r"\S+", shown.context_text)
     ]
+
+
+def alignment_of_page(shown, words: dict[str, str] | None = None) -> Alignment:
+    """The units of a made-up page's "shown" event, one per stored occurrence: the distinct word
+    `words` gives it (one not in it is no content word), or, without `words`, the word spelled
+    as the page's stored dictionary form (the made-up words are in no dictionary)."""
+    if words is None:
+        words = {occurrence: spelled(lemma) for occurrence, lemma in shown.lemmas.items()}
+    units = {
+        occurrence: ResolvedSpan(*shown.spans[occurrence], shown.lemmas[occurrence], word=word)
+        for occurrence, word in words.items()
+    }
+    excluded = dict.fromkeys(shown.spans.keys() - words.keys(), "grammar")
+    return Alignment(units, [], excluded)

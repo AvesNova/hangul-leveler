@@ -1494,6 +1494,60 @@ def test_two_reading_reviews_never_share_a_time(blocks):
     assert len(logged(blocks, "reading_review")) == 3
 
 
+def test_a_word_opened_twice_and_then_checked_is_one_hard_review(blocks):
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    reviewed = words_of(blocks, "C", chapter=0)[0]
+    before = blocks.state.words[reviewed].memory
+    blocks.now.tick(hours=2)
+    page_start = blocks.now()
+    marks = [(10.0, "tap", 0), (12.0, "tap", 0), (13.0, "check", 0)]
+    read_page(blocks, 1, [blocks.spelling(reviewed), "끝"], marks=marks)
+    blocks.start(BOOK, 1)
+    (check,) = logged(blocks, "reading_review")
+    assert (check["outcome"], check["grade"], check["applied"]) == ("check", "HARD", True)
+    assert datetime.fromisoformat(check["review_time"]) == page_start + timedelta(seconds=10)
+    assert check["memory_before"] == before.to_dict()
+
+
+def test_a_meeting_already_reviewed_is_not_reviewed_again_for_a_later_mark(blocks):
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    reviewed = words_of(blocks, "C", chapter=0)[0]
+    blocks.now.tick(hours=2)
+    shown = read_page(blocks, 1, [blocks.spelling(reviewed), "끝"])
+    blocks.study_now(BOOK, 1, 0)
+    assert [r["outcome"] for r in logged(blocks, "reading_review")] == ["no_tap"]
+    # back on the page in the same section, the word is looked up
+    blocks.now.tick(minutes=1)
+    again = {"page_view": uuid4(), "time": blocks.now()}
+    tap = ReadingEvent(
+        id=uuid4(),
+        kind="tap",
+        word="0:0",
+        elapsed_ms=1000.0,
+        **shown.model_dump(include={"visit", "book", "chapter", "version", "start", "end"}),
+        **again,
+    )
+    blocks.reading_log.append([shown.model_copy(update={"id": uuid4(), **again}), tap])
+    (view, _) = blocks.page_views()
+    assert view.outcome("0:0") == "tap"  # the learner model hears of it
+    blocks.now.tick(minutes=1)
+    blocks.start(BOOK, 1)
+    assert len(logged(blocks, "reading_review")) == 1
+
+
+def test_a_block_opened_in_the_middle_of_a_page_leaves_the_page_for_a_later_block(blocks):
+    run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
+    reviewed = words_of(blocks, "C", chapter=0)[0]
+    blocks.now.tick(hours=2)
+    words = [blocks.spelling(reviewed), "끝"]
+    read_page(blocks, 1, words, turned=False)
+    blocks.study_now(BOOK, 1, 0)
+    assert logged(blocks, "reading_review") == []
+    read_page(blocks, 1, words, marks=[(5.0, "tap", 0)])
+    blocks.start(BOOK, 1)
+    assert [r["outcome"] for r in logged(blocks, "reading_review")] == ["tap"]
+
+
 def test_an_out_of_text_word_that_turns_up_in_a_read_page_is_logged_and_keeps_its_lane(blocks):
     run_block(blocks, blocks.start(BOOK, 0), lambda word: GOOD)
     stray = words_of(blocks, "E")[0]
@@ -1613,7 +1667,7 @@ def comparable(state: LaneState) -> tuple:
         state.sections_awaited,
         state.blocks,
         state.block_of_section,
-        state.reading_reviews,
+        state.meetings_reviewed,
     )
 
 

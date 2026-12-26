@@ -130,7 +130,7 @@ from leveler.learner.observations import (
 from leveler.learner.quiz_session import QuizBank
 from leveler.learner.quiz_types import SCREENS_WITH_REVEAL, SCREENS_WITHOUT_REVEAL
 from leveler.learner.reading_events import read_reading_events
-from leveler.learner.reading_evidence import PageView, page_views, page_words
+from leveler.learner.reading_evidence import PageView, page_alignment, page_views
 from leveler.learner.screen_times import ScreenTimes, check_local_time
 from leveler.scheduling.fsrs7 import Grade
 from leveler.stored import append_jsonl
@@ -1140,7 +1140,8 @@ class WordBlocks:
                 continue
             shown = view.shown
             # the distinct word of each content occurrence, as the reading evidence reads it
-            words = page_words(shown, self.reader.units_of_shown_page)
+            alignment = page_alignment(shown, self.reader.units_of_shown_page)
+            words = alignment.words
             for occurrence, identity in words.items():
                 word = state.words.get(identity)
                 if (
@@ -1167,12 +1168,12 @@ class WordBlocks:
                 for identity in words.values()
             ):
                 continue
-            for reading in page_reading_reviews(view, words):
+            for reading in page_reading_reviews(view, alignment):
                 word = state.words.get(reading.word)
                 if (
                     word is not None
                     and word.lane == READING_REVIEW_LANE
-                    and reading.id not in state.reading_reviews
+                    and state.meetings_reviewed.isdisjoint(reading.meetings)
                     and reading.time >= word.assigned_at
                 ):
                     pending.append(reading)
