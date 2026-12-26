@@ -67,6 +67,13 @@ LONG_PROMPT_TOKENS = {"claude-haiku-5-5": 100_000}
 LONG_PROMPT_FACTOR = 5
 
 
+# The models that take `thinking: {"type": "disabled"}`. They think when a request leaves the field
+# out, and bill it as output tokens, so a role without thinking has to say so. The API refuses it
+# at effort "xhigh" and "max". The other models of `ANTHROPIC_MODELS` refuse it at every effort
+# (Sonnet 5.5 has its own form, "between_tools"): their requests leave the field out, and think.
+THINKING_CAN_BE_DISABLED = ("claude-haiku-5-5",)
+
+
 BATCH_DISCOUNT = 0.5  # a Message Batches call costs half the standard price, every token kind
 
 
@@ -112,7 +119,8 @@ class Completion:
     # input_tokens, output_tokens; anthropic: cache_read_input_tokens,
     # cache_creation_input_tokens (all writes), cache_creation_1h_input_tokens (the 1-hour
     # writes among them, when any); openai-compatible when reported: cached_input_tokens,
-    # reasoning_tokens, cost_usd (billed US dollars, OpenRouter)
+    # cost_usd (billed US dollars, OpenRouter); both, when reported: reasoning_tokens (the
+    # thinking among output_tokens)
     usage: dict[str, float] = field(default_factory=dict)
     request_id: str | None = None
     provider: str | None = None  # the host that served it (OpenRouter reports it)
@@ -245,7 +253,8 @@ class AnthropicProvider:
     (only if they are longer than the model's minimum cacheable prefix; check
     `cache_read_input_tokens` in the log); `system_cache_ttl="1h"` keeps that
     entry an hour instead of five minutes. `thinking=True` turns on adaptive
-    thinking (billed as output tokens) and asks for its summary, which is logged.
+    thinking (billed as output tokens) and asks for its summary, which is logged; without it
+    thinking is switched off on the models that allow that (`THINKING_CAN_BE_DISABLED`).
     `effort` maps to output_config.effort and
     `schema` (a JSON schema) to output_config.format, which guarantees the reply
     is JSON matching it. No temperature: current models reject sampling parameters.
@@ -313,6 +322,8 @@ class AnthropicProvider:
             kwargs["output_config"] = output_config
         if params.get("thinking"):
             kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
+        elif self.model in THINKING_CAN_BE_DISABLED:
+            kwargs["thinking"] = {"type": "disabled"}
         return kwargs
 
     def _complete_directly(self, kwargs: dict, note=None) -> Completion:
@@ -439,6 +450,8 @@ def completion_of(message, request_id: str | None, batch: bool) -> Completion:
     }
     if getattr(u, "cache_creation", None) and u.cache_creation.ephemeral_1h_input_tokens:
         usage["cache_creation_1h_input_tokens"] = u.cache_creation.ephemeral_1h_input_tokens
+    if details := getattr(u, "output_tokens_details", None):
+        usage["reasoning_tokens"] = details.thinking_tokens
     return Completion(
         text=text,
         model=message.model,

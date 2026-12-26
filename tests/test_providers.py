@@ -1,10 +1,11 @@
 """Provider adapters, without a network."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from leveler.rewrite.providers import cost_usd
+from leveler.rewrite.providers import AnthropicProvider, completion_of, cost_usd
 
 # --- providers without a network -------------------------------------------------
 
@@ -18,8 +19,6 @@ def _sse(events: list[tuple[str, dict]]) -> bytes:
 def test_anthropic_provider_request_and_usage():
     anthropic = pytest.importorskip("anthropic")
     import httpx2
-
-    from leveler.rewrite.providers import AnthropicProvider
 
     seen = {}
 
@@ -95,7 +94,7 @@ def test_anthropic_provider_request_and_usage():
         {"type": "text", "text": "SYSTEM", "cache_control": {"type": "ephemeral"}}
     ]
     assert body["output_config"] == {"effort": "low"}
-    assert "temperature" not in body and "thinking" not in body
+    assert "temperature" not in body and body["thinking"] == {"type": "disabled"}
 
     schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
     p.complete(
@@ -112,6 +111,31 @@ def test_anthropic_provider_request_and_usage():
         "format": {"type": "json_schema", "schema": schema},
     }
     assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
+
+
+def test_a_role_without_thinking_disables_it_only_where_the_model_allows_that():
+    def request(model, **params):
+        return AnthropicProvider(model, client=object()).request("SYSTEM", [], **params)
+
+    assert request("claude-haiku-5-5")["thinking"] == {"type": "disabled"}
+    assert request("claude-haiku-5-5", thinking=True)["thinking"]["type"] == "adaptive"
+    assert "thinking" not in request("claude-sonnet-5-5")
+
+
+def test_the_thinking_tokens_a_reply_reports_are_kept():
+    message = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="가")],
+        model="claude-haiku-5-5",
+        stop_reason="end_turn",
+        usage=SimpleNamespace(
+            input_tokens=5,
+            output_tokens=9,
+            cache_read_input_tokens=0,
+            cache_creation_input_tokens=0,
+            output_tokens_details=SimpleNamespace(thinking_tokens=7),
+        ),
+    )
+    assert completion_of(message, None, batch=False).usage["reasoning_tokens"] == 7
 
 
 def test_cost_from_usage_and_prices():
