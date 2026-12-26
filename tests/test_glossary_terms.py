@@ -54,8 +54,8 @@ def one_step(text: str):
 
 
 def test_system_prompt_is_fixed_and_the_schema_is_strict():
-    assert PROMPT_VERSION == "glossary-v0-terms-3"
-    assert SYSTEM_PROMPT.startswith("You are reading a Korean novel in order")
+    assert PROMPT_VERSION == "glossary-v0-terms-4"
+    assert SYSTEM_PROMPT.startswith("You are reading a Korean book in order")
     assert SCHEMA["required"] == ["names", "invented", "titles", "aliases", "updates"]
     assert SCHEMA["additionalProperties"] is False
 

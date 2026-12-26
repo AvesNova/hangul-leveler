@@ -132,7 +132,7 @@ def test_a_name_the_terms_pass_missed_is_asked_about_and_listed(book, base):
 
     (record,) = store.recall_records()
     assert (record["round"], record["batch"], record["status"]) == (1, 1, "ok")
-    assert record["prompt_version"] == "glossary-recall-1"
+    assert record["prompt_version"] == "glossary-recall-2"
     assert record["questions"] == [
         {
             "form": "도윤",
