@@ -479,6 +479,12 @@ and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3).
   a wrong match is mended in the method or stands. The table is private like the glosses; its
   provenance and the download steps are beside it. Build it again whenever the KRDict table
   changes: the two must have the same entries.
+- **Distinct words** (`text/lexicon/words.py`): KRDict entries of one spelling are one distinct
+  word, with one memory, exactly when they sit under the same headword in that table: 오늘 the
+  noun and 오늘 the adverb are one word, 배 "belly", 배 "boat" and 배 "pear" are three. Entries of
+  one word class are always different words, and an entry without a headword is a word of its own.
+  With the KRDict table present and this one missing, or of other entries, everything that loads
+  the lexicon stops with an error.
 
 Credit: 한국어기초사전 and 표준국어대사전, 국립국어원 (National Institute of Korean Language),
 [CC BY-SA 2.0 KR](https://creativecommons.org/licenses/by-sa/2.0/kr/). Tables made from them are

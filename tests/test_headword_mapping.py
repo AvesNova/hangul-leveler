@@ -28,6 +28,7 @@ from leveler.text.lexicon.standard_dictionary import (
     krdict_source_entries,
     standard_headwords,
 )
+from leveler.text.lexicon.words import WordIndex
 
 BOAT_TEXT = "물 위로 사람을 태우고 다니는 탈것"
 FRUIT_TEXT = "가을에 나는 노랗고 달콤한 열매"
@@ -187,7 +188,7 @@ def test_the_dictionary_files_are_read(sources):
         list(standard_headwords(sources / "data"))
 
 
-def test_the_table_is_built(sources, capsys):
+def test_the_table_is_built_and_read_as_the_words_it_makes(sources, capsys):
     data = sources / "data"
     directories = [str(sources / "standard"), str(sources / "krdict")]
     main(["lexicon", "headwords", *directories, "--data-dir", str(data)])
@@ -202,6 +203,8 @@ def test_the_table_is_built(sources, capsys):
     # nothing of a definition is copied from either dictionary
     assert "탈것" not in table.read_text(encoding="utf-8")
     assert len(unplaced_file(table).read_text(encoding="utf-8").splitlines()) == 1
+    (boat,) = WordIndex.load(data).words("배")
+    assert boat.identity == "krdict:1" and len(boat.entries) == 2
 
 
 def test_an_entry_the_dictionary_files_lack_stops_the_build(sources):

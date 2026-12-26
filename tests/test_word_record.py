@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from dictionary_tables import write_headwords
 from glossary_runs import activate_for_whole_book, write_active_run
 from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
@@ -253,6 +254,7 @@ def reader_with_dictionary(tmp_path, lexicon_path) -> Reader:
     dictionary = tmp_path / KRDICT_FILE
     dictionary.parent.mkdir(parents=True)
     dictionary.write_text(KRDICT_ROWS, encoding="utf-8")
+    write_headwords(tmp_path)
     settings = AppSettings(
         lexicon=lexicon_path,
         private_repo=private,

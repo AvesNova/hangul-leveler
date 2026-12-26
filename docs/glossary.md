@@ -676,7 +676,8 @@ N`).
   has its term's from the step that listed it as an alias, not before: until then the list had
   not said whose name it is.
 - **The words call:** every content word is listed with its dictionary form and written form;
-  a word whose spelling and exact word class leave several distinct words has them lettered
+  a word whose spelling and exact word class leave several distinct words (dictionary entries
+  under different headwords of the standard dictionary, `text/lexicon/words.py`) has them lettered
   under it, each with up to six equivalents and the start of its definition. The reply gives
   the meaning here, the letter, and only where the listing is wrong a `dictionary_form` or a
   `kind` (`name`, `invented`, `part`). One more round asks again what was skipped or is still

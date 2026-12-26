@@ -92,11 +92,11 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR) -> Lexicon:
     (`<data_dir>/lexicon.csv`) is built when missing and rebuilt when its recorded source
     fingerprint no longer matches the source files on disk.
 
-    A table is parsed once per revision of its file and of the KRDict file: every caller in
+    A table is parsed once per revision of its file and of the two dictionary files: every caller in
     the process (the reader, the results page, the command line) gets the same object until
     one of the files changes. The table is never changed after loading, so sharing it is safe.
     """
-    from leveler.text.lexicon.krdict import KRDICT_FILE, KrdictIndex
+    from leveler.text.lexicon.krdict import KRDICT_FILE, STANDARD_HEADWORDS_FILE, KrdictIndex
     from leveler.text.lexicon.provenance import FALLBACK_WARNING, fingerprint
     from leveler.text.lexicon.table import Lexicon, read_meta
     from leveler.text.lexicon.words import WordIndex
@@ -109,7 +109,8 @@ def load_lexicon(path: Path, data_dir: Path = DATA_DIR) -> Lexicon:
             if meta is None or meta.get("fingerprint") != expected:
                 why = "missing" if not path.exists() else "stale (sources changed)"
                 print(f"lexicon {why}: " + build_lexicon(path, data_dir=data_dir), file=sys.stderr)
-        revision = (path, data_dir, file_signature(path), file_signature(data_dir / KRDICT_FILE))
+        files = (path, data_dir / KRDICT_FILE, data_dir / STANDARD_HEADWORDS_FILE)
+        revision = (data_dir, *files, *map(file_signature, files))
         lex = _loaded_lexicons.pop(revision, None)
         if lex is None:
             lex = Lexicon.load(path, KrdictIndex.load(data_dir), WordIndex.load(data_dir))

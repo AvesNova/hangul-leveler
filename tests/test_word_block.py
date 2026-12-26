@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from dictionary_tables import write_headwords
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.reader import revision
@@ -2932,6 +2933,7 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     rows += ["읽다,동사,0,1,초급,read,,5", "입다,동사,0,1,초급,wear,,6"]
     header = "lemma,pos,homonym,sense,level,equivalent,definition,krdict_id\n"
     dictionary.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+    write_headwords(tmp_path)
     bank = QuizBank(
         [
             Item("바다", "NOUN", 900, "sea", "krdict"),  # in the source book

@@ -117,11 +117,15 @@ src/leveler/
 - **A word is a distinct word.** What the learner model tracks, what reading evidence is booked
   under and what a card teaches is a *distinct word*: two words that share a spelling (the
   dictionary's homonyms, "eye" and "snow") are two; the senses, uses and conjugated forms of
-  one word are one. It is named by an identity every consumer treats as opaque
+  one word are one. Which dictionary entries are one word is decided by the reading language's
+  own standard dictionary, as data: entries of one spelling under one numbered headword of
+  표준국어대사전 are one word (`text/lexicon/headword_mapping.py` builds the table; two entries of
+  one word class are always two words, an entry without a headword is one of its own). It is
+  named by an identity every consumer treats as opaque
   (`text/lexicon/words.py`): the dictionary's own permanent id of the word's first entry
   (`krdict:72704`), or `spelled:<form>` for a word no entry explains. The id is the
   dictionary's, so it survives a rebuild of our tables, and it says nothing of the language.
-  Should a new dictionary join the entry an identity names to another word, a record's
+  Should a rebuilt table join the entry an identity names to another word, a record's
   identity is read as that word (`WordIndex.canonical`), while a card word, which is compared
   as stored with the words of the texts, is refused until the lanes log is converted
   (`WordIndex.require_canonical`, checked when the lanes state is loaded and at a look).
@@ -921,6 +925,13 @@ chapter" page.
   sense decisions no dictionary table and no cheap model call gives reliably. The identity is
   the dictionary's entry id, not a spelling with a number of ours, so nothing we rebuild can
   shift it.
+- "Same word or not" by the language's own standard dictionary, not by the explaining language
+  (owner, 2026-12-26): meanings Korean lexicographers hold to be related share one memory even
+  where English has two words (중 "middle" and "during"). Chosen over a shared English equivalent,
+  which split too much (있다's uses were three words) and tied the words to the language that
+  explains them. Against a judge's verdicts on 120 spellings with entries in several word
+  classes it is right on 108, the shared equivalent on 95; its misses are mostly pairs the judge
+  called related but worth learning apart. Another language brings its own dictionary and table.
 - One frozen record per read text over analysing again at every use: the page, the evidence and
   the cards cannot disagree when all three read one stored answer, and an analysis or prompt
   change cannot silently re-book what was read. The price is a development command to re-make a
@@ -928,10 +939,8 @@ chapter" page.
 - The record's checking rides in the words call the section already paid for, not in a call of
   its own: the model reads the same passage once; the extra is the lettered candidates in the
   prompt and three optional fields in the reply.
-- Known ties to the languages, recorded so they are not deepened: entries of different word
-  classes are joined into one distinct word by a shared equivalent in the explaining language;
-  the prompt's examples are per explaining language (`MEANING_EXAMPLES`); the grammar call's
-  prompt still names its language.
+- Known ties to the languages, recorded so they are not deepened: the prompt's examples are per
+  explaining language (`MEANING_EXAMPLES`); the grammar call's prompt still names its language.
 - A distinct word's frequency rank is its spelling's (the lists count spellings). The rarer word
   of a spelling is therefore forecast as easier than it is until evidence about it arrives: a
   known systematic bias, left as it is until a per-word frequency exists.

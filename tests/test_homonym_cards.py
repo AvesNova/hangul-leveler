@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 
+from dictionary_tables import write_headwords
 from glossary_runs import write_active_run
 from leveler.app.card_back import SOURCE_MEANING_IN_CONTEXT, SOURCE_MEANING_OF_LAST_USE
 from leveler.app.main import create_app
@@ -112,6 +113,7 @@ def homonyms(tmp_path, lexicon_path, learner_args):
     dictionary = tmp_path / KRDICT_FILE
     dictionary.parent.mkdir(parents=True, exist_ok=True)
     dictionary.write_text(KRDICT_ROWS, encoding="utf-8")
+    write_headwords(tmp_path)
     observations = tmp_path / "observations.jsonl"
     shutil.copy(learner_args[1], observations)
     settings = AppSettings(

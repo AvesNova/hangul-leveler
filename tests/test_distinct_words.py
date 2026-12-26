@@ -1,12 +1,13 @@
 """The distinct words of the dictionary and their identities (`text/lexicon/words.py`)."""
 
-import csv
+from dataclasses import replace
 
 import pytest
 
+from dictionary_tables import write_headwords
 from leveler.text import tags
 from leveler.text.analyser import READER_MODEL, Morph, shared_analyser, units_from_morphs
-from leveler.text.lexicon.krdict import KRDICT_FILE
+from leveler.text.lexicon.krdict import KRDICT_FILE, STANDARD_HEADWORDS_FILE
 from leveler.text.lexicon.table import Entry, Lexicon, Resolved
 from leveler.text.lexicon.words import (
     DictionaryEntry,
@@ -23,14 +24,15 @@ from leveler.text.scorer import scored_words
 EYE = DictionaryEntry("72704", "눈", "명사", 1, "초급", ("eye", "seeing ability"))
 MESH = DictionaryEntry("41542", "눈", "명사", 3, "고급", ("mesh",))
 SNOW = DictionaryEntry("20198", "눈", "명사", 4, "초급", ("snow",))
-TODAY_NOUN = DictionaryEntry("68206", "오늘", "명사", 1, "초급", ("today",))
-TODAY_ADVERB = DictionaryEntry("68207", "오늘", "부사", 2, "초급", ("today",))
+TODAY = "standard:오늘"  # keys of the headwords in the standard dictionary, opaque to the code
+TODAY_NOUN = DictionaryEntry("68206", "오늘", "명사", 1, "초급", ("today",), "", TODAY)
+TODAY_ADVERB = DictionaryEntry("68207", "오늘", "부사", 2, "초급", ("today",), "", TODAY)
 WRITE = DictionaryEntry("65172", "쓰다", "동사", 1, "초급", ("write",))
 WEAR = DictionaryEntry("65173", "쓰다", "동사", 2, "초급", ("wear", "put on"))
 BITTER = DictionaryEntry("16488", "쓰다", "형용사", 4, "초급", ("bitter",))
-SEE = DictionaryEntry("61190", "보다", "동사", 1, "초급", ("see", "look at"))
-TRY = DictionaryEntry("61191", "보다", "보조 동사", 2, "초급", ("boda",))
-THAN = DictionaryEntry("26847", "보다", "부사", 4, "초급", ("more",))
+SEE = DictionaryEntry("61190", "보다", "동사", 1, "초급", ("see", "look at"), "", "standard:보다01")
+TRY = DictionaryEntry("61191", "보다", "보조 동사", 2, "초급", ("boda",), "", "standard:보다01")
+THAN = DictionaryEntry("26847", "보다", "부사", 4, "초급", ("more",), "", "standard:보다02")
 
 
 def index_of(*entries: DictionaryEntry) -> WordIndex:
@@ -49,20 +51,30 @@ def test_one_word_used_in_two_word_classes_is_one_distinct_word():
     assert today.word_classes == {tags.NOUN, tags.ADV}
 
 
-def test_another_word_class_with_another_meaning_is_another_word():
-    words = distinct_words([WRITE, WEAR, BITTER])
+def test_the_headword_decides_and_not_the_equivalents():
+    # one headword, no equivalent in common; two headwords, the same equivalent
+    grow = DictionaryEntry("1", "크다", "동사", 1, "초급", ("grow",), "", "standard:크다")
+    big = DictionaryEntry("2", "크다", "형용사", 2, "초급", ("big",), "", "standard:크다")
+    assert len(distinct_words([grow, big])) == 1
+    assert len(distinct_words([grow, replace(big, equivalents=("grow",), headword_key="b")])) == 2
+
+
+def test_an_entry_without_a_headword_is_a_word_of_its_own():
+    words = distinct_words([replace(TODAY_NOUN, headword_key=""), TODAY_ADVERB])
+    assert [word.identity for word in words] == ["krdict:68206", "krdict:68207"]
+    words = distinct_words([replace(entry, headword_key="") for entry in (WRITE, WEAR, BITTER)])
     assert [word.identity for word in words] == ["krdict:65172", "krdict:65173", "krdict:16488"]
 
 
-def test_an_auxiliary_entry_belongs_to_the_only_main_predicate():
+def test_an_auxiliary_entry_belongs_to_the_word_of_its_headword():
     see, than = distinct_words([SEE, TRY, THAN])
     assert [entry.entry_id for entry in see.entries] == ["61190", "61191"]
     assert than.identity == "krdict:26847"
 
 
-def test_an_auxiliary_entry_stays_apart_when_there_are_several_main_predicates():
-    auxiliary = DictionaryEntry("9", "쓰다", "보조 동사", 5, "중급", ("sseuda",))
-    assert len(distinct_words([WRITE, WEAR, auxiliary])) == 3
+def test_two_entries_of_one_word_class_under_one_headword_are_refused():
+    with pytest.raises(ValueError, match="krdict:65172 and krdict:65173 are two 동사 entries"):
+        distinct_words([replace(WRITE, headword_key="same"), replace(WEAR, headword_key="same")])
 
 
 def test_candidates_are_narrowed_by_the_exact_word_class_then_the_coarse_one():
@@ -118,28 +130,55 @@ def test_an_identity_of_an_entry_the_dictionary_lacks_is_refused():
         index.word("krdict:1")
 
 
-def test_the_index_is_loaded_from_the_dictionary_table(tmp_path):
+KRDICT_ROWS = """lemma,pos,homonym,sense,equivalent,definition,level,krdict_id
+눈,명사,1,1,eye,,초급,72704
+눈,명사,1,2,seeing ability; eye,,초급,72704
+눈,명사,4,1,snow,,초급,20198
+이,조사,7,1,i,,없음,86289
+새,명사,1,1,bird,,,5
+오늘,명사,1,1,today,,초급,68206
+오늘,부사,2,1,today,,초급,68207
+"""  # 이: grammar, not a content word; 새: no level given
+
+
+@pytest.fixture
+def dictionary(tmp_path):
+    """A data directory with the dictionary and its table of headwords."""
     path = tmp_path / KRDICT_FILE
     path.parent.mkdir(parents=True)
-    fields = ["lemma", "pos", "homonym", "sense", "equivalent", "definition", "level", "krdict_id"]
-    rows = [
-        ("눈", "명사", "1", "1", "eye", "", "초급", "72704"),
-        ("눈", "명사", "1", "2", "seeing ability; eye", "", "초급", "72704"),
-        ("눈", "명사", "4", "1", "snow", "", "초급", "20198"),
-        ("이", "조사", "7", "1", "i", "", "없음", "86289"),  # grammar: not a content word
-        ("새", "명사", "1", "1", "bird", "", "", "5"),  # no level given
-    ]
-    with open(path, "w", encoding="utf-8", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(fields)
-        writer.writerows(rows)
-    index = WordIndex.load(tmp_path)
+    path.write_text(KRDICT_ROWS, encoding="utf-8")
+    write_headwords(tmp_path, {"68206": TODAY, "68207": TODAY})
+    return tmp_path
+
+
+def test_the_index_is_loaded_from_the_dictionary_and_its_headwords(dictionary):
+    index = WordIndex.load(dictionary)
     eye, snow = index.words("눈")
     assert eye.equivalents == ("eye", "seeing ability")
     assert snow.identity == "krdict:20198"
     assert index.words("이") == ()
     assert index.words("새")[0].level == "없음"
-    assert WordIndex.load(tmp_path / "nowhere").words("눈") == ()
+    assert [len(word.entries) for word in index.words("오늘")] == [2]
+    write_headwords(dictionary)  # a table changed on disk is read again
+    assert [len(word.entries) for word in WordIndex.load(dictionary).words("오늘")] == [1, 1]
+
+
+def test_without_a_dictionary_the_index_is_empty(tmp_path):
+    assert WordIndex.load(tmp_path).words("눈") == ()
+
+
+def test_a_dictionary_without_a_fitting_table_of_headwords_is_refused(dictionary):
+    table = dictionary / STANDARD_HEADWORDS_FILE
+    rows = table.read_text(encoding="utf-8")
+    table.write_text(rows + "68207,\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="entry 68207 has two rows"):
+        WordIndex.load(dictionary)
+    table.write_text(rows.replace("72704,", "72705,"), encoding="utf-8")
+    with pytest.raises(ValueError, match="1 entries have no row and 1 rows have no entry"):
+        WordIndex.load(dictionary)
+    table.unlink()
+    with pytest.raises(FileNotFoundError, match="leveler lexicon headwords"):
+        WordIndex.load(dictionary)
 
 
 # ---- the distinct word of a resolved unit (`Lexicon.resolve`) --------------------------------
