@@ -339,6 +339,26 @@ def test_a_new_book_gets_through_its_first_sections_under_the_settings(pipeline,
     assert pipeline.ready() == 7
 
 
+def test_a_young_book_whose_first_retelling_never_fits_says_only_the_settings_free_it(pipeline):
+    """Its early pieces cost several times their medians ($0.65 before its first retelling):
+    the $0.40 retelling no longer fits in the $1 base, and it is the piece that would prepare
+    the first section, so only the settings can let it go on."""
+    paragraphs = book_chapters(pipeline.source)[0].paragraphs
+    save_ratings(pipeline.source.parent, 0, paragraphs, "fake", {})  # its chapter's breaks: paid
+    ledger = ledger_path(pipeline.repo, BOOK)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    line = {"part": QUESTIONS, "label": "earlier/fact_writer", "started": ledger_now(),
+            "cost_usd": 0.65}  # fmt: skip
+    ledger.write_text(json.dumps(line) + "\n", encoding="utf-8")
+    pipeline.preparer.started({})
+    pipeline.run()
+    assert pipeline.ready() == 0
+    retelling = pipeline.status().sections[0].parts[RETELLING]
+    assert retelling.held and "goes on only when `book_base_usd` or" in retelling.reason
+    assert "preparation/settings.py" in retelling.reason and "server restarted" in retelling.reason
+    assert "a section is prepared" not in retelling.reason
+
+
 def test_settings_that_would_keep_a_new_book_waiting_are_refused(pipeline, monkeypatch):
     from dataclasses import replace
 

@@ -253,7 +253,7 @@ def test_a_piece_whose_ceiling_is_more_than_the_money_left_waits_with_when(app):
     assert book_status(private, "story", fits).chapter_states[BREAKS][0].state == NOT_STARTED
     low_book = PreparationSettings(book_base_usd=0.30, book_usd_per_section=0.0)  # $0.25 left
     held = book_status(private, "story", low_book).chapter_states[BREAKS][0]
-    assert held.held and "when the book's ceiling is raised" in held.reason
+    assert held.held and "goes on only when `book_base_usd` or" in held.reason  # all retold
     # room taken only by the work under way (the breaks of chapter 1 reserve their $0.50)
     mark_starting(private, "story", BREAKS, [1])
     held = book_status(private, "story", fits).chapter_states[BREAKS][0]

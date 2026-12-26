@@ -189,7 +189,10 @@ with `--prepare`, unless for either reading:
   $0.15 <= $0.20, so at median costs the room does not shrink from section to section.
 
 The rule holds at median costs, not at every ceiling: a book whose pieces keep costing far more
-than their medians still reaches the book's ceiling, which is what the ceiling is for.
+than their medians still reaches the book's ceiling, which is what the ceiling is for. A piece
+held there says what frees it: a prepared section only when a piece that prepares one (the
+retelling; of a book read as written, the record) is running or can start now, else only raising
+`book_base_usd` or `book_usd_per_section` and a restart.
 
 One account: a piece's work is given its ceiling minus its possibly paid charges only (what
 has no stored reply). Its ledger lines have stored replies, which the work replays and charges

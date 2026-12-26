@@ -52,7 +52,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -304,10 +304,7 @@ class _Context:
         window = settings.reader_usd_per_window
         # the rooms without what the work under way reserved, which it frees when it ends
         if self.book_usd - self.spending.total < ceiling:
-            when = (
-                "it goes on when the book's ceiling is raised (each section prepared raises it "
-                f"by ${settings.book_usd_per_section:.2f})"
-            )
+            when = _BOOK_REMEDY  # worked out once every piece's state is known (`_book_remedy`)
         elif window - self.reader.total < ceiling:
             resume = self.reader.room_at(window, self.reserved + ceiling)
             self.resumes.append(resume)
@@ -408,8 +405,49 @@ def book_status(
             for chapter in range(began):
                 if states[chapter].state not in FINISHED:
                     states[chapter] = PartState(SKIPPED, "before the chapter the reading began at")
+    _book_remedy(status, settings)
     status.resume_at = min(context.resumes, default=None)
     return status
+
+
+_BOOK_REMEDY = "{what lets it go on under the book's ceiling}"
+_SETTINGS_REMEDY = (
+    "`book_base_usd` or `book_usd_per_section` in preparation/settings.py is raised and the "
+    "server restarted"
+)
+
+
+def _book_remedy(status: BookStatus, settings: PreparationSettings) -> None:
+    """Say in the reason of each piece held by the book's ceiling what lets it go on: a section
+    prepared raises the ceiling only when a piece that prepares one (the retelling; of a book
+    read as written, the record) is running or can start now; else only the settings do."""
+    prepares = RETELLING if status.reading == RETOLD else RECORD
+    can_prepare = any(
+        section.parts[prepares].state == RUNNING
+        or (section.parts[prepares].state in (NOT_STARTED, FAILED_STATE)
+            and not section.parts[prepares].held)
+        for section in status.sections
+    )  # fmt: skip
+    if can_prepare:
+        remedy = (
+            f"it goes on when a section is prepared (each raises the ceiling by "
+            f"${settings.book_usd_per_section:.2f}) or when {_SETTINGS_REMEDY}"
+        )
+    else:
+        remedy = (
+            f"it goes on only when {_SETTINGS_REMEDY}: no piece that could start now would "
+            "prepare a section"
+        )
+
+    def fixed(state: PartState) -> PartState:
+        if state.reason is None or _BOOK_REMEDY not in state.reason:
+            return state
+        return replace(state, reason=state.reason.replace(_BOOK_REMEDY, remedy))
+
+    for part, states in status.chapter_states.items():
+        status.chapter_states[part] = [fixed(state) for state in states]
+    for section in status.sections:
+        section.parts = {part: fixed(state) for part, state in section.parts.items()}
 
 
 def _context(
@@ -453,8 +491,7 @@ def _context(
     if spent.total >= book_usd:
         stop = (
             f"the book's ceiling of ${book_usd:.2f} is reached (${spent.total:.3f}, "
-            f"{prepared} sections prepared); "
-            "it goes on when the ceiling is raised"
+            f"{prepared} sections prepared); it goes on when {_SETTINGS_REMEDY}"
         )
     elif money_left <= 0:
         resume = reader.room_at(ceiling, reserved + min(ceilings.values()))
