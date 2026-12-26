@@ -56,8 +56,9 @@ by themselves.
 **A replacement never reaches back into published sections.** Their per-word records are frozen
 and are what the page, the cards and the learner read; their ambiguity part stays done by the
 record. A published section whose text changes later (a mend) gets its record from the list
-active then. Re-making published sections with the new list would be a one-time conversion of
-stored data, not a step of the pipeline.
+active then. Such pages are the one exception (see the known limits below). Re-making
+published sections with the new list would be a one-time conversion of stored data, not a step
+of the pipeline.
 
 ## The owner's choice of a book
 
@@ -248,6 +249,9 @@ the thread checks the chosen books again at the first such time (`resume_at`).
 
 Known and left as is:
 
+- A page logged for a text version that has no per-word record (a section shown before its
+  text changed, whose old record was not kept) is analysed again at every replay, with the
+  term list active then: a replaced list changes the units of such a page a little.
 - Possibly paid charges are never cleared: on a flaky connection, a direct retelling at the
   reader's edge that fails mid-stream about 5 times ($0.08 each) reaches the $0.40 ceiling and
   stops that section until the ceiling is raised.
