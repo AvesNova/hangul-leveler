@@ -422,10 +422,10 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   and `ANTHROPIC_API_KEY`; `openrouter` needs `OPENROUTER_API_KEY`; `openai-compatible` talks to a
   `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional
   `OPENAI_API_KEY`; `fake` is for tests.
-- **Preparation and batch calls:** the server (`leveler app --write-ahead USD`, the retelling's
-  ceiling per section) prepares the wanted books ahead of the reader, part by part, each piece of
-  work a detached process that checks the book again when it ends (docs/preparation.md): how far
-  ahead each part goes and whether its calls go through the Anthropic Message Batches API (half
+- **Preparation and batch calls:** the server (`leveler app --prepare`, within the ceilings of
+  `preparation/settings.py`) prepares the wanted books ahead of the reader, part by part, each
+  piece of work a detached process that checks the book again when it ends
+  (docs/preparation.md): how far ahead each part goes and whether its calls go through the Anthropic Message Batches API (half
   price on every token kind, polled every 10 seconds, no time limit) or directly comes from one
   depth function of each part's time and cost and the reader's pace; the retelling is kept 7
   sections ahead and made directly within 2. A batch waiting when the reader comes close is
