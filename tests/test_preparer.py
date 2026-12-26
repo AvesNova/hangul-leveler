@@ -159,7 +159,7 @@ def test_requests_read_what_the_thread_published_and_compute_nothing(repo, monke
         book, reader_book, stop, network, chapter_states, sections = (
             BOOK, f"{BOOK}-rewrite", "the reader's ceiling is reached", [], {}, [],
         )  # fmt: skip
-        resume_at = None
+        resume_at = term_list_replacing = None
 
         def to_json(self):
             return {"book": BOOK}
@@ -217,6 +217,7 @@ class _Status:
     def __init__(self, resume_at=None):
         self.book, self.reader_book, self.stop, self.network = BOOK, f"{BOOK}-rewrite", None, []
         self.chapter_states, self.sections, self.resume_at = {}, [], resume_at
+        self.term_list_replacing = None
 
     def to_json(self):
         return {"book": BOOK}

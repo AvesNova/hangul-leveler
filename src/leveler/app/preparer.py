@@ -346,6 +346,8 @@ def _messages(status: BookStatus) -> list[str]:
     book, messages = status.book, []
     if status.stop:
         messages.append(f"Preparing {book} has stopped: {status.stop}.")
+    if status.term_list_replacing:
+        messages.append(f"Preparing {book} waits: {status.term_list_replacing}.")
     for waiting in status.network:
         if waiting.get("fault"):
             messages.append(

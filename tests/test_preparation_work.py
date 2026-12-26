@@ -9,13 +9,24 @@ from types import SimpleNamespace
 
 import pytest
 
-from glossary_runs import write_active_run
+from glossary_runs import list_of_present_text, write_active_run
 from leveler.app.preparer import Preparer
 from leveler.app.settings import AppSettings
+from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
 from leveler.books.blocks import reader_chapters, text_version
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.glossary.calls import SpendingStopped
+from leveler.books.glossary.listing import activate
+from leveler.books.glossary.reader import GlossaryRun, names_up_to
 from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_run_id
+from leveler.books.glossary.store import (
+    RunStore,
+    book_text_sha256,
+    glossary_dir,
+    list_of_another_text,
+    replacements,
+)
+from leveler.books.glossary.terms import KIND_NAME, Term, TermList
 from leveler.books.word_record import SectionRecord, save_record
 from leveler.cli import main
 from leveler.preparation import work
@@ -64,6 +75,7 @@ from leveler.rewrite.run import (
     write_book,
 )
 from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
+from leveler.stored import read_jsonl
 from private_repo import current_format_repo
 from test_reading_log import shown_event
 from test_rewrite_loop import BUDGET, _model, _scorer
@@ -72,6 +84,7 @@ BOOK = "story"
 READER_BOOK = f"{BOOK}-rewrite"
 CHAPTERS = 14  # a section each: far shorter than a section
 NAMES = ("민지",)
+NEW_NAME = "하루"  # in the list made from the present text only
 
 
 def _book_text() -> str:
@@ -120,8 +133,8 @@ class Pipeline:
             def book_path(self, slug):
                 return books_dir / slug / "book.md" if slug != BOOK else source
 
-            def names(self, glossary_book):
-                return lambda chapter: NAMES
+            def names(self, glossary_book):  # the active list's, as the writer's
+                return names_up_to(GlossaryRun.load(source))
 
         def without_model(reader, book, chapter):
             texts = reader_chapters(books_dir / book / "book.md")
@@ -214,10 +227,25 @@ class Pipeline:
                 version = text_version(*reader_chapters(book)[chapter])
                 record = SectionRecord(version, DEFAULT_LANGUAGES, "fake/model", None, {})
                 save_record(book, chapter, record, remake=True)
+        elif name == "glossary":  # `books glossary run`: a run of the present text, accepted
+            self._list()
         elif name == "nothing":
             pass
         else:
             raise AssertionError(f"unexpected step {arguments}")
+
+    def _list(self) -> None:
+        """What `books glossary run` does when no accepted run of the present text exists: a
+        new run, made and accepted (its steps faked), then activated by the listing's rule."""
+        directory = glossary_dir(self.source)
+        store = RunStore(directory / "20260102-000000-present")
+        text = book_text_sha256(self.source)
+        settings = {"step_characters": DEFAULT_STEP_CHARACTERS}
+        store.create({"book_sha256": text, "settings": settings, "acceptance": {"passed": True}})
+        names = [*NAMES, NEW_NAME]
+        store.write_terms(TermList([Term(term, KIND_NAME, "a test term", 1, 0) for term in names]))
+        through = len(book_chapters(self.source)) - 1
+        assert activate(self.source, directory, store.run_id, through) is None
 
     def _retell(self, arguments, chosen: list[int]) -> None:
         chapters = book_chapters(self.source)
@@ -278,9 +306,48 @@ def test_a_wanted_book_is_prepared_from_nothing_to_the_depth_and_follows_the_rea
     assert pipeline.ready() == 11 and pipeline.check() == []
 
 
+def test_a_list_of_another_text_is_replaced_by_itself_and_published_sections_keep_theirs(
+    pipeline,
+):
+    pipeline.preparer.started({})
+    pipeline.run()  # 7 sections published, the questions of the 8th made
+    old_run = source_run_id(pipeline.repo / "books" / READER_BOOK / "book.md")
+    records = pipeline.repo / "books" / READER_BOOK / "words"
+    before = {path.name: path.read_bytes() for path in sorted(records.glob("*.json"))}
+    assert len(before) == 7
+    text = pipeline.source.read_text(encoding="utf-8")  # cleaned again: a late chapter changed
+    pipeline.source.write_text(text.replace("문단13이 끝났다.", "문단13이 끝났다!"), "utf-8")
+    status = pipeline.status()
+    assert status.term_list_replacing and status.ready_sections == 7
+    assert status.sections[7].parts[QUESTIONS].state != DONE  # made with the old list's names
+    assert any("waits: the active term list" in line for line in pipeline.trouble())
+
+    work_items = pipeline.check()
+    assert work_items[0].split()[1] == TERM_LIST  # the list first, then what waited for it
+    assert list_of_another_text(pipeline.source) is None
+    (line,) = [line for line in replacements(glossary_dir(pipeline.source)) if line["old_run"]]
+    assert (line["old_run"], line["first_section"]) == (old_run, 7)
+    assert "another text" in line["reason"]
+    status = pipeline.status()
+    assert status.sections[7].parts[QUESTIONS].state == DONE  # asked again, by itself
+    assert [item.split()[1] for item in work_items].count(QUESTIONS) == 1
+
+    pipeline.page_view(3)  # sections 7 to 10 are prepared with the new list
+    assert pipeline.ready() == 11
+    new_run = source_run_id(pipeline.repo / "books" / READER_BOOK / "book.md")
+    answered = read_jsonl(rewrite_ambiguity_path(pipeline.repo / "books" / READER_BOOK / "book.md"))
+    assert {r["source_run"] for r in answered if r["section"] in pipeline.published_ids()[7:]} == {
+        new_run
+    }
+    after = {path.name: path.read_bytes() for path in sorted(records.glob("*.json"))}
+    assert {name: after[name] for name in before} == before  # published: frozen
+    assert not (records / "replaced").exists()
+
+
 def test_a_book_read_as_written_is_prepared_alike_with_its_text_as_it_is(pipeline, monkeypatch):
     text = pipeline.source.read_text(encoding="utf-8")  # a source with literal braces stays so
     pipeline.source.write_text(text.replace("민지가 왔다.", "민지가 {조용히} 왔다.", 1), "utf-8")
+    list_of_present_text(pipeline.source)
     write_choice(pipeline.source.parent, BookChoice(AS_WRITTEN, wanted=True))
     asked: list[str] = []
 
@@ -385,6 +452,7 @@ def test_a_chapter_with_no_text_makes_no_section_and_blocks_nothing(pipeline, re
     chapters[0] = "# 표지"  # chapter 0: a title alone
     chapters[3] = "빈 장"  # chapter 3: a title alone
     pipeline.source.write_text("\n\n# ".join(chapters), encoding="utf-8")
+    list_of_present_text(pipeline.source)
     write_choice(pipeline.source.parent, BookChoice(reading, wanted=True))
     save_ratings(pipeline.source.parent, 3, [], "fake", {})  # rated once, as an older run did
     pipeline.preparer.started({})

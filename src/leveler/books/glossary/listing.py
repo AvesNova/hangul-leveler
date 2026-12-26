@@ -10,8 +10,13 @@ returns a clear state, and never prompts, so a step of automatic preparation can
 
 Which run becomes active is a rule of the code: a book's first accepted run, and from then on
 that same run as it is accepted through later chapters. An accepted run of a book whose active
-list is another run is kept and not activated (`ListingOutcome.not_activated`): replacing a
-list that readers use changes sections they have read, which is not automatic yet. A run that
+list is another run of the present text is kept and not activated
+(`ListingOutcome.not_activated`: an experiment's run, `--new-run`). A list made from another text
+of the book (`store.list_of_another_text`) is replaced: the run continued is then the newest
+accepted run of the present text, else the newest of the present text, else a new one, and once
+it is accepted it becomes the active list, with a line in the book's replacements log
+(`store.record_replacement`). A replacement applies to the sections prepared from then on: the
+published sections keep what was made for them (their per-word records are frozen). A run that
 stops early (cost ceiling) or covers no whole chapter yet is neither judged nor activated; a run
 that fails acceptance raises `RunNotAccepted`, stays on disk, and the active list stays as it
 was (still usable through the chapter it was accepted through).
@@ -31,12 +36,13 @@ from leveler.books.glossary.run import RunOutcome, RunRequest, run_terms_pass
 from leveler.books.glossary.store import (
     RunStore,
     active_list,
+    book_text_sha256,
     glossary_dir,
+    list_of_another_text,
+    record_replacement,
     set_active,
-    sha256_text,
 )
 from leveler.rewrite.providers import Provider
-from leveler.text.names import normalise
 from leveler.text.resolver import Resolver
 
 
@@ -62,18 +68,23 @@ class ListingOutcome:
 def run_in_progress(
     book_path: Path, step_characters: int, directory: Path | None = None
 ) -> str | None:
-    """The id of the run a book's list is continued in: the newest run made from the book's
-    present text with this step size, or None when there is none and a new run is to be
+    """The id of the run a book's list is continued in, of the book's present text and with this
+    step size: the active run; when the active list is of another text (or there is none), the
+    newest accepted run, else the newest run; None when there is none and a new run is to be
     started. Run ids start with their time, so the newest is the last by name."""
     directory = directory or glossary_dir(book_path)
-    text = sha256_text(normalise(book_path.read_text(encoding="utf-8")))
-    found = None
+    text = book_text_sha256(book_path)
+    runs = {}
     for path in sorted(directory.glob("*/run.json")):
         run = json.loads(path.read_text(encoding="utf-8"))
         settings = run.get("settings", {})
         if run.get("book_sha256") == text and settings.get("step_characters") == step_characters:
-            found = path.parent.name
-    return found
+            runs[path.parent.name] = run
+    active = active_list(directory)
+    if active is not None and active.run_id in runs:
+        return active.run_id
+    accepted = [run_id for run_id, run in runs.items() if run.get("acceptance", {}).get("passed")]
+    return (accepted or list(runs) or [None])[-1]
 
 
 def list_book_terms(
@@ -115,13 +126,41 @@ def list_book_terms(
     store.report_path.write_text(format_report(store) + "\n", encoding="utf-8")
     if not outcome.acceptance["passed"]:
         raise RunNotAccepted(f"{store.run_id}: {acceptance_line(outcome.acceptance)}")
-    active = active_list(directory)
-    if active is None or active.run_id == store.run_id:
-        set_active(directory, store.run_id, through)
-        outcome.activated = True
-    else:
-        outcome.not_activated = (
-            f"the book's active list is run {active.run_id}; replacing a list in use is not "
-            "automatic"
-        )
+    outcome.not_activated = activate(terms_request.book_path, directory, store.run_id, through)
+    outcome.activated = outcome.not_activated is None
     return outcome
+
+
+def activate(book_path: Path, directory: Path, run_id: str, through: int) -> str | None:
+    """Make accepted run `run_id` the book's active list through chapter `through` when the rule
+    of the module says so: the book has no list, the list is this run, or the list was made
+    from another text of the book (it is then replaced, and the replacement logged). Returns
+    why it was not made active, or None when it was."""
+    active = active_list(directory)
+    replaced = None if active is None else list_of_another_text(book_path, directory)
+    if active is not None and active.run_id != run_id and replaced is None:
+        return (
+            f"the book's active list is run {active.run_id}, of the present text; an accepted "
+            "run of the same text does not replace it"
+        )
+    set_active(directory, run_id, through)
+    if active is None or active.run_id != run_id:
+        record_replacement(
+            directory,
+            None if active is None else active.run_id,
+            run_id,
+            published_sections(book_path),
+            replaced or "the book's first accepted list",
+        )
+    return None
+
+
+def published_sections(book_path: Path) -> int | None:
+    """How many sections the reader's book of source book `book_path` has published (None: it
+    has no reader's book): the first section a list activated now is used for."""
+    from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
+
+    info = book_path.parent.parent / rewritten_slug(book_path.parent.name) / REWRITE_FILE
+    if not info.is_file():
+        return None
+    return len(json.loads(info.read_text(encoding="utf-8"))["sections"])

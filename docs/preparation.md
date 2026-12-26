@@ -11,7 +11,7 @@ the text the reader reads:
 
 | Part | Of | Needs | Done when |
 |---|---|---|---|
-| `term_list` | chapter | the book | the active list (`glossary/active`) reaches the chapter |
+| `term_list` | chapter | the book | the active list (`glossary/active`) reaches the chapter and was made from the book's present text |
 | `breaks` | chapter | the book | `breaks/chNN.json` rates the chapter's present paragraphs |
 | `questions` | section | term list, breaks | `rewrites/<book>/reading/prepared/<id>.json` was made with the writer's present fingerprint, or the section is published |
 | `retelling` | section | term list, breaks, questions, the section before | the section is in `rewrite.json` |
@@ -20,6 +20,35 @@ the text the reader reads:
 
 The only series is the retelling: a section's retelling needs the one before (its context), so
 one rewriter works on a book. Everything else runs as soon as its prerequisites are done.
+
+## When the term list is replaced
+
+A book's list is extended chapter by chapter, by one run. It is replaced, not extended, when:
+
+- the list was made from another text of the book (the stored text was cleaned again since).
+  This is the one replacement the pipeline makes by itself. In the product a reader who adds a
+  changed text gets a new copy of the book, so it happens only in development;
+- the terms pass is made better (a code or prompt change) and a book's list is made again with
+  it, or an extension of the list fails acceptance (`RunNotAccepted`: the piece stops, and the
+  list stays usable through the chapter it reached). Neither replacement is automatic today: a
+  new run of the same text is kept and not activated (`listing.activate`).
+
+A list of another text (`store.list_of_another_text`) is done for no chapter, so nothing that
+reads it starts: the questions, retelling, ambiguity answers and record of every section wait,
+and the status says why in one line (`term_list_replacing`, on the home page too). Answers
+and prepared questions made with it no longer count. The term-list piece then continues the
+run `listing.run_in_progress` gives (the newest accepted run of the present text, else the
+newest of it, else a new run), within its ceiling as any extension; once that run is accepted it
+becomes the active list, and `glossary/replacements.jsonl` gets one line: the old run, the new
+run, `first_section` (the number of sections published until then: the first one prepared with
+the new list) and the reason. The questions of planned sections, which hold the old list's
+names in their fingerprint, are then asked again by themselves.
+
+**A replacement never reaches back into published sections.** Their per-word records are frozen
+and are what the page, the cards and the learner read; their ambiguity part stays done by the
+record. A published section whose text changes later (a mend) gets its record from the list
+active then. Re-making published sections with the new list would be a one-time conversion of
+stored data, not a step of the pipeline.
 
 ## The owner's choice of a book
 

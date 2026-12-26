@@ -20,7 +20,12 @@ from glossary_runs import (
     use_provider,
     write_active_run,
 )
-from leveler.books.annotation.steps import book_steps, last_chapter, listed_through_chapter
+from leveler.books.annotation.steps import (
+    DEFAULT_STEP_CHARACTERS,
+    book_steps,
+    last_chapter,
+    listed_through_chapter,
+)
 from leveler.books.glossary.acceptance import (
     RECURRING_USES,
     SMALLEST_JUDGED_TEXT,
@@ -49,6 +54,8 @@ from leveler.books.glossary.store import (
     active_list,
     active_run,
     glossary_dir,
+    list_of_another_text,
+    replacements,
     set_active,
     sha256_text,
 )
@@ -270,7 +277,7 @@ def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(
     assert first.activated and first.not_activated is None
     # a later accepted run is kept and is not made the list readers use
     assert second.acceptance["passed"] and not second.activated
-    assert first.terms.run_id in second.not_activated and "not automatic" in second.not_activated
+    assert first.terms.run_id in second.not_activated and "same text" in second.not_activated
     assert active_list(glossary_dir(book)) == ActiveList(first.terms.run_id, 2)
     acceptance = store.run()["acceptance"]
     assert acceptance == first.acceptance and acceptance["passed"]
@@ -281,6 +288,53 @@ def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(
         "acceptance through chapter 2 of chapters 0 to 2 passed (3 of 3 steps; "
         "0 recurring unexplained words met"
     ) in format_report(store)
+
+
+def test_a_list_of_another_text_is_replaced_and_the_replacement_logged(book, base):
+    """The book's text changed since its list was made: the first accepted run of the present
+    text replaces it, with a line naming both runs and the first section made with it."""
+    first, _ = run(book, base, scripted())
+    (book.parent.parent / "story-rewrite").mkdir()
+    sections = [{"id": f"ch00-s0{number}-x"} for number in (1, 2)]
+    (book.parent.parent / "story-rewrite" / "rewrite.json").write_text(
+        json.dumps({"sections": sections}), encoding="utf-8"
+    )
+    book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
+    reason = list_of_another_text(book)
+    assert first.terms.run_id in reason and "another text" in reason
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) is None  # no run of this text yet
+    second, _ = run(book, base, scripted())  # made through the normal list making
+    assert second.activated and list_of_another_text(book) is None
+    assert active_list(glossary_dir(book)) == ActiveList(second.terms.run_id, 2)
+    lines = replacements(glossary_dir(book))
+    assert [(line["old_run"], line["new_run"]) for line in lines] == [
+        (None, first.terms.run_id),
+        (first.terms.run_id, second.terms.run_id),
+    ]
+    assert lines[1]["first_section"] == 2 and lines[1]["reason"] == reason
+
+
+def test_the_run_a_list_is_continued_in_is_the_active_one_or_the_newest_accepted(book, base):
+    first, _ = run(book, base, scripted())
+    experiment, _ = run(book, base, scripted())  # another run of the same text, not active
+    assert experiment.not_activated and run_in_progress(book, DEFAULT_STEP_CHARACTERS) == (
+        first.terms.run_id
+    )  # the active run, not the newest
+    book.write_text(BOOK.replace("웃었다", "울었다"), encoding="utf-8")
+    accepted, _ = run(book, base, scripted())
+    # as before replacements were automatic: the old text's list still active
+    set_active(glossary_dir(book), first.terms.run_id, 2)
+    stopped, _ = run(book, base, FakeProvider(fn=costly_reply), max_cost=0.005)
+    assert stopped.terms.stopped and stopped.acceptance is None  # newer, never accepted
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == accepted.terms.run_id
+    provider = scripted()
+    resumed, _ = run(book, base, provider, resume=accepted.terms.run_id)
+    assert provider.calls == [] and resumed.activated  # nothing asked again: $0
+    assert replacements(glossary_dir(book))[-1]["new_run"] == accepted.terms.run_id
+
+
+def costly_reply(system, messages):
+    return Completion(reply_for(passage_of(messages)), "m", "stop", {"cost_usd": 0.01})
 
 
 def test_a_list_is_accepted_through_a_chapter_and_extended_without_asking_again(book, base):

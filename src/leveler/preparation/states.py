@@ -20,7 +20,11 @@
 
 Where each part's "done" comes from:
 
-    term_list   the book's active list (`glossary/active`) reaches the source chapter
+    term_list   the book's active list (`glossary/active`) reaches the source chapter and was
+                made from the book's present text; a list of another text is done for no
+                chapter, so nothing that reads it starts until it is replaced
+                (`BookStatus.term_list_replacing`), and the sections prepared with it keep
+                what they have
     breaks      `books/<book>/breaks/chNN.json` holds ratings of the chapter's present paragraphs
     questions   `rewrites/<book>/reading/prepared/<section id>.json` made with the present
                 fingerprint (rewrite/prepared.py), or the section is published (its facts and
@@ -58,7 +62,12 @@ from pathlib import Path
 
 from leveler.books.blocks import reader_chapters, text_version
 from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_run_id
-from leveler.books.glossary.store import active_list, active_run, glossary_dir
+from leveler.books.glossary.store import (
+    active_list,
+    active_run,
+    glossary_dir,
+    list_of_another_text,
+)
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug
 from leveler.books.word_record import load_record
 from leveler.preparation.books import RETOLD, read_choice
@@ -164,6 +173,8 @@ class BookStatus:
     sections: list[SectionStatus] = field(default_factory=list)
     at_work: dict[str, list] = field(default_factory=dict)  # part -> pieces being worked on
     term_list_through: int | None = None  # the last source chapter the active list reaches
+    # why the active list is used for no new work until it is replaced (made from another text)
+    term_list_replacing: str | None = None
     empty_chapters: list[int] = field(default_factory=list)  # with no text: no section of theirs
     spent_window: float = 0.0  # the reader's, over all books, in the ceiling's window
     spent: float = 0.0  # this book's, in all
@@ -209,6 +220,7 @@ class BookStatus:
             "reading": self.reading,
             "source_chapters": len(self.chapter_states[TERM_LIST]),
             "term_list_through": self.term_list_through,
+            "term_list_replacing": self.term_list_replacing,
             "empty_chapters": self.empty_chapters,
             "at_work": self.at_work,
             "spent_window_usd": round(self.spent_window, 4),
@@ -370,7 +382,8 @@ def book_status(
     )
     ids = [section["id"] for section in published["sections"]]
     active = active_list(glossary_dir(source_path))
-    through = None if active is None else active.through_chapter
+    replacing = list_of_another_text(source_path)
+    through = None if active is None or replacing else active.through_chapter
     spent = spending(private_repo, source, ids, next_term_step(source_path))
     reader = reader_spending(private_repo, moment, timedelta(hours=settings.reader_window_hours))
     choice = read_choice(source_path.parent)
@@ -386,6 +399,7 @@ def book_status(
         empty_chapters=_empty_chapters(source_path),
         at_work=context.at_work,
         term_list_through=through,
+        term_list_replacing=replacing,
         spent_window=reader.total,
         spent=spent.total,
         money_left=context.money_left,
@@ -398,7 +412,9 @@ def book_status(
             if source in state.books
         ],
     )
-    _retold_sections(status, source_path, reader_path, published, context, private_repo)
+    _retold_sections(
+        status, source_path, reader_path, published, context, private_repo, replacing is None
+    )
     if status.sections:  # the reading began at the chapter of its first section
         began = min(section.source_chapter for section in status.sections)
         for states in status.chapter_states.values():
@@ -580,7 +596,11 @@ def _retold_sections(
     published: dict,
     context: _Context,
     private_repo: Path,
+    list_usable: bool,
 ) -> None:
+    """The rows of the book's sections. `list_usable`: the active list is of the present text;
+    when it is not, nothing made with it counts for new work (answers, prepared questions), so
+    the pieces that read it wait for the list's replacement."""
     ids = [section["id"] for section in published["sections"]]
     if reader_path.is_file():
         chapters = reader_chapters(reader_path)
@@ -588,7 +608,7 @@ def _retold_sections(
         answered = {
             record["section"]
             for record in read_jsonl(rewrite_ambiguity_path(reader_path))
-            if record["source_run"] == run_id
+            if record["source_run"] == run_id and list_usable
         }
     else:
         chapters, answered = [], set()
@@ -597,7 +617,11 @@ def _retold_sections(
     planned = [
         section.id for section in planned_sections(source_path, published) if section.id not in ids
     ]
-    prepared = _prepared(source_path, private_repo / "rewrites" / status.book, planned)
+    prepared = (
+        _prepared(source_path, private_repo / "rewrites" / status.book, planned)
+        if list_usable
+        else set()
+    )
     for number, section_id in enumerate([*ids, *planned]):
         is_published = number < len(ids)
         chapter = int(re.match(r"ch(\d+)-", section_id).group(1))
@@ -622,7 +646,7 @@ def _retold_sections(
                 section_id,
                 # a record is made after the answers, or without them when they stopped
                 section_id in answered
-                or (section_id, run_id) in context.nothing_to_ask
+                or ((section_id, run_id) in context.nothing_to_ask and list_usable)
                 or (recorded and (AMBIGUITY, section_id) not in context.failures),
                 [parts[TERM_LIST], parts[RETELLING]],
             )

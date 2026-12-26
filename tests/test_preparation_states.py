@@ -275,6 +275,26 @@ def test_the_term_lists_failure_is_the_state_of_every_chapter_not_listed_yet(app
     assert (state.state, state.retry, state.reason) == (FAILED_STATE, ON_PAGE_VIEW, "lost")
 
 
+def test_a_list_of_another_text_is_used_for_no_new_work_and_the_status_says_why(app, capsys):
+    """The source text changed since the list was made: no chapter is listed, nothing that
+    reads the list starts, and the sections published keep what they have."""
+    private = app.state.reader.settings.private_repo
+    source = private / "books" / "story" / "book.md"
+    source.write_text(SOURCE.replace("밤이다.", "밤이 왔다."), encoding="utf-8")
+    status = book_status(private, "story")
+    assert "made from another text of the book" in status.term_list_replacing
+    assert status.term_list_through is None
+    assert [state.state for state in status.chapter_states[TERM_LIST]] == [NOT_STARTED] * 3
+    assert states(status, AMBIGUITY) == [DONE, DONE, WAITING]  # the published ones have records
+    assert states(status, RECORD) == [DONE, DONE, WAITING]
+    assert status.ready_sections == 2  # as before: read from their frozen records
+    main(["prepare", "status", "story", "--private-repo", str(private)])
+    assert f"term list: {status.term_list_replacing}\n" in capsys.readouterr().out
+    assert book_status(private, "story").to_json()["term_list_replacing"] == (
+        status.term_list_replacing
+    )
+
+
 def test_the_version_of_a_text_is_pinned():
     """Every record is stored under its text's version: a change to `section_version`, or to
     what `write_book` writes, would make every record stale at once. Such a change needs a

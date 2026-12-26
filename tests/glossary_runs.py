@@ -9,7 +9,13 @@ from leveler.books.annotation.steps import last_chapter
 from leveler.books.glossary.listing import RecallModel, list_book_terms
 from leveler.books.glossary.recall_prompt import RECALL_SYSTEM_PROMPT
 from leveler.books.glossary.run import RunRequest
-from leveler.books.glossary.store import RunStore, glossary_dir, set_active
+from leveler.books.glossary.store import (
+    RunStore,
+    active_run,
+    book_text_sha256,
+    glossary_dir,
+    set_active,
+)
 from leveler.books.glossary.terms import KIND_NAME, Term, TermList
 from leveler.rewrite import roles
 from leveler.rewrite.providers import FakeProvider
@@ -26,16 +32,24 @@ def write_active_run(
     book_path: Path, terms: list[str], kind: str = KIND_NAME, through_chapter: int | None = None
 ) -> RunStore:
     """A run directory next to `book_path` whose terms.json lists `terms`, made active through
-    chapter `through_chapter` (default: the book's last)."""
+    chapter `through_chapter` (default: the book's last), made from the book's present text."""
     directory = glossary_dir(book_path)
     store = RunStore(directory / "20260101-000000-test")
-    store.create({"run_id": store.run_id})
+    store.create({"run_id": store.run_id, "book_sha256": book_text_sha256(book_path)})
     store.write_terms(TermList([Term(term, kind, "a test term", 1, 0) for term in terms]))
     if through_chapter is None:
         activate_for_whole_book(book_path, store.run_id)
     else:
         set_active(directory, store.run_id, through_chapter)
     return store
+
+
+def list_of_present_text(book_path: Path) -> None:
+    """Mark the book's active run (`write_active_run`) as made from the book's present text, for
+    a test that changes the text after making its list."""
+    directory = glossary_dir(book_path)
+    store = RunStore(directory / active_run(directory))
+    store.update_run(book_sha256=book_text_sha256(book_path))
 
 
 BOOK = """# 첫 장

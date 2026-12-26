@@ -260,17 +260,21 @@ Why the rule is this one:
 `books glossary run` does all of it in one call (`listing.list_book_terms`): the terms pass as far
 as asked (`--through-chapter C`; without it, to the end of the book), the recall check through
 the last chapter the run now covers, acceptance through that chapter, and activation. It
-continues the book's run in progress (the newest run of the present text and step size), so
-calling it again with a later chapter extends the same list and asks nothing about the chapters
-done; `--new-run` starts a run of its own, `--resume RUN` names the run.
+continues the book's run in progress (`listing.run_in_progress`, of the present text and step
+size: the active run; when the active list is of another text or there is none, the newest
+accepted run, else the newest run), so calling it again with a later chapter extends the same
+list and asks nothing about the chapters done; `--new-run` starts a run of its own, `--resume
+RUN` names the run.
 
 **The active list.** `glossary/active` holds one JSON line, `{"run": RUN, "through_chapter": C}`
 (`store.ActiveList`; before 2026-12-25 it held the run id alone and a list was active for the
 whole book or not at all). Which run becomes active is a rule of the code, with no command and
 no switch: a book's first accepted run, and from then on that same run as it is accepted through
-later chapters. An accepted run of a book whose active list is another run is kept and not
-activated: replacing a list changes sections that readers have read, and that is not automatic
-yet. A run that fails acceptance stays on disk, the command exits non-zero, and the active list
+later chapters. An accepted run of a book whose active list is another run of the present text is
+kept and not activated (an experiment's, `--new-run`). A list made from another text of the book
+is used for no new work and is replaced by the first accepted run of the present text, with a
+line in `glossary/replacements.jsonl`; the sections published before keep what was made for
+them (docs/preparation.md, "When the term list is replaced"). A run that fails acceptance stays on disk, the command exits non-zero, and the active list
 stays as it was. A run that stops early (a cost ceiling) or covers no whole chapter from the
 book's start is neither judged nor activated.
 

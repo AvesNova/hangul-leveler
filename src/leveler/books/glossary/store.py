@@ -13,6 +13,9 @@
     <glossary dir>/<run id>/report.txt   the run report
     <glossary dir>/active                the run the reader and the rewriter use and the last
                                          chapter they may use it for (`ActiveList`, one JSON line)
+    <glossary dir>/replacements.jsonl    one line per change of the run `active` names
+                                         (`record_replacement`), append-only: which list each
+                                         section of the book was prepared with
 
 The glossary directory is `glossary/` next to the book file. The list in `terms.json` is a
 convenience: `RunStore.replay` rebuilds it from the records, which are the source of truth.
@@ -29,6 +32,7 @@ from pathlib import Path
 
 from leveler.books.glossary.terms import Proposal, TermList
 from leveler.stored import append_jsonl, read_jsonl, write_whole
+from leveler.text.names import normalise
 
 # the settings a later pass over a run must keep to continue its records
 IDENTITY_KEYS = ("book_sha256", "model", "settings", "prompt_version", "system_prompt_sha256")
@@ -36,6 +40,12 @@ IDENTITY_KEYS = ("book_sha256", "model", "settings", "prompt_version", "system_p
 
 def sha256_text(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def book_text_sha256(book_path: Path) -> str:
+    """The hash a run stores of the book text it read (`book_sha256`): the file's text,
+    normalised."""
+    return sha256_text(normalise(book_path.read_text(encoding="utf-8")))
 
 
 def now() -> str:
@@ -241,6 +251,57 @@ def active_run(directory: Path) -> str | None:
     """The id of the book's active run, or None."""
     active = active_list(directory)
     return active.run_id if active else None
+
+
+def of_present_text(store: RunStore, book_path: Path) -> bool:
+    """Whether run `store` was made from the book's present text."""
+    return store.run()["book_sha256"] == book_text_sha256(book_path)
+
+
+def list_of_another_text(book_path: Path, directory: Path | None = None) -> str | None:
+    """Why the book's active list may not be used for new work: it was made from another text
+    of the book (the text was cleaned or imported again since). None when the book has no
+    active list or its list is of the present text. What was prepared with the old list stays
+    as it is (a section once ready is frozen); only new work waits for the list to be replaced
+    (`listing.list_book_terms`). `directory`: the book's glossary directory, by default the one
+    next to it."""
+    directory = directory or glossary_dir(book_path)
+    active = active_list(directory)
+    if active is None or of_present_text(RunStore(directory / active.run_id), book_path):
+        return None
+    return (
+        f"the active term list {active.run_id} was made from another text of the book; "
+        "nothing that reads the list is started until it is replaced by a list of the present "
+        "text"
+    )
+
+
+REPLACEMENTS_FILE = "replacements.jsonl"
+
+
+def record_replacement(
+    directory: Path, old_run: str | None, new_run: str, first_section: int | None, reason: str
+) -> None:
+    """Append to the book's replacements log that the active list changed from `old_run`
+    (None: the book had none) to `new_run`. `first_section`: the first section of the reader's
+    book (0-based) prepared with the new list, the number published until now (None: a book
+    with no reader's book). Every section before it was prepared with an earlier list; a
+    replacement never reaches back into them."""
+    append_jsonl(
+        directory / REPLACEMENTS_FILE,
+        {
+            "time": now(),
+            "old_run": old_run,
+            "new_run": new_run,
+            "first_section": first_section,
+            "reason": reason,
+        },
+    )
+
+
+def replacements(directory: Path) -> list[dict]:
+    """The book's replacements log, oldest first (`record_replacement`)."""
+    return read_jsonl(directory / REPLACEMENTS_FILE)
 
 
 def run_stamp(book_path: Path) -> tuple[int | None, ...]:

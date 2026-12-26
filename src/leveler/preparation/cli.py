@@ -50,6 +50,10 @@ def format_status(status: BookStatus) -> str:
         f"{status.book} ({status.reading.replace('_', ' ')}, read as {status.reader_book}): "
         f"{status.ready_sections} of {len(status.sections)} sections ready",
         "term list through source chapter " + ("none" if through is None else str(through)),
+    ]
+    if status.term_list_replacing:
+        lines.append(f"term list: {status.term_list_replacing}")
+    lines += [
         f"at work: {at_work or 'nothing'}",
         f"spent ${status.spent:.3f} on this book in all; the reader ${status.spent_window:.3f} "
         f"in the ceiling's window, ${status.money_left:.3f} left for new work",
