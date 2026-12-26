@@ -82,6 +82,20 @@ def test_vendored_scripts_are_served_locally(client):
         assert client.get(f"/static/{name}").status_code == 200
 
 
+def test_replies_are_compressed_for_a_client_that_accepts_it(client):
+    plain = client.get("/static/vega.min.js", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers
+    compressed = client.get("/static/vega.min.js", headers={"Accept-Encoding": "gzip"})
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert compressed.content == plain.content  # the client unpacks it
+    assert compressed.num_bytes_downloaded < len(plain.content) / 2  # bytes on the wire
+    # a JSON reply too, once it is large enough to be worth it; a small one is left alone
+    chart = client.get("/results/charts/recall.json", headers={"Accept-Encoding": "gzip"})
+    assert len(chart.content) >= 1000 and chart.headers["content-encoding"] == "gzip"
+    small = client.get("/app-version", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in small.headers
+
+
 def test_results_body_shows_estimate_counts_and_charts(client):
     body = client.get("/results/body").text
     assert "words recalled" in body and "90% range" in body

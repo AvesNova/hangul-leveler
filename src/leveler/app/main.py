@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -77,6 +78,10 @@ def create_app(
         app.state.backup.stop(final_backup=settings.backup_on_shutdown)
 
     app = FastAPI(title="hangul-leveler", lifespan=lifespan)
+    # Replies are compressed for a client that accepts it: a section's page JSON is several
+    # hundred kilobytes, and the phone reaches the laptop over a link that is sometimes slow.
+    # Starlette's middleware leaves event streams and small replies (under a kilobyte) alone.
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.state.settings = settings
     app.state.results = ResultsCache(settings.observations, lambda: compute_results(settings))
     app.state.reader = Reader(settings)
