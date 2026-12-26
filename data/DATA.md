@@ -11,6 +11,7 @@
 | File | Used as |
 |---|---|
 | `kimchi_words.csv` | `kimchi` source when present (without it, ranks come from TOPIK alone): 100,000 `Rank\|Word` rows from Kimchi Reader (corpus: YouTube, Netflix subtitles, books, per the site). About 30% of headwords contain hyphens marking morpheme boundaries (교수-님, 소-곱창), almost all below rank 20k. They are stripped on import. |
+| `glosses/krdict_standard_headwords.csv` | Which numbered headword of 표준국어대사전 (Standard Korean Dictionary, 국립국어원, CC BY-SA 2.0 KR) each entry of 한국어기초사전 (KRDict, the same) sits under. Built by `leveler lexicon headwords`. |
 | `glosses/master_words.csv` | Fallback English glosses where KRDict has none: hanbox's merged master list (3,810 words), whose glosses and example phrases are LLM-generated and hand-edited. It also carries Kimchi ranks, so it lives only in the private repo. |
 | `kimchi_community_words.csv` | Optional `kimchi_community` column: 35,102 words that the site's users are learning, in a different order. Not in the default rank priority. |
 | `kimchi_grammar.csv`, `kimchi_idioms.csv` | Not used yet. |

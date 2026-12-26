@@ -16,6 +16,10 @@ from pathlib import Path
 from leveler.text import tags
 
 KRDICT_FILE = "external/glosses/krdict_glosses.csv"
+# Which headword of the Standard Korean Dictionary each entry sits under: entries of one lemma
+# with the same key are one word (built by `text/lexicon/headword_mapping.py`).
+STANDARD_HEADWORDS_FILE = "external/glosses/krdict_standard_headwords.csv"
+HEADWORD_KEY_COLUMN = "headword_key"
 
 # The dictionary's word classes of content words, and the coarse class of each.
 WORD_CLASSES = {

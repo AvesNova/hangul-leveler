@@ -44,6 +44,7 @@ The data directory defaults to `data/` in the checkout; set `LEVELER_DATA_DIR` t
 ```bash
 leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
+leveler lexicon headwords STANDARD KRDICT   # which Standard dictionary headword each entry is
 leveler names FILE > FILE.names          # propose a names list; edit it by hand
 leveler score FILE --names FILE.names    # coverage, lookups (all, and first-time only), unknowns, validity
 leveler books add BOOK.epub --book-language ko --reading-language ko --explaining-language en --reading retold
@@ -465,6 +466,23 @@ and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3).
   is meant, because a learner who knows the other one would fail the check. Where KRDict
   has nothing, the LLM-generated glosses in `data/external/glosses/master_words.csv` cover
   about 3,000 common words. Without the checkout there are no glosses.
+- **Headwords** (`text/lexicon/headword_mapping.py`): `leveler lexicon headwords` matches every
+  content-word entry of the KRDict table to the numbered headword of the
+  [표준국어대사전 (Standard Korean Dictionary)](https://stdict.korean.go.kr) it sits under, by the
+  overlap of the two dictionaries' Korean definitions, the word class and the origin (the module's
+  docstring gives the score). It reads the XML files of both dictionaries' full downloads, for
+  which it needs a directory each, and writes to `data/external/glosses/`:
+  `krdict_standard_headwords.csv` (per entry the key of its headword, the headword and its id, the
+  score, the margin over the next best and the reason), `krdict_standard_headwords_unplaced.csv`
+  (the rows of every entry no headword was found for) and
+  `krdict_standard_headwords_sources.sha256`. No definition is copied. No entry is placed by hand:
+  a wrong match is mended in the method or stands. The table is private like the glosses; its
+  provenance and the download steps are beside it. Build it again whenever the KRDict table
+  changes: the two must have the same entries.
+
+Credit: 한국어기초사전 and 표준국어대사전, 국립국어원 (National Institute of Korean Language),
+[CC BY-SA 2.0 KR](https://creativecommons.org/licenses/by-sa/2.0/kr/). Tables made from them are
+under the same licence, separately from this code's.
 
 ## Rewriting
 
