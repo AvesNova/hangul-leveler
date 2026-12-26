@@ -217,8 +217,10 @@ Known and left as is:
   shorter than a section gets one small section per chapter, each with its own quiz and the
   fixed costs of every part (the-hand-in-the-darkness: 11 chapters of 66 to 231 words;
   online-short-stories: 18 chapters, 10 of them under 100 words). At the parts' median costs
-  such a section costs about $0.26 with its chapter's parts, more than the $0.20 the book's
-  ceiling grows by, so its room shrinks section by section.
+  such a section of a book read as written (both of those) costs about $0.18 with its chapter's
+  parts, under the $0.20 the book's ceiling grows by; of a retold book about $0.26, more than
+  that, so a retold book of such chapters loses about $0.06 of room a section and its next
+  chapter's breaks ($0.50) stop fitting after about 8 sections.
 - The book's ceiling grows only as sections are prepared: a book whose spending outruns $0.20 a
   section (about 1.4 times the pilot's) ends `waiting` until the owner raises the setting.
 - The reader's and the book's ceilings are not reserved atomically between the server's thread
