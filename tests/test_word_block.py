@@ -21,6 +21,7 @@ from leveler.app.main import create_app
 from leveler.app.reader import revision
 from leveler.app.settings import AppSettings
 from leveler.app.word_block import Step, WordBlocks
+from leveler.app.word_candidates import WordCandidates
 from leveler.books.blocks import page_group_count
 from leveler.books.word_record import SectionRecord, save_record
 from leveler.lanes.assignment import Candidate
@@ -104,6 +105,9 @@ class FakeCandidates:
     def out_of_text(self, book_path, tracked):
         found = [self.candidate(number) for number in range(1000, 1400)]
         return [c for c in found if c.word not in tracked]
+
+    def out_of_text_at_hand(self, book_path, tracked):
+        return self.out_of_text(book_path, tracked)
 
     def first_occurrences(self, book_path, chapter, words, start=0):
         return {w: at for w, at in self.first_occurrence_of.items() if w in words and at >= start}
@@ -2652,6 +2656,82 @@ def test_candidates_come_from_the_section_text_and_from_words_not_in_the_book(
     assert lanes["B"] + lanes["C"] + lanes["D"] == len(first["in_text_pool"]) <= 12
     assert lanes["A"] + lanes["E"] == 1  # the one bank word that is nowhere in the book
     assert first["rewrite_run"] == str(run) and not step.done
+
+
+class FixedLearner:
+    """A learner model that reads every word with the chance `no_tap`."""
+
+    def __init__(self, fingerprint: str, no_tap: float) -> None:
+        self.fingerprint, self.no_tap = fingerprint, no_tap
+
+    def words_of_spellings(self, pairs):
+        return [spelled(word) for word, _ in pairs]
+
+    def reading(self, words, _context, _book):
+        if self.no_tap is None:
+            raise OSError("the model could not be read")
+        return [self.no_tap] * len(words)
+
+
+class ReaderOfOneModel:
+    """The parts of the reader the candidate list asks: the learner at hand, the sections."""
+
+    def __init__(self, cache_dir: Path, learner: FixedLearner) -> None:
+        self.settings = AppSettings(cache_dir=cache_dir)
+        self.learner = learner
+        self.sections = 2
+
+    def learner_at_hand(self):
+        return self.learner
+
+    def chapters(self, book_path):
+        return [("title", "body")] * self.sections
+
+
+def test_the_list_of_words_outside_the_book_is_rebuilt_in_the_background(tmp_path):
+    bank = QuizBank([Item("하늘", "NOUN", 700, "sky"), Item("바다", "NOUN", 900, "sea")], [])
+    reader = ReaderOfOneModel(tmp_path, FixedLearner("first fit", 0.75))
+    candidates = WordCandidates(reader, lambda: bank)
+    in_book: set[str] = set()  # the lemmas the book uses
+    candidates.book_lemmas = lambda book_path: set(in_book)
+    builds = []  # the background builds started, run when the test says
+    candidates.in_background = builds.append
+    book, other_book = tmp_path / "book" / "book.md", tmp_path / "other" / "book.md"
+    sky, sea = spelled("하늘"), spelled("바다")
+    # the first list of a book is built at once, and waited for
+    first = candidates.out_of_text_at_hand(book, tracked={sea})
+    assert [(c.word, c.tap_chance) for c in first] == [(sky, 0.25)] and not builds
+    # a new fit: the list made before is served while the new one is built
+    reader.learner = FixedLearner("second fit", 0.5)
+    served = candidates.out_of_text_at_hand(book, tracked=())
+    assert [c.tap_chance for c in served] == [0.25, 0.25] and len(builds) == 1
+    assert candidates.out_of_text_at_hand(book, tracked=()) == served  # one build at a time
+    assert len(builds) == 1
+    builds.pop()()
+    assert candidates.rebuilding is None
+    assert [c.tap_chance for c in candidates.out_of_text_at_hand(book, ())] == [0.5, 0.5]
+    # a new section that uses one of the words: the old list is served without it
+    reader.sections = 3
+    in_book.add("바다")  # the book's analysis gives lemmas: spellings
+    reader.learner = FixedLearner("second fit", 0.4)
+    assert [c.word for c in candidates.out_of_text_at_hand(book, ())] == [sky]
+    # the list for an assignment is always the current one: it is built now
+    assert [c.tap_chance for c in candidates.out_of_text(book, ())] == [pytest.approx(0.6)]
+    builds.pop()()  # the background build finds the list current
+    # a build that fails is raised at the next draw, and the one after tries again
+    reader.learner = FixedLearner("broken fit", None)
+    assert len(candidates.out_of_text_at_hand(book, ())) == 1
+    builds.pop()()
+    with pytest.raises(RuntimeError, match="background build") as raised:
+        candidates.out_of_text_at_hand(book, ())
+    assert isinstance(raised.value.__cause__, OSError)
+    assert len(candidates.out_of_text_at_hand(book, ())) == 1 and len(builds) == 1
+    builds.clear()
+    # another book has no list to stand in: it is built now
+    reader.learner = FixedLearner("second fit", 0.9)
+    assert [c.tap_chance for c in candidates.out_of_text_at_hand(other_book, ())] == [
+        pytest.approx(0.1)
+    ]
 
 
 # ---- the dictionary sections: opening them is recorded and changes nothing else ------------

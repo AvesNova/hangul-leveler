@@ -638,12 +638,13 @@ class WordBlocks:
     def draw_extra_item(self, block: Block) -> tuple[dict, bool] | None:
         """The `extra` field of the showing of a new extra item, and whether the item has a
         reveal: a word drawn uniformly, with the block's generator, from the out-of-text
-        candidates that are not tracked and were never an extra item; the reveal is drawn
-        with the chance `extra_reveal_share`. None when there is no such word (or no learner
-        model to list the candidates with)."""
+        candidates that are not tracked and were never an extra item (the list at hand: one
+        that is being brought up to a new fit or section is not waited for); the reveal is
+        drawn with the chance `extra_reveal_share`. None when there is no such word (or no
+        learner model to list the candidates with)."""
         state = self.state
         path = self.reader.books()[block.book]
-        pool = self.candidates.out_of_text(path, set(state.words) | state.extra_words)
+        pool = self.candidates.out_of_text_at_hand(path, set(state.words) | state.extra_words)
         if not pool:
             return None
         generator = block_generator(block)

@@ -22,7 +22,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Collection
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 
 from leveler.app.reader import Reader, revision
 from leveler.books.blocks import split_blocks
@@ -46,8 +46,18 @@ class WordCandidates:
         self.lemma_cache = reader.settings.cache_dir / "word-block" / "chapter-lemmas.json"
         self.chapter_lemmas: dict[str, list[str]] | None = None  # text digest -> lemmas
         self.lock = Lock()
-        # (book, its chapters, learner model) and the candidates outside that book
-        self.out_of_book: tuple[tuple, list[Candidate]] | None = None
+        # (book, its chapters, learner model), the candidates outside that book and the
+        # spelling of each (its lemma, as the book's analysis finds it): made once for a book as
+        # it stands under a learner model, and kept
+        self.out_of_book: tuple[tuple, list[Candidate], dict[str, str]] | None = None
+        self.out_of_book_lock = Lock()
+        self.rebuild_lock = Lock()
+        self.rebuilding: tuple | None = None  # the key a background build is making
+        self.rebuild_failure: Exception | None = None  # raised at the next draw
+        # starts a background build; a test runs it when it chooses
+        self.in_background: Callable[[Callable[[], None]], None] = lambda work: Thread(
+            target=work, daemon=True
+        ).start()
 
     def frequency_rank(self, lemma: str) -> int | None:
         """The smallest rank over the lexicon's entries of the lemma (as the learner model)."""
@@ -190,24 +200,83 @@ class WordCandidates:
 
     def out_of_text(self, book_path: Path, tracked: Collection[str]) -> list[Candidate] | None:
         """Quiz-bank words with a meaning that occur nowhere in the book or its source, with
-        their first-meeting tap chance in the book. None without a learner model."""
+        their first-meeting tap chance in the book under the learner model at hand: the list
+        for the book as it stands now, built (or waited for) when it is not. None without a
+        learner model."""
         learner = self.reader.learner_at_hand()
         if learner is None:
             return None
-        # A block asks for this list at every extra item: the list for a book as it stands
-        # under a learner model is made once and kept.
-        key = (str(book_path), len(self.reader.chapters(book_path)), learner.fingerprint)
-        if self.out_of_book is None or self.out_of_book[0] != key:
+        key = self.out_of_book_key(book_path, learner)
+        with self.out_of_book_lock:  # one build at a time; a build under way is waited for
+            if self.out_of_book is None or self.out_of_book[0] != key:
+                self.out_of_book = (key, *self.build_out_of_book(book_path, learner))
+            candidates = self.out_of_book[1]
+        return [candidate for candidate in candidates if candidate.word not in tracked]
+
+    def out_of_text_at_hand(
+        self, book_path: Path, tracked: Collection[str]
+    ) -> list[Candidate] | None:
+        """The list of `out_of_text` without waiting for a rebuild: an extra item is drawn
+        inside the reader's answer. After a fit or a new section the list of the same book
+        made before is returned, and the new one is built in the background; when there is
+        none for the book, it is built now. A list made before a new section is served without
+        the words the book uses now, so no word the current list would leave out is drawn
+        (its tap chances are the model's of then until the build is done). A background build
+        that failed raises here, at the next draw. None without a learner model."""
+        with self.rebuild_lock:
+            failure, self.rebuild_failure = self.rebuild_failure, None
+        if failure is not None:
+            raise RuntimeError("the background build of the extra-item list failed") from failure
+        learner = self.reader.learner_at_hand()
+        if learner is None:
+            return None
+        key = self.out_of_book_key(book_path, learner)
+        held = self.out_of_book  # read once: a background build may replace it meanwhile
+        if held is None or held[0][0] != key[0]:
+            return self.out_of_text(book_path, tracked)
+        if held[0] == key:
+            return [candidate for candidate in held[1] if candidate.word not in tracked]
+        with self.rebuild_lock:
+            if self.rebuilding != key:
+                self.rebuilding = key
+                self.in_background(lambda: self.rebuild(book_path, key))
+        in_book: set[str] = set()
+        if held[0][1] != key[1]:  # sections were written since: their words are in the book now
             in_book = self.book_lemmas(book_path)
-            items = [item for item in self.bank().items if item.gloss and item.word not in in_book]
-            words = learner.words_of_spellings([(item.word, item.pos) for item in items])
-            no_tap = learner.reading(words, None, book_path.parent.name)
-            candidates = [
-                Candidate(word, item.pos, item.rank, 1.0 - float(probability), item.gloss)
-                for item, word, probability in zip(items, words, no_tap, strict=True)
-            ]
-            self.out_of_book = (key, candidates)
-        return [candidate for candidate in self.out_of_book[1] if candidate.word not in tracked]
+        return [
+            candidate
+            for candidate in held[1]
+            if candidate.word not in tracked and held[2][candidate.word] not in in_book
+        ]
+
+    def rebuild(self, book_path: Path, key: tuple) -> None:
+        """In the background: bring the list up to the model and the book at hand. A failure
+        is kept and raised at the next draw."""
+        try:
+            self.out_of_text(book_path, ())
+        except Exception as error:
+            with self.rebuild_lock:
+                self.rebuild_failure = error
+        finally:
+            with self.rebuild_lock:
+                if self.rebuilding == key:
+                    self.rebuilding = None
+
+    def out_of_book_key(self, book_path: Path, learner) -> tuple:
+        """What the list depends on: the book, its written sections and the learner model."""
+        return (str(book_path), len(self.reader.chapters(book_path)), learner.fingerprint)
+
+    def build_out_of_book(self, book_path: Path, learner) -> tuple[list[Candidate], dict[str, str]]:
+        """The candidates outside the book, and the spelling of each by its distinct word."""
+        in_book = self.book_lemmas(book_path)
+        items = [item for item in self.bank().items if item.gloss and item.word not in in_book]
+        words = learner.words_of_spellings([(item.word, item.pos) for item in items])
+        no_tap = learner.reading(words, None, book_path.parent.name)
+        candidates = [
+            Candidate(word, item.pos, item.rank, 1.0 - float(probability), item.gloss)
+            for item, word, probability in zip(items, words, no_tap, strict=True)
+        ]
+        return candidates, {word: item.word for item, word in zip(items, words, strict=True)}
 
     def book_lemmas(self, book_path: Path) -> set[str]:
         """Every lemma (of any kind, compounds' parts included) the reader's analysis finds in
