@@ -302,3 +302,35 @@ has read no outcome), and without reading any outcome.
 - **What did not change.** Lane assignment, the draw of the lead, which sections count, the
   scheduler and its grades, the fields of the answer and review lines and when a review is
   timed (at the answer's arrival, as above), and every definition in this plan.
+
+### 2026-12-26: the sections so far are a trial run, and their data is opened
+
+Decided by the owner on 2026-12-26 KST at N = 10 counted sections, before any comparison of the
+arms: look 0 had read no outcome, and nobody had tabulated one by lead, by `first_card` or by
+lane.
+
+- **Why.** The experiment estimates what an early card is worth, and that number belongs to one
+  card design. Since the experiment began the back of the card, the item a card stands for and
+  the rule of the word block have changed (the three amendments above), and the front of the
+  card and the meanings step are about to change. An estimate over such sections is an average
+  over designs that will not exist.
+- **What changes.** Every section counted under this plan so far, and every section read until
+  a new plan is written, is a trial run. Its outcomes may be looked at freely, by arm, to find
+  faults in the data path and the analysis and to decide what the real experiment should test.
+  The looks, bounds and stopping rules above no longer apply to these sections: nothing is
+  stopped or concluded from them under this plan. No date is set for the real experiment; it
+  starts when the card design, the item definition and the meanings step are settled, under a
+  plan written before its first section is read.
+- **What must hold later.** No outcome of a trial section enters the analysis of the real
+  experiment. Its units are words first assigned after its plan is written. The trial data may
+  shape that plan (what is compared, how many sections, which outcome), which is what a trial
+  is for; it is not evidence in it.
+- **What an analysis of the trial data is worth.** At N = 10 the plan's rough size gives a
+  standard error of D of about 0.42 / sqrt(10) = 0.13, so only a very large difference would
+  show; a difference seen here is a reason to test, not a result. The reader is also the
+  subject, and knowing a trial result could change how the reader taps; while reading, the
+  reader cannot tell which lead a word drew.
+- **The command.** `leveler learner lead-time-look` still reads outcomes only from 15 counted
+  sections on and only at the four looks. Analyses of the trial data are run with the functions
+  of `lanes/lead_time_analysis.py` from outside the command and are reported as exploratory.
+  The command is rewritten with the new plan.
