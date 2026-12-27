@@ -238,6 +238,13 @@ closed for good; it names the lines whose reviews were left out and why. The app
 line itself, and an answer given before a repair can no longer be corrected. Data format 11 added
 this line.
 
+An `assignment` line can hold `words_joined`: the tracked words that turned out to be the same
+distinct word as another tracked one when data format 12 changed which dictionary entries are one
+word, and that had no line but their assignment. Each is the word's row as it stood in `words`,
+plus `entry` (its identity as it was) and `joined_to` (the tracked word that was kept, the one
+dealt first). They are no longer tracked: nothing reads the key, and the identities in `word` and
+`entry` name an entry that is not the first of its word, on purpose. The app never writes it.
+
 There is no cap on how often a card is shown in a block: the schedule alone decides. A card
 that keeps failing stays due and comes back; it leaves the block when it is passed and its next
 review falls after the reading. One thing delays it: a word comes back only after two other
@@ -479,6 +486,16 @@ and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3).
   a wrong match is mended in the method or stands. The table is private like the glosses; its
   provenance and the download steps are beside it. Build it again whenever the KRDict table
   changes: the two must have the same entries.
+- **Distinct words** (`text/lexicon/words.py`): KRDict entries of one spelling are one distinct
+  word, with one memory, exactly when that table gives them the same key, which is their headword:
+  오늘 the noun and 오늘 the adverb are one word, 배 "belly", 배 "boat" and 배 "pear" are three.
+  There is one exception: a noun and a determiner in -적 that the Standard dictionary does not list
+  (16 spellings) get a key of their own as a pair, so they are one word like the pairs it does
+  list. Entries of one word class are always different words, and an entry without a key is a word
+  of its own. Where only a spelling is known, it stands for the word of its most basic entry (by
+  KRDict's learner level, then its order) in the word class asked for. With the KRDict table
+  present and this one missing, cut short, or of other entries, everything that loads the lexicon
+  stops with an error.
 
 Credit: 한국어기초사전 and 표준국어대사전, 국립국어원 (National Institute of Korean Language),
 [CC BY-SA 2.0 KR](https://creativecommons.org/licenses/by-sa/2.0/kr/). Tables made from them are

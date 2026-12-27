@@ -3,6 +3,7 @@ own meaning, has its own card and back, its own evidence in the learner's log an
 reading reviews. On a made-up retold book and a made-up dictionary whose 눈 is two nouns (the
 eye and the snow); the record of the book's second section says which is which."""
 
+import json
 import shutil
 from collections import Counter
 from dataclasses import replace
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 import pytest
 
+from dictionary_tables import write_headwords
 from glossary_runs import write_active_run
 from leveler.app.card_back import SOURCE_MEANING_IN_CONTEXT, SOURCE_MEANING_OF_LAST_USE
 from leveler.app.main import create_app
@@ -20,8 +22,9 @@ from leveler.app.settings import AppSettings
 from leveler.app.word_block import Step, WordBlocks
 from leveler.books.word_record import BY_MODEL, SectionRecord, save_record
 from leveler.lanes.assignment import Candidate
-from leveler.lanes.lead_time_analysis import first_meetings_from_reading
+from leveler.lanes.lead_time_analysis import check_log, first_meetings_from_reading
 from leveler.lanes.memory import review
+from leveler.lanes.state import read_events
 from leveler.learner.event_replay import QUIZ, observed_word, occasions
 from leveler.learner.observations import read_log
 from leveler.learner.quiz_session import QuizBank
@@ -32,7 +35,7 @@ from leveler.rewrite.run import write_book
 from leveler.scheduling.fsrs7 import Grade
 from leveler.text import tags
 from leveler.text.lexicon.krdict import KRDICT_FILE
-from leveler.text.lexicon.words import UnknownWord
+from leveler.text.lexicon.words import StaleIdentity, UnknownWord
 from private_repo import current_format_repo
 from test_word_block import (
     BOOK,
@@ -51,6 +54,12 @@ from test_word_record import EYE, KRDICT_ROWS, SNOW, whole_section_read
 SECTIONS = [["민지가 학교에 갔다."], ["아이가 눈을 떴다.", "밖에 눈이 왔다."], ["민지가 웃었다."]]
 MEANING_IN_CONTEXT = {EYE: "eyes", SNOW: "snow (falling)"}  # what the record holds for each use
 DICTIONARY_MEANING = {EYE: "eye", SNOW: "snow"}  # each word's own equivalent in `KRDICT_ROWS`
+
+# One word that is two entries of the dictionary, named by the first; not in the book.
+TODAY_ROWS = """오늘,명사,1,1,today,This day.,초급,201,test
+오늘,부사,2,1,today,On this day.,초급,202,test
+"""
+TODAY_NOUN, TODAY_ADVERB = "krdict:201", "krdict:202"
 
 
 def write_retelling(private: Path) -> None:
@@ -111,7 +120,8 @@ def homonyms(tmp_path, lexicon_path, learner_args):
     private = current_format_repo(tmp_path / "external")
     dictionary = tmp_path / KRDICT_FILE
     dictionary.parent.mkdir(parents=True, exist_ok=True)
-    dictionary.write_text(KRDICT_ROWS, encoding="utf-8")
+    dictionary.write_text(KRDICT_ROWS + TODAY_ROWS, encoding="utf-8")
+    write_headwords(tmp_path, {"201": "today", "202": "today"})
     observations = tmp_path / "observations.jsonl"
     shutil.copy(learner_args[1], observations)
     settings = AppSettings(
@@ -247,6 +257,35 @@ def test_a_card_word_stored_under_an_identity_the_dictionary_no_longer_has_is_re
     blocks.loaded = None  # as after a restart
     with pytest.raises(UnknownWord):
         blocks.state  # noqa: B018
+
+
+def test_a_word_joined_to_another_stays_in_the_log_and_is_not_tracked(blocks):
+    """The log as the conversion to data format 12 leaves it: the row of a tracked word that is
+    one word with another now stands under `words_joined`, with the identity it had."""
+    blocks.start(BOOK, 0)
+    health = check_log(read_events(blocks.log))
+    tracked = list(blocks.state.words)
+    events = read_events(blocks.log)
+    assignment = next(event for event in events if event["kind"] == "assignment")
+    row = {**assignment["words"][0], "word": TODAY_ADVERB}
+
+    assignment["words_joined"] = [{**row, "entry": TODAY_ADVERB, "joined_to": TODAY_NOUN}]
+    write_log(blocks.log, events)
+    blocks.loaded = None  # the server starts again on this log
+    assert list(blocks.state.words) == tracked
+    assert check_log(read_events(blocks.log)) == health
+
+    # the same row among the tracked words would be refused
+    assignment["words"].append(row)
+    write_log(blocks.log, events)
+    blocks.loaded = None
+    with pytest.raises(StaleIdentity, match=f"{TODAY_ADVERB} is {TODAY_NOUN}"):
+        _ = blocks.state
+
+
+def write_log(path: Path, events: list[dict]) -> None:
+    lines = [json.dumps(event, ensure_ascii=False) + "\n" for event in events]
+    path.write_text("".join(lines), encoding="utf-8")
 
 
 def start_with_the_two_cards(blocks: WordBlocks) -> Step:

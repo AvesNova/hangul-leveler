@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from conftest import DATA
+from dictionary_tables import write_headwords
 from leveler.cli import main
 from leveler.text.lexicon.roundtrip import classify
 from leveler.text.lexicon.sources import Record
@@ -123,9 +124,14 @@ def test_a_lexicon_is_parsed_once_per_revision_of_its_file_and_again_when_it_cha
         "연필,명사,0,1,pencil,A thing to write with.,초급,3,test\n",
         encoding="utf-8",
     )
+    write_headwords(tmp_path)
     third = load_lexicon(path, tmp_path)
     assert third is not second and third.krdict.has_lemma("연필")
     assert not second.krdict.has_lemma("연필")
+
+    write_headwords(tmp_path, {"3": "headword-1"})  # the table of headwords is a source too
+    fourth = load_lexicon(path, tmp_path)
+    assert fourth is not third and fourth.words.words("연필")[0].entries[0].headword_key
 
 
 def test_explain(capsys, tmp_path, lexicon_path, joint_learner_args):

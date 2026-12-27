@@ -2,7 +2,8 @@
 
 The Standard dictionary gives one numbered headword to one word, in all its word classes, and
 separate numbers to unrelated words of one spelling; KRDict makes one entry per word class. The
-table built here (`leveler lexicon headwords`) says for each KRDict entry which headword it is.
+table built here (`leveler lexicon headwords`) says for each KRDict entry which headword it is, so
+that `lexicon/words.py` can tell which entries are one word.
 
 The match. The candidates of an entry are the headwords with its spelling. Neither dictionary
 refers to the other, but KRDict's definitions are mostly simplified versions of the Standard

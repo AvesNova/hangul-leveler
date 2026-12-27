@@ -282,6 +282,8 @@ class WordBlocks:
                 state = LaneState.from_log(self.log)
                 # a card word is compared as stored with the words of the texts that are read
                 index = self.reader.lexicon(revision(self.reader.settings.lexicon)).words
+                # not among them, on purpose: the rows in an assignment's `words_joined`, which
+                # keep the identity they had before their word was joined to another
                 index.require_canonical([*state.words, *state.extra_words], str(self.log))
                 self.loaded = state
             return self.loaded

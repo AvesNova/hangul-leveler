@@ -442,6 +442,14 @@ def test_flag_events_are_in_the_log_and_change_nothing_in_the_look():
     assert with_flags == plain
 
 
+def test_words_joined_to_another_are_not_in_the_look():
+    lane_events, reading = made_up_experiment(17, 0.15)
+    row = lane_events[0]["words"].pop()
+    without = lead_time_look(lane_events, lambda: first_meetings(reading), no_records)
+    lane_events[0]["words_joined"] = [{**row, "entry": row["word"], "joined_to": "krdict:1"}]
+    assert lead_time_look(lane_events, lambda: first_meetings(reading), no_records) == without
+
+
 def test_the_whole_pipeline_reads_a_made_up_log_with_a_known_effect():
     lane_events, reading = made_up_experiment(30, 0.3, seed=7)
     report = lead_time_look(lane_events, lambda: first_meetings(reading), no_records)

@@ -224,8 +224,8 @@ class StrengthLearner:
 
     def words_of_spellings(self, spellings: Sequence[tuple[str, str]]) -> list[str]:
         """The distinct word each (spelling, word class) stands for where only a spelling is
-        known (a bare quiz item, a word list): the most basic word it can be
-        (`WordIndex.default`; any word class when the class is empty)."""
+        known (a bare quiz item, a word list): the word of its most basic
+        entry (`WordIndex.default`; of any word class when the class is empty)."""
         index = self.source.lexicon.words
         return [index.default(spelling, word_class) for spelling, word_class in spellings]
 

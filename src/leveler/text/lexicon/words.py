@@ -14,20 +14,22 @@ from a newer copy of the dictionary, and it says nothing about the language: any
 with entry ids gives identities the same way.
 
 Entries and words. The dictionary makes one entry per word class, so one word used as a noun
-and as an adverb is two entries. Entries of one headword are one distinct word when they
-differ in word class and share an equivalent word in the explaining language (noun "today" and
-adverb "today"), and an auxiliary entry belongs to the headword's main verb or adjective when
-there is exactly one. Entries of the same word class are always distinct words. Which entries
-form a word is worked out when the table is loaded, never stored: a stored identity names an
-entry, and `canonical` gives the identity of the word that entry belongs to now.
+and as an adverb is two entries. Which entries are one word is decided by the language's own
+standard dictionary, which gives one numbered headword to a word in all its word classes and
+separate numbers to unrelated words of one spelling: entries of one spelling are one distinct
+word exactly when they sit under the same headword there. Related meanings are therefore one
+word even where another language has two words for them.
 
-A known tie to the explaining language: "share an equivalent word" compares the dictionary's
-equivalents in that language, so a dictionary explained in another language could join or
-split a few cross-class entries differently. The dictionary's own tables offer one
-language-independent signal for part of this, the origin (the Chinese characters or the foreign
-word a headword comes from: two entries with the same origin are one word); our tables hold it
-per headword only, not per entry, and native words have none, so it cannot replace the
-equivalents today. Identities are unaffected either way: each names an entry.
+That is data, not code: a table gives each entry id the key of its headword, and nothing here
+knows how it was made, what language the words are of or what language explains them. Another
+language brings its own dictionary and its own table. The table must place every entry; an entry
+with an empty key (no headword was found for it) is a word of its own. It never puts two entries
+of one word class under one key: those are always distinct words. For Korean it is made by
+`headword_mapping.py`.
+
+Which entries form a word is worked out when the tables are loaded, never stored: a stored
+identity names an entry, and `canonical` gives the identity of the word that entry belongs to
+now.
 """
 
 from __future__ import annotations
@@ -39,9 +41,14 @@ from functools import lru_cache
 from pathlib import Path
 
 from leveler.paths import FileSignature, file_signature
-from leveler.text import tags
-from leveler.text.lexicon.glosses import content_words, parts
-from leveler.text.lexicon.krdict import AUXILIARY_CLASSES, KRDICT_FILE, LEVEL_ORDER, WORD_CLASSES
+from leveler.text.lexicon.glosses import parts
+from leveler.text.lexicon.krdict import (
+    HEADWORD_KEY_COLUMN,
+    KRDICT_FILE,
+    LEVEL_ORDER,
+    STANDARD_HEADWORDS_FILE,
+    WORD_CLASSES,
+)
 
 DICTIONARY = "krdict"  # the dictionary whose entry ids name the words
 SPELLED = "spelled"
@@ -77,6 +84,8 @@ class DictionaryEntry:
     level: str  # the dictionary's learner level, one of `LEVEL_ORDER`
     equivalents: tuple[str, ...]  # in the explaining language, in sense order, each once
     definition: str = ""  # of its first sense, in the explaining language
+    # The key of its headword in the language's standard dictionary; "" when it has none there.
+    headword_key: str = ""
 
     @property
     def identity(self) -> str:
@@ -125,41 +134,20 @@ class DistinctWord:
         return "; ".join(self.equivalents[:limit])
 
 
-def _same_word(first: DictionaryEntry, second: DictionaryEntry) -> bool:
-    """Two entries of one headword in different word classes that share an equivalent word."""
-    if first.word_class == second.word_class:
-        return False
-    words = [set().union(*map(content_words, entry.equivalents)) for entry in (first, second)]
-    return bool(words[0] & words[1])
-
-
 def distinct_words(entries: Iterable[DictionaryEntry]) -> tuple[DistinctWord, ...]:
-    """The entries of one headword grouped into its distinct words, by first homonym number."""
-    ordered = sorted(entries, key=lambda entry: (entry.homonym, entry.entry_id))
-    group_of = {entry.entry_id: index for index, entry in enumerate(ordered)}
-
-    def join(first: DictionaryEntry, second: DictionaryEntry) -> None:
-        old, new = group_of[second.entry_id], group_of[first.entry_id]
-        for entry_id, group in group_of.items():
-            if group == old:
-                group_of[entry_id] = new
-
-    for index, first in enumerate(ordered):
-        for second in ordered[index + 1 :]:
-            if _same_word(first, second):
-                join(first, second)
-    main = [
-        entry
-        for entry in ordered
-        if WORD_CLASSES[entry.word_class] == tags.PRED and entry.word_class not in AUXILIARY_CLASSES
-    ]
-    if len({group_of[entry.entry_id] for entry in main}) == 1:
-        for entry in ordered:
-            if entry.word_class in AUXILIARY_CLASSES:
-                join(main[0], entry)
-    groups: dict[int, list[DictionaryEntry]] = {}
-    for entry in ordered:
-        groups.setdefault(group_of[entry.entry_id], []).append(entry)
+    """The entries of one spelling grouped into its distinct words, by first homonym number:
+    those with the same headword key are one word, one without a key is a word of its own.
+    Raises ValueError when two entries of one word class have the same key."""
+    groups: dict[str, list[DictionaryEntry]] = {}
+    for entry in sorted(entries, key=lambda entry: (entry.homonym, entry.entry_id)):
+        group = groups.setdefault(entry.headword_key or entry.identity, [])
+        for other in group:
+            if other.word_class == entry.word_class:
+                raise ValueError(
+                    f"{other.identity} and {entry.identity} are two {entry.word_class} entries of "
+                    f"{entry.headword!r} under one headword, {entry.headword_key}"
+                )
+        group.append(entry)
     return tuple(DistinctWord(tuple(group)) for group in groups.values())
 
 
@@ -188,9 +176,17 @@ class WordIndex:
     @classmethod
     def load(cls, data_dir: Path) -> WordIndex:
         """The index of the dictionary table under `data_dir` (empty when there is none),
-        built once per revision of the file and shared."""
-        path = data_dir / KRDICT_FILE
-        return _index_of_revision(path, file_signature(path)) if path.exists() else cls()
+        built once per revision of its files and shared. Raises FileNotFoundError when the
+        dictionary is there without its table of headwords."""
+        path, headwords = data_dir / KRDICT_FILE, data_dir / STANDARD_HEADWORDS_FILE
+        if not path.exists():
+            return cls()
+        if not headwords.exists():
+            raise FileNotFoundError(
+                f"{headwords} is missing: it says which entries of {path.name} are one word "
+                "(build it with `leveler lexicon headwords`)"
+            )
+        return _index_of_revision(path, headwords, file_signature(path), file_signature(headwords))
 
     def words(self, headword: str) -> tuple[DistinctWord, ...]:
         return self.by_headword.get(headword, ())
@@ -203,24 +199,37 @@ class WordIndex:
         class in the dictionary's terms) when any is, else those of the coarse `word_class`,
         else every word of the headword (the analyser and the dictionary disagree on the
         class)."""
-        words = self.words(headword)
+        fitting = self._fitting_entries(headword, word_class, dictionary_classes)
+        return tuple(
+            word for word in self.words(headword) if any(entry in fitting for entry in word.entries)
+        )
+
+    def _fitting_entries(
+        self, headword: str, word_class: str, dictionary_classes: Iterable[str]
+    ) -> list[DictionaryEntry]:
+        """The entries `candidates` narrows a headword's words by."""
+        entries = [entry for word in self.words(headword) for entry in word.entries]
         exact = frozenset(dictionary_classes)
-        narrowed = [word for word in words if word.dictionary_classes & exact]
-        if narrowed:
-            return tuple(narrowed)
-        return tuple(word for word in words if word_class in word.word_classes) or words
+        return (
+            [entry for entry in entries if entry.word_class in exact]
+            or [entry for entry in entries if WORD_CLASSES[entry.word_class] == word_class]
+            or entries
+        )
 
     def default(
         self, headword: str, word_class: str, dictionary_classes: Iterable[str] = ()
     ) -> str:
-        """The identity code alone gives a form: of its `candidates`, the word of the most
-        basic learner level, then the first in the dictionary; `spelled` when the dictionary
-        has no such headword. Text nobody reads is scored with this; in text that is read a
+        """The identity code alone gives a form: the word of the most basic entry it can be
+        (the lowest learner level, then the first in the dictionary, among the entries of the
+        word class as `candidates` narrows them); `spelled` when the dictionary has no such
+        headword. The entry is chosen, not the word, so the other entries of a word, in other
+        classes, never decide. Text nobody reads is scored with this; in text that is read a
         model checks it (the per-word record, `books/word_record.py`)."""
-        found = self.candidates(headword, word_class, dictionary_classes)
-        if not found:
+        fitting = self._fitting_entries(headword, word_class, dictionary_classes)
+        if not fitting:
             return spelled(headword)
-        return min(found, key=lambda word: LEVEL_ORDER.index(word.level)).identity
+        entry = min(fitting, key=lambda e: (LEVEL_ORDER.index(e.level), e.homonym, e.entry_id))
+        return self.canonical(entry.identity)
 
     def canonical(self, identity: str) -> str:
         """The identity of the distinct word a stored identity names today: the word its
@@ -235,7 +244,7 @@ class WordIndex:
 
     def require_canonical(self, identities: Iterable[str], where: str) -> None:
         """Raise `StaleIdentity` when one of `identities`, stored in `where`, is no longer the
-        identity of its distinct word (a dictionary rebuilt since has joined its entry to
+        identity of its distinct word (a table rebuilt since has joined its entry to
         another word), and `UnknownWord` for an entry the dictionary no longer has. For stored
         identities that are compared as written with the words of a text (card words): such a
         one would silently never meet its word again, so the data must be converted first."""
@@ -262,8 +271,30 @@ class WordIndex:
         return identity.split(_SEPARATOR, 1)[1] if word is None else word.headword
 
 
+def _headword_rows(path: Path) -> dict[str, dict]:
+    """Entry id -> its row in the table of headwords at `path`."""
+    rows: dict[str, dict] = {}
+    with open(path, encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        needed = ("krdict_id", "lemma", HEADWORD_KEY_COLUMN)
+        if missing := [name for name in needed if name not in (reader.fieldnames or ())]:
+            raise ValueError(
+                f"{path} has no column {', '.join(missing)} "
+                "(build it again with `leveler lexicon headwords`)"
+            )
+        for row in reader:
+            if row["krdict_id"] in rows:
+                raise ValueError(f"{path}: entry {row['krdict_id']} has two rows")
+            if row[HEADWORD_KEY_COLUMN] is None:
+                raise ValueError(f"{path}: the row of entry {row['krdict_id']} is cut short")
+            rows[row["krdict_id"]] = row
+    return rows
+
+
 @lru_cache(maxsize=1)
-def _index_of_revision(path: Path, _signature: FileSignature) -> WordIndex:
+def _index_of_revision(
+    path: Path, headwords: Path, _signature: FileSignature, _headwords_signature: FileSignature
+) -> WordIndex:
     by_id: dict[str, dict] = {}
     with open(path, encoding="utf-8", newline="") as file:
         for row in csv.DictReader(file):
@@ -273,6 +304,20 @@ def _index_of_revision(path: Path, _signature: FileSignature) -> WordIndex:
             entry = by_id.setdefault(row["krdict_id"], {"row": row, "equivalents": {}})
             for part in parts(row["equivalent"]):
                 entry["equivalents"].setdefault(part)
+    placed = _headword_rows(headwords)
+    if placed.keys() != by_id.keys():
+        raise ValueError(
+            f"{headwords.name} is not of this {path.name}: {len(by_id.keys() - placed.keys())} "
+            f"entries have no row and {len(placed.keys() - by_id.keys())} rows have no entry "
+            "(build it again with `leveler lexicon headwords`)"
+        )
+    for entry_id, found in by_id.items():
+        if placed[entry_id]["lemma"] != found["row"]["lemma"]:
+            raise ValueError(
+                f"{headwords.name} is not of this {path.name}: entry {entry_id} is "
+                f"{placed[entry_id]['lemma']!r} there and {found['row']['lemma']!r} here "
+                "(build it again with `leveler lexicon headwords`)"
+            )
     return WordIndex.from_entries(
         DictionaryEntry(
             entry_id,
@@ -282,6 +327,7 @@ def _index_of_revision(path: Path, _signature: FileSignature) -> WordIndex:
             found["row"]["level"] if found["row"]["level"] in LEVEL_ORDER else LEVEL_ORDER[-1],
             tuple(found["equivalents"]),
             found["row"]["definition"],
+            placed[entry_id][HEADWORD_KEY_COLUMN],
         )
         for entry_id, found in by_id.items()
     )

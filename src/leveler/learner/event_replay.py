@@ -102,8 +102,8 @@ def _answer_emissions(observation: Observation) -> tuple[list[tuple[str, str]], 
 
 def observed_word(observation: Observation, words: WordIndex) -> str:
     """The distinct word a real-word answer is evidence about: the one it was asked about when
-    the asker knew (a card of a word of a text), else the most basic word the tested spelling
-    can be in its word class (`WordIndex.default`)."""
+    the asker knew (a card of a word of a text), else the word of the tested spelling's most
+    basic entry in its word class (`WordIndex.default`)."""
     if observation.distinct_word is not None:
         return words.canonical(observation.distinct_word)
     return words.default(observation.word, observation.part_of_speech or "")

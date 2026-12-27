@@ -37,10 +37,6 @@ What the code does with the words call's answers (`recorded_units`):
   in a name stays a word: the terms list and the ambiguity pass decide those); such a unit is
   then shown and counted exactly like a listed name or invented term;
 - a "part" is joined to the unit before it when they touch: one unit over both.
-
-The explaining language shapes one thing besides the meanings: which dictionary entries of
-different word classes are one distinct word is told by their sharing an equivalent in that
-language (`lexicon/words.py`).
 """
 
 from __future__ import annotations

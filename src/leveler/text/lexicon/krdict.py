@@ -36,7 +36,6 @@ WORD_CLASSES = {
     "감탄사": tags.INTJ,
 }
 LEVEL_ORDER = ("초급", "중급", "고급", "없음")  # most basic first; the last: no level given
-AUXILIARY_CLASSES = frozenset({"보조 동사", "보조 형용사"})
 # The dictionary word classes an analyser tag (Kiwi's, without its -I/-R marks) can be an entry
 # of: finer than the coarse classes, which merge verbs with adjectives and nouns with pronouns.
 DICTIONARY_CLASSES_OF_TAG = {

@@ -183,8 +183,8 @@ class Lexicon:
         return None, "none"
 
     def identified(self, resolved: Resolved) -> Resolved:
-        """`resolved` with the distinct word code alone gives it (`WordIndex.default`): of the
-        words its dictionary form can be in its word class, the most basic. A compound is
+        """`resolved` with the distinct word code alone gives it (`WordIndex.default`): the
+        word of its dictionary form's most basic entry in its word class. A compound is
         its own word, spelled as written, and its parts are identified too. Only content units
         are a distinct word: grammar and names have none."""
         if resolved.unit.category != tags.CONTENT:

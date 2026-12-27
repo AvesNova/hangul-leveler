@@ -1,5 +1,6 @@
 """What the popup shows for each kind of unit: KRDict definitions, else generic labels."""
 
+from dictionary_tables import write_headwords
 from leveler.app.unit_popups import ending_headwords
 from leveler.text.lexicon import glosses
 from test_reading_log import make_reader
@@ -24,6 +25,7 @@ def popups_by_surface(tmp_path, lexicon_path, with_krdict: bool):
         krdict = data_dir / glosses.KRDICT_FILE
         krdict.parent.mkdir(parents=True)
         krdict.write_text(KRDICT_HEADER + "\n".join(KRDICT_ROWS) + "\n", encoding="utf-8")
+        write_headwords(data_dir)
     reader, book = make_reader(
         tmp_path, lexicon_path, text=f"# 장\n\n{SENTENCE}", data_dir=data_dir
     )
