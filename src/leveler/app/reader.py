@@ -7,7 +7,7 @@ import json
 import logging
 import sys
 import traceback
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -20,6 +20,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from leveler.app.dictionary import Dictionary
 from leveler.app.passage_flags import PassageFlagBatch, PassageFlags
 from leveler.app.section_quiz import (
     LETTERS,
@@ -42,8 +43,7 @@ from leveler.books.blocks import (
     split_chapters,
 )
 from leveler.books.glossary.reader import GlossaryRun, shown_units
-from leveler.books.glossary.rewrite_view import load_rewrite_glossary, rewrite_stamp
-from leveler.books.glossary.store import run_stamp
+from leveler.books.glossary.rewrite_view import glossary_files, load_rewrite_glossary
 from leveler.books.rewritten import (
     REWRITE_FILE,
     english_gloss_spans,
@@ -60,6 +60,7 @@ from leveler.books.word_record import (
 )
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner, current_strength
+from leveler.learner.observations import Observation
 from leveler.learner.reading_events import (
     BookId,
     ReadingBatch,
@@ -86,6 +87,11 @@ from leveler.learner.repeat_curve import (
 )
 from leveler.paths import git_commit
 from leveler.preparation.states import has_record, offered_sections
+from leveler.scheduling.knowledge_start import START_FILE
+from leveler.stored import read_jsonl
+from leveler.study.evidence import evidence_answers
+from leveler.study.state import KIND_CARRIED_OVER
+from leveler.study.state import LOG_FILE as STUDY_LOG_FILE
 from leveler.text import tags
 from leveler.text.analyser import READER_MODEL, Analyser, shared_analyser
 from leveler.text.lexicon import glosses
@@ -131,7 +137,7 @@ class PageText(NamedTuple):
     before: tuple[tuple[int, str, str, RecordKey | None], ...]
     glossary: GlossaryRun | None
     lexicon_revision: int | None
-    # `run_stamp` of the glossary files when `glossary` was loaded: names it across restarts
+    # the modification times of the glossary's files when it was loaded: names it across restarts
     glossary_stamp: tuple[int | None, ...]
     record: RecordKey | None  # the section's per-word record as stored (`Reader.record_key`)
 
@@ -206,6 +212,9 @@ class Reader:
         # by the learner, so tests cannot pollute the evidence.
         self.reading_log = ReadingLog(settings.private_repo / "reader")
         self.dev_log = ReadingLog(settings.private_repo / "reader" / "dev")
+        self.study_log = self.reading_log.path.parent / STUDY_LOG_FILE
+        self.card_start = self.settings.observations.parent / START_FILE
+        self.dictionary = Dictionary(settings.private_repo)  # read on the first lookup
         self.preparation_lock = Lock()
         self.glossary_lock = Lock()
         self.model_lock = Lock()
@@ -214,6 +223,7 @@ class Reader:
         self.load_chapters = lru_cache(maxsize=16)(self._load_chapters)
         self.lexicon = lru_cache(maxsize=2)(self._load_lexicon)
         self.load_model = lru_cache(maxsize=1)(self._load_model)
+        self.load_block_answers = lru_cache(maxsize=1)(self._load_block_answers)
         self.prepare = lru_cache(maxsize=8)(self._prepare)
         # a section's page analyses the unread sections before it too
         self.analyse_chapter = lru_cache(maxsize=32)(self._analyse_chapter)
@@ -288,16 +298,17 @@ class Reader:
         return self.stamped_glossary(path)[0]
 
     def stamped_glossary(self, path: Path) -> tuple[GlossaryRun | None, tuple[int | None, ...]]:
-        """`glossary` and the stamp it was loaded at (`run_stamp`; of a rewritten book, also
-        its text, sections and own ambiguity records). One thread at a time, so two threads
+        """`glossary` and the stamp it was loaded at (the modification times of
+        `glossary_files`). One thread at a time, so two threads
         asking at the same stamp get the same object, not a run loaded twice."""
-        source = rewrite_source(path)
         with self.glossary_lock:
-            stamp = run_stamp(source) + rewrite_stamp(path) if source else run_stamp(path)
+            stamp = tuple(revision(file) for file in glossary_files(path))
             return self.load_glossary(path, stamp), stamp
 
     def learner(self) -> StrengthLearner | None:
-        """Return the cached joint model for the current evidence logs."""
+        """Return the cached joint model for the current evidence logs. Of the study
+        blocks only tests and first cards are evidence, so a new line about a card fits nothing
+        again."""
         settings = self.settings
         model_key = tuple(
             revision(path)
@@ -309,13 +320,37 @@ class Reader:
             )
         )
         with self.model_lock:
-            self.last_learner = self.load_model(model_key)
+            self.last_learner = self.load_model(model_key, self.block_answers())
             self.fitted = True
             return self.last_learner
 
+    def block_answers(self) -> tuple[Observation, ...]:
+        """The answers in the log of the study blocks that are evidence for the learner model and
+        in no quiz log."""
+        return self.load_block_answers(revision(self.settings.lexicon), revision(self.study_log))
+
+    def _load_block_answers(
+        self, lexicon_revision: int | None, _study_revision: int | None
+    ) -> tuple[Observation, ...]:
+        study_lines = read_jsonl(self.study_log)
+        self.require_earlier_log_gone(study_lines)
+        return evidence_answers(study_lines, self.lexicon(lexicon_revision).words)
+
+    def require_earlier_log_gone(self, study_lines: Sequence[dict]) -> None:
+        """Raises ValueError when the study log holds the carried-over lines of an earlier log
+        that is still in its place beside it: a conversion that was not finished."""
+        for line in study_lines:
+            if line["kind"] != KIND_CARRIED_OVER:
+                continue
+            earlier = self.study_log.with_name(line["earlier_log"])
+            if earlier.is_file():
+                raise ValueError(
+                    f"{self.study_log} already holds the answers of {earlier}: move that file away"
+                )
+
     def learner_at_hand(self) -> StrengthLearner | None:
         """The model fitted last, without waiting for a fit on newer evidence (the first call
-        fits). The word block draws with it."""
+        fits). The study blocks choose with it."""
         return self.last_learner if self.fitted else self.learner()
 
     def page(self, path: Path, chapter: int, title: str, body: str) -> dict:
@@ -501,7 +536,9 @@ class Reader:
             temporary.replace(file)  # a reader of the file never sees half of it
         return built
 
-    def _load_model(self, modifications: tuple[int | None, ...]) -> StrengthLearner | None:
+    def _load_model(
+        self, modifications: tuple[int | None, ...], tests: tuple[Observation, ...]
+    ) -> StrengthLearner | None:
         settings = self.settings
         try:
             with self.reading_log.lock:
@@ -513,6 +550,7 @@ class Reader:
                 settings.cache_dir,
                 events,
                 self.units_of_shown_page,
+                tests,
             )
         except NoObservations:
             return None
@@ -670,7 +708,7 @@ class Reader:
         record: RecordKey | None = None,
     ) -> dict[str, float]:
         """The no-tap forecast of each content unit of a chapter (word id -> probability): the
-        one scoring of the reader page and the word block. No tap means the gloss stays closed
+        one scoring of the reader page. No tap means the gloss stays closed
         (neither a lookup nor a check), so 1 - forecast is the chance of a gloss opening. A
         unit's repeat count counts its
         distinct word's uses within one section's length before it, read or not, in this chapter
@@ -803,9 +841,22 @@ class Reader:
         self, chapter_index, title, body, glossary, lexicon_revision, record=None
     ) -> TextUnits:
         """The content units of a chapter in reading order, each on its page group."""
-        chapter = self.analyse_chapter(
-            chapter_index, title, body, glossary, lexicon_revision, record
+        return self.placed_units(
+            self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision, record)
         )
+
+    def placed_content_once(
+        self, chapter_index, title, body, glossary, lexicon_revision, record=None
+    ) -> TextUnits:
+        """`placed_content` of a chapter that is not about to be shown: a whole book analysed
+        this way does not push the sections being read out of memory."""
+        return self.placed_units(
+            self._analyse_chapter(chapter_index, title, body, glossary, lexicon_revision, record)
+        )
+
+    @staticmethod
+    def placed_units(chapter: dict) -> TextUnits:
+        """The content units of an analysed chapter, each on its page group."""
         layout = chapter["layout"]
         units = tuple(
             PlacedUnit(unit.resolved, layout.group_of[key])

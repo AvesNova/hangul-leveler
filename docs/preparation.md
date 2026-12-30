@@ -84,7 +84,7 @@ the three sections cost $0.063.
 **The old chapter-by-chapter reading.** Before this, a book read as written was read straight
 from `books/<book>/book.md`, one chapter a page. That view is gone: only a reader's book of the
 pipeline (`rewrite.json` names its source) is listed in the library, in the reading and the dev
-view, and has its chapters, quizzes and word blocks served (`states.offered_sections`: any other
+view, and has its chapters and quizzes served (`states.offered_sections`: any other
 stored book offers none, so no link leads to it). Kept, unchanged, for the learner's evidence
 replay (every page shown is resolved back to its units, `Reader.units_of_shown_page`): the book's
 entry and text, its per-chapter records under `books/<book>/words/`, its `preparation.json`
@@ -317,8 +317,7 @@ retries are off, `max_retries=0`); its kind decides:
 
 ## Ready
 
-A section is offered to the reader, listed, served, counted as what follows, and offers card
-words, only when the parts the reader needs (`READER_NEEDS`: its text and its per-word record)
+A section is offered to the reader, listed, served, and counted as what follows, only when the parts the reader needs (`READER_NEEDS`: its text and its per-word record)
 are done, and every section before it is ready (`states.ready_prefix`;
 `Reader.ready_sections`). A book whose sections are not ready again keeps the reader's place.
 

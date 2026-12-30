@@ -1,5 +1,5 @@
 // Sending what the reader has queued, its events and its flagged passages: shared by the
-// reader and the home page's Sync button.
+// reader, the home page's Sync button and the study page.
 "use strict";
 
 const BATCH = 60;

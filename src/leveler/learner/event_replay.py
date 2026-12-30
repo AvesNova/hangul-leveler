@@ -82,6 +82,7 @@ class Occasion:
     # a reading outcome's repeat count k (repeat_curve.repeat_counts): uses of the lemma within
     # one section's length of text before the occurrence
     repeat_count: int | None = None
+    observation: str | None = None  # the id of the answer a quiz occasion is
 
 
 def _answer_emissions(observation: Observation) -> tuple[list[tuple[str, str]], bool | None]:
@@ -111,16 +112,23 @@ def observed_word(observation: Observation, words: WordIndex) -> str:
     return words.default(observation.word, observation.part_of_speech or "")
 
 
+def answer_was_seen(observation: Observation) -> bool:
+    """Whether the word's meaning was on screen: by the screens logged, or by the path of an old
+    answer without them."""
+    if observation.screen_times is None or not observation.screen_times.screens:
+        return meaning_was_shown(observation)
+    return any(screen.screen == SCREEN_REVEAL for screen in observation.screen_times.screens)
+
+
 def _quiz_occasion(observation: Observation, words: WordIndex) -> Occasion:
-    screens = observation.screen_times.screens if observation.screen_times else ()
     at, available_at = quiz_window(observation)
     emissions, result = _answer_emissions(observation)
-    if any(screen.screen == SCREEN_REVEAL for screen in screens) or (
-        not screens and meaning_was_shown(observation)
-    ):
+    if answer_was_seen(observation):
         emissions.append(("exposure", "reveal"))
     word = observed_word(observation, words)
-    return Occasion(word, QUIZ, at, available_at, result, tuple(emissions))
+    return Occasion(
+        word, QUIZ, at, available_at, result, tuple(emissions), observation=observation.id
+    )
 
 
 def occasions(

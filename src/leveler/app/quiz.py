@@ -27,7 +27,7 @@ import numpy as np
 from leveler.app.computing import LogSignature, log_signature
 from leveler.app.reader import Reader
 from leveler.app.settings import AppSettings
-from leveler.learner.observations import Record, append_records, read_observations
+from leveler.learner.observations import read_observations
 from leveler.learner.quiz_answers import (
     PhoneAnswer,
     PhoneCorrection,
@@ -67,8 +67,8 @@ class QuizService:
     `load_bank` runs once. `warm_up` loads the bank and prepares a plan for every quiz type in
     the background; `prepare` refreshes plans that the log has made stale (call it when a
     session ends). `start` uses a fresh prepared plan if there is one, else builds one now.
-    `tracked_words` are the words the reader's word lanes track, which no quiz draws; a plan
-    prepared before `word_lanes_log` last changed is stale like one from an older answer log.
+    `words_in_study` are the spellings the study blocks have in hand, which no quiz draws; a plan
+    prepared before the study log last changed is stale like one from an older answer log.
     """
 
     def __init__(
@@ -76,13 +76,11 @@ class QuizService:
         settings: AppSettings,
         load_bank: Callable[[], QuizBank],
         reader: Reader,
-        word_lanes_log: Path,
-        tracked_words: Callable[[], Collection[str]],
+        words_in_study: Callable[[], Collection[str]],
     ) -> None:
         self._settings = settings
         self._reader = reader
-        self._word_lanes_log = word_lanes_log
-        self._tracked_words = tracked_words
+        self._words_in_study = words_in_study
         self._load_bank = load_bank
         self._bank: QuizBank | None = None
         self._bank_lock = threading.Lock()
@@ -161,13 +159,6 @@ class QuizService:
                 self._settings.observations, plan, answers, corrections, flags, learn_later
             )
 
-    def append_evidence(self, record: Record) -> None:
-        """Append one record made outside a quiz session to the observation log: a vocabulary
-        answer of the word block (the first showing of a word's card, or an extra item; see
-        `app/word_block.py`) or a correction of one."""
-        with self._log_lock:
-            append_records(self._settings.observations, [record])
-
     def _prepare_all(self) -> None:
         while True:
             for quiz_type in QUIZ_TYPES.values():
@@ -186,7 +177,7 @@ class QuizService:
             for path in (
                 settings.observations,
                 self._reader.reading_log.path,
-                self._word_lanes_log,
+                self._reader.study_log,
                 settings.lexicon,
                 settings.facts,
             )
@@ -229,7 +220,7 @@ class QuizService:
             length,
             now,
             reading,
-            self._tracked_words(),
+            self._words_in_study(),
         )
 
     def _plan_path(self, session_id: str) -> Path:

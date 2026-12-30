@@ -207,6 +207,11 @@ class Chapter:
     blocks: tuple[int, ...] = ()
 
 
+def is_scene_break(text: str) -> bool:
+    """Whether a paragraph is a scene-break marker, which belongs to no section."""
+    return SCENE_BREAK.fullmatch(text.strip()) is not None
+
+
 def book_chapters(book_path: Path) -> list[Chapter]:
     """Every chapter as the reader splits the book, with its scene breaks."""
     source = book_path.read_text(encoding="utf-8")
@@ -219,7 +224,7 @@ def book_chapters(book_path: Path) -> list[Chapter]:
         for index, block in enumerate(shown):
             if not block.scored:
                 continue
-            if SCENE_BREAK.fullmatch(block.text.strip()):
+            if is_scene_break(block.text):
                 scene_starts.append(len(paragraphs))
                 continue
             paragraphs.append(block.text)

@@ -1,7 +1,7 @@
 // One component per screen of an item (answer, reveal), plus the edit view of the
 // previous item. Each shows itself and calls `done()` when it is finished; none knows what
 // comes next or anything about the model: the server lists an item's screens in order.
-// Every item is the same on the quiz page and in the reader's word block: screen 1 is the
+// Every item is the same on the quiz page and in a study block: screen 1 is the
 // word with the four answers; screen 2, when the server gave the item a reveal, is the
 // meaning with the two second taps.
 "use strict";
@@ -37,8 +37,19 @@ export function newResponses() {
   return { shownAt: performance.now() };
 }
 
+// The front: an item of a study block has one of its own ({text, marked}), which may be a phrase
+// with the characters of the asked word marked; any other item shows its word.
+function showFront(item) {
+  const { text: front, marked } = item.front ?? { text: item.word, marked: null };
+  const field = element("word");
+  field.classList.toggle("phrase", marked !== null);
+  if (marked === null) return field.replaceChildren(front);
+  const [from, to] = marked;
+  field.replaceChildren(front.slice(0, from), text("mark", front.slice(from, to)), front.slice(to));
+}
+
 export function clearItem(item) {
-  element("word").textContent = item.word;
+  showFront(item);
   element("prompt").textContent = "";
   element("meaning").hidden = true;
   hideDictionary();
@@ -99,6 +110,14 @@ function reveal(item, responses, done) {
 
 function showMeaning(item) {
   element("meaning").textContent = item.follow_up.meaning;
+  // the dictionary form, when the phrase writes the word otherwise
+  const { text: front, marked } = item.front ?? { marked: null };
+  if (marked && front.slice(...marked) !== item.word) {
+    element("meaning").prepend(text("b", item.word));
+  }
+  // the word's first-listed sense, when the front uses another one
+  const first = item.follow_up.first_meaning;
+  if (first) element("meaning").append(text("span", `(${first})`));
   element("meaning").hidden = false;
   element("dictionary").hidden = false;
 }
@@ -233,9 +252,7 @@ const renderExamples = (entries) => entries.flatMap((entry) => [
 // meaning is shown, hidden: they give the meaning away. The breakdown of the word is fetched
 // when either is first opened and reused for the other. `opened(action)` is told each time
 // one is opened ("definitions_opened" or "examples_opened"); none for the previous item
-// shown again. An item with no meaning screen (a made-up word) has no sections. When the
-// meaning shown is the one the book uses, the server also sends the word's dictionary meaning
-// (`follow_up.dictionary_meaning`): it is the first line of "Definitions", fetched or not.
+// shown again. An item with no meaning screen (a made-up word) has no sections.
 export function showDictionary(item, opened) {
   hideDictionary();
   if (!item.follow_up.screens.includes("reveal")) return;
@@ -243,26 +260,24 @@ export function showDictionary(item, opened) {
   for (const [id, action] of Object.entries(SECTIONS)) {
     const section = element(id);
     const body = section.querySelector(".dictionary-body");
-    const dictionaryMeaning = id === "definitions" ? item.follow_up.dictionary_meaning : null;
-    const first = () => (dictionaryMeaning ? [text("p", dictionaryMeaning)] : []);
     const toggled = async () => {
       if (!section.open) return;
       if (opened) opened(action);
       if (body.dataset.loaded) return;
-      body.replaceChildren(...first(), text("p", "Loading\u2026"));
+      body.replaceChildren(text("p", "Loading\u2026"));
       // An answer that arrives after the card moved on belongs to an item no longer on show.
       const stillShown = () => section.ontoggle === toggled;
       try {
         const { entries } = await fetchBreakdown(item.word);
         if (!stillShown()) return;
-        const nodes = [...first(), ...renderers[id](entries)];
+        const nodes = renderers[id](entries);
         body.replaceChildren(...(nodes.length ? nodes : [text("p", id === "examples"
           ? "No example phrases." : "KRDict has no entry for this word.")]));
         body.dataset.loaded = "true";
       } catch {
         if (!stillShown()) return;
         body.replaceChildren(
-          ...first(), text("p", "Could not load the dictionary. Close and open to retry."));
+          text("p", "Could not load the dictionary. Close and open to retry."));
       }
     };
     section.ontoggle = toggled;

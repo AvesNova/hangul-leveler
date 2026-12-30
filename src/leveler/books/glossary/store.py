@@ -304,20 +304,13 @@ def replacements(directory: Path) -> list[dict]:
     return read_jsonl(directory / REPLACEMENTS_FILE)
 
 
-def run_stamp(book_path: Path) -> tuple[int | None, ...]:
-    """Modification times of everything the book's glossary view is made of (the book, the
-    active pointer, the active run's terms and ambiguity records): changes when the view may
-    change."""
+def run_files(book_path: Path) -> list[Path]:
+    """The files the book's glossary view is made of (some may not exist): the book, the active
+    pointer, the active run's terms and ambiguity records."""
     directory = glossary_dir(book_path)
     run_id = active_run(directory)
     paths = [book_path, directory / "active"]
     if run_id:
         store = RunStore(directory / run_id)
         paths += [store.terms_path, store.ambiguity_path]
-    stamps = []
-    for path in paths:
-        try:
-            stamps.append(path.stat().st_mtime_ns)
-        except FileNotFoundError:
-            stamps.append(None)
-    return tuple(stamps)
+    return paths

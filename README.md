@@ -95,46 +95,8 @@ theme live in `src/leveler/app/chart_theme.py`. The results are computed in a ba
 recomputed when the observation log changes; the page keeps showing the previous numbers and swaps
 in the new ones once.
 
-Between two sections of a rewritten book the reader asks "How was it?" (ease and enjoyment),
-then the comprehension quiz, then shows a word block: flashcards and yardstick probes of the
-five-lane experiment, which measures how reading and flashcards affect each other. Words are
-assigned to lanes at random (`src/leveler/lanes/assignment.py`), cards are scheduled with FSRS-7
-(`src/leveler/lanes/memory.py`), and the server picks every item (`src/leveler/app/word_block.py`):
-the page asks for one item at a time and runs it with the vocabulary quiz's screen code
-(`static/quiz_screens.js`, markup in `templates/item_screens.html`), Back button and the item
-flag (`item_flag` lines, notes for the developers only) included. Under the meaning the card has
-two closed sections, Definitions and Examples (KRDict's senses with English definitions, and its
-short example phrases), to check a word; opening one is only noted in the item's screen timeline.
-Everything is logged to `reader/word_lanes.jsonl` in the private repo, from which the server's
-state is rebuilt; a changed answer is a new `answer_correction` line, never an edit.
-
-Each section has 6 tracked words per lane (`words_per_lane`). A block after section N assigns the
-words of every written section from N+1 up to N + 1 + the longest lead (7 sections ahead in
-steady state, which is how far ahead the book is kept written: `ahead(retelling)` in
-`src/leveler/preparation/depth.py`, derived from the lane settings), so a word's first card can be
-shown well before its section. A lane B or C word's first card comes either after its section
-(first shown in the block after the section is read; chance `first_card_after_probability`, 0.2)
-or with a lead L from `lead_sections` (0, 2, 4, 6): first shown in the block before section T - L
-is read, T being the word's section; L = 0 is the block right before it. The lead is drawn
-uniformly among those the section's distance allows, and the draw and its probability are logged
-(`first_card`, `lead_sections`, `first_card_probability`). A lane A card (its word is not in the
-text) may start in the block before its assigned section. The point is to compare how likely the
-gloss is to be opened at a meeting when the word's card is in different states. So that the
-meeting is the word's section's own, a section assigned with `sections_before` > 0 leaves out
-of its in-text candidates every word that also occurs in the sections read before it
-(`occurs_in_a_section_read_before` in `in_text_excluded`).
-
-When the reader reaches the end of the written text, the next section's assignment is skipped
-(`assignment_skipped`, reason `section_not_written_yet`) and the page says that the next section
-is not written yet, then that it is ready; going on from there opens a second block for the
-section just read: it assigns the new section's words and shows the cards that fell due in the
-wait. Sections further ahead that are not written yet are left for a later block. A written
-section whose text has no per-word record yet offers no words either: which distinct word a
-position is, is settled by the record, and a card of the word code alone reads there could
-never meet its word. It is skipped the same way (reason `section_has_no_word_record`) and
-assigned by a later block once the record is written. A section the
-reader had already opened, or the one just read, has `sections_before` null: no lead is possible
-and its lane B and C words get the `after` first card.
+Between two sections of a book the reader asks "How was it?" (ease and enjoyment) and then the
+comprehension quiz. Flashcards have a page of their own (`/study`, "Study blocks" below).
 
 Every item, here and in the vocabulary quiz, is the same one or two screens:
 
@@ -150,201 +112,121 @@ Every item, here and in the vocabulary quiz, is the same one or two screens:
   before it appeared, and its buttons look inactive meanwhile (`NEW_ITEM_GUARD_MS` in
   `static/quiz_screens.js`; on the owner's phone no deliberate first tap came sooner).
 
-Whether an item has a reveal is decided by the server before the answer and logged
-(`with_reveal`). The page is told nothing else about an item: never the lane, the lead,
-or whether it is a card, a probe or an extra item.
-
-- **A card** (lanes A, B and C) always has a reveal, and every finished showing of it is an
-  FSRS review, the word's first showing included. The grade (`lanes/memory.py: card_grade`):
-  Known then Known is Good, Guess then Known is Hard, everything else is Again; the second
-  tap can lower the grade, never raise it.
-- **The back of a card** shows the meaning the reader is about to meet
-  (`src/leveler/app/card_back.py`): the meaning in context stored for the word's next use in
-  the reading after the block and the written sections after it (the per-word record of those
-  sections holds it, `books/word_record.py`; no model is called for a card). A card is of one
-  distinct word: a use of another word with the same spelling is not its use. The popup reads
-  the same record, so the card and a tap on the page show the same text. When a later use
-  ahead has a clearly different meaning (the two share no word), the first such meaning
-  follows after a semicolon: two at most. A word with no stored meaning for
-  any use ahead (its uses are all behind the reader, or the meanings of the sections ahead are
-  missing) shows the meaning the book used last: the stored meaning of its latest use behind
-  the reader that has one, and that one alone, so a card reviewed after the word's last use
-  still says what the book said. Only a word with no stored meaning for any use in the written
-  text (a word that is not in the book, missing meanings) shows its dictionary meaning, the
-  `gloss` of its assignment, as every card did before 2026-12-25. One rule for every lane.
-  The card's `item_shown` line keeps what was shown: `card_back` holds the text (`meaning`),
-  its `source` (`meaning_in_context`: of coming uses; `meaning_in_context_of_last_use`;
-  `dictionary`), why it is not a coming use's (`fallback`: `no_coming_use` or
-  `no_stored_meaning`, null for a coming use's), the uses the text came from, where the coming
-  uses were looked for and how many there were. With a meaning from the text on show, the
-  dictionary meaning is the first line of the card's Definitions section.
-- **A probe item** (the yardstick probe of a word in lanes D and E, which have no cards) is
-  screen 1 only: logged, no review.
-- **An extra item** (below) has a reveal three times in ten (`extra_reveal_share`).
-
-Each tracked word is probed once, at the time drawn at its assignment. A word with cards has
-no probe item: when its probe falls due and its card has started, the probe makes the card
-showable now, whatever the schedule says (subject to spacing and the leech rule), and that
-showing, an ordinary graded review, is the probe (`probe: true` on its `item_shown` and
-`card_answer` lines). While the card has not started the probe waits, so a word's first
-showing is always its first review.
-
-The first showing of a word's card and every extra item are also written to the observation
-log as four-button vocabulary answers (sources `word-block/...` and `word-block-extra/...`).
-Later showings of a card and probe items are not: their lines in the word-lanes log hold them.
-A card that a repair (`card_repair`) started again as a new one writes none either: only a word's
-first finished card ever is such an answer.
-
-Every `item_shown`, answer and `answer_correction` line names the scale its taps are on
-(`answer_scale`). Lines of the three retired formats keep what was pressed, under
-`know_familiar_new` or `knew_did_not_know`; the state reads from them only the grade, the
-memory, the times and which words were shown.
-
-A word block has no time limit (its time is measured and logged, nothing more). It ends when no
-card should be shown before the next reading, which each card's schedule decides
-(`src/leveler/lanes/block.py`). With T the expected seconds until the next block (the reading
-seconds per eojeol measured on the section just read times the length of the next section; the
-reading seconds of the section just read when the next one is not written yet; 1800 seconds when
-no page time was logged; fixed and logged when the block starts), a card that was answered
-before is, at the moment of a decision:
-
-- **due** when its due time has come;
-- **better early** when it is not due yet and a review now is closer to the desired retention
-  (0.80) than one at its next opportunity: |R(now) - 0.80| < |R(next opportunity) - 0.80|,
-  with R the FSRS-7 recall chance from the card's memory state;
-- otherwise left for a later block.
-
-The next opportunity is the next block, at now + T. For the lane whose readings are reviews
-(lane C) it is the word's first occurrence in the next section when it has one, at now + T x
-(eojeol position of that occurrence / eojeol of the section); the positions are found once,
-when the block starts, and logged in `block_start` (`reading_review_returns`). This is the
-only place where the lane enters a decision.
-
-In lane C one meeting with the word while reading is one review of its card
-(`src/leveler/lanes/reading_reviews.py`). A meeting is one unit of the text that is the card's
-distinct word, read for the first time, exactly as the learner model counts them, and the reader's
-last mark on it says how it went, as the learner model reads the same marks: not tapped, or the
-tap undone as a misclick, is Good; "just checking" is Hard; a tap that was left standing (the
-meaning was needed) is Again. However often the word is opened on that occurrence, it is one
-review, timed at the first tap after the last undo (an untapped word at an estimated time). A
-meeting is reviewed once, when the next block starts; a mark made on it after that reaches the
-learner model only.
-
-A card whose word, meaning or reviews turn out to be wrong is put right by a `card_repair` line in
-the log, never by editing old lines (`src/leveler/lanes/state.py`): it gives the distinct word the
-card stands for (`word_after`), its dictionary meaning, its memory computed again from the reviews
-that really were of that word (null: the card starts again as a new one), and whether the card is
-closed for good; it names the lines whose reviews were left out and why. The app writes no such
-line itself, and an answer given before a repair can no longer be corrected. Data format 11 added
-this line.
-
-An `assignment` line can hold `words_joined`: the tracked words that turned out to be the same
-distinct word as another tracked one when data format 12 changed which dictionary entries are one
-word, and that had no line but their assignment. Each is the word's row as it stood in `words`,
-plus `entry` (its identity as it was) and `joined_to` (the tracked word that was kept, the one
-dealt first). They are no longer tracked: nothing reads the key, and the identities in `word` and
-`entry` name an entry that is not the first of its word, on purpose. The app never writes it.
-
-There is no cap on how often a card is shown in a block: the schedule alone decides. A card
-that keeps failing stays due and comes back; it leaves the block when it is passed and its next
-review falls after the reading. One thing delays it: a word comes back only after two other
-items were shown since its last showing, whatever the kinds of the items. The one stop is the leech rule: a card failed (graded
-Again, counted after any corrections) 8 times in one block (`leech_failures_per_block`; 8 is
-Anki's default leech threshold, which there counts lapses over a card's life) is set aside for
-the rest of that block. It is not shown again in it and calls no fillers; one
-`card_set_aside` line is logged; its memory and due time are untouched, so it is due in the
-next block, where the count starts afresh.
-
-A card is *showable* when it is a new card of the block, or when it was answered before, is
-due or has its word's probe due, and spacing lets it through; it is *waiting* when it was
-answered before, is due now or within 60 seconds or has its word's probe due, and is not
-showable (spacing holds it back, or it is not due yet); a card set aside is neither. Every
-draw is random and seeded, so the log reproduces it. The next item:
-
-1. a showable card;
-2. else, if a card is waiting, a gap filler: a due probe item ("spacer"), or when none is due
-   an extra item, as many as the wait takes;
-3. else a card that is better early and let through by spacing;
-4. else a due probe item (every due probe item is shown before a block ends);
-5. else the block ends.
-
-The page holds one item ahead, so the next item appears at the tap with no wait for the
-server (from 2026-12-26; `block.py`, "One item ahead"). Each item is decided when the answer to
-the item two before it arrives (the first two when the block starts), while the item before it
-is still on show, unanswered; the item on show counts as a showing for spacing. After a probe
-item or an extra item on show the rule above decides. After a card on show it decides too when
-another card is showable (step 1); when none is, the item ahead is drawn whatever the card's
-answer turns out to be: a card that is better early, let through by spacing and not due within
-the minute, uniformly (`better_early_ahead`); else a due probe item, uniformly
-(`spacer_ahead`); else an extra item (`extra_ahead`). A probe item that is not due yet is never
-drawn. When no extra item can be had either, the item after the card is decided at its answer
-and the page waits.
-
-The end of a block is never decided ahead: when the rule gives nothing after the item on show,
-nothing is sent after it, and the page waits for the reply to its answer. At that answer the
-rule decides again, so a card that fell due or became better early while the item was on screen
-is still shown in the block. A block whose last item is a card so ends with one filler after it.
-
-On the page (`static/word_block_flow.js`, tested with Node in `tests/js`) the answer is sent in
-the background. The page shows at most one item beyond what the server has taken: an item
-answered before the reply to the answer before it came waits, its button marked and "Saving…"
-shown after 0.3 seconds, and meanwhile two answers can be stored unsent. Answers, corrections
-and "Later" wait in one ordered outbox in localStorage (the real reader and the dev view each
-have their own), kept by id so that two tabs keep each other's entries, and are sent in order,
-again after 1 s, doubling to 15 s, without limit, until the server takes them; the server takes
-a repeated one once. Flags have a queue of their own and never hold anything back. Once a send
-has failed, the panel says "The server cannot be reached. Trying again…" and offers "Go on
-reading" (Later), inside a block as while one opens, until a send succeeds. "Later" closes the
-block at once and is sent behind what waits. A block opens only once the outbox is empty. So an
-entry that keeps failing with a server error (5xx) holds every entry behind it, and every block
-after it needs "Go on reading", until the server is fixed; it is never dropped.
-
-Three things do not happen in normal use and take one loud path: a notice that stays at the
-top of the page (over a later panel too) until OK dismisses it, and the block stops on this
-page without its end. Reading goes on and the block is not asked for again. The server still
-has it open: opening the same section's block again (a reload at its end) takes it up at the
-item the server has on show, which can be one whose answer the server refused (it was not
-saved) but never one whose answer it took; the next block that opens ends it as another block
-started, and what was left in it stays due. One of the three is
-an answer, correction or Later the server refuses for good (4xx): the page drops it, the server
-keeps it in `refused_word_block_requests.jsonl` beside the word-lanes log with the reason (a
-malformed request is refused before it reaches the block, and only the server's console says
-why), and the entries behind it are still sent in order, each handled the same way. An error
-once the request has been recorded is a server error (500), not a refusal. Another is an answer
-or correction this page waits on that another tab sent, while this page is not sending it
-itself: the notice says the cards were continued elsewhere. The last is an answer this browser
-cannot store (storage is the only copy of what waits): it is not shown as answered and the
-notice says so. A flag the server refuses is let go.
-
-An extra item is a word that is not tracked, drawn uniformly from the quiz-bank words that
-occur nowhere in the book and were never an extra item, and shown like any item (for three in
-ten with the reveal). Its answer
-is ordinary vocabulary-quiz evidence (source `word-block-extra/...`), it touches no tracked
-word, and its word is never assigned to a lane later. A block shows as many as its waits
-take; only when no word can be drawn (the pool is empty, or there is no learner model to list
-it with) is a waiting card left for after the reading.
-
-Each `item_shown` line is written when the item is decided and sent to the page (from
-2026-12-26: at the answer to the item two before it, so its time, the state's
-`Showing.shown_at`, is one item earlier than the item appears, and the line comes before the
-answer to the item before it); when it was on screen is in its answer's screen times, from the
-phone. It says why the item was shown (`new`, `due`, `better_early`, `probe`, `spacer`,
-`extra`, `better_early_ahead`, `spacer_ahead`, `extra_ahead`), at which step, how many items of each kind the decision saw, the card's
-due time and its recall now and at its next opportunity, and for an extra item the draw of its
-word; each `block_end` line lists the cards not shown again, each with its reason
-(`due_after_return`, `closer_after_reading`, `spacing`, `no_spacer_before_due`, `leech`; `cap`
-in blocks from the time a card was shown three times at most), its showings and failures in the
-block, and the same numbers. Its `showings` counts the items the server knows were put on
-screen: up to the item the reader left on ("Later"), or the item on show when another block
-started. An item held ahead then was not shown, and the state drops it from the block
-(`Showing.withdrawn`), so it counts as no showing anywhere;
-a withdrawn extra item's word stays free to be drawn or assigned. An item held ahead that the
-page did show while the answer before it never reached the server also counts as not shown;
-and a block the server opened while the reader went on reading (the opening request was still
-under way) counts its first item as shown when the next block replaces it.
-
 Every command takes `--json`. `FILE` may be
 `-` to read from stdin.
+
+### Study blocks
+
+**One memory per word** (`study/word_memory.py`). Every word whose answer the reader has seen has an
+FSRS-7 memory, worked out from the events of all logs in the order of their times, never stored:
+
+- An event is a card answer, a vocabulary quiz answer that ended in the meaning, or a meeting while
+  reading; where it comes from plays no part. The grade of an answer (`scheduling/card_memory.py:
+  card_grade`): Known then Known is Good, Guess then Known is Hard, everything else is Again; the
+  second tap can lower the grade, never raise it. Reading (`study/reading_times.py`): a tap left
+  standing is Again, "just checking" is Hard, not tapped is 0.8 of a Good.
+- The memory starts at the *first sight* of the answer, from its grade and the learner model's forecast
+  from just before it, which holds the word's tests and readings until then
+  (`scheduling/knowledge_start.py`). That forecast is the one thing written down, once, when the blocks
+  take the event in. A front-only test shows no answer: it is evidence for the learner model and no
+  event.
+- An event that reaches the server late or an answer that is changed gives the memory that would have
+  been there had it been so from the start. Decisions made before it stay. The exception is a reading
+  or a test from *before* the first sight that arrives after the forecast was written down: the forecast
+  is not made again, so such an event reaches the learner model and not the memory.
+
+A word with a memory takes its chance known from it, any other word from the learner model. Having a
+memory plans nothing: only a word the blocks chose has due times and a share of the coming days.
+
+The Study page (`/study`) opens a block of a length the reader chooses. A block mixes three
+actions: *tests* (the front alone, one tap), *teaching* (choosing a word: its first card) and
+*reviews*. `src/leveler/app/study_blocks.py` opens one, records the answers and asks
+`src/leveler/study/next_item.py`, a pure function, for each next item:
+
+- FSRS-7 decides every showing of a card that was started, between days and within a block, at a
+  recall of 0.80 (`study/card_timing.py`).
+- The rest of the block goes to new work, the action worth most per second first
+  (`study/new_work.py`), with one pick in twenty a test of a word drawn by word frequency instead.
+  A card starts only if its showings fit today and on each of the next 21 days, as forecast with the
+  reader's own recall (`study/review_load.py`, `study/recall_correction.py`).
+- A word with a memory is taught without a test: its first card is the next review of that memory. A word
+  without one is tested first, and only if, once failed, it could be taught within the coming week: the
+  words that wait are taught in order of value per second, and there is room for so many. When nothing
+  is due and nothing new fits, the block ends before its time and the page says why.
+- A card is dropped at its eighth lapse, a study day after its first whose first card answer was Again.
+
+The logs are read again before a block opens, when an open one is gone on with and after each answer.
+The page first sends the pages read that still wait in the browser, for at most 5 s, and again before
+each new try when a block does not open.
+
+**The front** of a test or a card is the bare word or a KRDict phrase that uses it, as the dictionary
+gives it, with the word marked; only the word is graded (`study/fronts.py`, `app/word_fronts.py`):
+
+- A phrase can stand on a front when it has two or three eojeol, the word is found in it by analysis
+  (it may be inflected, `text/phrase_target.py`), and each of its other content words has a chance
+  known of at least 0.8; a word the numbers do not have counts as not known.
+- A word whose spelling is another distinct word of the dictionary too (a homonym) always gets a
+  phrase. Any other word gets a phrase with chance one half when one qualifies, else the bare word.
+- The phrase is drawn evenly among those that qualify, without the last three shown for the word
+  while others are left. A word keeps its front within a block, but for the next rule, and
+  gets a new draw in the next.
+- On a card's first showing the phrase is drawn from those of the word's first-listed sense when one
+  qualifies, also when the word was tested earlier in the block: the kind of front stays, but a phrase
+  of another sense is replaced. So a front can change once in a block, from the test to the card.
+  Tests and later showings draw over all senses. The log says whether this rule applied, and if not
+  why.
+- A phrase the dictionary lists under more than one meaning, of the word or of a homonym, is not used:
+  it does not say which is meant.
+- With no phrase that qualifies the front is bare, for a homonym too, and the log says so. A word
+  that is not the most basic one of its spelling is tested and taught only while a phrase qualifies.
+
+The draw has a stream of its own from the block's seed; the front, its chance and the reason are in
+the log with every item and answer.
+
+**The back of a card** shows the dictionary's meaning of the sense its phrase illustrates and under
+it, weaker, the first-listed sense when that says something else. When the phrase writes the word
+otherwise than the dictionary, the dictionary form stands above the meaning. For a bare front it is the
+first-listed sense. Definitions and Examples below give the whole entry. No model is called.
+
+**The page** (`static/study_block.js`, and `static/study_block_flow.js`, tested with Node in
+`tests/js`) is told nothing about what an item is for. It shows at most one item beyond what the
+server has taken: the item held is shown at the tap, the answer goes out behind it, and an item
+answered before the reply to the answer before it came waits ("Saving…" after 0.3 seconds). The end
+of a block is never decided ahead. Answers, corrections (Back) and Stop wait in one ordered outbox in
+localStorage and are sent in order. A send counts as failed when the network fails, the server
+answers with an error of its own (5xx), or the whole reply is not there within 20 s; it is sent again
+after 1 s, doubling to 15 s, without limit, until the server takes or refuses it. The server takes a
+repeated one once. Flags have a queue of their own and hold
+nothing back. A block opens only once the outbox is empty; after a reload the page offers to go on
+with the open one. Three things do not happen in normal use and take one loud path, a notice that
+stays until it is dismissed while the block closes on this page (the server keeps it open to go on
+with): an answer, correction or stop the server refuses for good (4xx; kept with the reason in
+`refused_study_requests.jsonl` beside the log), an entry another tab sent, and an answer this
+browser cannot store. So with two tabs or devices no answer disappears: other taps for a word that
+was answered already, or an answer to a block that was ended elsewhere, are refused with that reason.
+A Stop from a page that is behind is refused too, and the block stays open for the other one.
+
+The numbers a block is chosen with take some minutes the first time, and seconds after a restart.
+They are made in the background, from the start of the server and whenever the home page opens; the
+page says so and asks again, also in the middle of a block. No request waits for them, and a
+decision that fails is told on the page while the answer before it is kept.
+
+Everything is logged to `reader/study_blocks.jsonl` in the private repo (the kinds of lines:
+`study/state.py`), with the seed and all that each choice was made from; the state is rebuilt from it,
+and a changed answer is a new line, never an edit. An item's line is written when it is decided, one
+item before it is on screen; the phone's screen times say when it was. Tests and first cards are
+evidence for the learner model, read from this log (`study/evidence.py`); the results page
+(`/results`) fits an older model on the vocabulary quiz alone and does not count them. The vocabulary quiz leaves
+out the words the blocks have in hand (a card, waiting to be taught, held back). `/study/settings`
+sets the minutes a day and the minutes of Korean outside the app; they and the other settings
+(`study/settings.py`) are in `reader/study_settings.json`. `/study/checks` shows what the first of
+these commands prints:
+
+```bash
+uv run leveler study checks           # what was forecast for the blocks, and what came
+uv run leveler study fronts           # bare fronts against phrases; tests failed by the phrase's sense
+uv run leveler study replay BLOCK_ID  # make the choices of a block again and compare
+```
 
 ## How a text is scored
 
@@ -598,9 +480,9 @@ The tests use only committed data. They do not need the gitignored full Kimchi
 list. `kiwipiepy` is pinned exactly because a different Kiwi model can change
 the scores.
 
-The suite also needs `node` on the path (tested with Node 22.22): the word block page's
-exchange with the server (`static/word_block_flow.js`) is tested in JavaScript
-(`tests/js`, Node's own test runner, no packages), run by `tests/test_word_block_page.py`.
+The suite also needs `node` on the path (tested with Node 22.22): the study page's
+exchange with the server (`static/study_block_flow.js`) is tested in JavaScript
+(`tests/js`, Node's own test runner, no packages), run by `tests/test_study_block_page.py`.
 Without `node` that test fails; it is not skipped.
 
 A test run has a memory budget: `PEAK_MEMORY_BUDGET_MEBIBYTES` in `tests/conftest.py`,

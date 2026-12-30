@@ -1,13 +1,12 @@
-// The word block's exchange with the server (static/word_block_flow.js), on stand-ins for the
+// The study block's exchange with the server (static/study_block_flow.js), on stand-ins for the
 // browser: storage, a server whose replies the test gives, and a clock the test moves.
-// Run by tests/test_word_block_page.py with `node --test`.
+// Run by tests/test_study_block_page.py with `node --test`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { CANNOT_STORE, TAKEN_ELSEWHERE, WordBlockFlow } from "../../src/leveler/app/static/word_block_flow.js";
+import { CANNOT_STORE, READING_SENT_WITHIN_MS, TAKEN_ELSEWHERE, StudyBlockFlow } from "../../src/leveler/app/static/study_block_flow.js";
 
-const KEYS = { outbox: "reader:word-block-outbox", flags: "reader:word-block-flags" };
-const DEV_KEYS = { outbox: "dev:reader:word-block-outbox", flags: "dev:reader:word-block-flags" };
+const KEYS = { outbox: "study:outbox", flags: "study:flags" };
 
 class Storage {
   constructor() { this.values = new Map(); }
@@ -21,6 +20,7 @@ class Server {
   post = (action, body) => new Promise((resolve, reject) => {
     this.calls.push({ action, body, resolve, reject });
   });
+  current = () => this.post("current");
   pending(action) { return this.calls.filter((call) => !call.settled && (!action || call.action === action)); }
   next(action) {
     const [call] = this.pending(action);
@@ -29,6 +29,8 @@ class Server {
     return call;
   }
   reply(action, status, data) { const call = this.next(action); call.resolve({ status, json: async () => data }); return call; }
+  // the connection drops while the body of the reply arrives
+  breakOff(action) { const call = this.next(action); call.resolve({ status: 200, json: async () => { throw new TypeError("network error"); } }); return call; }
   fail(action) { const call = this.next(action); call.reject(new TypeError("offline")); return call; }
 }
 
@@ -50,37 +52,47 @@ class Clock {
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
 function makeView() {
-  const view = { shown: [], waits: [], retries: [], notices: [], faults: [], closings: [] };
+  const view = { shown: [], waits: [], retries: [], notices: [], closings: [], troubles: [], seconds: [] };
   return Object.assign(view, {
-    preparing() {},
+    opening() {},
+    preparing(trouble) { view.troubles.push(trouble); },
+    progress(progress) { view.seconds.push(progress.block_seconds); },
     unreachable(on) { view.retries.push(on); },
     show(item, previous) { view.shown.push({ item: item.showing, previous: previous?.item.showing ?? null }); },
     waiting(on) { view.waits.push(on); },
     notice(message) { view.notices.push(message); },
-    fault(error) { view.faults.push(error.message); },
-    closed(message, ended) { view.closings.push({ message, ended }); },
+    closed({ end, left, message }) { view.closings.push({ end: end?.end_reason ?? null, left, message }); },
   });
 }
 
-function setUp({ storage = new Storage(), server = new Server(), clock = new Clock(), keys = KEYS } = {}) {
+function setUp({ storage = new Storage(), server = new Server(), clock = new Clock(), keys = KEYS, sendReading = async () => {} } = {}) {
   const view = makeView();
-  const flow = new WordBlockFlow({ post: server.post, storage, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, now: clock.now }, keys, view);
+  const flow = new StudyBlockFlow({ post: server.post, current: server.current, sendReading, storage, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, now: clock.now }, keys, view);
   return { flow, view, server, clock, storage };
 }
 
 const item = (showing) => ({ showing, word: showing, follow_up: { screens: ["answer"], meaning: null } });
+const PROGRESS = { block_seconds: 5, chosen_seconds: 900, today_seconds: 5, commitment_seconds: 1800 };
 const step = (on, next = null, previous = null, last = false) => ({
-  done: false, item: item(on), next: next ? item(next) : null, last,
+  done: false, preparing: false, progress: PROGRESS, item: item(on), next: next ? item(next) : null, last,
   previous: previous ? { item: item(previous), responses: { answer: "known", self_grade: null } } : null,
 });
-const DONE = { done: true, item: null, next: null, last: false, previous: null };
+const DONE = { done: true, item: null, next: null, last: false, previous: null, end_reason: "time_up" };
+const preparing = (previous, trouble = null) => ({
+  done: false, preparing: true, item: null, next: null, last: false, trouble, progress: PROGRESS,
+  previous: previous ? { item: item(previous), responses: { answer: "known", self_grade: null } } : null,
+});
+// how the page closes a block: ended by the server, left by the reader, stopped by the page
+const ENDED = { end: "time_up", left: false, message: null };
+const LEFT = { end: null, left: true, message: null };
+const STOPPED = { end: null, left: false, message: null };
 const answer = (showing) => ({ showing, answer: "known", self_grade: null, screen_times: [] });
 
 // Opens a block whose server reply is `first`.
 async function opened(setup, first) {
   const { flow, server } = setup;
   let opener;
-  const opening = flow.openBlock(() => new Promise((resolve) => { opener = resolve; }), false);
+  const opening = flow.openBlock(() => new Promise((resolve) => { opener = resolve; }));
   await settle();
   opener({ status: 200, json: async () => first });
   await opening;
@@ -133,7 +145,7 @@ test("the end of the block is the server's: the page waits for the answer to the
   await settle();
   server.reply("answer", 200, DONE);
   await settle();
-  assert.deepEqual(view.closings, [{ message: undefined, ended: true }]);
+  assert.deepEqual(view.closings, [ENDED]);
 });
 
 test("a flag that cannot be sent holds nothing back", async () => {
@@ -151,17 +163,16 @@ test("a flag that cannot be sent holds nothing back", async () => {
   await settle();
 });
 
-test("a refused answer is said in a notice that stays, and the block stops: reading goes on", async () => {
+test("a refused answer is said in a notice that stays, and the block stops", async () => {
   const { flow, view, server, storage } = await opened(setUp(), step("a", "b"));
   flow.answer(answer("a"));
   await settle();
   server.reply("answer", 422, { detail: "the item answered is not the one on show" });
   await settle();
-  assert.deepEqual(view.notices, ["The server refused an answer (422); it was not saved."]);
-  // stopped, not ended: the reader goes on reading and does not ask for the block again
-  assert.deepEqual(view.closings, [{ message: undefined, ended: false }]);
+  assert.deepEqual(view.notices, ["The server did not take an answer: the item answered is not the one on show."]);
+  assert.deepEqual(view.closings, [STOPPED]);
   assert.deepEqual(storage.read(KEYS.outbox, []), []);
-  assert.equal(server.pending().length, 0); // nothing is read again: the next block does that
+  assert.equal(server.pending().length, 0); // nothing is read again: going on with it does that
 });
 
 test("a refused correction never takes the page back, and every answer behind it is accounted for", async () => {
@@ -174,7 +185,7 @@ test("a refused correction never takes the page back, and every answer behind it
   await settle();
   server.reply("correction", 404, { detail: "No such item" });
   await settle();
-  assert.deepEqual(view.closings, [{ message: undefined, ended: false }]);
+  assert.deepEqual(view.closings, [STOPPED]);
   const shownAfter = view.shown.length;
   // the answers behind it are still sent in order; their replies change nothing on the page
   server.reply("answer", 200, step("i", "j", "h"));
@@ -183,8 +194,8 @@ test("a refused correction never takes the page back, and every answer behind it
   await settle();
   assert.equal(view.shown.length, shownAfter); // never back to an answered item, nor on
   assert.deepEqual(view.notices, [
-    "The server refused a change of an answer (404); it was not saved.",
-    "The server refused an answer (422); it was not saved.",
+    "The server did not take a change of an answer: No such item.",
+    "The server did not take an answer: the item answered is not the one on show.",
   ]);
   assert.deepEqual(storage.read(KEYS.outbox, []), []);
 });
@@ -205,7 +216,7 @@ test("an answer another tab sent and removed: the cards went on there, and this 
   assert.deepEqual(storage.read(KEYS.outbox, []), []);
   tabA.flow.checkTaken(); // as on the storage event another tab's change raises
   assert.deepEqual(tabA.view.notices, [TAKEN_ELSEWHERE]);
-  assert.deepEqual(tabA.view.closings, [{ message: undefined, ended: false }]);
+  assert.deepEqual(tabA.view.closings, [STOPPED]);
   assert.deepEqual(tabB.view.notices, []);
 });
 
@@ -246,7 +257,7 @@ test("an answer this browser cannot store is said so, is not shown as answered, 
   assert.equal(errors.length, 1);
   assert.deepEqual(view.shown.map((shown) => shown.item), ["a"]); // b was never shown
   assert.deepEqual(view.notices, [CANNOT_STORE]); // and no word of another tab
-  assert.deepEqual(view.closings, [{ message: undefined, ended: false }]);
+  assert.deepEqual(view.closings, [STOPPED]);
   assert.equal(server.pending().length, 0);
 });
 
@@ -286,13 +297,14 @@ test("Later closes at once; what waits is sent in order behind it, also after fa
   server.fail("answer");
   await settle();
   flow.leave();
-  assert.deepEqual(view.closings, [{ message: undefined, ended: true }]);
+  assert.deepEqual(view.closings, [LEFT]);
   assert.deepEqual(storage.read(KEYS.outbox, []).map((entry) => entry.kind), ["answer", "later"]);
   await clock.advance(1000);
   assert.deepEqual(server.pending().map((call) => call.action), ["answer"]);
   server.reply("answer", 200, step("b", "c", "a"));
   await settle();
-  assert.equal(server.next("later").body.showing, "b"); // the last item on screen
+  // the last item on screen, not answered here
+  assert.deepEqual(server.next("later").body, { showing: "b", answered: false });
 });
 
 test("pauses double up to fifteen seconds, and a flag does not wait behind them", async () => {
@@ -328,13 +340,13 @@ test("a correction is sent in order, and its reply says what follows the item on
   assert.deepEqual(view.shown.at(-1), { item: "c", previous: "b" });
 });
 
-test("Later while a slow block opens says only that the cards were skipped", async () => {
+test("leaving while a slow block opens opens nothing", async () => {
   const { flow, view } = setUp();
-  const opening = flow.openBlock(() => new Promise(() => {}), false); // never answers
+  const opening = flow.openBlock(() => new Promise(() => {})); // never answers
   await settle();
   flow.leave();
   await opening;
-  assert.deepEqual(view.closings, [{ message: "Cards skipped for now", ended: false }]);
+  assert.deepEqual(view.closings, [LEFT]);
   assert.deepEqual(view.retries, []);
 });
 
@@ -354,16 +366,13 @@ test("after a reload what was stored is sent, and replies for the old page chang
   assert.deepEqual(second.view.shown, []); // no block is open on the new page
 });
 
-test("the real and the dev reader keep their own outboxes, and two tabs keep each other's entries", async () => {
+test("two tabs keep each other's entries", async () => {
   const storage = new Storage();
   const real = await opened(setUp({ storage }), step("a", "b"));
-  const dev = await opened(setUp({ storage, keys: DEV_KEYS }), step("d", "e"));
   real.flow.answer(answer("a"));
-  dev.flow.answer(answer("d"));
   await settle();
   assert.deepEqual(real.server.pending().map((call) => call.body.showing), ["a"]);
-  assert.deepEqual(dev.server.pending().map((call) => call.body.showing), ["d"]);
-  // a second tab of the real reader: its entry is added beside the first tab's, not over it
+  // a second tab: its entry is added beside the first tab's, not over it
   const tab = setUp({ storage });
   tab.flow.flag({ showing: "a", flagged: true, note: null, number: 2, time: "t" });
   real.flow.flag({ showing: "a", flagged: false, note: null, number: 3, time: "t" });
@@ -380,15 +389,15 @@ test("a block opens only after what waits was taken; the wait is shown and can b
   before.flow.leave();
   const { flow, view, server, clock } = setUp({ storage, server: before.server, clock: before.clock });
   let asked = 0;
-  const opening = flow.openBlock(async () => { asked += 1; return { status: 200, json: async () => step("n", "m") }; }, false);
+  const opening = flow.openBlock(async () => { asked += 1; return { status: 200, json: async () => step("n", "m") }; });
   await clock.advance(1000);
   server.fail("answer"); // the server is restarting
   await settle();
   assert.deepEqual(view.retries, [true]);
   assert.equal(asked, 0);
-  flow.leave(); // the reader goes on reading
+  flow.leave(); // the reader does not wait
   await opening;
-  assert.deepEqual(view.closings, [{ message: "Cards skipped for now: the server could not be reached", ended: false }]);
+  assert.deepEqual(view.closings, [LEFT]);
   assert.deepEqual(view.retries, [true, false]);
   assert.equal(asked, 0);
   assert.deepEqual(storage.read(KEYS.outbox, []).map((entry) => entry.kind), ["answer", "later"]); // still kept
@@ -399,7 +408,7 @@ test("an opener that fails is tried again with the pause, visibly", async () => 
   const answers = [Promise.reject(new TypeError("offline")), Promise.resolve({ status: 503, json: async () => ({}) }), Promise.resolve({ status: 200, json: async () => step("a", "b") })];
   answers[0].catch(() => {});
   let asked = 0;
-  const opening = flow.openBlock(() => answers[asked++], false);
+  const opening = flow.openBlock(() => answers[asked++]);
   await settle();
   await clock.advance(1000);
   await clock.advance(2000);
@@ -407,4 +416,162 @@ test("an opener that fails is tried again with the pause, visibly", async () => 
   assert.equal(asked, 3);
   assert.deepEqual(view.retries, [true, false]); // said once, until a try succeeds
   assert.equal(view.shown.at(-1).item, "a");
+});
+
+test("while the server prepares, the page asks again and goes on with the item it then names", async () => {
+  const { flow, view, server, clock } = await opened(setUp(), step("a"));
+  flow.answer(answer("a"));
+  await settle();
+  server.reply("answer", 200, preparing("a"));
+  await settle();
+  assert.deepEqual(view.troubles, [null]);
+  assert.equal(flow.canChangeLastAnswer(), false);
+  await clock.advance(1000);
+  server.reply("current", 200, preparing("a"));
+  await settle();
+  await clock.advance(1000);
+  server.fail("current"); // the server restarts meanwhile
+  await settle();
+  assert.deepEqual(view.retries, [true]);
+  await clock.advance(1000);
+  server.reply("current", 200, step("b", "c", "a"));
+  await settle();
+  assert.deepEqual(view.retries, [true, false]);
+  assert.deepEqual(view.shown.at(-1), { item: "b", previous: "a" });
+  flow.answer(answer("b"));
+  assert.deepEqual(view.shown.at(-1), { item: "c", previous: "b" });
+  assert.deepEqual(view.closings, []);
+});
+
+test("a decision that failed is told and asked for again after the longest pause", async () => {
+  const { flow, view, server, clock } = await opened(setUp(), preparing("a", "ValueError: no text"));
+  assert.deepEqual(view.troubles, ["ValueError: no text"]);
+  await clock.advance(14000);
+  assert.equal(server.pending("current").length, 0);
+  await clock.advance(1000);
+  server.reply("current", 200, DONE);
+  await settle();
+  assert.deepEqual(view.closings, [ENDED]);
+  assert.equal(flow.open, false);
+});
+
+test("stopping while the server prepares names the last item on screen and asks no more", async () => {
+  const { flow, view, server, clock } = await opened(setUp(), preparing("a"));
+  flow.leave();
+  await settle();
+  assert.equal(server.next("later").body.showing, "a");
+  assert.deepEqual(view.closings, [LEFT]);
+  await clock.advance(5000);
+  assert.equal(server.pending("current").length, 0);
+});
+
+test("a block the server does not open says why", async () => {
+  const { flow, view } = setUp();
+  await flow.openBlock(async () => ({ status: 409, json: async () => ({ detail: "read a page first" }) }));
+  assert.deepEqual(view.closings, [{ end: null, left: false, message: "The block could not be opened: read a page first" }]);
+  assert.equal(flow.open, false);
+});
+
+test("a reply that breaks off is a failed send: said, and sent again until it is whole", async () => {
+  const { flow, view, server, clock, storage } = await opened(setUp(), step("a"));
+  flow.answer(answer("a"));
+  await settle();
+  server.breakOff("answer");
+  await settle();
+  assert.deepEqual(view.retries, [true]);
+  assert.equal(storage.read(KEYS.outbox, []).length, 1); // kept until its reply is whole
+  await clock.advance(1000);
+  server.reply("answer", 200, step("b", "c", "a"));
+  await settle();
+  assert.deepEqual(view.shown.at(-1), { item: "b", previous: "a" });
+  assert.deepEqual(view.retries, [true, false]);
+  assert.deepEqual(storage.read(KEYS.outbox, []), []);
+});
+
+test("a refusal whose reason breaks off is still said, once", async () => {
+  const { flow, view, server, storage } = await opened(setUp(), step("a", "b"));
+  flow.answer(answer("a"));
+  await settle();
+  server.next("answer").resolve({ status: 422, json: async () => { throw new TypeError("network error"); } });
+  await settle();
+  assert.deepEqual(view.notices, ["The server did not take an answer: error 422."]);
+  assert.deepEqual(storage.read(KEYS.outbox, []), []);
+});
+
+test("a block whose first reply breaks off is asked for again", async () => {
+  const { flow, view, clock } = setUp();
+  const replies = [async () => { throw new TypeError("network error"); }, async () => step("a", "b")];
+  let asked = 0;
+  const opening = flow.openBlock(async () => ({ status: 200, json: replies[asked++] }));
+  await settle();
+  assert.deepEqual(view.retries, [true]);
+  await clock.advance(1000);
+  await opening;
+  assert.equal(asked, 2);
+  assert.equal(view.shown.at(-1).item, "a");
+});
+
+test("a stop says whether the last item on screen was answered here", async () => {
+  const { flow, server } = await opened(setUp(), step("a"));
+  flow.answer(answer("a")); // nothing is held after it: the page waits
+  await settle();
+  flow.leave();
+  server.reply("answer", 200, step("b", "c", "a"));
+  await settle();
+  assert.deepEqual(server.next("later").body, { showing: "a", answered: true });
+});
+
+// ---- the pages read that still wait in the browser, sent before a block opens ----
+
+test("pages the network failed to send are sent again before the next try to open", async (context) => {
+  context.mock.method(console, "error", () => {}); // the failed sending is logged
+  const order = [];
+  let online = false;
+  let waiting = 3; // pages
+  const sendReading = async () => {
+    order.push("reading");
+    if (!online) throw new TypeError("offline");
+    waiting = 0;
+  };
+  const { flow, view, clock } = setUp({ sendReading });
+  const opening = flow.openBlock(async () => {
+    order.push("open");
+    if (!online) throw new TypeError("offline");
+    assert.equal(waiting, 0); // the server has the readings when the block opens
+    return { status: 200, json: async () => step("a", "b") };
+  });
+  await settle();
+  assert.deepEqual(order, ["reading", "open"]);
+  online = true;
+  await clock.advance(1000);
+  await opening;
+  assert.deepEqual(order, ["reading", "open", "reading", "open"]);
+  assert.equal(view.shown.at(-1).item, "a");
+});
+
+test("a block does not wait longer than the limit for pages that are not sent", async () => {
+  const { flow, view, clock } = setUp({ sendReading: () => new Promise(() => {}) });
+  let asked = 0;
+  const opening = flow.openBlock(async () => { asked += 1; return { status: 200, json: async () => step("a", "b") }; });
+  await settle();
+  await clock.advance(READING_SENT_WITHIN_MS - 1);
+  assert.equal(asked, 0);
+  await clock.advance(1);
+  await opening;
+  assert.equal(asked, 1);
+  assert.equal(view.shown.at(-1).item, "a");
+});
+
+test("leaving while the pages are sent opens nothing on the server", async () => {
+  let sent;
+  const { flow, view } = setUp({ sendReading: () => new Promise((resolve) => { sent = resolve; }) });
+  let asked = 0;
+  const opening = flow.openBlock(async () => { asked += 1; return { status: 200, json: async () => step("a", "b") }; });
+  await settle();
+  flow.leave();
+  sent();
+  await opening;
+  await settle();
+  assert.equal(asked, 0);
+  assert.deepEqual(view.closings, [LEFT]);
 });

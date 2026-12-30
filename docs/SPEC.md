@@ -1,7 +1,7 @@
 # hangul-leveler: specification (V0)
 
 The quiz, the reader (retold books and books read as written), the retelling loop, the preparation
-of a book ahead of its reader and the word-card experiment between sections are running. Personal
+of a book ahead of its reader and study blocks of flashcards are running. Personal
 results, book texts and book-specific annotations live in the private data repository.
 
 ## 1. Goal
@@ -38,14 +38,13 @@ understands the story (checked with held-out questions), and reports that it was
 4. **Generation.** The server prepares a wanted book ahead of the reader (`leveler app
    --prepare`); the same steps can be run from the command line. Intake, prompts, writing, checks
    and bounded retries run autonomously (§5, `docs/preparation.md`).
-5. **Reading.** The reader resumes at the last position, records taps, and shows word cards
-   between sections (README, "The app").
+5. **Reading.** The reader resumes at the last position and records taps. Flashcards have a page
+   of their own (README, "Study blocks").
 6. **After the chapter.** Ask the held-out comprehension questions and collect a brief note on
    how it felt.
 
 V0 serves one learner over Tailscale, keeps a small library and prepares one wanted book at a
-time. Offline reading and a validated naturalness judge are later work; flashcards exist as the
-word-card experiment.
+time. Offline reading and a validated naturalness judge are later work.
 
 **Milestones and done-criteria:**
 
@@ -59,7 +58,7 @@ early (M3) so every later step can be tried on the phone as it will be used.
 | M3 App skeleton + quiz | General and validation quizzes log answers; results are available on the phone over Tailscale | shipped with the two conditional reveal questions in §4 |
 | M4 Reader and book intake | Import private Markdown, resume per book, and record reading observations; prepare contextual glosses and report difficulty | shipped: intake of EPUB and Markdown, meanings in context (per-word record) and a reading forecast fitted on reading outcomes |
 | M5 Rewriter pilot | Generate a sample scene with an automatic brief, compare it with comparable raw text, and record cost and quality | shipped: the retelling loop and automatic preparation; retold books are being read |
-| M6 Chapter flow | An adapted chapter, scheduled quiz transitions, and held-out comprehension questions work on the phone | adapted sections, their held-out quiz and word cards work on the phone; scheduled pre-chapter quizzes not built |
+| M6 Chapter flow | An adapted chapter, scheduled quiz transitions, and held-out comprehension questions work on the phone | adapted sections, their held-out quiz and the study blocks work on the phone; scheduled pre-chapter quizzes not built |
 | **V0 done** | The owner reads chapter 1 in the app and finishes it; comprehension questions mostly right (target to set after the first try); his note says it was readable and enjoyable | |
 
 ## 2. Architecture
@@ -101,8 +100,10 @@ src/leveler/
   books/        intake (EPUB/Markdown → text and chapters), term list (glossary/), per-word record
   rewrite/      plan, prompts, LLM providers, the retelling loop (§5), meanings, run logs
   preparation/  what is made for a book ahead of its reader: states, work, ceilings, ledger
-  lanes/        the word-card experiment: assignment, card state, blocks, analysis
-  scheduling/   FSRS-7
+  scheduling/   FSRS-7, a memory's first state, what an untapped reading does to a memory
+  study/        one memory per word from the events of all logs; what testing, teaching or
+                reviewing a word is worth per second: gains at dated future meetings, expected
+                seconds, reading pace, general frequency
   app/          FastAPI routes, templates, static files (the reader's and quiz's JavaScript)
   cli.py
 ```
@@ -128,8 +129,8 @@ src/leveler/
   dictionary's, so it survives a rebuild of our tables, and it says nothing of the language.
   Should a rebuilt table join the entry an identity names to another word, a record's
   identity is read as that word (`WordIndex.canonical`), while a card word, which is compared
-  as stored with the words of the texts, is refused until the lanes log is converted
-  (`WordIndex.require_canonical`, checked when the lanes state is loaded and at a look).
+  as stored with the words of the texts, is refused until the study log is converted
+  (`WordIndex.require_canonical`, checked when the study state is loaded).
   An occurrence a stored page has with no unit at its place in the record or the analysis is
   booked under its stored form as spelled, not under the most basic word of that spelling as a
   bare quiz answer is (a known difference; no logged occurrence is in that case today).
@@ -243,7 +244,8 @@ same word features, fitted to different evidence, are in use:
   checks, and the general quiz's draw. Each word has a Gaussian strength, with its prior from the
   word features; quiz answers (each scale its own readouts) and reading outcomes (tap, check or no
   tap, at the word's repeat count, with a tap-rate offset per book) are read off it. It is static
-  (no forgetting) and fitted to all real-word quiz answers and reading outcomes
+  (no forgetting) and fitted to all real-word quiz answers, the tests and first
+  cards of the study log (`study/evidence.py`) and reading outcomes
   (`docs/learner_model_design.md` §9);
 - the **three-class quiz model** (`learner/current.py`, `class_model.py`), fitted to quiz answers
   only (made-up words included; a real word's answers after the first one that showed its meaning
@@ -434,9 +436,10 @@ later models can learn timing and forgetting.
   (`offers_learn_later`: both), whether answered words stay in the pool (the draw's `pool_includes_answered`: general), and the length presets (20 / 40 / 80, or any number;
   Start with no number typed uses the default, 40). Changing a quiz (the general quiz asking the self-test more often) is a change to its entry there. The session builder draws each word (its
   selection probability is recorded), then its follow-up path (the path probability is recorded)
-  and lists the item's screens in order; the phone only walks them. A word that the reader's
-  word lanes track is in no quiz's pool: a quiz showing of it would be an exposure that its
-  lane and its schedule know nothing of.
+  and lists the item's screens in order; the phone only walks them. A word that the
+  study blocks have in hand is in no quiz's pool: the blocks decide when it is shown. A quiz
+  answer that ends in the meaning is an event of the word's memory like any other
+  (`study/word_memory.py`).
 
   | Type | Draw | Follow-up |
   |---|---|---|
@@ -476,8 +479,8 @@ later models can learn timing and forgetting.
   Familiar, Guess and Known). Under the meaning the card has two sections, closed and never shown
   on the first screen: "Definitions" (every KRDict entry and sense of the word, with word class,
   English equivalents and definition) and "Examples" (KRDict's short Korean phrases by sense,
-  at most six each), from `GET /dictionary?lemma=` (`app/dictionary.py`). A reading card whose
-  meaning is the one the book uses (README, "The back of a card") has the word's dictionary
+  at most six each), from `GET /dictionary?lemma=` (`app/dictionary.py`). A card whose
+  meaning is the one the book uses (README, "Study blocks") has the word's dictionary
   meaning as the first line of "Definitions".
   none: answer.
   self-test: answer, reveal. A made-up word: the answer only, on any path.
@@ -851,8 +854,7 @@ view (`/dev/reader`) is the same reader with a log of its own that the learner n
 ### Between sections
 
 At the end of a published section (retold or as written) the reader asks "How was it?" (ease and enjoyment), then the
-held-out comprehension quiz (multiple choice, in English), then shows a word block: the cards and
-probes of the word-card experiment (README, "The app"). The next section is fetched while this
+held-out comprehension quiz (multiple choice, in English). The next section is fetched while this
 one is read; how far ahead a book is prepared is in `docs/preparation.md`.
 
 Not built: a scheduled quiz that the page turn opens before a chapter, and a "Words for this

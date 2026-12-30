@@ -347,6 +347,11 @@ def record_revision(book_path: Path, chapter: int) -> int | None:
     return path.stat().st_mtime_ns if path.is_file() else None
 
 
+def record_files(book_path: Path, chapter: int, text_version: str) -> list[Path]:
+    """The files `load_record` may read for this text (some may not exist)."""
+    return [record_file(book_path, chapter), _replaced_file(book_path, chapter, text_version)]
+
+
 def stored_record(book_path: Path, chapter: int) -> SectionRecord | None:
     """The section's record as stored, whichever text it is of; None without one."""
     path = record_file(book_path, chapter)

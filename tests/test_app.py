@@ -458,15 +458,15 @@ def test_pages_name_their_scripts_by_the_app_version(client):
     version = asset_version()
     assert client.get("/app-version").json() == {"version": version}
     assert client.get("/app-version").headers["cache-control"] == "no-store"
-    for address in ("/", "/reader", "/quiz", "/results"):
+    for address in ("/", "/reader", "/quiz", "/study", "/results"):
         page = client.get(address).text
         assert f'<meta name="app-version" content="{version}">' in page
         addresses = re.findall(r'(?:src|href)="(/static/[^"]+\.(?:js|css)[^"]*)"', page)
         assert addresses and all(found.endswith(f"?v={version}") for found in addresses)
         assert page.index('type="importmap"') < page.index('type="module"')
     imports = json.loads(re.search(r'<script type="importmap">(.*?)</script>', page).group(1))
-    assert imports["imports"]["/static/word_block.js"] == f"/static/word_block.js?v={version}"
-    assert client.get(f"/static/word_block.js?v={version}").status_code == 200
+    assert imports["imports"]["/static/study_block.js"] == f"/static/study_block.js?v={version}"
+    assert client.get(f"/static/study_block.js?v={version}").status_code == 200
 
 
 def test_pages_show_the_commit_the_server_started_from(client, monkeypatch):

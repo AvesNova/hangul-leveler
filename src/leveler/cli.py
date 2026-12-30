@@ -215,7 +215,7 @@ def _learner_model(args: argparse.Namespace, lexicon):
     private_repo = args.private_repo
     if private_repo is None and args.observations.parent.name == "learner":
         private_repo = args.observations.parent.parent
-    events, resolve_page = [], None
+    events, resolve_page, tests = [], None, ()
     if private_repo is not None:
         reader = Reader(
             AppSettings(
@@ -228,9 +228,10 @@ def _learner_model(args: argparse.Namespace, lexicon):
         )
         events = read_reading_events(reader.reading_log.path)
         resolve_page = reader.units_of_shown_page
+        tests = reader.block_answers()
     try:
         model = current_strength(
-            lexicon, args.observations, args.facts, args.cache_dir, events, resolve_page
+            lexicon, args.observations, args.facts, args.cache_dir, events, resolve_page, tests
         )
     except NoObservations as error:
         raise SystemExit(f"the learner model cannot be fitted: {error}") from None

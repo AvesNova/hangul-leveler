@@ -24,7 +24,7 @@ from pathlib import Path
 from leveler.books.annotation.steps import TITLE_BLOCK, Step, book_steps
 from leveler.books.glossary.decisions import Decisions
 from leveler.books.glossary.reader import GlossaryRun
-from leveler.books.glossary.store import active_run, glossary_dir
+from leveler.books.glossary.store import active_run, glossary_dir, run_files
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, section_id
 from leveler.rewrite.sections import PARAGRAPH_BREAK, book_chapters
 from leveler.stored import read_jsonl
@@ -136,11 +136,15 @@ def own_ambiguity_records(book_path: Path) -> list[dict]:
     ]
 
 
-def rewrite_stamp(book_path: Path) -> tuple[int | None, ...]:
-    """Modification times of the rewritten book's own parts of its glossary view: its text, its
-    sections and its ambiguity records (the source run's are in `run_stamp`)."""
-    paths = (book_path, book_path.parent / REWRITE_FILE, rewrite_ambiguity_path(book_path))
-    return tuple(path.stat().st_mtime_ns if path.exists() else None for path in paths)
+def glossary_files(book_path: Path) -> list[Path]:
+    """The files the glossary view of the book `book_path` is made of (some may not exist): its
+    run's (`run_files`), or, of a rewritten book, its source book's run and the rewrite's own
+    text, sections and ambiguity records. The view may change only when one of them does."""
+    source = rewrite_source(book_path)
+    if source is None:
+        return run_files(book_path)
+    own = [book_path, book_path.parent / REWRITE_FILE, rewrite_ambiguity_path(book_path)]
+    return [*run_files(source), *own]
 
 
 def load_rewrite_glossary(book_path: Path) -> GlossaryRun | None:

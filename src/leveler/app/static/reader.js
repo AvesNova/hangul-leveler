@@ -3,7 +3,6 @@ import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
 import { leaveSectionQuiz, openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
 import { passageFlags, sendFlags } from "/static/passage_flag.js";
-import { canChangeLastAnswer, changeLastAnswer, leaveWordBlock, openWordBlock, studyNow, wordBlockOpen } from "/static/word_block.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 import { syncButton } from "/static/sync.js";
 
@@ -22,7 +21,7 @@ const cache = new Map(); // section -> the request for it, made during this visi
 const fetched = new Map(); // section -> its content, once a request of this visit has answered
 const NEXT_RETRY_MS = 20000;
 let nextRetry;
-let endingSection = false; // between the last page turn and the quiz or block it opens
+let endingSection = false; // between the last page turn and the quiz it opens
 const queueKey = stateKey("events");
 const resumeKey = (book) => stateKey(`${book}:resume`);
 
@@ -106,17 +105,17 @@ async function sendQueued() {
 }
 
 // The reading clock that page times are logged in (`elapsed_ms`): the phone's monotonic clock,
-// stopped while the menu, the comprehension quiz or a word block is over the page, so that the
-// time from a page's "shown" to its "advance" is reading time only. The panel that flags a
-// passage stops it too.
+// stopped while the menu or the comprehension quiz is over the page, so that the time
+// from a page's "shown" to its "advance" is reading time only. The panel that flags a passage
+// stops it too.
 let pausedMs = 0; // the clock's stopped time so far in this visit
 let pausedSince = null; // when the clock stopped, while it is stopped
 const readingClock = () => (pausedSince ?? performance.now()) - pausedMs;
 
 // Stops or restarts the reading clock to match what is over the page now. Called whenever the
-// menu, the quiz or a word block opens or closes.
+// menu or the quiz opens or closes.
 function syncReadingClock() {
-  const covered = menu.open || quizOpen() || wordBlockOpen() || flags.open();
+  const covered = menu.open || quizOpen() || flags.open();
   if (covered && pausedSince === null) pausedSince = performance.now();
   if (!covered && pausedSince !== null) {
     pausedMs += performance.now() - pausedSince;
@@ -466,14 +465,7 @@ async function showEndOfText() {
   } catch { /* out of reach: the message of the copy in hand stands */ }
   if (data.book !== book || data.chapter !== chapter) return;
   if (chapter + 1 < library.books[book].chapters.length) {
-    // It was written after this section's block: the server then has a second block, for
-    // the new section's words, which are taught before they are read.
-    const section = data;
-    void openWordBlock(section, () => {
-      syncReadingClock();
-      void openChapter(book, chapter + 1, "start");
-    }, queueSent());
-    syncReadingClock();
+    void openChapter(book, chapter + 1, "start");
     return;
   }
   element("end-of-text-message").textContent = END_OF_TEXT_MESSAGES[following]
@@ -494,7 +486,7 @@ element("end-of-text-menu").addEventListener("click", () => {
 });
 
 function turn(direction) {
-  if (!data || menu.open || loading || endingSection || !endOfText.hidden || quizOpen() || wordBlockOpen()) return;
+  if (!data || menu.open || loading || endingSection || !endOfText.hidden || quizOpen()) return;
   if (flags.open()) return;
   const page = pages[current];
   if (page && direction > 0) {
@@ -520,48 +512,30 @@ function turn(direction) {
       }
     };
     // The end of a section, going forward: "How was it?" and the comprehension quiz (while
-    // unanswered), then the word block, then the next section. The server decides whether
-    // there is a block and what is in it; out of reach, reading simply goes on.
+    // unanswered), then the next section.
     if (direction > 0) {
       closeGloss();
       keepNextReady(); // again while the quiz is answered: the newest copy of what comes next
       const section = data;
-      // The block waits for the page times just logged: its length follows them.
-      // After a block that showed items and came to its end the server is asked once more: the
-      // next section may have been written meanwhile, and its words then get a block of their
-      // own before it. A block stopped by a fault is not asked for again: reading goes on.
-      const wordBlock = (askAgain = true) => {
-        void openWordBlock(section, (message, ended) => {
-          syncReadingClock();
-          if (message) flashStatus(message);
-          if (ended && askAgain) wordBlock(false); else go();
-        }, queueSent());
-        syncReadingClock();
-      };
-      // An out-of-date page reloads here, before the quiz and the block, which need the
-      // server's newest scripts; the reader comes back to this page and turns it again.
+      // An out-of-date page reloads here, before the quiz, which needs the server's newest
+      // scripts; the reader comes back to this page and turns it again.
       // (The events still to send are kept in this browser, so a reload loses none.)
       endingSection = true;
       void reloadIfOutOfDate().then(() => {
         endingSection = false;
         if (quizPending(section.quiz)) {
-          openQuiz(section, () => wordBlock());
+          openQuiz(section, () => {
+            syncReadingClock();
+            go();
+          });
           syncReadingClock();
         } else {
-          wordBlock();
+          go();
         }
       });
     } else {
       go();
     }
-  }
-}
-
-// Resolves once the queued reading events have reached the server, or after about three seconds.
-async function queueSent() {
-  for (let attempt = 0; attempt < 20 && (sending || queue.length); attempt++) {
-    void sendQueued();
-    await new Promise((resolve) => setTimeout(resolve, 150));
   }
 }
 
@@ -712,49 +686,19 @@ element("close-gloss").addEventListener("click", () => closeGloss(true));
 element("open-reader-menu").addEventListener("click", () => {
   closeGloss();
   flags.cancel();
-  // The word cards are the experiment's, which runs in rewritten books only. While a block is
-  // over the page, the menu offers the way back to reading in place of more cards.
-  const blockOpen = wordBlockOpen();
   const sectionQuizOpen = quizOpen();
-  element("study-now").hidden = blockOpen || sectionQuizOpen || !(data && library.books[data.book]);
-  element("stop-cards").hidden = !blockOpen;
   element("stop-quiz").hidden = !sectionQuizOpen;
-  element("change-last-answer").hidden = !canChangeLastAnswer();
-  // Sync ends in a reload, which would drop an open quiz or block (as an app update never
-  // reloads over them); with nothing open the reader comes back to this page.
-  element("sync").hidden = blockOpen || sectionQuizOpen;
+  // Sync ends in a reload, which would drop an open quiz (as an app update never reloads over
+  // it); with nothing open the reader comes back to this page.
+  element("sync").hidden = sectionQuizOpen;
   menu.showModal();
   syncReadingClock();
 });
 menu.addEventListener("close", syncReadingClock);
-// The cards due now, in the middle of reading: the same word block as after a section, over
-// this page; the reader comes back to it.
-element("study-now").addEventListener("click", () => {
-  menu.close();
-  const page = pages[current];
-  if (!page || loading || endingSection || quizOpen() || wordBlockOpen()) return;
-  const finished = (message) => {
-    syncReadingClock();
-    if (message) flashStatus(message);
-  };
-  void studyNow(data, page.start, finished, queueSent());
-  syncReadingClock(); // the block is open from here (the menu's close event comes later)
-});
 // The status line shows how the sync is going; the menu closes so that it can be seen.
 syncButton(element("sync"), (text) => {
   menu.close();
   status.textContent = text;
-});
-// Back: the previous item opens again to fix a misclick, then the block goes on.
-element("change-last-answer").addEventListener("click", () => {
-  menu.close();
-  changeLastAnswer();
-});
-// Later: the block ends, what is left of it stays due, and reading goes on as after the block.
-// The reading clock stays stopped until the block has closed.
-element("stop-cards").addEventListener("click", () => {
-  menu.close();
-  leaveWordBlock();
 });
 // Later, in the quiz: the reading goes on and the questions not yet answered stay unasked.
 element("stop-quiz").addEventListener("click", () => {
@@ -923,7 +867,7 @@ readingPreference("reader-gloss", "reader:gloss", "inline", (value) => { flow.da
 document.addEventListener("visibilitychange", () => {
   record(document.hidden ? "hidden" : "visible");
   // Coming back to the reader is a good moment to pick up a server update: nothing is open.
-  if (!document.hidden && !quizOpen() && !wordBlockOpen() && !flags.open()) void reloadIfOutOfDate();
+  if (!document.hidden && !quizOpen() && !flags.open()) void reloadIfOutOfDate();
 });
 window.addEventListener("online", sendQueued);
 window.addEventListener("online", sendFlags);

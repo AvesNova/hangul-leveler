@@ -1,6 +1,7 @@
 """Cached shared continuous strength for reader, quiz selection and text scoring.
 
-The learner is the static (constant-learner) model fitted on all quiz and reading evidence, each
+The learner is the static (constant-learner) model fitted on all quiz and reading evidence (quiz
+answers, front-only tests, a card's first showing, reading), each
 reading outcome at its own repeat count (strength_models.py, repeat_curve.py). A reading forecast
 is three-way and ordered (ordered_readout.py): P(tap), P(check), P(no tap); the gloss is opened
 on a tap or a check, so the expected gloss openings of a text are the sum of 1 - P(no tap) over
@@ -15,7 +16,7 @@ import json
 import pickle
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -36,7 +37,7 @@ from leveler.learner.event_replay import (
     word_reading_counts,
 )
 from leveler.learner.features import LexicalDesign, WordFeatures, WordFeatureSource
-from leveler.learner.observations import read_observations
+from leveler.learner.observations import Observation, read_observations
 from leveler.learner.ordered_readout import NO_TAP_INDEX, READING_OUTCOMES, TAP_INDEX
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import PageResolver
@@ -87,6 +88,9 @@ class StrengthLearner:
         features: Sequence[WordFeatures | None] | None = None,
     ) -> tuple[np.ndarray, Evidence]:
         """The lexical design and the evidence of `words` (none for a word without any)."""
+        return self.lexical.transform(words, features), self._evidence_of(words)
+
+    def _evidence_of(self, words: Sequence[str]) -> Evidence:
         rows = [self.rows.get(word) for word in words]
         seen = np.array([row is not None for row in rows], dtype=bool)
         known = [row for row in rows if row is not None]
@@ -94,7 +98,7 @@ class StrengthLearner:
         reading = np.zeros((len(words), *self.evidence.reading.shape[1:]))
         quiz[seen] = self.evidence.quiz[known]
         reading[seen] = self.evidence.reading[known]
-        return self.lexical.transform(words, features), Evidence(quiz, reading)
+        return Evidence(quiz, reading)
 
     def book_slot(self, book: str | None) -> int:
         """The evidence slot whose offset forecasts reading in `book`: its own if it has reading
@@ -222,6 +226,38 @@ class StrengthLearner:
         four buttons."""
         return self.readout(words, features).recall
 
+    def with_evidence(self, events: Sequence[Occasion]) -> StrengthLearner:
+        """What is believed of each word on the evidence `events` alone, with the fitted parameters
+        left as they are: right after new answers, or as of an earlier moment, without the
+        seconds of a fit. `events` is all the evidence, not an addition, so nothing counts twice;
+        this learner itself when it was fitted on the same. Reading in a book the fit does not
+        know counts under the offset such a book is forecast with (`book_slot`)."""
+        latest = self.books[-1] if self.books else None
+        placed = [
+            event if event.book is None or event.book in self.books else replace(event, book=latest)
+            for event in events
+        ]
+        words, evidence = _evidence(placed, self.books)
+        if (
+            words == list(self.rows)
+            and np.array_equal(evidence.quiz, self.evidence.quiz)
+            and np.array_equal(evidence.reading, self.evidence.reading)
+        ):
+            return self
+        digest = hashlib.sha256(self.fingerprint.encode())
+        digest.update(json.dumps(words, ensure_ascii=False).encode())
+        digest.update(evidence.quiz.tobytes() + evidence.reading.tobytes())
+        design = _Design(events, self.books, words, self.lexical, np.empty(0), evidence)
+        return design.learner(self.fit, digest.hexdigest())
+
+    def words_believed_otherwise(self, other: StrengthLearner) -> list[str]:
+        """The words whose evidence differs between two learners of the same fit."""
+        both = list({**self.rows, **other.rows})
+        ours, theirs = self._evidence_of(both), other._evidence_of(both)
+        same = (ours.quiz == theirs.quiz).all(axis=1)
+        same &= (ours.reading == theirs.reading).all(axis=(1, 2, 3))
+        return [word for word, equal in zip(both, same, strict=True) if not equal]
+
     def words_of_spellings(self, spellings: Sequence[tuple[str, str]]) -> list[str]:
         """The distinct word each (spelling, word class) stands for where only a spelling is
         known (a bare quiz item, a word list): the word of its most basic
@@ -273,22 +309,31 @@ class _Design:
         return fit.parameters(self.books, books, self.features.shape[1])
 
 
-def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
-    books = evidence_books(events)
+def _evidence(events: Sequence[Occasion], books: tuple[str, ...]) -> tuple[list[str], Evidence]:
+    """The words with evidence, sorted, and the evidence of each."""
     quiz = word_emission_counts([event for event in events if event.channel == QUIZ])
     reading = word_reading_counts(events, books)
     words = sorted(
         {word for word, values in quiz.items() if values.any()}
         | {word for word, values in reading.items() if values.any()}
     )
+    quiz_counts = np.zeros((len(words), len(EMISSIONS)))
+    reading_counts = np.zeros(
+        (len(words), len(books) + 1, REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES))
+    )
+    for row, word in enumerate(words):
+        if word in quiz:
+            quiz_counts[row] = quiz[word][0]
+        if word in reading:
+            reading_counts[row] = reading[word]
+    return words, Evidence(quiz_counts, reading_counts)
+
+
+def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
+    books = evidence_books(events)
+    words, evidence = _evidence(events, books)
     if not words:
         raise NoObservations("need at least one completed reading or real-word quiz observation")
-    no_quiz = np.zeros((1, len(EMISSIONS)))
-    no_reading = np.zeros((len(books) + 1, REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)))
-    evidence = Evidence(
-        np.array([quiz.get(word, no_quiz)[0] for word in words]),
-        np.array([reading.get(word, no_reading) for word in words]),
-    )
     lexical = LexicalDesign(source, words)
     return _Design(events, books, words, lexical, lexical.transform(words), evidence)
 
@@ -383,8 +428,10 @@ def current_strength(
     cache_dir: Path,
     events: Sequence[ReadingEvent],
     resolve_page: PageResolver | None,
+    block_answers: Sequence[Observation],
 ) -> StrengthLearner:
-    """Fit or reuse the static model on all quiz answers and every reading outcome of the
+    """Fit or reuse the static model on all quiz answers, the `block_answers` of the study
+    blocks (`Reader.block_answers`; they are not in the quiz log) and every reading outcome of the
     reading log `events` at its repeat count (`rolling_origin.reading_occasions`), whose pages
     `resolve_page` analyses (None only without events)."""
     from leveler.learner.rolling_origin import book_texts, reading_occasions
@@ -393,7 +440,10 @@ def current_strength(
     facts = facts_path.read_bytes() if facts_path.is_file() else b"{}"
     source = WordFeatureSource(lexicon, json.loads(facts))
     texts = book_texts(events, resolve_page) if events else {}
-    all_occasions = [*occasions([], quizzes, lexicon.words), *reading_occasions(texts)]
+    all_occasions = [
+        *occasions([], [*quizzes, *block_answers], lexicon.words),
+        *reading_occasions(texts),
+    ]
     with _FIT_LOCK:
         fits = CachedStaticFits(
             source, fit_identity(facts, lexicon, source), cache_dir / "static_fits.pickle"

@@ -245,24 +245,24 @@ def test_a_prepared_plan_is_dropped_once_the_log_has_changed(preparing_client):
     assert not {i["word"] for i in again["items"]} & {i["word"] for i in plan["items"][:3]}
 
 
-def test_no_quiz_draws_a_word_the_word_lanes_track(client, lexicon):
-    quiz, word_blocks = client.app.state.quiz, client.app.state.word_blocks
-    assert word_blocks.tracked_words() == frozenset()  # no word-lanes log yet
-    tracked = frozenset(item.word for item in quiz.bank.items[::2])  # every second word
-    word_blocks.tracked_words = lambda: tracked
+def test_no_quiz_draws_a_word_the_study_blocks_have_in_hand(client):
+    quiz, blocks = client.app.state.quiz, client.app.state.study_blocks
+    assert blocks.words_in_study() == frozenset()  # no study log yet
+    in_hand = frozenset(item.word for item in quiz.bank.items[::2])  # every second word
+    blocks.words_in_study = lambda: in_hand
     for purpose in ("general", "validation"):
         plan = start(client, purpose, 40)
-        assert not {item["word"] for item in plan["items"]} & tracked
+        assert not {item["word"] for item in plan["items"]} & in_hand
 
 
-def test_a_plan_prepared_before_the_word_lanes_log_changed_is_stale(preparing_client):
+def test_a_plan_prepared_before_the_study_log_changed_is_stale(preparing_client):
     client = preparing_client
-    quiz, word_blocks = client.app.state.quiz, client.app.state.word_blocks
+    quiz, blocks = client.app.state.quiz, client.app.state.study_blocks
     built = []
     original = quiz._build
     quiz._build = lambda *arguments: built.append(arguments) or original(*arguments)
-    word_blocks.log.parent.mkdir(parents=True, exist_ok=True)
-    word_blocks.log.write_text("", encoding="utf-8")  # the log was written to since
+    blocks.log.parent.mkdir(parents=True, exist_ok=True)
+    blocks.log.write_text("", encoding="utf-8")  # the log was written to since
     start(client, "validation")
     assert len(built) == 1  # not the prepared plan: one built now
 

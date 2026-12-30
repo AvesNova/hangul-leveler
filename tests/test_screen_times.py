@@ -4,8 +4,8 @@ from dataclasses import asdict
 
 import pytest
 
-from leveler.lanes.state import seconds_on_screen
 from leveler.learner.screen_times import ScreenTime, ScreenTimes, visible_ms
+from leveler.study.state import seconds_on_screen
 
 SHOWN = "2026-12-03T09:14:05.100+09:00"
 ANSWERED = "2026-12-03T11:14:09.100+09:00"

@@ -1,4 +1,4 @@
-"""`leveler app`. Registered from leveler.cli via `add_parser`."""
+"""`leveler app` and `leveler study`. Registered from leveler.cli via `add_parser`."""
 
 from __future__ import annotations
 
@@ -40,6 +40,24 @@ def _run(args: argparse.Namespace) -> None:
     uvicorn.run(create_app(settings), host=HOST, port=args.port)
 
 
+def _checks(args: argparse.Namespace) -> None:
+    from leveler.app.study_report import print_checks
+
+    print_checks()
+
+
+def _fronts(args: argparse.Namespace) -> None:
+    from leveler.app.study_report import print_fronts
+
+    print_fronts()
+
+
+def _replay(args: argparse.Namespace) -> None:
+    from leveler.app.study_report import print_replay
+
+    print_replay(args.block)
+
+
 def add_parser(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("app", help=f"Run the web app on http://{HOST}:{DEFAULT_PORT}")
     model_arguments(p)
@@ -65,3 +83,13 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         help="do not commit and push learner logs when the server stops",
     )
     p.set_defaults(handler=_run)
+
+    study = sub.add_parser("study", help="Check the study blocks against their forecasts")
+    study_sub = study.add_subparsers(dest="study_command", required=True)
+    p = study_sub.add_parser("checks", help="What was forecast for the blocks and what came")
+    p.set_defaults(handler=_checks)
+    p = study_sub.add_parser("fronts", help="Seconds and share passed, bare fronts and phrases")
+    p.set_defaults(handler=_fronts)
+    p = study_sub.add_parser("replay", help="Make the choices of a logged block again")
+    p.add_argument("block", help="the block's id in study_blocks.jsonl")
+    p.set_defaults(handler=_replay)

@@ -55,6 +55,7 @@ def web_app_manifest() -> JSONResponse:
 
 @router.get("/", response_class=HTMLResponse)
 def home(request: Request):
+    request.app.state.study_blocks.warm_up()  # sections written since: before the block is opened
     trouble = request.app.state.preparer.trouble()  # as the preparation last published it
     return templates.TemplateResponse(request, "home.html", {"preparation_trouble": trouble})
 
@@ -112,5 +113,5 @@ def dictionary_of(request: Request, lemma: str):
     `{"lemma", "entries": [{"krdict_id", "pos", "homonym", "senses": [{"sense", "equivalent",
     "definition", "phrases"}]}]}`, `entries` empty for a word KRDict does not have. One path
     for the quiz pages and both readers."""
-    entries = request.app.state.dictionary.lookup(lemma)
+    entries = request.app.state.reader.dictionary.lookup(lemma)
     return JSONResponse({"lemma": lemma, "entries": entries}, headers={"Cache-Control": "no-store"})

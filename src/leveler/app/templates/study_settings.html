@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Study settings{% endblock %}
+{% block content %}
+<h1>Study settings</h1>
+<form id="study-settings">
+  <p><label for="commitment">Minutes of study blocks a day</label>
+    <input id="commitment" type="number" min="0" max="1440" step="any" required inputmode="decimal"
+      value="{{ '%g'|format(settings.daily_commitment_minutes) }}"></p>
+  <p class="note">The day's reviews come first in this time; what they leave goes to tests and new
+    words. More minutes mean more new words. Usual: {{ '%g'|format(usual.daily_commitment_minutes) }}.</p>
+  <p><label for="outside">Minutes of Korean a day outside this app</label>
+    <input id="outside" type="number" min="0" max="1440" step="any" inputmode="decimal"
+      value="{{ '' if settings.outside_minutes_per_day is none else '%g'|format(settings.outside_minutes_per_day) }}"></p>
+  <p class="note">Reading, listening, talking. More minutes make words that are common in Korean
+    in general count for more, next to the words of your book. Empty: not stated, taken as much as
+    you read in the app.</p>
+  <button type="submit" class="choice primary">Save</button>
+  <p id="settings-status" class="note" role="status"></p>
+</form>
+<p class="note">A change counts from the next block on. <a href="/study">Back to Study</a></p>
+<script type="module">
+  import { postJson } from "/static/quiz_queue.js";
+  const element = (id) => document.getElementById(id);
+  element("study-settings").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const outside = element("outside").value.trim();
+    let said;
+    try {
+      const response = await postJson("/study/settings", {
+        daily_commitment_minutes: Number(element("commitment").value),
+        outside_minutes_per_day: outside === "" ? null : Number(outside),
+      });
+      const reply = await response.json();
+      said = response.ok ? "Saved." : `Not saved: ${JSON.stringify(reply.detail)}`;
+    } catch (error) {
+      said = `Not saved: ${error.message}`;
+    }
+    element("settings-status").textContent = said;
+  });
+</script>
+{% endblock %}

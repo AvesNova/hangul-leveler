@@ -1,4 +1,5 @@
-"""KRDict's breakdown of a word, for the card's "Definitions" and "Examples" sections.
+"""KRDict's breakdown of a word: for the card's "Definitions" and "Examples" sections (`lookup`) and
+for the fronts and backs of cards (`entries`, with every phrase; `app/word_fronts.py`).
 
 Two tables of the private repository (`glosses/`) are read: `krdict_glosses.csv` (one row per
 sense: lemma, pos, homonym, sense, equivalent, definition, ..., krdict_id) and

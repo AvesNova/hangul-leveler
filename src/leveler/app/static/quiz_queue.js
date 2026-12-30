@@ -24,7 +24,8 @@ export const storage = {
 };
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-export const postJson = (url, body) => fetch(url, {
+export const postJson = (url, body, options = {}) => fetch(url, {
+  ...options,
   method: "POST", headers: { "Content-Type": "application/json" },
   body: body === undefined ? undefined : JSON.stringify(body),
 });

@@ -33,6 +33,7 @@ PALETTES = {
         "familiar": "#e9c46a",
         "new": "#e76f51",
         "made-up": "#7b6fa8",
+        "asked": "#2b6cb0",  # the asked word in a phrase: a hue none of the answers has
         "on-answer": "#ffffff",  # text on the known / unknown buttons
         "on-guess": "#1d2b36",
         "on-familiar": "#1d2b36",
@@ -50,6 +51,7 @@ PALETTES = {
         "familiar": "#d9b24f",
         "new": "#d9604a",
         "made-up": "#9b8fd0",
+        "asked": "#7db3e8",
         "on-answer": "#ffffff",
         "on-guess": "#14181c",
         "on-familiar": "#14181c",

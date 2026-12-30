@@ -93,7 +93,7 @@ def _read_up_to(reader: Reader, chapter: int, end: int, minutes: int) -> None:
 
 def _reader(settings: AppSettings) -> Reader:
     reader = Reader(settings)
-    reader.load_model = lambda key: MadeUpLearner()
+    reader.load_model = lambda *evidence: MadeUpLearner()
     reader.learner()  # the server fits when it starts; a page is built with the model at hand
     return reader
 
@@ -146,7 +146,7 @@ def test_the_reader_and_the_rewrite_loop_score_a_section_alike(tmp_path, lexicon
     page = _page(reader, rewrite, 2)
 
     library = Library(settings)
-    library.reader.load_model = lambda key: MadeUpLearner()
+    library.reader.load_model = lambda *evidence: MadeUpLearner()
     scorer = library.scorer(source)
     before = scorer.units_before([[SCHOOL, HOME], [SCHOOL]])
     assert scorer.difficulty([SCHOOL], before).expected_taps == pytest.approx(
@@ -194,7 +194,7 @@ def test_the_rewrite_loop_reads_the_terms_listed_by_the_end_of_a_sections_chapte
     activate_for_whole_book(source, store.run_id)
 
     library = Library(settings)
-    library.reader.load_model = lambda key: MadeUpLearner()
+    library.reader.load_model = lambda *evidence: MadeUpLearner()
     scorer = library.scorer(source)
 
     def content_lemmas(chapter: int) -> list[str]:
@@ -226,7 +226,7 @@ def test_a_chapter_beyond_the_books_list_is_refused_except_for_counting_the_book
     set_active(glossary_dir(source), store.run_id, 0)
 
     library = Library(settings)
-    library.reader.load_model = lambda key: MadeUpLearner()
+    library.reader.load_model = lambda *evidence: MadeUpLearner()
     scorer = library.scorer(source)
     beyond = "chapter 1 is beyond the book's term list, which is accepted through chapter 0"
 

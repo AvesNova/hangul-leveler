@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Study{% endblock %}
+{% block scripts %}<script type="module" src="{{ asset_url('study_block.js') }}"></script>{% endblock %}
+{% block content %}
+<div class="quiz">
+  <section id="notice" role="alert" hidden>
+    <p id="notice-text" class="error notice-text"></p>
+    <button type="button" id="notice-dismiss" class="choice">OK</button>
+  </section>
+
+  <section id="start">
+    <h1>Study</h1>
+    <p id="day" role="status"></p>
+    <p id="due"></p>
+    <div id="open-block" hidden>
+      <p id="open-block-text" class="note"></p>
+      <button type="button" id="go-on" class="choice primary">Go on with the open block</button>
+    </div>
+    <p>How many minutes?</p>
+    <div class="button-row" id="block-lengths">
+      {% for minutes in block_minutes %}
+      <button type="button" class="choice{{ ' primary' if minutes == usual_minutes }}"
+        data-minutes="{{ minutes }}" disabled>{{ minutes }}</button>
+      {% endfor %}
+    </div>
+    <p id="readiness" class="note" role="status"></p>
+    <p class="note"><a href="/study/settings">Settings</a> &middot;
+      <a href="/study/checks">Running checks</a></p>
+  </section>
+
+  <section id="session" class="session" hidden>
+    {#- At the top, far from the answer buttons at the bottom. -#}
+    <div class="leave">
+      <button type="button" id="back" class="link" hidden>Back</button>
+      <button type="button" id="stop" class="link">Stop</button>
+    </div>
+    <div class="progress"><span id="position"></span><span class="bar"><span id="bar"></span></span></div>
+    <p id="block-status" class="note block-status" role="status"></p>
+    <div id="item" class="session" hidden>
+      {% include "item_screens.html" %}
+    </div>
+  </section>
+
+  <section id="finish" hidden>
+    <h1>The block is over</h1>
+    <p id="end-message"></p>
+    <p id="end-day"></p>
+    <button type="button" id="another" class="choice">Back to Study</button>
+  </section>
+</div>
+{% endblock %}

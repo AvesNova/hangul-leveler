@@ -695,9 +695,8 @@ N`).
   whose kind, dictionary form, word, meaning or construction changed. A section whose text is
   written again (a mend) gets a new record; the old one is kept under `words/replaced/` and
   still reads the pages that showed the old text.
-- **Readers:** the page and popups (`app/reader.py`), the reading evidence
-  (`Reader.units_of_shown_page`), the card candidates and backs (`app/word_candidates.py`,
-  `app/card_back.py`). A text without a record (a draft, a section not ready) is analysed by
+- **Readers:** the page and popups (`app/reader.py`), and the reading evidence
+  (`Reader.units_of_shown_page`). A text without a record (a draft, a section not ready) is analysed by
   code: every word the most basic word of its spelling, no meanings in context.
 
 ## 5. Evaluation

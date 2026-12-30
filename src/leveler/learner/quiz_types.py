@@ -36,7 +36,7 @@ from leveler.learner.validation_draw import FocusBand, MixtureShares
 # Screens a phone shows for one word, in order (one component each).
 SCREEN_ANSWER = "answer"  # the word and the four answers: the first tap
 SCREEN_REVEAL = "reveal"  # the meaning and unknown / known: the second tap
-# The screens of an item, by whether it has a reveal. The reader's word block shows the same.
+# The screens of an item, by whether it has a reveal. The study blocks show the same.
 SCREENS_WITH_REVEAL = (SCREEN_ANSWER, SCREEN_REVEAL)
 SCREENS_WITHOUT_REVEAL = (SCREEN_ANSWER,)
 

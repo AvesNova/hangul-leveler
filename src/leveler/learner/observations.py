@@ -370,12 +370,13 @@ def read_observations(path: Path) -> list[Observation]:
 
 
 def read_log(path: Path, *, apply_corrections: bool = True) -> ObservationLog:
-    """Every record in the log. Raises on a malformed line, a duplicate id, or a correction, flag or
-    learn-later line whose target is not in the log. By default, apply corrections in file order."""
-    observations: dict[str, Observation] = {}
-    corrections: list[CorrectionRecord] = []
-    flags: list[FlagRecord] = []
-    learn_later: list[LearnLaterRecord] = []
+    """Every record in the log (`read_records`, `log_of_records`)."""
+    return log_of_records(read_records(path), path, apply_corrections=apply_corrections)
+
+
+def read_records(path: Path) -> list[Record]:
+    """The records of the log, in file order. Raises on a malformed line or a duplicate id."""
+    records: list[Record] = []
     seen: set[str] = set()
     with open(path, encoding="utf-8") as log:
         for number, line in enumerate(log, start=1):
@@ -388,14 +389,28 @@ def read_log(path: Path, *, apply_corrections: bool = True) -> ObservationLog:
             if record.id in seen:
                 raise ValueError(f"{path}:{number}: duplicate id {record.id!r}")
             seen.add(record.id)
-            if isinstance(record, Observation):
-                observations[record.id] = record
-            elif isinstance(record, CorrectionRecord):
-                corrections.append(record)
-            elif isinstance(record, FlagRecord):
-                flags.append(record)
-            else:
-                learn_later.append(record)
+            records.append(record)
+    return records
+
+
+def log_of_records(
+    records: Iterable[Record], path: Path, *, apply_corrections: bool = True
+) -> ObservationLog:
+    """The log that these records of the file `path` make. Raises on a correction, flag or
+    learn-later line whose target is not among them. By default, apply corrections in file order."""
+    observations: dict[str, Observation] = {}
+    corrections: list[CorrectionRecord] = []
+    flags: list[FlagRecord] = []
+    learn_later: list[LearnLaterRecord] = []
+    for record in records:
+        if isinstance(record, Observation):
+            observations[record.id] = record
+        elif isinstance(record, CorrectionRecord):
+            corrections.append(record)
+        elif isinstance(record, FlagRecord):
+            flags.append(record)
+        else:
+            learn_later.append(record)
     original = None if apply_corrections else list(observations.values())
     for correction in corrections:
         target = _target(observations, correction.target, correction.id, path)

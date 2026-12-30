@@ -8,6 +8,12 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
+from leveler.study.settings import SETTINGS_FILE
+from leveler.study.state import LOG_FILE
+
+# how a commit names what is new in a log: its label and what a line is
+LABELS = {"events.jsonl": ("Reading", "events"), LOG_FILE: ("Study", "lines")}
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,9 +47,11 @@ def backup_logs(private_repo: Path, log_paths: Sequence[Path], today: date | Non
             continue
         if diff.returncode != 1:
             raise BackupError(f"git diff failed: {diff.stderr.strip()}")
+        if log_path.name == SETTINGS_FILE:
+            changes[relative] = "Study settings changed"
+            continue
         new_records = _line_count(log_path) - _committed_line_count(private_repo, relative)
-        label = "Reading" if log_path.name == "events.jsonl" else "Observations"
-        noun = "events" if label == "Reading" else "answers"
+        label, noun = LABELS.get(log_path.name, ("Observations", "answers"))
         changes[relative] = f"{label}: {new_records} new {noun}"
 
     if changes:

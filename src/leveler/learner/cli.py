@@ -35,6 +35,8 @@ def _page_forecast(args: argparse.Namespace) -> None:
     from leveler.learner.page_forecast import forecast_pages
     from leveler.learner.page_forecast_report import format_page_report
     from leveler.learner.reading_events import read_reading_events
+    from leveler.stored import read_jsonl
+    from leveler.study.evidence import evidence_answers
 
     reader = Reader(
         AppSettings(
@@ -50,7 +52,12 @@ def _page_forecast(args: argparse.Namespace) -> None:
     if not any(event.book == args.book for event in events):
         raise SystemExit(f"no reading events for {args.book}")
     # Use the answers recorded at the time. Later corrections cannot enter earlier forecasts.
-    quizzes = read_log(args.observations, apply_corrections=False).observations
+    quizzes = [
+        *read_log(args.observations, apply_corrections=False).observations,
+        *evidence_answers(
+            read_jsonl(reader.study_log), source.lexicon.words, apply_corrections=False
+        ),
+    ]
     pages = forecast_pages(events, quizzes, reader.units_of_shown_page, source, args.book)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(format_page_report(pages, args.book), encoding="utf-8")

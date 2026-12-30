@@ -21,7 +21,6 @@ from leveler.app.backup_scheduler import BackgroundBackup
 from leveler.app.comparisons import Comparisons
 from leveler.app.comparisons import router as comparisons_router
 from leveler.app.computing import ResultsCache
-from leveler.app.dictionary import Dictionary
 from leveler.app.preparation_routes import router as preparation_router
 from leveler.app.preparer import PROBE_LOOK_SECONDS, Preparer
 from leveler.app.quiz import QuizService, default_bank_loader
@@ -31,9 +30,8 @@ from leveler.app.reader import router as reader_router
 from leveler.app.results import compute_results
 from leveler.app.routes import router
 from leveler.app.settings import AppSettings
-from leveler.app.word_block import LOG_FILE as WORD_BLOCK_LOG
-from leveler.app.word_block import WordBlocks
-from leveler.app.word_block_routes import router as word_block_router
+from leveler.app.study_blocks import REFUSED_FILE, StudyBlocks
+from leveler.app.study_routes import router as study_router
 from leveler.data_format import check_data_format
 from leveler.learner.quiz_session import QuizBank
 
@@ -69,7 +67,7 @@ def create_app(
         if settings.prepare_plans_on_startup:
             app.state.quiz.warm_up()  # bank and plans are ready before the first tap
             app.state.reader.warm_up()  # model fitted, current section built, before a page opens
-            app.state.word_blocks.warm_up()  # the book's words listed before a block
+            app.state.study_blocks.warm_up()  # the numbers of the book being read are at hand
         app.state.backup.start_periodic()
         reader = app.state.reader
         app.state.preparer.start(lambda: last_shown(reader), probe_look_seconds)
@@ -85,7 +83,7 @@ def create_app(
     app.state.settings = settings
     app.state.results = ResultsCache(settings.observations, lambda: compute_results(settings))
     app.state.reader = Reader(settings)
-    app.state.dictionary = Dictionary(settings.private_repo)  # read on the first lookup
+    app.state.study_blocks = StudyBlocks(app.state.reader)
     app.state.comparisons = Comparisons(settings.private_repo / "reader")
     app.state.preparer = Preparer(settings)
     app.state.backup = BackgroundBackup(
@@ -101,8 +99,9 @@ def create_app(
             app.state.reader.dev_log.ratings.log,
             app.state.reader.dev_log.flags.log,
             app.state.comparisons.log,
-            app.state.reader.reading_log.path.parent / WORD_BLOCK_LOG,
-            app.state.reader.dev_log.path.parent / WORD_BLOCK_LOG,
+            app.state.study_blocks.log,
+            app.state.study_blocks.settings.path,
+            app.state.study_blocks.log.parent / REFUSED_FILE,
         ),
         settings.backup_interval_seconds,
     )
@@ -110,16 +109,8 @@ def create_app(
         settings,
         load_quiz_bank or default_bank_loader(settings),
         app.state.reader,
-        app.state.reader.reading_log.path.parent / WORD_BLOCK_LOG,
-        lambda: app.state.word_blocks.tracked_words(),
+        lambda: app.state.study_blocks.words_in_study(),
     )
-    reader, quiz = app.state.reader, app.state.quiz
-    # The five-lane experiment's word blocks. Card answers of real reading are quiz evidence;
-    # the dev view's are not, and its blocks keep a log of their own.
-    app.state.word_blocks = WordBlocks(
-        reader, reader.reading_log, lambda: quiz.bank, quiz.append_evidence
-    )
-    app.state.dev_word_blocks = WordBlocks(reader, reader.dev_log, lambda: quiz.bank, None)
 
     @app.exception_handler(RequestValidationError)
     async def log_rejected_request(request: Request, error: RequestValidationError):
@@ -155,6 +146,5 @@ def create_app(
     app.include_router(reader_router)
     app.include_router(preparation_router)
     app.include_router(reader_router, prefix="/dev")  # the dev view: same reader, own log
-    app.include_router(word_block_router)
-    app.include_router(word_block_router, prefix="/dev")
+    app.include_router(study_router)
     return app

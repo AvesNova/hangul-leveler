@@ -1,9 +1,10 @@
-"""The scheduler around the FSRS-7 memory model: grades, the state update, the due time.
+"""The scheduler around the FSRS-7 memory model: grades and the due time.
 
 FSRS-7 (`leveler.scheduling.fsrs7`) is used as it is, with its default parameters: no minimum
 interval and no maximum beyond its own 36500-day bound. Elapsed time is the real time between
-reviews in fractional days. Only the due time is fuzzed, the way Anki fuzzes intervals, so the
-next card is not predictable; the memory state never sees the fuzz.
+reviews in fractional days. How a word's memory follows from what happened to it is in
+`study/word_memory.py`; here a memory gets its due time. Only the due time is fuzzed, the way Anki
+fuzzes intervals, so the next card is not predictable; the memory state never sees the fuzz.
 
 Fuzz rule: the delta of Anki's `fuzz_delta` and `FUZZ_RANGES` (`rslib/src/scheduler/states/
 fuzz.rs`, read on 2026-12-16; only the rule is taken, no code). An interval under 2.5 days is
@@ -25,9 +26,7 @@ from leveler.scheduling.fsrs7 import (
     STABILITY_MAX,
     Grade,
     MemoryState,
-    initial_state,
     interval_for_retention,
-    next_state,
 )
 
 SECONDS_PER_DAY = 86_400.0
@@ -35,7 +34,8 @@ FUZZ_FROM_DAYS = 2.5
 # (from, to, share): the share of the part of the interval between `from` and `to` days.
 FUZZ_RANGES = ((2.5, 7.0, 0.15), (7.0, 20.0, 0.10), (20.0, float("inf"), 0.05))
 
-READING_GRADES = {NO_TAP: Grade.GOOD, CHECK: Grade.HARD, TAP: Grade.AGAIN}
+# None: read without a tap, a part of a review (`knowledge_start.after_untapped_reading`)
+READING_GRADES = {NO_TAP: None, CHECK: Grade.HARD, TAP: Grade.AGAIN}
 
 
 def card_grade(first_tap: str, second_tap: str) -> Grade:
@@ -68,7 +68,7 @@ def fuzzed_interval(interval_days: float, draw: float) -> float:
 
 @dataclass(frozen=True)
 class CardMemory:
-    """A word's place in the scheduler after its latest review."""
+    """The place in the scheduler of a word the blocks chose, after its latest event."""
 
     state: MemoryState
     last_review: datetime
@@ -87,33 +87,13 @@ class CardMemory:
             "due": self.due.isoformat(),
         }
 
-    @classmethod
-    def from_dict(cls, data: dict) -> CardMemory:
-        return cls(
-            MemoryState(data["stability"], data["difficulty"], data["stability_fast"]),
-            datetime.fromisoformat(data["last_review"]),
-            data["interval_days"],
-            data["fuzzed_interval_days"],
-            datetime.fromisoformat(data["due"]),
-        )
 
-
-def review(
-    memory: CardMemory | None,
-    grade: Grade,
-    at: datetime,
-    desired_retention: float,
-    fuzz_draw: float,
-) -> tuple[CardMemory, float | None]:
-    """The memory after a review graded `grade` at `at`, and the elapsed days fed to the model
-    (None for a first review, which creates the state with `initial_state`). `fuzz_draw` is a
-    uniform number in [0, 1) that places the due time inside the fuzz range."""
-    if memory is None:
-        elapsed_days = None
-        state = initial_state(grade)
-    else:
-        elapsed_days = (at - memory.last_review).total_seconds() / SECONDS_PER_DAY
-        state = next_state(memory.state, elapsed_days, grade)
+def scheduled(
+    state: MemoryState, clock: datetime, desired_retention: float, fuzz_draw: float
+) -> CardMemory:
+    """The place in the scheduler of a memory whose clock stands at `clock`: due when its recall
+    falls to `desired_retention`, moved by the fuzz. `fuzz_draw` is a uniform number in [0, 1) that
+    places the due time inside the fuzz range."""
     interval_days = interval_for_retention(state, desired_retention)
     fuzzed = fuzzed_interval(interval_days, fuzz_draw)
-    return CardMemory(state, at, interval_days, fuzzed, at + timedelta(days=fuzzed)), elapsed_days
+    return CardMemory(state, clock, interval_days, fuzzed, clock + timedelta(days=fuzzed))

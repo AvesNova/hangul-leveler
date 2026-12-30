@@ -38,7 +38,7 @@ probability for the item (`retest_probability`, ...), the numbers of populated s
 (`retest_strata`, `reading_strata`), the `focus_bands`, what the log said of the word's earlier
 answers (`last_answer`, `last_answer_scale`, `meaning_shown_before`, `earlier_answer_count`,
 `hours_since_last_answer`), and any eligible reading outcome with its book and time. All cards
-need a bank gloss. A word the reader's word lanes track is in no branch. Pre-reading probes
+need a bank gloss. A word the study blocks have in hand is in no branch. Pre-reading probes
 belong to a separate collection.
 
 # Validation batch 1: analysis plan

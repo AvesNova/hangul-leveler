@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Running checks{% endblock %}
+{% block content %}
+<h1>Running checks</h1>
+<p class="note">What was forecast when each word was chosen, against what happened since.</p>
+<ul>
+  {% for line in report.splitlines() %}<li>{{ line }}</li>
+  {% endfor %}
+</ul>
+<p class="note"><a href="/study">Back to Study</a></p>
+{% endblock %}

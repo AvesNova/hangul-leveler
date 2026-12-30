@@ -608,7 +608,7 @@ def test_a_page_does_not_wait_for_the_first_fit(tmp_path, lexicon_path):
     fit_may_finish = Event()
     fits_ended: list[bool] = []
 
-    def fit_held_back(_evidence):
+    def fit_held_back(*_evidence):
         # A request that waited for this fit would get its page only after the timeout.
         fits_ended.append(fit_may_finish.wait(timeout=20))
         return None

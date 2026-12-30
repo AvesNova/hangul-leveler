@@ -73,8 +73,8 @@ def build_session(
     whose draw does not include answered words (the validation mixture brings back those of its
     retest and reading components), and every real word's selection records its history.
     `model` is needed when the type's draw or follow-up chances depend on theta.
-    `kept_out` are words that are in no quiz type's pool (the words the word lanes track: a
-    quiz showing of one would be an exposure that its lane and its schedule know nothing of).
+    `kept_out` are words that are in no quiz type's pool (the words the study blocks have in hand:
+    a quiz showing of one would be an exposure that its card's schedule knows nothing of).
 
     Each slot is, in turn: a made-up word with probability `made_up_share`, else a real word drawn
     without replacement from the pool. Every recorded selection probability multiplies the chance
