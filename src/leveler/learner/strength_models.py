@@ -22,9 +22,9 @@ check slot a raw width r with c_high - c_low = log(1 + exp(r)) > 0, the tap slot
 The quiz groups are free categorical (softmax) readouts. Quiz answers given on three buttons
 and on four (observations.py) are separate groups on the one strength scale: nothing ties a
 category of one scale to a category of the other, and a scale with no answers yet keeps its
-parameters at the ridge prior's zero and moves nothing else. Recall (`predict`'s quiz channel,
-`quiz_readout`) is the three-button readout, Know then Match: the answers that pin it down are
-on that scale.
+parameters at the ridge prior's zero and moves nothing else. The chance known (`predict`'s quiz
+channel, `quiz_readout`) is the chance that the word, shown alone, gets the top one of the four
+buttons as its first tap. The second tap is evidence about the word, not part of the forecast.
 
 The likelihood of a word's reading outcomes is a sum over its (book, k) cells that have
 outcomes: the evidence arrays are dense per word, the fit reads only the cells with counts.
@@ -47,6 +47,7 @@ from leveler.learner.event_replay import (
     EMISSION_INDEX,
     EMISSIONS,
     FOUR_BUTTON_FIRST_GROUP,
+    FOUR_BUTTON_KNOWN,
     GROUPS,
     READING_GROUP,
     second_tap_group,
@@ -97,8 +98,7 @@ READ_CHECK = EMISSION_INDEX[READING_GROUP, "check"]
 READ_NO_TAP = EMISSION_INDEX[READING_GROUP, "no_tap"]
 READING_SLICE = np.array([READ_TAP, READ_CHECK, READ_NO_TAP])
 QUIZ_GROUP_SLICES = tuple(indices for indices in GROUP_SLICES if READ_TAP not in indices)
-QUIZ_FIRST = EMISSION_INDEX["first", "know"]
-QUIZ_MATCH = EMISSION_INDEX["after_know", "match"]
+KNOWN_OF_FOUR = EMISSION_INDEX[FOUR_BUTTON_FIRST_GROUP, FOUR_BUTTON_KNOWN]
 
 
 @dataclass(frozen=True)
@@ -450,11 +450,9 @@ class StrengthModel:
         return np.where(np.asarray(channel) == 0, read, recall)
 
     def quiz_readout(self, lexical: np.ndarray, evidence: Evidence) -> Readout:
-        """Recall probability, its posterior variance, and the probability of a Know response."""
+        """The chance known of each word (module docstring) and its posterior variance."""
         strengths, posterior = self._posterior(lexical, evidence)
-        emissions = self._quiz_log_emissions(strengths)
-        know = np.exp(emissions[:, :, QUIZ_FIRST])
-        recall = know * np.exp(emissions[:, :, QUIZ_MATCH])
-        mean = np.einsum("wn,wn->w", posterior, recall)
-        variance = np.einsum("wn,wn->w", posterior, (recall - mean[:, None]) ** 2)
-        return Readout(mean, variance, np.einsum("wn,wn->w", posterior, know))
+        known = np.exp(self._quiz_log_emissions(strengths)[:, :, KNOWN_OF_FOUR])
+        mean = np.einsum("wn,wn->w", posterior, known)
+        variance = np.einsum("wn,wn->w", posterior, (known - mean[:, None]) ** 2)
+        return Readout(mean, variance)

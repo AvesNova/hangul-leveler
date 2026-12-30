@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from four_button_answers import add_four_button_answers
 from leveler.app.chart_theme import PALETTES, css_variables
 from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
@@ -53,6 +54,7 @@ def settings(lexicon_path, learner_args, tmp_path, shared_cache) -> AppSettings:
     """Settings whose observation log is a temporary copy."""
     log = tmp_path / "observations.jsonl"
     shutil.copy(learner_args[1], log)
+    add_four_button_answers(log)
     return AppSettings(
         lexicon=lexicon_path,
         observations=log,
@@ -172,7 +174,8 @@ def test_general_plan_shape(client):
     item = plan["items"][0]
     assert {"word", "is_real_word", "selection", "follow_up"} <= item.keys()
     real_item = next(item for item in plan["items"] if item["is_real_word"])
-    assert real_item["selection"]["parameters"]["prediction_model"] == "shared_continuous_strength"
+    parameters = real_item["selection"]["parameters"]
+    assert parameters["prediction_model"] == "shared_continuous_strength_four_buttons"
     assert {"path", "path_probability", "screens", "meaning"} <= item["follow_up"].keys()
     assert "multiple_choice" not in item["follow_up"]
 

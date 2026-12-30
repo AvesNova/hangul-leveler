@@ -291,10 +291,12 @@ The design of the quiz model, the evidence behind it and the comparison that cho
   being held out of the fit.
 - **θ_w, the quiz recall proxy.** θ_w = P(Know then Match on a self-test) =
   Σ_class P(class) · P(Know | class) · P(Match | Know, class). For an answered word P(class) is the posterior given its
-  answers; for any other word it comes from its features alone. The results page shows it. The
-  strength model gives the same readout from the word's strength, with its variance (the general
-  draw uses its square root) and P(first tap = know); scorer coverage, `explain` and the rewrite
-  plan use its reading forecast instead (the chance the word's gloss stays closed).
+  answers; for any other word it comes from its features alone. The results page shows it.
+- **The strength model's quiz forecast is the chance known:** the chance that the word shown
+  alone gets the top one of the four buttons ("known") as its first tap, with its variance (the
+  general draw uses its square root). Three-button answers are evidence for it and no longer
+  forecast. Scorer coverage, `explain` and the rewrite plan use the model's reading forecast
+  instead (the chance the word's gloss stays closed).
 - **Total.** The headline is Σθ_w over the KRDict nouns, verbs, adjectives and adverbs among the
   100,000 most frequent lemmas, with a 90% range from refitting to bootstrap samples of the
   words. `level_size` is the frequency rank where θ, averaged over words of similar rank,

@@ -187,10 +187,10 @@ def test_a_check_is_its_own_reading_outcome_between_tap_and_no_tap():
     assert counts.sum() == 3  # the gloss exposure is not an emission
 
 
-def test_a_four_button_answer_is_evidence_in_its_own_groups_and_no_recall_target():
+def test_a_four_button_answer_is_evidence_in_its_own_groups_and_its_first_tap_is_the_target():
     """Both taps are counted as pressed, in groups no three-button answer counts in; the
-    second tap's group is the one of the first tap it followed. The yes/no recall target stays
-    the three-button one, so a four-button answer has none."""
+    second tap's group is the one of the first tap it followed. The yes/no target is whether the
+    first tap was "known", the top button; a three-button answer has none."""
     quizzes = [
         observation(0, "가", "guess", True, scale=FOUR_BUTTON_SCALE),
         observation(1, "가", "guess", True, grade="unknown", scale=FOUR_BUTTON_SCALE),
@@ -205,7 +205,7 @@ def test_a_four_button_answer_is_evidence_in_its_own_groups_and_no_recall_target
         (("first_of_four", "known"), ("second_after_known", "known"), ("exposure", "reveal")),
         (("first", "familiar"), ("after_familiar", "recognized"), ("exposure", "reveal")),
     ]
-    assert [event.result for event in events] == [None, None, None, False]
+    assert [event.result for event in events] == [False, False, True, None]
     counts = word_emission_counts(events)[spelled("가")][0]
     assert counts[EMISSION_INDEX["first_of_four", "guess"]] == 2
     assert counts[EMISSION_INDEX["second_after_guess", "unknown"]] == 1

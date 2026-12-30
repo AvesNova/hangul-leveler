@@ -91,12 +91,13 @@ def prior_answer_probabilities() -> AnswerProbabilities:
 
 @dataclass(frozen=True)
 class Readout:
-    """Per word: theta = P(Know then Match on a self-test), its variance across the
-    class posterior, and P(first tap = know)."""
+    """Per word: the chance that the word is recalled when shown alone, and that chance's
+    variance over what the evidence leaves open about the word. The class model's is theta = P(Know
+    then Match on a self-test); the strength model's the chance known on the four buttons
+    (strength_models.py)."""
 
     recall: np.ndarray
     recall_variance: np.ndarray
-    first_tap_know: np.ndarray
 
 
 @dataclass
@@ -147,7 +148,7 @@ class ClassFit:
         knew = self.tap_given_class[:, KNOW_TAP] * self.grade_given_class[:, MATCH_GRADE]
         mean = weights @ knew
         variance = weights @ knew**2 - mean**2
-        return Readout(mean, np.maximum(variance, 0.0), weights @ self.tap_given_class[:, KNOW_TAP])
+        return Readout(mean, np.maximum(variance, 0.0))
 
     def predict_occasions(self, data: OccasionData, use_posterior: bool) -> ChannelProbabilities:
         """Probabilities of every reading of every occasion on its own scale: from the word's

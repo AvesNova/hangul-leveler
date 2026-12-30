@@ -38,6 +38,9 @@ from leveler.learner.reading_evidence import ReadingEvidence
 
 QUIZ_SOURCE = "quiz_app_v1"
 MADE_UP_PROBABILITY_KNOWN = 0.0  # made-up words are never known
+# What the logged `recall` of a draw is a forecast of. Draws logged as "shared_continuous_strength"
+# are of the three buttons' Know then Match; these of the top one of the four buttons.
+PREDICTION_MODEL = "shared_continuous_strength_four_buttons"
 
 
 @dataclass(frozen=True)
@@ -151,7 +154,7 @@ def build_session(
             None if recall_sd is None else float(recall_sd[index]),
         )
         if isinstance(model, StrengthLearner):
-            parameters["prediction_model"] = "shared_continuous_strength"
+            parameters["prediction_model"] = PREDICTION_MODEL
         selection = Selection(
             validation_draw.DESIGN if validation else draw_setting.design,
             parameters | extra_parameters | {"made_up_share": made_up_share},

@@ -43,6 +43,7 @@ CHANNELS = (READING, QUIZ)
 # scale with two thresholds (learner/strength_models.py).
 READING_GROUP = "reading"
 FOUR_BUTTON_FIRST_GROUP = "first_of_four"
+FOUR_BUTTON_KNOWN = "known"  # the top button: a claim to know the meaning
 
 
 def second_tap_group(first_tap: str) -> str:
@@ -66,9 +67,10 @@ EMISSION_INDEX = {key: index for index, key in enumerate(EMISSIONS)}
 @dataclass(frozen=True)
 class Occasion:
     """One dated piece of evidence about a word. `result` is the yes/no target a forecast of the
-    occasion is scored on, None for evidence that has none: for a quiz answer it is recall on
-    the three-button scale (Know then Match), the one recall readout every model predicts, so a
-    four-button answer is evidence only."""
+    occasion is scored on, None for evidence that has none: for a quiz answer it is whether the
+    first tap was the top one of the four buttons (`FOUR_BUTTON_KNOWN`), what the strength
+    model forecasts as the chance known. An answer on the three buttons, a scale no longer
+    shown, is evidence only."""
 
     word: str
     channel: str
@@ -83,21 +85,21 @@ class Occasion:
 
 
 def _answer_emissions(observation: Observation) -> tuple[list[tuple[str, str]], bool | None]:
-    """The emissions of a quiz answer's taps on its own scale, and its recall result."""
+    """The emissions of a quiz answer's taps on its own scale, and whether its
+    first tap was the top one of the four buttons (None on the three buttons)."""
     grade = observation.follow_up.self_grade
     answer = observation.answer
     if observation.answer_scale == FOUR_BUTTON_SCALE:
         emissions = [(FOUR_BUTTON_FIRST_GROUP, answer)]
         if grade is not None:
             emissions.append((second_tap_group(answer), grade))
-        return emissions, None
+        return emissions, answer == FOUR_BUTTON_KNOWN
     emissions = [("first", answer)]
     if grade in MATCH_GRADES and answer == "know":
         emissions.append(("after_know", grade))
     elif grade in GROUPS["after_familiar"] and answer in {"familiar", "new"}:
         emissions.append((f"after_{answer}", grade))
-    result = grade == "match" if grade in MATCH_GRADES else None
-    return emissions, result if answer == "know" else False
+    return emissions, None
 
 
 def observed_word(observation: Observation, words: WordIndex) -> str:

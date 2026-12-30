@@ -228,7 +228,7 @@ def test_without_four_button_answers_their_parameters_stay_at_zero():
 
 def test_four_button_answers_are_read_on_the_shared_strength():
     """Four-button taps get their own slopes, and a word answered only on four buttons moves
-    the recall readout, which stays the three-button one (Know then Match)."""
+    the chance known, which is the chance of the top one of the four buttons."""
     lexical, counts = both_scales_evidence()
     model = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     first = {
@@ -255,6 +255,24 @@ def test_four_button_answers_are_read_on_the_shared_strength():
                 lexical[:1], as_first_meetings(seen(*emissions)), np.zeros(1, int), np.ones(1, int)
             )[0]
         )
+
+    # by hand: the average over the word's posterior of that button's softmax probability
+    evidence = as_first_meetings(seen((FOUR_BUTTON_FIRST_GROUP, "unknown")))
+    strengths = lexical[:1] @ model.coefficients + model.nodes
+    scores = {
+        tap: np.exp(
+            model.intercepts[EMISSION_INDEX[FOUR_BUTTON_FIRST_GROUP, tap]]
+            + model.slopes[EMISSION_INDEX[FOUR_BUTTON_FIRST_GROUP, tap]] * strengths
+        )
+        for tap in FOUR_BUTTON_ANSWERS
+    }
+    shares = {tap: score / sum(scores.values()) for tap, score in scores.items()}
+    posterior = np.exp(model.log_weights) * shares["unknown"]
+    posterior /= posterior.sum()
+    readout = model.quiz_readout(lexical[:1], evidence)
+    assert readout.recall[0] == pytest.approx(float((posterior * shares["known"]).sum()))
+    spread = float((posterior * (shares["known"] - readout.recall[0]) ** 2).sum())
+    assert readout.recall_variance[0] == pytest.approx(spread)
 
     pressed_known = (FOUR_BUTTON_FIRST_GROUP, "known")
     assert recall((FOUR_BUTTON_FIRST_GROUP, "unknown")) < recall() < recall(pressed_known)

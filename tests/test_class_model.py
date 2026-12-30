@@ -127,7 +127,7 @@ def test_class_probabilities_sum_to_one_and_theta_is_their_matched_recall_mixtur
     expected = classes @ confirmed_recall(learner)
     assert learner.recall(lemmas, features) == pytest.approx(expected)
     readout = learner.readout(lemmas, features)
-    assert (readout.recall_variance >= 0).all() and (readout.first_tap_know <= 1).all()
+    assert (readout.recall_variance >= 0).all()
 
 
 def test_answered_words_use_their_posterior_and_unranked_words_have_no_theta(learner):

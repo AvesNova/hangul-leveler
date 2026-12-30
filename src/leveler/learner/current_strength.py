@@ -205,9 +205,9 @@ class StrengthLearner:
         words: Sequence[str],
         features: Sequence[WordFeatures | None],
     ) -> Readout:
-        """Return bare-quiz predictions and uncertainty for the quiz draw."""
+        """The chance known of each word (`StrengthModel.quiz_readout`) and its variance."""
         if not len(words):
-            return Readout(np.empty(0), np.empty(0), np.empty(0))
+            return Readout(np.empty(0), np.empty(0))
         batches = []
         for start in range(0, len(words), BATCH_WORDS):
             section = slice(start, start + BATCH_WORDS)
@@ -215,11 +215,11 @@ class StrengthLearner:
         return Readout(
             np.concatenate([batch.recall for batch in batches]),
             np.concatenate([batch.recall_variance for batch in batches]),
-            np.concatenate([batch.first_tap_know for batch in batches]),
         )
 
     def recall(self, words: Sequence[str], features: Sequence[WordFeatures]) -> np.ndarray:
-        """Bare-quiz pass probability."""
+        """The chance known of each word: that a test of the word alone gets the top one of the
+        four buttons."""
         return self.readout(words, features).recall
 
     def words_of_spellings(self, spellings: Sequence[tuple[str, str]]) -> list[str]:
