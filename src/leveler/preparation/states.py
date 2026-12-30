@@ -68,7 +68,7 @@ from leveler.books.glossary.store import (
     glossary_dir,
     list_of_another_text,
 )
-from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug
+from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug, run_directory
 from leveler.books.word_record import load_record
 from leveler.preparation.books import RETOLD, read_choice
 from leveler.preparation.locks import at_work
@@ -572,7 +572,6 @@ def planned_sections(source_path: Path, published: dict) -> list:
     """The sections of the source chapters whose breaks are rated, planned around the published
     ones (`published`: the rewritten book's `rewrite.json`), as the writer cuts them."""
     from leveler.rewrite.breaks import has_ratings
-    from leveler.rewrite.run import SECTIONS_FILE, read_records
     from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
 
     chapters = book_chapters(source_path)
@@ -581,12 +580,22 @@ def planned_sections(source_path: Path, published: dict) -> list:
         for index, chapter in enumerate(chapters)
         if has_ratings(source_path.parent, index, chapter.paragraphs)
     ]
-    # the reading run's sections, or those of the run the book was first published from
-    reading = source_path.parents[2] / "rewrites" / source_path.parent.name / READING_RUN
+    finished = finished_records(source_path, published)
+    return cut_sections(source_path, chapters, rated, finished, SectionSizes())
+
+
+def finished_records(source_path: Path, published: dict) -> dict[str, dict]:
+    """Section id -> the writer's record of it, for a source book's written sections
+    (`published`: the rewritten book's `rewrite.json`): those of the reading run, or of the run
+    the book was first published from."""
+    from leveler.rewrite.run import SECTIONS_FILE, read_records
+
+    private_repo, book = source_path.parents[2], source_path.parent.name
+    reading = private_repo / "rewrites" / book / READING_RUN
     finished = read_records(reading / SECTIONS_FILE)
     if not finished and published["run"] is not None:
-        finished = read_records(Path(published["run"]) / SECTIONS_FILE)
-    return cut_sections(source_path, chapters, rated, finished, SectionSizes())
+        finished = read_records(run_directory(private_repo, book, published["run"]) / SECTIONS_FILE)
+    return finished
 
 
 def _retold_sections(

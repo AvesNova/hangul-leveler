@@ -26,7 +26,12 @@ from threading import Lock, Thread
 
 from leveler.app.reader import Reader, revision
 from leveler.books.blocks import split_blocks
-from leveler.books.rewritten import REWRITE_FILE, glossed_word_spans, rewrite_source
+from leveler.books.rewritten import (
+    REWRITE_FILE,
+    glossed_word_spans,
+    rewrite_source,
+    run_directory,
+)
 from leveler.lanes.assignment import Candidate
 from leveler.learner.quiz_session import QuizBank
 from leveler.rewrite.plan import KEEP_GROUPS
@@ -331,7 +336,8 @@ def section_plan_groups(book_path: Path, chapter: int) -> dict[str, str]:
     try:
         info = json.loads((book_path.parent / REWRITE_FILE).read_text(encoding="utf-8"))
         section = info["sections"][chapter]["id"]
-        with (Path(info["run"]) / SECTIONS_FILE).open(encoding="utf-8") as file:
+        run = run_directory(book_path.parents[2], info["source_book"], info["run"])
+        with (run / SECTIONS_FILE).open(encoding="utf-8") as file:
             records = [json.loads(line) for line in file if line.strip()]
         record = next(record for record in records if record["id"] == section)
         words = record["plan"]["words"]

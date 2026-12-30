@@ -350,6 +350,7 @@ def _retelling(inputs: Inputs, status: BookStatus, section_id: str, max_cost: fl
     """Retell and publish the next section of the reading run (`rewrite run --limit 1`), which
     is `section_id`: every chapter read so far is part of the run (the book is published from
     the run's sections, and the section before is the rewriter's context)."""
+    from leveler.books.rewritten import run_directory
     from leveler.rewrite.run import SECTIONS_FILE, read_records
 
     run_dir = inputs.private_repo / "rewrites" / status.book / READING_RUN
@@ -358,8 +359,9 @@ def _retelling(inputs: Inputs, status: BookStatus, section_id: str, max_cost: fl
     earlier = _rewrite_info(inputs, status.reader_book)["run"]
     if not finished and earlier is not None:
         # published from another run so far: the reading run starts from it
-        finished = read_records(Path(earlier) / SECTIONS_FILE)
-        continue_from = ["--continue-from", earlier]
+        earlier_run = run_directory(inputs.private_repo, status.book, earlier)
+        finished = read_records(earlier_run / SECTIONS_FILE)
+        continue_from = ["--continue-from", str(earlier_run)]
     chapter = next(s.source_chapter for s in status.sections if s.section_id == section_id)
     chapters = sorted({record["chapter"] for record in finished.values()} | {chapter})
     _step(

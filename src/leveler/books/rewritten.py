@@ -59,6 +59,14 @@ def rewrite_source(book_path: Path) -> Path | None:
     return book_path.parent.parent / source / "book.md"
 
 
+def run_directory(private_repo: Path, source_slug: str, named: str) -> Path:
+    """The folder of the run that a `rewrite.json` names as `named`. The name was written as a path
+    of the place and time of writing, so the run's folder under `private_repo` comes first: it is
+    the same run in a copy of the data and wherever the server was started."""
+    here = private_repo / "rewrites" / source_slug / Path(named).name
+    return Path(named) if Path(named).is_absolute() and not here.is_dir() else here
+
+
 def section_quiz(book_path: Path, chapter: int) -> dict | None:
     """The held-out quiz of chapter `chapter` of a rewritten book: {"section": id,
     "questions": [{question, options, answer, paragraphs}]}, or None (not rewritten, no quiz)."""
