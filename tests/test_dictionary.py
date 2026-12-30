@@ -64,6 +64,7 @@ def write_dictionary(private: Path) -> None:
         phrase("2", "바나다", "2", "동사", "1", "wade", "강을 바나다."),
         phrase("3", "가라", "0", "명사", "2", "", "높은 가라."),
     ]
+    rows += [phrase("4", "마루", "0", "명사", "1", "ridge", "")]  # the table has empty ones
     rows += [phrase("4", "마루", "0", "명사", "1", "ridge", f"마루 {n}.") for n in range(20)]
     write_table(private / "glosses" / "krdict_phrases.csv", PHRASE_HEADER, rows)
 
@@ -99,6 +100,11 @@ def test_phrases_per_sense_are_capped_in_table_order(private):
     (entry,) = Dictionary(private).lookup("마루")
     (sense,) = entry["senses"]
     assert sense["phrases"] == [f"마루 {n}." for n in range(MAX_PHRASES_PER_SENSE)]
+
+
+def test_every_phrase_of_an_entry_is_at_hand_but_the_empty_ones(private):
+    entries = Dictionary(private).entries("마루")
+    assert entries["4"].senses[1].phrases == [f"마루 {n}." for n in range(20)]
 
 
 def test_a_phrase_of_a_sense_without_a_gloss_row_gets_a_sense_of_its_own(private):

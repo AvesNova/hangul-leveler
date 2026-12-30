@@ -7,7 +7,8 @@ sense: lemma, pos, homonym, sense, equivalent, definition, ..., krdict_id) and
 by lemma. An entry is one krdict_id (homonym 0 means the spelling has only one entry); a
 phrase belongs to the sense with its krdict_id and sense number. A phrase whose sense has no
 row in the gloss table (KRDict gave the sense no English equivalent) is shown under a sense of
-its own, with no definition, so that no phrase is lost.
+its own, with no definition, so that no phrase is lost. Rows without a phrase are
+left out.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import csv
 import threading
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,7 +33,7 @@ class DictionaryError(ValueError):
 
 
 @dataclass
-class _Sense:
+class DictionarySense:
     number: int
     equivalent: str
     definition: str
@@ -39,11 +41,14 @@ class _Sense:
 
 
 @dataclass
-class _Entry:
+class EntrySenses:
     krdict_id: str
     pos: str
     homonym: int | None  # None: the spelling has only this entry
-    senses: dict[int, _Sense] = field(default_factory=dict)
+    senses: dict[int, DictionarySense] = field(default_factory=dict)
+
+    def in_order(self) -> list[DictionarySense]:
+        return sorted(self.senses.values(), key=lambda sense: sense.number)
 
 
 def _read_rows(path: Path, columns: tuple[str, ...]):
@@ -73,9 +78,9 @@ def _number(path: Path, line: int, row: dict, column: str) -> int:
         ) from error
 
 
-def _entry_of(entries: dict[str, _Entry], row: dict, homonym: int) -> _Entry:
+def _entry_of(entries: dict[str, EntrySenses], row: dict, homonym: int) -> EntrySenses:
     return entries.setdefault(
-        row["krdict_id"], _Entry(row["krdict_id"], row["pos"], homonym or None)
+        row["krdict_id"], EntrySenses(row["krdict_id"], row["pos"], homonym or None)
     )
 
 
@@ -87,16 +92,15 @@ class Dictionary:
         self.glosses_path = private_repo / GLOSSES_FILE
         self.phrases_path = private_repo / PHRASES_FILE
         self._lock = threading.Lock()
-        self._entries: dict[str, dict[str, _Entry]] | None = None  # lemma -> krdict_id -> entry
+        self._entries: dict[str, dict[str, EntrySenses]] | None = (
+            None  # lemma -> krdict_id -> entry
+        )
 
     def lookup(self, lemma: str) -> list[dict]:
         """The breakdown of `lemma`: a list of entries
         `{krdict_id, pos, homonym, senses: [{sense, equivalent, definition, phrases}]}` by
         homonym number, each sense with at most MAX_PHRASES_PER_SENSE phrases. Empty for a lemma
         KRDict does not have. Raises DictionaryError if a table cannot be read."""
-        with self._lock:
-            if self._entries is None:
-                self._entries = self._load()
         return [
             {
                 "krdict_id": entry.krdict_id,
@@ -109,26 +113,32 @@ class Dictionary:
                         "definition": sense.definition,
                         "phrases": sense.phrases[:MAX_PHRASES_PER_SENSE],
                     }
-                    for sense in sorted(entry.senses.values(), key=lambda s: s.number)
+                    for sense in entry.in_order()
                 ],
             }
-            for entry in sorted(
-                self._entries.get(lemma, {}).values(), key=lambda entry: entry.homonym or 0
-            )
+            for entry in sorted(self.entries(lemma).values(), key=lambda entry: entry.homonym or 0)
         ]
 
-    def _load(self) -> dict[str, dict[str, _Entry]]:
-        by_lemma: dict[str, dict[str, _Entry]] = defaultdict(dict)
+    def entries(self, lemma: str) -> Mapping[str, EntrySenses]:
+        """The entries of `lemma` by krdict_id, with all their phrases; empty for a lemma KRDict
+        does not have. Raises DictionaryError if a table cannot be read."""
+        with self._lock:
+            if self._entries is None:
+                self._entries = self._load()
+        return self._entries.get(lemma, {})
+
+    def _load(self) -> dict[str, dict[str, EntrySenses]]:
+        by_lemma: dict[str, dict[str, EntrySenses]] = defaultdict(dict)
         for line, row in _read_rows(self.glosses_path, GLOSS_COLUMNS):
             homonym = _number(self.glosses_path, line, row, "homonym")
             number = _number(self.glosses_path, line, row, "sense")
             entry = _entry_of(by_lemma[row["lemma"]], row, homonym)
-            entry.senses[number] = _Sense(number, row["equivalent"], row["definition"])
+            entry.senses[number] = DictionarySense(number, row["equivalent"], row["definition"])
         for line, row in _read_rows(self.phrases_path, PHRASE_COLUMNS):
             homonym = _number(self.phrases_path, line, row, "homonym")
             number = _number(self.phrases_path, line, row, "sense")
             entry = _entry_of(by_lemma[row["lemma"]], row, homonym)
-            sense = entry.senses.setdefault(number, _Sense(number, row["equivalent"], ""))
-            if len(sense.phrases) < MAX_PHRASES_PER_SENSE:
+            sense = entry.senses.setdefault(number, DictionarySense(number, row["equivalent"], ""))
+            if row["phrase"].strip():
                 sense.phrases.append(row["phrase"])
         return dict(by_lemma)
