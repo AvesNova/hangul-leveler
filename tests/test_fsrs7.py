@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from leveler.scheduling.fsrs7 import (
@@ -15,6 +16,12 @@ from leveler.scheduling.fsrs7 import (
     interval_for_retention,
     next_state,
     retrievability,
+)
+from leveler.scheduling.fsrs7_arrays import (
+    MemoryStates,
+    intervals_for_retention,
+    next_states,
+    retrievabilities,
 )
 
 MINUTE = 1.0 / 1440.0
@@ -213,3 +220,26 @@ def test_same_timestamp_review_keeps_stability_but_lowers_difficulty() -> None:
     assert repeated.stability == pytest.approx(state.stability, rel=1e-3)
     assert repeated.stability_fast == state.stability_fast
     assert repeated.difficulty < state.difficulty
+
+
+def test_the_equations_on_arrays_are_the_scalar_ones() -> None:
+    generator = np.random.default_rng(1)
+    stabilities = np.exp(generator.uniform(-9, 10, (2, 500)))
+    states = [
+        MemoryState(slow, difficulty, fast)
+        for slow, fast, difficulty in zip(*stabilities, generator.uniform(1, 10, 500), strict=True)
+    ]
+    elapsed, passed = np.exp(generator.uniform(-9, 6, 500)), generator.random(500) < 0.5
+    arrays = MemoryStates.of(states)
+    recall = [retrievability(state, days) for state, days in zip(states, elapsed, strict=True)]
+    assert retrievabilities(arrays, elapsed) == pytest.approx(recall, abs=1e-12)
+    intervals = [interval_for_retention(state, 0.8) for state in states]
+    assert intervals_for_retention(arrays, 0.8) == pytest.approx(intervals, rel=1e-6)
+    after = next_states(arrays, elapsed, passed)
+    for number, state in enumerate(states):
+        grade = Grade.GOOD if passed[number] else Grade.AGAIN
+        expected = next_state(state, elapsed[number], grade)
+        for name in ("stability", "difficulty", "stability_fast"):
+            assert getattr(after, name)[number] == pytest.approx(getattr(expected, name), rel=1e-9)
+    with pytest.raises(ValueError, match="not finite"):
+        MemoryStates.of([MemoryState(math.nan, 5.0, 1.0)])

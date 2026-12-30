@@ -1,4 +1,4 @@
-"""FSRS-7 memory model: memory-state updates, retrievability and intervals, in pure Python.
+"""FSRS-7 memory model: memory-state updates, retrievability and intervals.
 
 Ported from the Rust crate fsrs-rs (https://github.com/open-spaced-repetition/fsrs-rs), tag
 v7.0.0, commit 47b8a16fd7c670ba25c5a06dfd46609d8d212046 (2026-11-10). Source files:
@@ -40,6 +40,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
+
+import numpy as np
 
 DEFAULT_PARAMETERS: tuple[float, ...] = (
     0.1104, 2.2395, 3.9221, 11.7841, 6.1686, 0.6457, 3.6807, 1.9795, 0.0, 1.3826, 0.7024, 0.5999,
@@ -162,46 +164,85 @@ def _fast_curve_shape(parameters: Sequence[float], stability_fast: float) -> tup
     return decay, factor
 
 
-def _forgetting_curve_parts(
-    parameters: Sequence[float], elapsed_days: float, state: MemoryState
-) -> tuple[float, float]:
-    """Retrievability and its derivative in days (`fsrs7_forgetting_curve_and_derivative`)."""
-    elapsed_days = max(elapsed_days, 0.0)
+@dataclass(frozen=True)
+class _CurveTerms:
+    """What the forgetting curve of a state is made of: two power curves and their weights."""
+
+    decay_fast: float
+    rate_fast: float  # per day
+    decay_slow: float
+    rate_slow: float  # per day
+    weight_fast: float
+    weight_slow: float
+    # The reference guards only the derivative's denominator with 1e-9; weights are positive
+    # for clipped parameters, so one guarded sum serves both.
+    weight_sum: float
+
+
+def _curve_terms(parameters: Sequence[float], state: MemoryState) -> _CurveTerms:
     stability = max(state.stability, STABILITY_MIN)
     stability_fast = max(state.stability_fast, STABILITY_MIN)
     difficulty = _clamp(state.difficulty, DIFFICULTY_MIN, DIFFICULTY_MAX)
-
     decay_fast, factor_fast = _fast_curve_shape(parameters, stability_fast)
-    base_fast = 1.0 + factor_fast * (elapsed_days / stability_fast)
-    recall_fast = base_fast**decay_fast
-    slope_fast = decay_fast * base_fast ** (decay_fast - 1.0) * factor_fast / stability_fast
-
     decay_slow = -_clamp(parameters[24], 0.01, 0.95)
     factor_slow = parameters[26] ** (1.0 / decay_slow) - 1.0
     difficulty_timescale = math.exp((difficulty - 5.0) * (parameters[32] - 0.3))
-    base_slow = 1.0 + factor_slow * difficulty_timescale * (elapsed_days / stability)
-    recall_slow = base_slow**decay_slow
-    slope_slow = (
-        decay_slow
-        * base_slow ** (decay_slow - 1.0)
-        * factor_slow
-        * difficulty_timescale
-        / stability
-    )
-
     weight_fast = parameters[27] * stability_fast ** (-parameters[29])
     weight_slow = (
         parameters[28]
         * stability ** parameters[30]
         * math.exp((difficulty - 5.0) * (parameters[31] - 0.5))
     )
-    # The reference guards only the derivative's denominator with 1e-9; weights are positive
-    # for clipped parameters, so one guarded sum serves both.
-    weight_sum = max(weight_fast + weight_slow, 1e-9)
-    retention = (weight_fast * recall_fast + weight_slow * recall_slow) / weight_sum
-    derivative = (weight_fast * slope_fast + weight_slow * slope_slow) / weight_sum
+    return _CurveTerms(
+        decay_fast,
+        factor_fast / stability_fast,
+        decay_slow,
+        factor_slow * difficulty_timescale / stability,
+        weight_fast,
+        weight_slow,
+        max(weight_fast + weight_slow, 1e-9),
+    )
+
+
+def _forgetting_curve_parts(
+    parameters: Sequence[float], elapsed_days: float, state: MemoryState
+) -> tuple[float, float]:
+    """Retrievability and its derivative in days (`fsrs7_forgetting_curve_and_derivative`)."""
+    elapsed_days = max(elapsed_days, 0.0)
+    terms = _curve_terms(parameters, state)
+    base_fast = 1.0 + terms.rate_fast * elapsed_days
+    base_slow = 1.0 + terms.rate_slow * elapsed_days
+    recall_fast = base_fast**terms.decay_fast
+    recall_slow = base_slow**terms.decay_slow
+    slope_fast = terms.decay_fast * base_fast ** (terms.decay_fast - 1.0) * terms.rate_fast
+    slope_slow = terms.decay_slow * base_slow ** (terms.decay_slow - 1.0) * terms.rate_slow
+    retention = (
+        terms.weight_fast * recall_fast + terms.weight_slow * recall_slow
+    ) / terms.weight_sum
+    derivative = (
+        terms.weight_fast * slope_fast + terms.weight_slow * slope_slow
+    ) / terms.weight_sum
     # Squeeze into [1e-5, 1 - 1e-5], as the reference does.
     return retention * (1.0 - 2e-5) + 1e-5, derivative * (1.0 - 2e-5)
+
+
+def recall_curve(
+    state: MemoryState,
+    elapsed_days: np.ndarray,
+    parameters: Sequence[float] = DEFAULT_PARAMETERS,
+) -> np.ndarray:
+    """`retrievability` of one state at many elapsed times at once."""
+    _require_finite_state(state)
+    elapsed_days = np.asarray(elapsed_days, dtype=float)
+    if not np.isfinite(elapsed_days).all():
+        raise ValueError("elapsed_days must be finite")
+    elapsed_days = np.maximum(elapsed_days, 0.0)
+    terms = _curve_terms(parameters, state)
+    retention = (
+        terms.weight_fast * (1.0 + terms.rate_fast * elapsed_days) ** terms.decay_fast
+        + terms.weight_slow * (1.0 + terms.rate_slow * elapsed_days) ** terms.decay_slow
+    ) / terms.weight_sum
+    return retention * (1.0 - 2e-5) + 1e-5
 
 
 def retrievability(
@@ -224,12 +265,12 @@ def initial_state(grade: Grade, parameters: Sequence[float] = DEFAULT_PARAMETERS
     stability = _clamp(parameters[grade - 1], STABILITY_MIN, STABILITY_MAX)
     return MemoryState(
         stability=stability,
-        difficulty=_clamp(_initial_difficulty(parameters, grade), DIFFICULTY_MIN, DIFFICULTY_MAX),
+        difficulty=_clamp(initial_difficulty(parameters, grade), DIFFICULTY_MIN, DIFFICULTY_MAX),
         stability_fast=_clamp(stability * 0.8, STABILITY_MIN, STABILITY_MAX),
     )
 
 
-def _initial_difficulty(parameters: Sequence[float], grade: int) -> float:
+def initial_difficulty(parameters: Sequence[float], grade: int) -> float:
     # Unclamped on purpose: the Easy value (below 1 with the defaults) is the mean-reversion
     # target of every difficulty update.
     return parameters[4] - math.exp(parameters[5] * (grade - 1)) + 1.0
@@ -242,7 +283,7 @@ def _next_difficulty(
     if grade == Grade.AGAIN:
         difficulty_change *= retention + 0.1
     damped = difficulty + (10.0 - difficulty) * difficulty_change / 9.0
-    reverted = 0.01 * _initial_difficulty(parameters, Grade.EASY) + 0.99 * damped
+    reverted = 0.01 * initial_difficulty(parameters, Grade.EASY) + 0.99 * damped
     return _clamp(reverted, DIFFICULTY_MIN, DIFFICULTY_MAX)
 
 
