@@ -4,34 +4,7 @@
 "use strict";
 
 import { flush } from "/static/quiz_queue.js";
-import { postEvents, postFlags } from "/static/reader_events.js";
-
-// [the reader view's address, its queue in the browser's storage, what posts it]. Only the
-// events are counted in the message.
-const READER_QUEUES = [
-  ["/reader", "reader:events", postEvents],
-  ["/dev/reader", "dev:reader:events", postEvents],
-  ["/reader", "reader:flags", postFlags],
-  ["/dev/reader", "dev:reader:flags", postFlags],
-];
-
-function read(key) {
-  try { return JSON.parse(localStorage.getItem(key)) ?? []; } catch { return []; }
-}
-
-async function sendReading() {
-  let sent = 0;
-  let left = 0;
-  for (const [base, key, post] of READER_QUEUES) {
-    const queue = read(key);
-    if (!queue.length) continue;
-    const done = await post(base, queue);
-    localStorage.setItem(key, JSON.stringify(queue.slice(done)));
-    if (post === postEvents) sent += done;
-    left += queue.length - done;
-  }
-  return { sent, left };
-}
+import { sendReading } from "/static/reader_events.js";
 
 // Makes `button` sync when tapped; `showStatus(text)` shows how it is going.
 export function syncButton(button, showStatus) {
