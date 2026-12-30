@@ -31,4 +31,4 @@ def test_the_page_sends_in_order_waits_when_it_must_and_loses_nothing():
 
 
 def test_the_back_shows_the_dictionary_form_of_an_inflected_word():
-    run_with_node("item_screens.test.mjs", 2)
+    run_with_node("item_screens.test.mjs", 5)

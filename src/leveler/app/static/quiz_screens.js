@@ -8,9 +8,10 @@
 
 const element = (id) => document.getElementById(id);
 const ZONES = ["answer-row", "second-row", "next"];
-// For this long after a new item's first screen appears its buttons take no tap, and look
-// inactive: a tap meant for the item before (a second tap repeated, a press that began before
-// the item appeared) must not answer an item the reader has not read. Measured on the owner's
+// For this long after a new item's first screen appears its buttons take no tap or key: one
+// meant for the item before (a second tap repeated, a press that began before the item
+// appeared) must not answer an item the reader has not read. The buttons look as always
+// meanwhile: the wait is no concern of the reader's. Measured on the owner's
 // phone (1,808 first taps): four under 0.5 s (5, 197, 239 and 425 ms), then none until 950 ms;
 // the 1st percentile was 1,212 ms. The second screen has no guard: a quick second tap after
 // the first is deliberate (Known twice), and the menu can lower it afterwards.
@@ -20,7 +21,24 @@ export const NEW_ITEM_GUARD_MS = 600;
 // a click whose press began before the item appeared is not an answer to it.
 let pressStartedAt = -Infinity;
 document.addEventListener("pointerdown", (event) => { pressStartedAt = event.timeStamp; }, true);
-let guardTimer = null;
+
+// Keys 1 to 4 stand for the buttons of the row on show, left to right: the four answers on the
+// first screen. On the second screen 1 is its first button (unknown) and 2, 3 and 4 its second
+// (known), under the same keys as the answers they sit below. A key is a tap on its button.
+const KEYS = "1234";
+function buttonOfKey(key) {
+  const rows = ["answer-row", "second-row"].map(element).filter((row) => !row.hidden);
+  if (rows.length !== 1) return null; // no item on show, or the previous item being changed
+  const [row] = rows;
+  if (row.classList.contains("inactive")) return null;
+  return row.children[Math.min(KEYS.indexOf(key), row.children.length - 1)];
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key.length !== 1 || !KEYS.includes(event.key)) return;
+  if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
+  buttonOfKey(event.key)?.click();
+});
 
 // Shows only the given action zones (the buttons at the bottom).
 function showZones(...visible) {
@@ -59,10 +77,9 @@ export function clearItem(item) {
   showZones();
 }
 
-// Shows the buttons as taking no tap (`inactive`), or as taking taps again. A page that waits
-// for the server marks them so too; no tap is taken while they are.
+// Shows the buttons as taking no tap (`inactive`), or as taking taps again: for a page that
+// waits for the server. No tap is taken while they are.
 export function setInactive(inactive) {
-  clearTimeout(guardTimer);
   for (const id of ZONES) element(id).classList.toggle("inactive", inactive);
 }
 
@@ -71,8 +88,6 @@ export function setInactive(inactive) {
 function answer(item, responses, done) {
   showZones("answer-row");
   const shownAt = performance.now();
-  setInactive(true);
-  guardTimer = setTimeout(() => setInactive(false), NEW_ITEM_GUARD_MS);
   for (const button of element("answer-row").children) {
     onTap(button, (event) => {
       if (performance.now() - shownAt < NEW_ITEM_GUARD_MS) return;

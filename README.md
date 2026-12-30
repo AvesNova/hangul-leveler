@@ -109,8 +109,11 @@ Every item, here and in the vocabulary quiz, is the same one or two screens:
   is stored as `unknown` or `known`, next to the first, and never replaces it. The second
   screen takes a tap at once.
 - **A new item's first screen** takes no tap for its first 600 ms, nor a tap whose press began
-  before it appeared, and its buttons look inactive meanwhile (`NEW_ITEM_GUARD_MS` in
+  before it appeared; its buttons look as always meanwhile (`NEW_ITEM_GUARD_MS` in
   `static/quiz_screens.js`; on the owner's phone no deliberate first tap came sooner).
+- **Keys 1 to 4** are the four answers on the first screen, left to right. On the second screen
+  key 1 is its first button and keys 2, 3 and 4 its second, each under the answer of the same
+  key. A key is a tap on its button, so the 600 ms hold for keys too.
 
 Every command takes `--json`. `FILE` may be
 `-` to read from stdin.

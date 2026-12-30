@@ -447,6 +447,8 @@ def test_the_quiz_page_and_the_study_page_share_the_item_screens(phone):
     # a new item's first screen ignores taps for a while; the second screen takes them at once
     assert "export const NEW_ITEM_GUARD_MS = 600;" in screens and "SECOND_TAP_GUARD" not in screens
     assert "pressStartedAt < shownAt" in screens and "SCREENS = { answer, reveal };" in screens
+    # and looks as always meanwhile: only a wait for the server shows the buttons as inactive
+    assert "setInactive(true)" not in screens
     # Unknown under Unknown, Known under the other three answers
     style = client.get("/static/style.css").text
     assert "#second-row { grid-auto-flow: row; grid-template-columns: repeat(4, " in style
