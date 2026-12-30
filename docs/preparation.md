@@ -171,9 +171,10 @@ medians from the pilot book's ledger), the reader's pace `P` (30 minutes a secti
 of the reading log) and what the reader needs. With `chain(part, route)` the minutes of the
 longest chain of parts from `part` to the record:
 
-    ahead(part)  = lead + ceil(chain(part, batch) / P)          lead = 6 (the longest card lead)
+    ahead(part)  = written + ceil(chain(part, batch) / P) - ceil(chain(retelling, batch) / P)
     route(part, d): the cheapest route with d - 1 - 1 >= ceil(chain(part, route) / P), else the fastest
 
+`written` is the setting `sections_written_ahead`, 7: how far ahead the retelling may be started.
 A part is started for a section at most `ahead(part)` sections after the one being read;
 section `d` after it is made by batch (half price, no time limit) unless the reader would wait.
 The staggering falls out: the questions go one section deeper than the retelling (8 against 7),
@@ -182,7 +183,7 @@ counts as the sections its length makes). With today's numbers this is what the 
 replaced decided (`SECTIONS_AHEAD` 7, `DIRECT_WITHIN_SECTIONS` 2): the retelling up to 7
 sections ahead and directly within 2, the questions up to 8 and directly within 3; the ambiguity
 answers and records are direct within 2 (they were within 1: fractions of a cent, and safer).
-The card experiment's view of how far ahead the book is written (`rolling_origin.SECTIONS_AHEAD`)
+The learner model's view of how far ahead the book is written (`rolling_origin.SECTIONS_AHEAD`)
 is `ahead(retelling)`, 7.
 
 Each piece takes the route its own distance gives: with the reader at section 31, the questions

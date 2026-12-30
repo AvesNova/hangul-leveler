@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from leveler.lanes.settings import LaneSettings
 from leveler.preparation.books import AS_WRITTEN, RETOLD
 from leveler.preparation.parts import (
     AMBIGUITY,
@@ -77,9 +76,10 @@ def _ceilings() -> dict[str, float]:
 
 @dataclass(frozen=True)
 class PreparationSettings:
-    # Sections that must be ready after the one being read: the longest lead of a first card
-    # (the card experiment assigns a word to a section up to that many ahead, `assign_sections`)
-    lead_sections: int = max(LaneSettings().lead_sections)
+    # How far ahead a book is written: the furthest section after the one being read whose
+    # retelling may be started. The parts before the retelling are started as much earlier as
+    # they take (preparation/depth.py).
+    sections_written_ahead: int = 7
     # Sections the reader must never wait for: the next one
     reader_sections: int = 1
     reading_minutes_per_section: float = 30.0

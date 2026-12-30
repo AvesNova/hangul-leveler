@@ -4,26 +4,28 @@ One function of each part's time and cost, the reader's pace and what the reader
 `P` the reading minutes per section and `chain(part, route)` the minutes of the longest chain of
 parts from `part` to the record (`part` included, each part by `route`):
 
-    ahead(part)  = lead + ceil(chain(part, batch) / P)
+    ahead(part)  = written + ceil(chain(part, batch) / P) - ceil(chain(retelling, batch) / P)
     route(part, d): the cheapest route with  d - reader - 1 >= ceil(chain(part, route) / P),
                     else the fastest
 
-`ahead` is the furthest section after the one being read for which the part may be started: a
-part started there, with every part after it started as soon as its prerequisites are done, has
-the section ready `lead` sections ahead of the reader when the reader gets there, reading at
-`P` from the moment they open a section (when the decision is made). The cumulative chain is
-what makes this exact: the staggering `ahead(part) >= ahead(next) + ceil(time(part) / P)` holds
-up to the rounding, and no part is prepared further ahead than its chain needs. A section `d`
-after the one being read is made by the cheapest route that still has it ready for the reader
-(`reader` sections ahead) even when the reader is already at the end of the section they are on:
-the reader must never wait, while the experiment's lead may be reached a little late.
+`ahead` is the furthest section after the one being read for which the part may be started, and
+`written` (the setting `sections_written_ahead`) is that number for the retelling. The other
+parts follow from it: a part started at its depth, with every part after it started as soon as
+its prerequisites are done, has the section ready when one whose retelling was started at its own
+depth is, the reader reading at `P` from the moment they open a section (when the decision is
+made). The cumulative chain is what makes this exact: the staggering
+`ahead(part) >= ahead(next) + ceil(time(part) / P)` holds up to the rounding, and no part is
+prepared further ahead than its chain needs. A section `d` after the one being read is made by the
+cheapest route that still has it ready for the reader (`reader` sections ahead) even when the reader
+is already at the end of the section they are on: the reader must never wait, while the depth ahead
+may be reached a little late.
 
 Per-chapter parts (term list, break ratings) are asked of the chapter of the section at their
 depth: the chapter is their smallest step.
 
 With the settings' numbers this is what the constants it replaced decided: the retelling is
-started up to 7 sections ahead (lead 6 + 1) and made directly within 2; the next section's
-questions up to 8 ahead and directly within 3 (tests/test_preparation_depth.py).
+started up to 7 sections ahead and made directly within 2; the next section's questions up to 8
+ahead and directly within 3 (tests/test_preparation_depth.py).
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from __future__ import annotations
 import math
 from functools import cache
 
-from leveler.preparation.parts import PARTS, PREREQUISITES
+from leveler.preparation.parts import PARTS, PREREQUISITES, RETELLING
 from leveler.preparation.settings import BATCH, DIRECT, PreparationSettings
 
 ROUTES = (BATCH, DIRECT)
@@ -56,7 +58,10 @@ def _sections_of(minutes: float, settings: PreparationSettings) -> int:
 
 def ahead(part: str, settings: PreparationSettings) -> int:
     """The furthest section after the one being read for which `part` may be started."""
-    return settings.lead_sections + _sections_of(chain_minutes(part, BATCH, settings), settings)
+    chain, of_retelling = (
+        _sections_of(chain_minutes(which, BATCH, settings), settings) for which in (part, RETELLING)
+    )
+    return settings.sections_written_ahead + chain - of_retelling
 
 
 def route(part: str, distance: int, settings: PreparationSettings) -> str:

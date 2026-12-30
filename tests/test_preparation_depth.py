@@ -39,10 +39,13 @@ def test_the_parts_after_the_retelling_follow_it_and_the_parts_before_it_lead():
 
 def test_a_slower_part_or_a_faster_reader_prepares_further_ahead():
     slow = PreparationSettings(reading_minutes_per_section=10.0)
-    assert ahead(RETELLING, slow) == 6 + 3  # 28.3 minutes of chain at 10 per section
+    # the retelling is the setting's 7; the questions take 34 minutes to the end, 3 of 10 more
+    # than the retelling's 28.3 would, rounded up apart
+    assert ahead(RETELLING, slow) == 7
+    assert ahead(QUESTIONS, slow) == 7 + 4 - 3
     parts = dict(PreparationSettings().parts)
     parts[QUESTIONS] = PartCost(65.0, 2.0, 0.01, 0.02)
-    assert ahead(QUESTIONS, PreparationSettings(parts=parts)) == 6 + 4
+    assert ahead(QUESTIONS, PreparationSettings(parts=parts)) == 7 + 4 - 1
     # a section far enough ahead goes in a batch, the cheaper route in time
     assert route(QUESTIONS, 9, PreparationSettings(parts=parts)) == BATCH
     assert route(QUESTIONS, 5, PreparationSettings(parts=parts)) == DIRECT
