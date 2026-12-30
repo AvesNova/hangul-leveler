@@ -22,14 +22,11 @@ from leveler.app.settings import AppSettings
 from leveler.app.word_block import Step, WordBlocks
 from leveler.books.word_record import BY_MODEL, SectionRecord, save_record
 from leveler.lanes.assignment import Candidate
-from leveler.lanes.lead_time_analysis import check_log, first_meetings_from_reading
 from leveler.lanes.memory import review
 from leveler.lanes.state import read_events
 from leveler.learner.event_replay import QUIZ, observed_word, occasions
 from leveler.learner.observations import read_log
 from leveler.learner.quiz_session import QuizBank
-from leveler.learner.reading_events import read_reading_events
-from leveler.learner.reading_evidence import page_alignment
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.rewrite.run import write_book
 from leveler.scheduling.fsrs7 import Grade
@@ -263,7 +260,6 @@ def test_a_word_joined_to_another_stays_in_the_log_and_is_not_tracked(blocks):
     """The log as the conversion to data format 12 leaves it: the row of a tracked word that is
     one word with another now stands under `words_joined`, with the identity it had."""
     blocks.start(BOOK, 0)
-    health = check_log(read_events(blocks.log))
     tracked = list(blocks.state.words)
     events = read_events(blocks.log)
     assignment = next(event for event in events if event["kind"] == "assignment")
@@ -273,7 +269,6 @@ def test_a_word_joined_to_another_stays_in_the_log_and_is_not_tracked(blocks):
     write_log(blocks.log, events)
     blocks.loaded = None  # the server starts again on this log
     assert list(blocks.state.words) == tracked
-    assert check_log(read_events(blocks.log)) == health
 
     # the same row among the tracked words would be refused
     assignment["words"].append(row)
@@ -418,13 +413,3 @@ def test_a_reading_of_the_other_word_of_the_spelling_is_no_review_of_a_tracked_w
     assert of_snow["reading_time_is_estimated"] is True
     expected, _ = review(before[SNOW], Grade.GOOD, read_at, 0.80, 0.5)
     assert of_snow["memory_after"] == expected.to_dict()
-
-    # the lead-time look reads the same: the snow's first meeting is its own position, unopened
-    reader = homonyms.state.reader
-    meetings = first_meetings_from_reading(
-        read_reading_events(blocks.reading_log.path),
-        lambda shown: page_alignment(shown, reader.units_of_shown_page),
-    )
-    assert meetings[BOOK, 1, EYE].opened is True
-    assert meetings[BOOK, 1, SNOW].opened is False
-    assert meetings[BOOK, 1, SNOW].time > meetings[BOOK, 1, EYE].time

@@ -92,55 +92,6 @@ def _reading_summary(args: argparse.Namespace) -> None:
     print(format_interruptions(interruptions(events, lengths)))
 
 
-def _lead_time_look(args: argparse.Namespace) -> None:
-    from leveler.app.reader import Reader, revision
-    from leveler.app.settings import AppSettings
-    from leveler.app.word_block import LOG_FILE
-    from leveler.books.word_record import section_words
-    from leveler.lanes.lead_time_analysis import (
-        first_meetings_from_reading,
-        format_report,
-        lead_time_look,
-    )
-    from leveler.lanes.state import KIND_ASSIGNMENT, read_events
-    from leveler.learner.reading_events import read_reading_events
-    from leveler.learner.reading_evidence import page_alignment
-
-    reader_directory = args.private_repo / "reader"
-    lane_log = args.lane_log or reader_directory / LOG_FILE
-    reading_log = args.reading_log or reader_directory / "events.jsonl"
-    reader = Reader(AppSettings(private_repo=args.private_repo))
-
-    def first_meetings():
-        return first_meetings_from_reading(
-            read_reading_events(reading_log),
-            lambda shown: page_alignment(shown, reader.units_of_shown_page),
-        )
-
-    lane_events = read_events(lane_log)
-    index = reader.lexicon(revision(reader.settings.lexicon)).words
-    # a card word is compared as stored with the words of the records and of the pages read
-    index.require_canonical(
-        [
-            word["word"]
-            for event in lane_events
-            if event["kind"] == KIND_ASSIGNMENT
-            for word in event["words"]
-        ],
-        str(lane_log),
-    )
-
-    def recorded_words(book: str, chapter: int) -> frozenset[str] | None:
-        path = reader.books().get(book)
-        words = section_words(path, chapter) if path else None
-        return None if words is None else frozenset(map(index.canonical, words))
-
-    report = lead_time_look(lane_events, first_meetings, recorded_words)
-    print(format_report(report))
-    if args.json:
-        args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")
-
-
 def model_arguments(p: argparse.ArgumentParser) -> None:
     """The inputs of the current learner model, for every command that needs it."""
     p.add_argument("--observations", type=Path, default=observation_log_path())
@@ -194,17 +145,3 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     summary.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
     summary.add_argument("--book", help="Restrict to this book")
     summary.set_defaults(handler=_reading_summary)
-
-    look = learner_sub.add_parser(
-        "lead-time-look",
-        help="The look analysis of the card lead-time experiment (counts only before look 1)",
-    )
-    look.add_argument("--private-repo", type=Path, default=DATA_DIR / "external")
-    look.add_argument(
-        "--lane-log", type=Path, help="default: <private-repo>/reader/word_lanes.jsonl"
-    )
-    look.add_argument(
-        "--reading-log", type=Path, help="default: <private-repo>/reader/events.jsonl"
-    )
-    look.add_argument("--json", type=Path, help="also write the report as JSON here")
-    look.set_defaults(handler=_lead_time_look)

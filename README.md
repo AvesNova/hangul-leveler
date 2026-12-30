@@ -337,7 +337,7 @@ in blocks from the time a card was shown three times at most), its showings and 
 block, and the same numbers. Its `showings` counts the items the server knows were put on
 screen: up to the item the reader left on ("Later"), or the item on show when another block
 started. An item held ahead then was not shown, and the state drops it from the block
-(`Showing.withdrawn`), so it counts as no showing anywhere, the lead-time analysis included;
+(`Showing.withdrawn`), so it counts as no showing anywhere;
 a withdrawn extra item's word stays free to be drawn or assigned. An item held ahead that the
 page did show while the answer before it never reached the server also counts as not shown;
 and a block the server opened while the reader went on reading (the opening request was still

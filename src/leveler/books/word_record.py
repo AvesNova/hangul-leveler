@@ -331,10 +331,6 @@ class SectionRecord:
             data["counts"],
         )
 
-    def words(self) -> frozenset[str]:
-        """Every distinct word a position of the record is."""
-        return frozenset(unit.word for unit in self.units.values() if unit.word is not None)
-
 
 def record_file(book_path: Path, chapter: int) -> Path:
     """Where the record of section `chapter` of the book at `book_path` (its `book.md`) is."""
@@ -368,19 +364,6 @@ def load_record(book_path: Path, chapter: int, text_version: str) -> SectionReco
     if replaced.is_file():
         return SectionRecord.from_text(replaced.read_text(encoding="utf-8"))
     return None
-
-
-def section_words(book_path: Path, chapter: int) -> frozenset[str] | None:
-    """Every distinct word of the section's records: of its present text and of every earlier
-    text it has had (the kept records); None for a section without a record."""
-    kept = (book_path.parent / RECORDS_DIR / REPLACED_DIR).glob(f"{chapter:02d}.*.json")
-    records = [SectionRecord.from_text(path.read_text(encoding="utf-8")) for path in sorted(kept)]
-    present = stored_record(book_path, chapter)
-    if present is not None:
-        records.append(present)
-    if not records:
-        return None
-    return frozenset(word for record in records for word in record.words())
 
 
 def save_record(

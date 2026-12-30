@@ -27,7 +27,6 @@ from leveler.books.blocks import page_group_count
 from leveler.books.word_record import SectionRecord, save_record
 from leveler.lanes.assignment import Candidate
 from leveler.lanes.block import block_generator, draw_item_after, draw_next_item, recall_at
-from leveler.lanes.lead_time_analysis import check_log
 from leveler.lanes.memory import fuzz_delta, review
 from leveler.lanes.settings import LaneSettings
 from leveler.lanes.state import Block, LaneState, read_events
@@ -1211,8 +1210,6 @@ def test_an_item_held_ahead_is_no_showing_whichever_way_the_block_ends(blocks, a
     assert replaced["reason"] == "another_block_started" and replaced["showings"] == 1
     assert blocks.state.showings[step.next_item.showing].withdrawn
     assert not blocks.state.showings[step.item.showing].withdrawn
-    # the lead-time analysis reads the log as it is, and counts what was held and not shown
-    assert check_log(read_events(blocks.log))["items_held_ahead_never_shown"] == 3
     assert LaneState.from_log(blocks.log).showings == blocks.state.showings
 
 
@@ -2654,8 +2651,6 @@ def test_a_log_with_flags_loads_again_and_flags_change_no_state(blocks, app):
     blocks.loaded = rebuilt
     client.post("/reader/word-block/flag", json=flag_body(first, 2, flagged=False))
     assert len(logged(blocks, "item_flag")) == 3
-    # the lead-time look's reader of the log takes the file too
-    check_log(read_events(blocks.log))
 
 
 def test_the_page_keeps_what_it_sends_under_the_keys_of_its_reader(app):

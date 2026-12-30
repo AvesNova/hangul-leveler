@@ -14,7 +14,6 @@ from dictionary_tables import write_headwords
 from glossary_runs import activate_for_whole_book, write_active_run
 from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
-from leveler.app.word_candidates import WordCandidates
 from leveler.books.glossary.store import RunStore, glossary_dir
 from leveler.books.glossary.terms import KIND_INVENTED as TERM_INVENTED
 from leveler.books.glossary.terms import Term, TermList
@@ -122,7 +121,6 @@ def test_a_record_reads_back_from_its_stored_text_as_it_was_written():
         {word_id: unit.to_json()} for word_id, unit in RECORD.units.items()
     ]
     assert '"form": "눈사람"' in text
-    assert RECORD.words() == {"krdict:102", spelled("눈사람")}
     assert SNOWMAN.scored_words == ("krdict:102", spelled("사람"))  # a compound: its parts
     assert (SNOW_WORD.scored_words, SUBJECT_MARKER.scored_words) == (("krdict:102",), ())
 
@@ -507,10 +505,8 @@ def test_a_listed_invented_term_keeps_its_gloss_in_the_record_and_on_the_page(
     assert reader.rendered_chapter("book", 0)["units"][moth].gloss == "glow moth"
     # an invented word is no distinct word of the learner: no card can be made of it
     index = reader.lexicon(revision(reader.settings.lexicon)).words
-    card_words = WordCandidates(reader, lambda: None).words_of_sections(path, 0, 1)
-    assert "눈" in {index.headword(word) for word in card_words}
-    assert "루미나크" not in {index.headword(word) for word in card_words}
-    assert record.words() == card_words
+    words = {index.headword(unit.word) for unit in record.units.values() if unit.word}
+    assert "눈" in words and "루미나크" not in words
 
 
 def test_a_gloss_event_says_whether_a_description_was_shown():
