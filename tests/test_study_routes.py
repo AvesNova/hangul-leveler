@@ -110,16 +110,21 @@ def test_a_whole_block_runs_through_the_routes_and_says_why_it_ended(ready):
     assert (before["done_today_seconds"], before["commitment_seconds"]) == (0, 1800)
     step = ready.open(3).json()
     sent = {}  # showing -> the item as the page got it
+    held_with_left = []  # the seconds left at each reply that named the next item
     while not step["done"]:
         assert not step["preparing"] and step["end_message"] is None
         sent[step["item"]["showing"]] = step["item"]
         held = step["next"]
+        if held:
+            progress = step["progress"]
+            held_with_left.append(progress["chosen_seconds"] - progress["block_seconds"])
         previous = step["item"]["showing"]
         step = ready.answer(step)
         assert step["previous"]["item"]["showing"] == previous
         assert step["previous"]["responses"]["answer"] == FAIL
         if held and not step["done"]:
             assert step["item"] == held  # the page showed it already: it must stand
+    assert min(held_with_left) < 30  # the page is one item ahead near the end too
     assert step["end_reason"] in ENDS_BY_RULE
     assert step["end_message"] == END_MESSAGES[step["end_reason"]]
     shown = {line["item"]: line for line in ready.lines("item_shown")}

@@ -153,14 +153,65 @@ def test_a_block_ends_close_to_the_length_that_was_chosen(due, seed):
         assert actions["teach"] > 0
 
 
-def test_near_the_end_nothing_is_decided_before_the_answer():
+def test_near_the_end_the_next_item_is_decided_from_the_expected_answer():
     log = StudyLog()
     block = log.start(minutes=1)
     log.show("word 0")
-    assert decide(log, block).kind == WAIT
-    log.answer(block.on_show().id, PASS, seconds=59.5)
-    done = decide(log, block)
-    assert (done.kind, done.reason) == (END, "time_up")
+    # a test is expected to take 4 s, and another one may start with 2 s left
+    block.start["chosen_seconds"] = 6
+    held = decide(log, block)
+    assert (held.kind, held.action, held.seen["left_seconds"]) == (ITEM, "test", 2)
+    block.start["chosen_seconds"] = 5.9
+    assert (decide(log, block).kind, decide(log, block).reason) == (END, "time_up")
+    # that was by the expected seconds: the answer decides
+    log.answer(block.on_show().id, PASS, seconds=1)
+    assert decide(log, block).kind == ITEM
+    block.start["chosen_seconds"] = 2.9
+    assert (decide(log, block).kind, decide(log, block).reason) == (END, "time_up")
+
+
+@pytest.mark.parametrize("due", [0, 100])
+@pytest.mark.parametrize("seed", range(5))
+def test_with_slow_answers_one_item_at_most_starts_after_the_time_is_up(due, seed):
+    draws = random.Random(seed)
+    log = StudyLog()
+    for number in range(due):
+        log.card(f"card {number}", due_card(NOW))
+    block = log.start(minutes=5, seed=seed)
+    lengths = {}
+
+    def take(item):  # one answer in three is left open for longer than is counted
+        return lengths.setdefault(item.id, draws.choice([3, 6, 90]))
+
+    words = [*(f"new {n}" for n in range(100)), *(f"card {n}" for n in range(due))]
+    play(log, block, words, take, lambda _: draws.random() < 0.7)
+    spent, starts = 0.0, []
+    for item in block.items:
+        starts.append(spent)
+        spent += item.counted_seconds
+    assert all(item.done for item in block.items)
+    assert sum(start >= 300 for start in starts) <= 1
+    # two answers of 60 s, less what was left at the least when the last item was decided
+    before, last = (
+        FIRST_GUESS.test if item.action == "test" else FIRST_GUESS.card_showing
+        for item in block.items[-2:]
+    )
+    assert spent - 300 <= 120 - before - last / 2
+
+
+def test_a_slow_answer_to_the_last_but_one_item_is_followed_by_the_item_held():
+    log = StudyLog()
+    block = log.start(minutes=1)
+    block.start["chosen_seconds"] = 6
+    on_show = log.show("word 0")
+    held = decide(log, block)
+    item = log.show(held.word, held.action)
+    log.answer(on_show, PASS, seconds=60)
+    assert block.on_show().id == item  # it starts after the time is up, and nothing after it
+    assert (decide(log, block).kind, decide(log, block).reason) == (END, "time_up")
+    log.answer(item, PASS, seconds=60)
+    assert (decide(log, block).kind, decide(log, block).reason) == (END, "time_up")
+    assert block.seconds_spent() - 6 == 120 - FIRST_GUESS.test - FIRST_GUESS.test / 2
 
 
 # ---- cards that were started --------------------------------------------------------------------

@@ -75,8 +75,19 @@ A test that would send the word to the pool carries a coin flip, drawn before th
 in 10), and if the test is failed, the word is held back.
 
 One item ahead. The page holds the item after the one on show, which is decided before the answer to
-that one is known. Near the end the length of an answer decides whether there is a next item at all,
-so there nothing is decided ahead (`WAIT`).
+that one is known, up to the end of the block: left is then counted from the expected end of the
+item on show. When no item can start by that count (`END` with an item on show), nothing is held and
+the answer decides: a quick one can leave time for another item. Nor is anything held when there is
+no review and no new work to show (`WAIT`): the answer can bring some, as when a card is failed.
+
+How far a block runs over. An item held is shown however long the answer before it took. With a the
+seconds of that answer, u those expected of it and t those expected of the item held, the block had
+at least u + t / 2 seconds left when the item was decided. When answers take what is expected, a
+block runs over by at most t / 2. When the answer before is slow (a > u), the time can run out
+during it and the item held still follows: the block then runs over by the rest of one item and one
+whole item more. Nothing is decided ahead once the time is up, so at most one item starts after
+that. An answer counts for at most 60 seconds, so in counted seconds the block runs over by at most
+60 + 60 - u - t / 2.
 
 Every draw comes from generators seeded with the block's seed and the number of the item.
 """
@@ -104,7 +115,6 @@ from leveler.study.state import (
     ACTION_REVIEW,
     ACTION_TEACH,
     ACTION_TEST,
-    LONGEST_ANSWER_SECONDS,
     STANDING_HELD_BACK,
     STANDING_NEW,
     STANDING_POOL,
@@ -152,7 +162,8 @@ _CHOICE, _COIN, _NEW_WORK, FRONT_STREAM = range(4)
 @dataclass(frozen=True)
 class Decision:
     """`kind`: an item to show, `WAIT` (decide again after the answer to the item on show) or
-    `END` (`reason`: why)."""
+    `END` (`reason`: why); with an item on show, `END` says that by the time it is expected to
+    take none follows it."""
 
     kind: str
     reason: str | None = None
@@ -283,8 +294,6 @@ def next_item(
     if on_show is not None:
         if block.ahead() is not None:
             raise ValueError("an item is decided ahead already")
-        if left < LONGEST_ANSWER_SECONDS + seconds.card_showing:
-            return Decision(WAIT)
         on_show_takes = seconds.test if on_show.action == ACTION_TEST else seconds.card_showing
         left -= on_show_takes
         now += timedelta(seconds=on_show_takes)  # when the item decided here comes on screen

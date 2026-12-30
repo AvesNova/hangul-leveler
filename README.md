@@ -194,9 +194,11 @@ first-listed sense. Definitions and Examples below give the whole entry. No mode
 **The page** (`static/study_block.js`, and `static/study_block_flow.js`, tested with Node in
 `tests/js`) is told nothing about what an item is for. It shows at most one item beyond what the
 server has taken: the item held is shown at the tap, the answer goes out behind it, and an item
-answered before the reply to the answer before it came waits ("Saving…" after 0.3 seconds). The end
-of a block is never decided ahead. Answers, corrections (Back) and Stop wait in one ordered outbox in
-localStorage and are sent in order. A send counts as failed when the network fails, the server
+answered before the reply to the answer before it came waits ("Saving…" after 0.3 seconds). The next
+item is decided ahead up to the end of the block, from the seconds the item on show is expected to
+take, so a block can run over its length by the rest of a slow answer and one more item. The end
+itself is decided at the last answer, and the page waits for it. Answers, corrections (Back) and
+Stop wait in one ordered outbox in localStorage and are sent in order. A send counts as failed when the network fails, the server
 answers with an error of its own (5xx), or the whole reply is not there within 20 s; it is sent again
 after 1 s, doubling to 15 s, without limit, until the server takes or refuses it. The server takes a
 repeated one once. Flags have a queue of their own and hold
