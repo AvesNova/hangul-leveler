@@ -663,7 +663,9 @@ def test_cli_rewrite_ambiguity_defaults_to_haiku_with_the_schema(
     asked, fake = run_rewrite_ambiguity_cli(rewritten, lexicon_path, tmp_path, monkeypatch)
     assert asked == [("anthropic", "claude-haiku-5-5")]
     assert (AMBIGUITY_DEFAULT.provider, AMBIGUITY_DEFAULT.model) == asked[0]
-    assert fake.params == [call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA)]
+    (params,) = fake.params
+    params.pop("batch_slot")  # it goes on with paid work: a batch left waiting is collected
+    assert params == call_params(AMBIGUITY_DEFAULT, AMBIGUITY_SCHEMA)
     assert "1 batches recorded, 0 sections with nothing to ask, 0 failed" in capsys.readouterr().out
     (record,) = own_ambiguity_records(rewritten)
     assert record["settings"] == asdict(AMBIGUITY_DEFAULT)

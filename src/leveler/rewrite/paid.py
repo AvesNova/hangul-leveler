@@ -168,13 +168,18 @@ def reusing_paid_work() -> Iterator[None]:
     """Calls made inside the block answer a request from its directory's call log when the
     same request was answered there before this process started, and collect the batches an
     earlier process submitted and never read. For work that is started again after a crash; a
-    command run on purpose to get new answers must stay outside."""
+    command run on purpose to get new answers must stay outside. Inside another such block (a
+    command run as a step of the preparation, whose steps run side by side) the outer one
+    goes on."""
     global _paid_work
-    previous, _paid_work = _paid_work, {}
+    if _paid_work is not None:
+        yield
+        return
+    _paid_work = {}
     try:
         yield
     finally:
-        _paid_work = previous
+        _paid_work = None
 
 
 def paid_work_of(directory: Path) -> PaidWork | None:

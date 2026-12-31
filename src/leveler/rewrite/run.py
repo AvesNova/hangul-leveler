@@ -38,6 +38,7 @@ from .attempt import AS_WRITTEN_ATTEMPT
 from .difficulty import Budget, SectionScorer
 from .loop import Context, SectionResult, rewrite_section
 from .marks import CUE_TAP_SHARE, published
+from .mend import mend_quotes
 from .plan import PlanSettings
 from .planned import PlanArm
 from .prepared import fingerprint, load_preparation
@@ -309,7 +310,9 @@ def rewrite_sections(
             preparation,
         )
         cost = calls.budget.spent - spent_before + result.prepared_cost
-        record = section_record(result, budget, cost)
+        record = mend_quotes(calls, section_record(result, budget, cost), progress)
+        cost = calls.budget.spent - spent_before + result.prepared_cost
+        record["cost_usd"] = round(cost, 4)
         append_jsonl(path, record)
         done[section.id] = record
         previous = tuple(record["paragraphs"])

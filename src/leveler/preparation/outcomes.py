@@ -10,8 +10,10 @@ A line of a piece (a section, or a source chapter for the parts of a chapter):
     chapter     the source chapter's index (parts of a chapter)
     outcome     "failed", "made_without_model" (a record made by the code alone because the
                 model's could not be had: its cost limit was reached or the call failed for good),
-                or "nothing_to_ask" (an ambiguity pass found no ambiguous term of the active list
-                in the section, so it has no answers to store; `source_run`: that list)
+                "incomplete" (the artefact was made and is used, with something missing: the
+                reason says what), or "nothing_to_ask" (an ambiguity pass found no ambiguous
+                term of the active list in the section, so it has no answers to store;
+                `source_run`: that list)
     kind        of a failure (preparation/retry.py): free, possibly_paid, permanent or ceiling
     reason      the error, in a line
     charged_usd of a possibly paid failure: what it is counted as having cost (no reply came,
@@ -22,7 +24,8 @@ A line of a piece (a section, or a source chapter for the parts of a chapter):
 
 A line of the book: "network_down" (the provider's requests fail; `provider`) when the waiting
 for the network begins, "network_back" (`provider`, `tries`: the probes it took) when it ends,
-and "cleared" (`leveler prepare retry`: the owner asks to try again what stopped).
+and "cleared" (`leveler prepare retry`: the owner asks to try again what stopped, and has seen
+what is incomplete).
 
 Only what the stored artefacts cannot show is written here: a part whose artefact exists is
 done whatever this file says (states.py), so a line can never make a finished part look failed,
@@ -40,11 +43,12 @@ from leveler.stored import append_jsonl, read_jsonl
 OUTCOMES_FILE = "outcomes.jsonl"
 FAILED = "failed"
 MADE_WITHOUT_MODEL = "made_without_model"
+INCOMPLETE = "incomplete"
 NETWORK_DOWN = "network_down"
 NETWORK_BACK = "network_back"
 CLEARED = "cleared"
 NOTHING_TO_ASK = "nothing_to_ask"
-PIECE_OUTCOMES = (FAILED, MADE_WITHOUT_MODEL, NOTHING_TO_ASK)
+PIECE_OUTCOMES = (FAILED, MADE_WITHOUT_MODEL, INCOMPLETE, NOTHING_TO_ASK)
 BOOK_OUTCOMES = (NETWORK_DOWN, NETWORK_BACK, CLEARED)
 REASON_CHARACTERS = 500  # the most of an error's text kept
 

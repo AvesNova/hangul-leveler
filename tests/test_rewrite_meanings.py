@@ -27,6 +27,7 @@ from leveler.books.word_record import (
     stored_record,
 )
 from leveler.errors import Refusal
+from leveler.preparation.outcomes import INCOMPLETE, read_outcomes
 from leveler.rewrite import meanings as meanings_module
 from leveler.rewrite import roles
 from leveler.rewrite.meanings import (
@@ -41,6 +42,7 @@ from leveler.rewrite.meanings import (
     WordAnswer,
     batches,
     candidate_description,
+    missing_explanations,
     numbered_items,
     passage_text,
     recorded_units,
@@ -51,7 +53,13 @@ from leveler.rewrite.meanings import (
     write_section_record,
     write_words,
 )
-from leveler.rewrite.providers import PERMANENT, FakeProvider, ProviderError, content_text
+from leveler.rewrite.providers import (
+    PERMANENT,
+    Completion,
+    FakeProvider,
+    ProviderError,
+    content_text,
+)
 from leveler.rewrite.roles import Calls
 from leveler.text import tags
 from leveler.text.analyser import Candidate, Morph, Unit
@@ -507,9 +515,9 @@ def test_a_letter_settles_the_distinct_word(tmp_path):
     ("answer", "asked", "not_offered"),
     [
         ({"entry": "none"}, 1, 0),  # the dictionary has no other word of that form to offer
-        ({}, 2, 0),
-        ({"entry": "c"}, 2, 2),
-        ({"entry": "A)"}, 2, 2),
+        ({}, 3, 0),
+        ({"entry": "c"}, 3, 3),
+        ({"entry": "A)"}, 3, 3),
     ],
 )
 def test_without_an_offered_letter_the_word_stays_the_most_basic_one_and_keeps_its_meaning(
@@ -814,6 +822,79 @@ def section_record(tmp_path, label, units=None, **options):
     )
 
 
+EMPTY = json.dumps({"words": [], "explanations": []})
+UNUSABLE = {  # replies that leave every unit of a call without an answer
+    "missing": EMPTY,
+    "broken": '{"words": [{"number": 1, "mea',
+    "cut off": Completion('{"words": [', "m", "max_tokens", {}),
+}
+
+
+def unusable_first(reply, rounds: int, asked: list[str]):
+    """A model whose first `rounds` replies to each of the two calls are `reply`; `asked` gets
+    the system prompt of every call."""
+
+    def model(system, messages):
+        asked.append(system)
+        return reply if asked.count(system) <= rounds else section_model("late")(system, messages)
+
+    return model
+
+
+def record_from(calls: Calls, units: dict):
+    return write_section_record(
+        calls, DICTIONARY, DEFAULT_LANGUAGES, "a" * 16, SNOWY, units, "test"
+    )
+
+
+@pytest.mark.parametrize("reply", UNUSABLE.values(), ids=UNUSABLE)
+@pytest.mark.parametrize("rounds", [1, 2])
+def test_an_unusable_reply_is_asked_again_like_a_missing_answer(tmp_path, reply, rounds):
+    asked: list[str] = []
+    units = {k: unit for k, unit in snowy_units().items() if k != "0:4"}  # no lettered word
+    record = record_from(fake_calls(tmp_path, unusable_first(reply, rounds, asked)), units)
+    assert all(unit.meaning.endswith(" late") for unit in record.units.values())
+    assert missing_explanations(record) is None
+    assert Counter(asked) == {words_system(DEFAULT_LANGUAGES): rounds + 1,
+                              GRAMMAR_SYSTEM: rounds + 1}  # fmt: skip
+
+
+def test_a_name_first_answered_in_the_second_round_is_still_taken_as_a_name(tmp_path):
+    rounds = []
+    answer = glosser(for_written({"토리나": {"kind": "name"}}), rounds)
+
+    def model(system, messages):
+        reply = answer(system, messages)
+        return reply if len(rounds) > 1 else UNUSABLE["broken"]
+
+    entries, _ = recorded(tmp_path, DICTIONARY, VISITOR, visitor_units(), model)
+    assert entries["0:0"].kind == KIND_NAME
+
+
+def test_a_ceiling_reached_after_the_first_round_keeps_the_answers_there_are(tmp_path):
+    def model(system, messages):
+        entries = [{"number": 1, "meaning": "child"}]
+        return Completion(json.dumps({"words": entries}), "m", "end_turn", {"cost_usd": 0.1})
+
+    calls = fake_calls(tmp_path, model)
+    calls.budget = SpendCeiling(0.15)  # room for one call
+    answers, _ = write_words(calls, NO_DICTIONARY, DEFAULT_LANGUAGES, PARAGRAPHS, UNITS, "test")
+    assert answers["0:0"].meaning == "child" and answers["0:4"].meaning is None
+    assert calls.budget.spent == pytest.approx(0.1)
+
+
+def test_a_form_of_address_is_not_counted_as_lacking_an_explanation(tmp_path):
+    units = snowy_units()
+    title = units["0:2"]
+    resolved = replace(title.resolved, unit=replace(title.resolved.unit, is_title=True))
+    units["0:2"] = title._replace(resolved=resolved, kind=tags.KIND_TITLE)
+    record = section_record(tmp_path, "first", units)
+    assert record.units["0:2"].title and record.units["0:2"].meaning is None
+    assert record.counts["forms_of_address"] == 1
+    assert record.counts["grammar_without_explanation"] == 0
+    assert missing_explanations(record) is None
+
+
 def meanings_of(record) -> dict[str, str | None]:
     return {word_id: unit.meaning for word_id, unit in record.units.items()}
 
@@ -931,6 +1012,58 @@ def test_the_meanings_command_writes_a_texts_record_once(
     assert "chapter 0: its text has its record" in capsys.readouterr().out
     assert len(command.asked) == calls_made
     assert (command.file.read_bytes(), command.file.stat().st_mtime_ns) == stored
+
+
+def test_the_meanings_command_run_again_after_a_failure_pays_for_each_batch_once(
+    tmp_path, lexicon_path, monkeypatch
+):
+    command = MeaningsCommand(tmp_path, lexicon_path, monkeypatch)
+    command.book.write_text("# 장\n\n아이가 학교에 갔다. 엄마가 웃었다.", encoding="utf-8")
+    monkeypatch.setattr(meanings_module, "batches", lambda items: batches(items, size=2))
+    broken = [True]
+    paid: list[tuple[str, str]] = []  # (system prompt, units) of every call answered
+
+    def reply(system, messages):
+        units = content_text(messages[-1]["content"]).split("<units>")[1]
+        if broken[0] and system != GRAMMAR_SYSTEM and "Sentence 2" in units:
+            raise ProviderError("overloaded", PERMANENT)
+        paid.append((system, units))
+        return section_model("first")(system, messages)
+
+    monkeypatch.setattr(command, "reply", reply)
+    with pytest.raises(ProviderError, match="overloaded"):
+        command.run()  # two batches of words, the second fails
+    before = len(paid)
+    assert before and not command.file.exists()
+
+    broken[0] = False
+    command.run()
+    assert len(paid) == before + 1 and len(set(paid)) == len(paid)
+    assert all(unit.meaning is not None for unit in stored_record(command.book, 0).units.values())
+
+    command.run("--remake")  # new answers on purpose: every batch is asked again
+    assert len(paid) == 2 * (before + 1)
+
+
+@pytest.mark.parametrize("reply", UNUSABLE.values(), ids=UNUSABLE)
+def test_explanations_missing_after_three_rounds_are_noted_and_the_record_is_kept(
+    tmp_path, lexicon_path, monkeypatch, capsys, reply
+):
+    command = MeaningsCommand(tmp_path, lexicon_path, monkeypatch)
+    info = {"source_book": "source", "run": "reading", "sections": [{"id": "ch00-s01-x"}]}
+    (command.book.parent / "rewrite.json").write_text(json.dumps(info), encoding="utf-8")
+    asked: list[str] = []
+    monkeypatch.setattr(command, "reply", unusable_first(reply, 99, asked))
+    command.run()
+    assert Counter(asked) == {words_system(DEFAULT_LANGUAGES): 3, GRAMMAR_SYSTEM: 3}
+    record = stored_record(command.book, 0)
+    assert record.model == DEFAULT_GLOSSER.model
+    assert all(unit.meaning is None for unit in record.units.values())
+    (line,) = read_outcomes(command.private, "source")
+    assert (line["part"], line["section"], line["outcome"]) == ("record", "ch00-s01-x", INCOMPLETE)
+    assert (
+        line["reason"] == missing_explanations(record) and line["reason"] in capsys.readouterr().err
+    )
 
 
 def test_the_meanings_command_remakes_a_record_only_when_told_and_says_what_changed(

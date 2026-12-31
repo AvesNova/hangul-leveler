@@ -370,8 +370,8 @@ later models can learn timing and forgetting.
   difficulty counts.
 - **Contextual analysis** is the per-word record (§2): when a section's text is ready, the words
   are checked against the dictionary's candidates and given their meaning here, in batches of about
-  150 units (`meanings.BATCH_UNITS`) with a second round for those skipped or still open; the job
-  of each grammar piece is asked the same way. No per-word human approval. A section whose record cannot be had
+  150 units (`meanings.BATCH_UNITS`) with up to two more rounds for those skipped, unreadable or
+  still open; the job of each grammar piece is asked the same way. No per-word human approval. A section whose record cannot be had
   from the model gets one without it (`docs/preparation.md`, "Ready"), and its popups show the
   dictionary meanings.
 - **Page difficulty** uses the predicted understanding probability `p_i` for each occurrence.
@@ -679,16 +679,14 @@ its breaks are rated. A failed preparation is noted with its kind and tried agai
    went missing and the paragraphs that are speech in the source and lost their quotation marks
    (the source paragraph has a double quotation mark and the retelling's has none, or leaves a
    different number of speeches open; code only reports them, the rewriter puts them back).
-   Sections written before that check lost some marks: `leveler rewrite mend-quotes BOOK`
-   (`--list` only prints them) asks the rewriter, one call per section, for the lost paragraphs
-   with the marks put back (`rewrite/mend.py`). Code only checks the reply as a whole (the same
-   paragraph numbers, and the same text once double quotation marks are removed from both) and
-   takes it whole or rejects it whole; it never puts a mark back itself. Only sections from two after
-   the greatest chapter the reader has been shown may change (the reader fetches the next one
-   ahead). Each mended section gets a new line in
-   `sections.jsonl` (a `mend` attempt and a `mended` entry), the book is republished and the
-   mended sections' per-word records are written again (the record of the replaced text is kept
-   under `words/replaced/`, for the pages shown from it).
+   Before a finished section is stored and published, code checks the marks once more; if any
+   are missing, the rewriter is asked, at most twice (`mend.MEND_CALLS`, inside the retelling's
+   ceiling), for the lost paragraphs with the marks put back (`rewrite/mend.py`). Code only
+   checks the reply as a whole (the same paragraph numbers, and the same text once double
+   quotation marks are removed from both) and takes it whole or rejects it whole; it never puts a
+   mark back itself. The record keeps what was done (a `mend` attempt and a `mended` entry). A
+   section still without some marks, or with another number of paragraphs than the source (so the
+   marks cannot be compared), is published all the same and shown on the home page.
    `natural` writes every paragraph again as Korean
    prose (the editor's role, without the source or the reader's level) and takes a new
    paragraph only when it costs the reader no more than a small margin of expected taps; a

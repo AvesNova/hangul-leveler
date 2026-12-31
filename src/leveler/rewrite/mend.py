@@ -1,10 +1,11 @@
-"""Mending quotation marks a retelling lost, in sections already written and published.
+"""Mending quotation marks a retelling lost, before the section is stored and published.
 
 `planned.paragraphs_that_lost_quotes` finds the paragraphs that are speech in the source but
-whose retelling has lost a mark. One model call per section gives those paragraphs back with
-the marks put in; code only checks the reply as a whole (`reply_problem`) and takes it whole or
-not at all. Code never puts a mark back itself and never picks between versions paragraph by
-paragraph.
+whose retelling has lost a mark. A model call gives those paragraphs back with the marks put in,
+at most `MEND_CALLS` times; code only checks the reply as a whole (`reply_problem`) and takes it
+whole or not at all. A section still without some, or whose paragraphs cannot be compared with
+the source's, is published all the same and noted for the home page. Code never puts a mark back
+itself and never picks between versions paragraph by paragraph.
 
 The prompt lives here, not in prompts.py: `prompts.PROMPT_VERSION` and the fingerprints of
 prepared sections hash only the constants they list, so this one changes neither.
@@ -12,19 +13,19 @@ prepared sections hash only the constants they list, so this one changes neither
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from leveler.books.glossary.calls import CostCeilingReached
-from leveler.stored import append_jsonl
+from leveler.preparation.outcomes import INCOMPLETE, note_outcome
+from leveler.preparation.parts import RETELLING
 
 from .planned import paragraphs_that_lost_quotes
-from .roles import REWRITER, Calls
-from .run import SECTIONS_FILE, read_records
+from .roles import REWRITER, Calls, ReplyCutOff
 
-MEND_DIRECTORY = "mend-quotes"
+MEND_CALLS = 2  # the most calls for one section
 MENDED_WHAT = "quotation marks"
 MEND_ATTEMPT_KIND = "mend"
 DOUBLE_QUOTES = '“”"'
@@ -154,78 +155,57 @@ def mended_record(record: dict, paragraphs: list[str], now: datetime | None = No
     }
 
 
-def candidate_ids(published_ids: Sequence[str], greatest_shown: int | None) -> list[str]:
-    """The published sections the reader's device cannot hold yet: those from two after the
-    greatest shown chapter (all when the book was never shown). The section right after a shown
-    one is left alone because the reader fetches it ahead (reader.js), and a section's text
-    must not change under a copy the device already has."""
-    first = 0 if greatest_shown is None else greatest_shown + 2
-    return list(published_ids[first:])
-
-
-@dataclass
-class MendOutcome:
-    mended: list[str] = field(default_factory=list)  # section ids with a new record line
-    rejected: list[str] = field(default_factory=list)  # section ids whose reply was rejected
-    uncomparable: list[str] = field(default_factory=list)
-    stopped: str | None = None  # the cost ceiling, when it ended the work
-    still_lost: dict[str, int] = field(default_factory=dict)  # per mended section
-
-
-def mend_sections(
-    calls: Calls,
-    run_dir: Path,
-    section_ids: Sequence[str],
-    list_only: bool,
-    outcome: MendOutcome,
-    say: Callable[[str], None] = print,
-) -> None:
-    """Mend each section of `section_ids`, in order, that has paragraphs without their quotation
-    marks: one call each, the reply taken whole or rejected whole. With `list_only` nothing is
-    called or written. Each new record is appended to the run's sections file at once, and
-    `outcome` is filled as the work goes, so that a failure midway still says what was done."""
-    path = run_dir / SECTIONS_FILE
-    records = read_records(path)
-    for section_id in section_ids:
-        record = records[section_id]
-        try:
-            lost = paragraphs_that_lost_quotes(record["source"], record["paragraphs"])
-        except ValueError as error:
-            say(f"{section_id}: cannot be compared ({error})")
-            outcome.uncomparable.append(section_id)
-            continue
+def mend_quotes(calls: Calls, record: dict, say: Callable[[str], None]) -> dict:
+    """The finished section's record with its lost quotation marks put back, as far as at most
+    `MEND_CALLS` calls do it, each asked for the paragraphs still without theirs and its reply
+    taken whole or rejected whole. The record as it was when nothing is lost, the paragraphs
+    cannot be compared or no reply can be used. A cost ceiling reached ends the calls, not the
+    section."""
+    for _ in range(MEND_CALLS):
+        if len(record["source"]) != len(record["paragraphs"]):
+            return record
+        lost = paragraphs_that_lost_quotes(record["source"], record["paragraphs"])
         if not lost:
-            continue
-        say(f"{section_id}: paragraphs {[index + 1 for index in lost]} lost quotation marks")
-        if list_only:
-            continue
-        messages = [
-            {
-                "role": "user",
-                "content": mend_message(record["source"], record["paragraphs"], lost),
-            }
-        ]
+            return record
+        section_id = record["id"]
+        say(f"  {section_id}: paragraphs {[index + 1 for index in lost]} lost quotation marks")
+        content = mend_message(record["source"], record["paragraphs"], lost)
+        messages = [{"role": "user", "content": content}]
         try:
             reply = calls.json(REWRITER, MEND_SYSTEM, messages, section_id, MEND_SCHEMA)
         except CostCeilingReached as error:
-            outcome.stopped = str(error)
-            say(f"stopped: {error}")
-            break
+            say(f"  {section_id}: marks not asked for: {error}")
+            return record
+        except (ReplyCutOff, json.JSONDecodeError) as error:
+            say(f"  {section_id}: the reply cannot be read: {error}")
+            continue
         problem = reply_problem(reply, record["paragraphs"], lost)
         if problem is not None:
-            say(f"{section_id}: reply rejected, nothing changed: {problem}")
-            outcome.rejected.append(section_id)
+            say(f"  {section_id}: reply rejected, nothing changed: {problem}")
             continue
         paragraphs = apply_reply(record["paragraphs"], reply)
-        if paragraphs == record["paragraphs"]:
-            say(f"{section_id}: the reply changed nothing")
-            continue
-        new = mended_record(record, paragraphs)
-        append_jsonl(path, new)
-        outcome.mended.append(section_id)
-        remaining = new["mended"][-1]["still_without_quotes"]
-        outcome.still_lost[section_id] = len(remaining)
-        say(
-            f"{section_id}: {len(new['mended'][-1]['paragraphs'])} paragraphs mended, "
-            f"{len(remaining)} still listed"
-        )
+        if paragraphs != record["paragraphs"]:
+            record = mended_record(record, paragraphs)
+    return record
+
+
+def lost_quotes(record: dict) -> str | None:
+    """What is wrong with the quotation marks of a finished section, in words; None: nothing."""
+    try:
+        lost = paragraphs_that_lost_quotes(record["source"], record["paragraphs"])
+    except ValueError as error:
+        return str(error)
+    if not lost:
+        return None
+    return f"paragraphs {[index + 1 for index in lost]} lack quotation marks the source has"
+
+
+def note_lost_quotes(private_repo: Path, source_book: str, records: Sequence[dict]) -> None:
+    """Note each section of `records`, about to be published, whose quotation marks are missing
+    or cannot be compared as incomplete in the book's outcomes: the home page tells of it."""
+    for record in records:
+        reason = lost_quotes(record)
+        if reason is not None:
+            note_outcome(
+                private_repo, source_book, RETELLING, INCOMPLETE, reason, section=record["id"]
+            )

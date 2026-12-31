@@ -3,7 +3,8 @@
 status  the state of every part of the book's sections (states.py), no model call
 check   start the work due now (work.check), each as a detached `prepare work`
 work    do one work item (work.do_work), then check: what is due after it starts
-retry   try again what stopped for a permanent failure (a line "cleared" in the outcomes)
+retry   try again what stopped for a permanent failure, and take away the messages of what is
+        incomplete (a line "cleared" in the outcomes)
 """
 
 from __future__ import annotations
@@ -74,7 +75,9 @@ def format_status(status: BookStatus) -> str:
         counted = ", ".join(f"{state} {count}" for state, count in states.items()) or "none"
         lines.append(f"  {part:<10} {unit:<9} {counted}")
     without_model = sum(
-        section.parts[RECORD].reason is not None and section.parts[RECORD].state == DONE
+        section.parts[RECORD].reason is not None
+        and section.parts[RECORD].state == DONE
+        and not section.parts[RECORD].incomplete
         for section in status.sections
     )
     if without_model:

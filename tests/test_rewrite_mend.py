@@ -1,27 +1,21 @@
-"""`rewrite mend-quotes`: lost quotation marks put back into unread sections, with a fake model."""
+"""Lost quotation marks put back into a finished section (rewrite/mend.py), with a fake model."""
 
-import argparse
 import json
-import re
-from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
-from call_logs import logged_calls
-from leveler.books.rewritten import REWRITE_FILE
-from leveler.preparation.locks import working_on
-from leveler.preparation.parts import RETELLING
-from leveler.rewrite import cli, mend, roles
-from leveler.rewrite import library as library_module
-from leveler.rewrite.ahead import greatest_shown_chapter
-from leveler.rewrite.mend import apply_reply, candidate_ids, mended_record, reply_problem
-from leveler.rewrite.providers import FakeProvider
-from leveler.rewrite.run import SECTIONS_FILE, read_records
-from leveler.stored import append_jsonl
-from test_reading_log import shown_event
+from leveler.books.glossary.calls import Budget
+from leveler.rewrite.mend import (
+    MEND_SYSTEM,
+    apply_reply,
+    lost_quotes,
+    mend_quotes,
+    mended_record,
+    reply_problem,
+)
+from leveler.rewrite.providers import Completion, FakeProvider
+from leveler.rewrite.roles import Calls, roles_with
 
-BOOK = "story"
 SPOKEN_SOURCE = "“안녕, 친구.” 민지가 말했다."
 SPOKEN_LOST = "안녕, 친구. 민지가 말했다."
 SPOKEN_MENDED = "“안녕, 친구.” 민지가 말했다."
@@ -63,19 +57,6 @@ def test_a_malformed_reply_is_rejected():
     assert reply_problem({"paragraphs": [{"paragraph": "1", "text": "x"}]}, [SPOKEN_LOST], [0])
 
 
-def test_the_greatest_shown_chapter_is_not_the_latest(tmp_path):
-    path = tmp_path / "events.jsonl"
-    for book, chapter, day in [("a-rewrite", 4, 3), ("a-rewrite", 2, 5), ("b-rewrite", 9, 6)]:
-        shown = shown_event(book=book, chapter=chapter, time=datetime(2026, 12, day, tzinfo=UTC))
-        path.open("a").write(shown.model_dump_json(exclude_none=True) + "\n")
-    assert greatest_shown_chapter(path, "a-rewrite") == 4
-    assert greatest_shown_chapter(path, "never") is None
-    assert greatest_shown_chapter(tmp_path / "missing.jsonl", "a-rewrite") is None
-    assert candidate_ids(["a", "b", "c"], 0) == ["c"]  # "b" may be on the device already
-    assert candidate_ids(["a", "b"], None) == ["a", "b"]
-    assert candidate_ids(["a", "b", "c"], 1) == []
-
-
 def _record(number: int, source: list[str], paragraphs: list[str]) -> dict:
     attempt = {"kind": "draft", "paragraphs": paragraphs, "rate": 1.0}
     return {
@@ -106,124 +87,58 @@ def test_a_mended_record_keeps_everything_and_adds_the_mend():
     assert len(again["mended"]) == 2 and old["paragraphs"] == [PLAIN, SPOKEN_LOST]
 
 
-class Setup:
-    """A private repo whose book has four published sections: the first shown to the reader,
-    the second not shown but perhaps fetched ahead by the device, the third and fourth unread.
-    The first three have a lost mark."""
-
-    def __init__(self, tmp_path, monkeypatch, shown_chapter: int | None = 0):
-        self.repo = tmp_path / "repo"
-        self.books = self.repo / "books"
-        (self.books / f"{BOOK}-rewrite").mkdir(parents=True)
-        self.run_dir = self.repo / "rewrites" / BOOK / "reading"
-        self.run_dir.mkdir(parents=True)
-        self.records = [
-            _record(0, [SPOKEN_SOURCE], [SPOKEN_LOST]),  # lost, but shown to the reader
-            _record(1, [SPOKEN_SOURCE], [SPOKEN_LOST]),  # lost, but perhaps on the device
-            _record(2, [PLAIN, SPOKEN_SOURCE], [PLAIN, SPOKEN_LOST]),
-            _record(3, [PLAIN], [PLAIN]),
-        ]
-        for record in self.records:
-            append_jsonl(self.run_dir / SECTIONS_FILE, record)
-        info = {"source_book": BOOK, "run": str(self.run_dir), "sections": []}
-        info["sections"] = [{"id": r["id"], "title": r["title"]} for r in self.records]
-        self.book_dir = self.books / f"{BOOK}-rewrite"
-        (self.book_dir / REWRITE_FILE).write_text(json.dumps(info), encoding="utf-8")
-        if shown_chapter is not None:
-            log = self.repo / "reader" / "events.jsonl"
-            log.parent.mkdir()
-            event = shown_event(book=f"{BOOK}-rewrite", chapter=shown_chapter)
-            log.write_text(event.model_dump_json(exclude_none=True) + "\n", encoding="utf-8")
-        self.reply = self.puts_the_marks_back
-        self.model_calls: list[str] = []
-        books = self.books
-
-        class FakeLibrary:
-            def __init__(self, settings):
-                self.settings = settings
-                self.reader = SimpleNamespace(books_dir=books)
-
-        monkeypatch.setattr(library_module, "Library", FakeLibrary)
-        monkeypatch.setattr(
-            roles, "make_provider", lambda name, model, **o: FakeProvider(model, fn=self._reply)
-        )
-
-    def puts_the_marks_back(self, calls: list[str]) -> dict:
-        """A model that quotes the speech of every paragraph it is asked about."""
-        asked = re.findall(r'<paragraph number="(\d+)">', calls[-1])
-        return {"paragraphs": [_entry(int(number), SPOKEN_MENDED) for number in asked]}
-
-    def _reply(self, system, messages):
-        assert system == mend.MEND_SYSTEM
-        self.model_calls.append(messages[0]["content"])
-        return json.dumps(self.reply(self.model_calls))
-
-    def run(self, *extra: str) -> None:
-        parser = argparse.ArgumentParser()
-        cli.add_parser(parser.add_subparsers())
-        args = parser.parse_args(
-            ["rewrite", "mend-quotes", BOOK, "--private-repo", str(self.repo), *extra]
-        )
-        args.handler(args)
-
-    def lines(self) -> list[dict]:
-        text = (self.run_dir / SECTIONS_FILE).read_text(encoding="utf-8")
-        return [json.loads(line) for line in text.splitlines()]
+def _mend(tmp_path, replies: list, source: list[str], paragraphs: list[str], max_cost=None):
+    """The record of a finished section after `mend_quotes` with a model that gives `replies` in
+    order, and the model's provider."""
+    script = [
+        reply
+        if isinstance(reply, Completion)
+        else Completion(json.dumps({"paragraphs": reply}), "m", "end_turn", {"cost_usd": 0.1})
+        for reply in replies
+    ]
+    provider = FakeProvider(script=script)
+    calls = Calls(roles_with({}), tmp_path, Budget(max_cost), lambda settings: provider)
+    record = mend_quotes(calls, _record(0, source, paragraphs), lambda message: None)
+    return record, provider
 
 
-def test_an_unread_section_is_mended_and_the_book_republished(tmp_path, monkeypatch, capsys):
-    setup = Setup(tmp_path, monkeypatch)
-    setup.run()
-    lines = setup.lines()
-    assert len(lines) == 5  # earlier lines stay; sections 0 and 1 are not touched
-    assert lines[4]["id"] == setup.records[2]["id"] and lines[4]["mended"][0]["paragraphs"] == [1]
-    assert lines[4]["attempts"][-1]["kind"] == "mend"
-    records = read_records(setup.run_dir / SECTIONS_FILE)
-    for untouched in setup.records[:2]:
-        assert records[untouched["id"]]["paragraphs"] == [SPOKEN_LOST]
-    book = (setup.book_dir / "book.md").read_text(encoding="utf-8")
-    assert book.count(SPOKEN_MENDED) == 1
-    assert book.replace(SPOKEN_MENDED, "").count(SPOKEN_LOST) == 2  # sections 0 and 1
-    assert len(setup.model_calls) == 1
-    assert '<paragraph number="2">' in setup.model_calls[0]
-    assert SPOKEN_SOURCE in setup.model_calls[0] and SPOKEN_LOST in setup.model_calls[0]
-    # its record is of the old text: the preparation makes it again
-    assert "records are made again by the preparation" in capsys.readouterr().out
-    assert logged_calls(setup.run_dir / mend.MEND_DIRECTORY)
+def test_a_lost_mark_is_put_back_by_one_call(tmp_path):
+    record, provider = _mend(
+        tmp_path, [[_entry(2, SPOKEN_MENDED)]], [PLAIN, SPOKEN_SOURCE], [PLAIN, SPOKEN_LOST]
+    )
+    assert record["paragraphs"] == [PLAIN, SPOKEN_MENDED] and len(record["mended"]) == 1
+    assert lost_quotes(record) is None
+    ((system, messages),) = provider.calls
+    assert system == MEND_SYSTEM and '<paragraph number="2">' in messages[0]["content"]
+    assert '<paragraph number="1">' not in messages[0]["content"]
 
 
-def test_no_mend_while_the_book_is_being_retold(tmp_path, monkeypatch):
-    setup = Setup(tmp_path, monkeypatch)
-    with working_on(setup.repo, BOOK, RETELLING, ["ch00-s09-x"]) as held:
-        assert held
-        with pytest.raises(SystemExit, match="is being retold"):
-            setup.run()
-    assert setup.model_calls == []
+@pytest.mark.parametrize(
+    "unusable",
+    [
+        [_entry(1, SPOKEN_MENDED.replace("친구", "동무"))],  # changes a word: rejected whole
+        [_entry(1, SPOKEN_LOST)],  # changes nothing
+        Completion('{"paragraphs": [', "m", "end_turn", {}),
+        Completion('{"paragraphs": [', "m", "max_tokens", {}),
+    ],
+)
+def test_an_unusable_reply_is_asked_again_once(tmp_path, unusable):
+    good = [_entry(1, SPOKEN_MENDED)]
+    record, provider = _mend(tmp_path, [unusable, good], [SPOKEN_SOURCE], [SPOKEN_LOST])
+    assert record["paragraphs"] == [SPOKEN_MENDED] and len(provider.calls) == 2
+    record, provider = _mend(tmp_path, [unusable], [SPOKEN_SOURCE], [SPOKEN_LOST])
+    assert record["paragraphs"] == [SPOKEN_LOST] and len(provider.calls) == 2
+    assert "paragraphs [1] lack quotation marks" in lost_quotes(record)
 
 
-def test_a_rejected_reply_changes_nothing_and_exits_nonzero(tmp_path, monkeypatch):
-    setup = Setup(tmp_path, monkeypatch)
-    setup.reply = lambda calls: {"paragraphs": [_entry(2, SPOKEN_MENDED.replace("친구", "동무"))]}
-    before = (setup.run_dir / SECTIONS_FILE).read_text(encoding="utf-8")
-    with pytest.raises(SystemExit) as stopped:
-        setup.run()
-    assert stopped.value.code == 1
-    assert (setup.run_dir / SECTIONS_FILE).read_text(encoding="utf-8") == before
-    assert not (setup.book_dir / "book.md").exists()
+def test_a_ceiling_reached_leaves_the_section_as_it_is(tmp_path):
+    unchanged = [_entry(1, SPOKEN_LOST)]
+    record, provider = _mend(tmp_path, [unchanged], [SPOKEN_SOURCE], [SPOKEN_LOST], max_cost=0.15)
+    assert record["paragraphs"] == [SPOKEN_LOST] and len(provider.calls) == 1
 
 
-def test_list_makes_no_call_and_changes_nothing(tmp_path, monkeypatch, capsys):
-    setup = Setup(tmp_path, monkeypatch)
-    before = (setup.run_dir / SECTIONS_FILE).read_text(encoding="utf-8")
-    setup.run("--list")
-    assert setup.model_calls == [] and not (setup.run_dir / mend.MEND_DIRECTORY).exists()
-    assert (setup.run_dir / SECTIONS_FILE).read_text(encoding="utf-8") == before
-    out = capsys.readouterr().out
-    assert setup.records[2]["id"] in out
-    assert setup.records[0]["id"] not in out and setup.records[1]["id"] not in out
-
-
-def test_a_book_never_shown_may_change_every_section(tmp_path, monkeypatch):
-    setup = Setup(tmp_path, monkeypatch, shown_chapter=None)
-    setup.run()
-    assert {line["id"] for line in setup.lines()[4:]} == {r["id"] for r in setup.records[:3]}
+def test_nothing_is_asked_when_no_mark_is_lost_or_the_paragraphs_cannot_be_compared(tmp_path):
+    record, provider = _mend(tmp_path, [], [SPOKEN_SOURCE], [SPOKEN_MENDED])
+    assert provider.calls == [] and "mended" not in record and lost_quotes(record) is None
+    record, provider = _mend(tmp_path, [], [SPOKEN_SOURCE], [SPOKEN_LOST, PLAIN])
+    assert provider.calls == [] and "cannot be compared" in lost_quotes(record)

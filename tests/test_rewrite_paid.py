@@ -1,15 +1,18 @@
 """A run's call log as the memory of what was paid for (rewrite/paid.py, roles.Calls)."""
 
+import argparse
 import json
 
 import pytest
 
 from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget, CostCeilingReached
+from leveler.rewrite import cli
 from leveler.rewrite.paid import (
     BATCHES_FILE,
     COLLECTED,
     calls_path,
+    paid_work_of,
     request_digest,
     reusing_paid_work,
 )
@@ -126,6 +129,41 @@ def test_calls_of_one_process_to_one_directory_never_reuse_each_other_s_replies(
         assert ask(first, "A") == "one"
         second, provider = process(tmp_path, ["two"])  # made after `first` logged its call
         assert ask(second, "A") == "two" and len(provider.calls) == 1
+
+
+def test_a_command_run_as_a_step_of_reusing_work_goes_on_with_the_same_paid_work(tmp_path):
+    with reusing_paid_work():
+        calls, _ = process(tmp_path, ["one"])
+        assert ask(calls, "A") == "one"
+        with reusing_paid_work():  # its own process's reply is still not played back to it
+            calls, provider = process(tmp_path, ["two"])
+            assert ask(calls, "A") == "two" and len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "reuses"),
+    [
+        ("breaks book --max-cost 1", True),
+        ("breaks book --max-cost 1 --again", False),
+        ("meanings book --chapter 0 --max-cost 1", True),
+        ("meanings book --chapter 0 --max-cost 1 --remake", False),
+        ("ambiguity book-rewrite --max-cost 1", True),
+        ("run book --max-cost 1 --publish", True),
+        ("run book --max-cost 1", False),  # an experiment
+        ("quiz-filter directory --max-cost 1", False),
+    ],
+)
+def test_a_typed_command_reuses_paid_work_unless_it_asks_for_new_answers(
+    tmp_path, monkeypatch, command, reuses
+):
+    seen = []
+    for name in ("_breaks", "_meanings", "_ambiguity", "_run", "_quiz_filter"):
+        monkeypatch.setattr(cli, name, lambda args: seen.append(paid_work_of(tmp_path)))
+    parser = argparse.ArgumentParser()
+    cli.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["rewrite", *command.split()])
+    args.handler(args)
+    assert [work is not None for work in seen] == [reuses]
 
 
 @pytest.fixture

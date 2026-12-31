@@ -17,7 +17,8 @@ The model gets the passage twice: as plain text (the same for every batch), to r
 the way it reads any prose, and as numbered units grouped by sentence (dictionary form and form
 as written), to know exactly which units to explain. Our analysis numbers the units, so every
 answer lines up with a position of the reader by construction. Units are asked in batches that
-end on a sentence boundary. One more round asks again the units a reply skipped, and the words
+end on a sentence boundary. Up to `ROUNDS` rounds in all: each later one asks again the units a
+reply skipped or whose reply could not be read (cut off, not valid JSON), and the words
 whose distinct word is still open: a word given a new dictionary form that several distinct
 words share, a lettered word answered with no letter or with one it does not have, and a word
 the model found none of the listed words to be while the dictionary has more words of that form
@@ -51,6 +52,7 @@ from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 from leveler.books.annotation.steps import text_sentence_spans
+from leveler.books.glossary.calls import CostCeilingReached
 from leveler.books.word_record import (
     BY_DEFAULT,
     BY_DICTIONARY,
@@ -73,12 +75,13 @@ from leveler.text.lexicon.krdict import dictionary_classes
 from leveler.text.lexicon.table import DICTIONARY, Lexicon, Resolved
 from leveler.text.lexicon.words import DictionaryEntry, DistinctWord
 
-from .roles import Calls, RoleSettings
+from .roles import Calls, ReplyCutOff, RoleSettings
 from .together import run_together
 
 GLOSSER = "glosser"
 DEFAULT_GLOSSER = RoleSettings(model="claude-haiku-5-5", max_tokens=32000)
 BATCH_UNITS = 150  # units per call: a whole chapter's reply can pass the output limit
+ROUNDS = 3  # the most times a unit is asked
 WORDS = "words"
 GRAMMAR = "grammar"
 # The units numbered for each call: the grammar call sees the words too, as a construction can
@@ -365,16 +368,26 @@ def _replies(
     paragraphs: list[str],
     chunks: list[list[Item]],
     label: str,
-) -> list[dict]:
-    """The reply to every chunk, in chunk order, all asked at once. The passage is sent without
-    a `cache_control` marker: with every chunk in flight together no call can read another's
-    cache, so the marker would only add the cache-write surcharge."""
+    first_round: bool,
+) -> list[dict | None]:
+    """The reply to every chunk, in chunk order, all asked at once; None for one that was cut off
+    or is not valid JSON, and, after the first round, for one the cost ceiling left unasked (what
+    the rounds before gave is kept). The passage is sent without a `cache_control` marker: with
+    every chunk in flight together no call can read another's cache, so the marker would only add
+    the cache-write surcharge."""
     passage = {"type": "text", "text": passage_text(paragraphs)}
 
-    def ask(chunk: list[Item]) -> dict:
+    def ask(chunk: list[Item]) -> dict | None:
         content = [passage, {"type": "text", "text": units_text(paragraphs, chunk)}]
         messages = [{"role": "user", "content": content}]
-        return calls.json(GLOSSER, system, messages, label, schema_of(chunk))
+        try:
+            return calls.json(GLOSSER, system, messages, label, schema_of(chunk))
+        except (ReplyCutOff, json.JSONDecodeError):
+            return None
+        except CostCeilingReached:
+            if first_round:
+                raise
+            return None
 
     return run_together([lambda chunk=chunk: ask(chunk) for chunk in chunks])
 
@@ -423,10 +436,11 @@ def corrected(units: Sequence[Resolved], form: str, lexicon: Lexicon) -> Resolve
     return lexicon.resolve(unit, prefer_longest=True)
 
 
-def _take(asked: _Asked, entry: dict, lexicon: Lexicon, counts: Counter, final: bool) -> None:
-    """Apply one reply entry to its unit (see the module's rules). In the final round only the
-    meaning and the letter count. An `entry` that was not offered for the word is never taken: it
-    is counted, and the word is asked again, as one without an answer is."""
+def _take(asked: _Asked, entry: dict, lexicon: Lexicon, counts: Counter, letter_only: bool) -> None:
+    """Apply one reply entry to its unit (see the module's rules). With `letter_only` (the unit
+    was answered before, or this is the last round) only the meaning and the letter count. An
+    `entry` that was not offered for the word is never taken: it is counted, and the word is asked
+    again, as one without an answer is."""
     item = asked.item
     if asked.meaning is None:
         asked.meaning = entry["meaning"].strip() or None
@@ -436,7 +450,9 @@ def _take(asked: _Asked, entry: dict, lexicon: Lexicon, counts: Counter, final: 
         asked.word = item.candidates[letters.index(letter)].identity
     elif letter not in (None, NONE_OF_THESE):
         counts["entry_not_offered"] += 1
-    if final:
+    unsettled = bool(letters) and letter != NONE_OF_THESE and asked.word is None
+    if letter_only:
+        asked.open = unsettled
         return
     kind = entry.get("kind")
     form = entry.get("dictionary_form", "").strip()
@@ -461,7 +477,7 @@ def _take(asked: _Asked, entry: dict, lexicon: Lexicon, counts: Counter, final: 
             asked.item = replace(item, lemma=form, candidates=candidates)
             asked.open = len(candidates) > 1
             return
-    if letters and letter != NONE_OF_THESE and asked.word is None:
+    if unsettled:
         asked.open = True
     elif letters and asked.word is None:
         every = lexicon.words.words(item.lemma)
@@ -480,8 +496,8 @@ def write_words(
 ) -> tuple[dict[str, WordAnswer], Counter]:
     """word id -> what the model settled for every content word (see the module's rules), and
     counts of what was refused. Asked in batches with the whole passage in front, the batches
-    of a round at once; one more round for the units the replies skipped and the words whose
-    distinct word is still open."""
+    of a round at once; up to `ROUNDS` rounds, the later ones for the units without an answer and
+    the words whose distinct word is still open."""
     system = words_system(languages)
     asked = {
         item.number: _Asked(item, units[item.word_id].resolved)
@@ -489,17 +505,23 @@ def write_words(
     }
     counts: Counter = Counter()
     pending = list(asked.values())
-    for final in (False, True):
+    for round_number in range(1, ROUNDS + 1):
         chunks = batches([unit.item for unit in pending])
-        replies = _replies(calls, system, words_schema, paragraphs, chunks, label)
+        replies = _replies(
+            calls, system, words_schema, paragraphs, chunks, label, round_number == 1
+        )
         for chunk, reply in zip(chunks, replies, strict=True):
+            if reply is None:
+                continue
             numbers = {item.number for item in chunk}
             seen: set[int] = set()
             for entry in reply["words"]:
                 number = entry["number"]
                 if number in numbers and number not in seen and entry["meaning"].strip():
                     seen.add(number)
-                    _take(asked[number], entry, lexicon, counts, final)
+                    unit = asked[number]
+                    letter_only = unit.meaning is not None or round_number == ROUNDS
+                    _take(unit, entry, lexicon, counts, letter_only)
         pending = [unit for unit in asked.values() if unit.meaning is None or unit.open]
         if not pending:
             break
@@ -510,17 +532,25 @@ def write_grammar(calls: Calls, paragraphs: list[str], units: dict, label: str) 
     """grammar word id -> {form, meaning, group} for every grammar unit: `group` lists the word
     ids of its construction in reading order (just its own for a piece on its own), and every
     piece of a construction carries the construction's form and meaning. Asked in batches like
-    the words; one retry round for grammar pieces no entry covered."""
+    the words, in up to `ROUNDS` rounds, the later ones for the pieces no entry covered."""
     items = numbered_items(paragraphs, units, GRAMMAR)
     by_number = {item.number: item for item in items}
     found: dict[int, dict] = {}
     pending = [item for item in items if item.grammar]
-    for _ in range(2):
+    for round_number in range(1, ROUNDS + 1):
         chunks = batches(_with_sentences(items, pending))
         replies = _replies(
-            calls, GRAMMAR_SYSTEM, lambda _: GRAMMAR_SCHEMA, paragraphs, chunks, label
+            calls,
+            GRAMMAR_SYSTEM,
+            lambda _: GRAMMAR_SCHEMA,
+            paragraphs,
+            chunks,
+            label,
+            round_number == 1,
         )
         for chunk, reply in zip(chunks, replies, strict=True):
+            if reply is None:
+                continue
             numbers = {item.number for item in chunk}
             for entry in reply["explanations"]:
                 pieces = sorted({n for n in entry["numbers"] if n in numbers})
@@ -801,9 +831,12 @@ def write_section_record(
                     else None,
                 )
     counts["positions"] = len(entries)
-    counts["grammar_without_explanation"] = sum(
-        unit.kind == KIND_GRAMMAR and unit.meaning is None for unit in entries.values()
-    )
+    unexplained = [
+        unit for unit in entries.values() if unit.kind == KIND_GRAMMAR and unit.meaning is None
+    ]
+    # a title after a name is never sent to the model: its popup shows the dictionary's definition
+    counts["forms_of_address"] = sum(unit.title for unit in unexplained)
+    counts["grammar_without_explanation"] = len(unexplained) - counts["forms_of_address"]
     return SectionRecord(
         text_version,
         languages,
@@ -812,6 +845,15 @@ def write_section_record(
         entries,
         dict(sorted(counts.items())),
     )
+
+
+def missing_explanations(record: SectionRecord) -> str | None:
+    """What the model was asked to explain in `record` and never did, in words; None: nothing."""
+    words = record.counts.get("word_without_meaning", 0)
+    grammar = record.counts["grammar_without_explanation"]
+    if not words and not grammar:
+        return None
+    return f"{words} words and {grammar} grammar pieces have no explanation from the model"
 
 
 def record_without_model(reader, book: str, chapter: int) -> SectionRecord:

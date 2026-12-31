@@ -55,7 +55,7 @@ by themselves.
 
 **A replacement never reaches back into published sections.** Their per-word records are frozen
 and are what the page, the cards and the learner read; their ambiguity part stays done by the
-record. A published section whose text changes later (a mend) gets its record from the list
+record. A published section whose text changes later gets its record from the list
 active then. Such pages are the one exception (see the known limits below). Re-making
 published sections with the new list would be a one-time conversion of stored data, not a step
 of the pipeline.
@@ -120,10 +120,12 @@ status names it (`empty_chapters`).
 **Outcomes.** What no artefact shows is appended to `rewrites/<book>/outcomes.jsonl`: a failed
 piece (part, section id or source chapter, `kind`, reason, the commit of the code; a possibly
 paid one with `charged_usd`, a free one with its `provider`), a record `made_without_model`,
+a piece made and used with something missing (`incomplete`: explanations the
+model never gave, quotation marks a retelling lost or that cannot be compared),
 an ambiguity pass with `nothing_to_ask` in a section (with its term list's `source_run`),
 `network_down` and `network_back` (with the probes it took), and `cleared` (`leveler prepare
-retry SLUG`: try again what stopped). A part whose artefact exists is done whatever that file
-says.
+retry SLUG`: try again what stopped, and take away the messages of what is incomplete). A part
+whose artefact exists is done whatever that file says.
 
 ## What starts work, and when
 
@@ -323,9 +325,11 @@ are done, and every section before it is ready (`states.ready_prefix`;
 
 **Never kept from reading for good.** When a section's record cannot be had from the model (its
 ceiling, a permanent failure), it is made without one (`meanings.record_without_model`), noted
-as `made_without_model`, and the section is ready. Ambiguity answers that stopped leave the
-record to be made without them. A mended section's record is of its old text: the preparation
-makes it again.
+as `made_without_model`, and the section is ready. A record in which some explanations are still
+missing after the last round of asking is used as it is: it is noted as `incomplete`, logged by
+the server as an error and shown on the home page. Ambiguity answers that stopped leave the
+record to be made without them. When a section's text changes, the
+preparation makes its record again.
 
 **Stale at once is a code change.** Records are stored under the version of their text
 (`blocks.section_version`); tests pin the version of a fixed text and of a published section, so
@@ -338,7 +342,9 @@ it: the rewrite loop's `Calls`, and the term list's, recall check's and ambiguit
 attempts. As soon as a reply is in hand its full record is appended to its label's
 file in its directory's `calls/` (one per section; with `prompts/`), and a batch it submits is noted in `batches.jsonl`, so a process
 stopped at any moment loses no paid reply: inside `reusing_paid_work` the next process is
-answered from the log and collects owed batches. Then one line goes to the book's ledger,
+answered from the log and collects owed batches. The preparation runs inside it, and so do the
+typed commands that go on with work; those that ask for new answers (`rewrite breaks --again`,
+`rewrite meanings --remake`, `rewrite quiz-filter`, a `rewrite run` without `--publish`) do not. Then one line goes to the book's ledger,
 `rewrites/<book>/ledger.jsonl` (`preparation/ledger.py`): book, part, label, role, model, tokens
 (the thinking among the output tokens too), cost, batch or direct, queued, started, finished, the
 raw log and the request id. Booking is exactly-once: a reused reply is not booked again, unless its

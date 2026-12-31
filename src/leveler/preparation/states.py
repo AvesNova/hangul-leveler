@@ -76,6 +76,7 @@ from leveler.preparation.locks import at_work
 from leveler.preparation.outcomes import (
     CLEARED,
     FAILED,
+    INCOMPLETE,
     MADE_WITHOUT_MODEL,
     NOTHING_TO_ASK,
     piece_of,
@@ -130,18 +131,21 @@ RECORD_WITHOUT_MODEL = "record made without a model"
 @dataclass(frozen=True)
 class PartState:
     state: str
-    reason: str | None = None  # of a failure or a stop: why; of a record made without a model
+    # of a failure or a stop: why; of a record made without a model; of an incomplete artefact
+    reason: str | None = None
     retry: str | None = None  # of a failure: AT_ONCE or ON_PAGE_VIEW
     since: str | None = None  # waiting for the network: since when (UTC)
     tries: int | None = None  # waiting for the network: the probes tried
     by_ceiling: bool = False  # stopped by the piece's own ceiling: raising it lets it go on
     held: bool = False  # waits for money: the reader's and the book's ceilings leave too little
+    incomplete: bool = False  # done and used, with something missing (outcomes.py)
 
     def to_json(self) -> dict:
         fields = {"reason": self.reason, "retry": self.retry, "since": self.since}
         fields["tries"] = self.tries
         fields["by_ceiling"] = self.by_ceiling or None
         fields["held"] = self.held or None
+        fields["incomplete"] = self.incomplete or None
         return {"state": self.state, **{k: v for k, v in fields.items() if v is not None}}
 
 
@@ -277,6 +281,7 @@ class _Context:
     at_work: dict[str, list]
     failures: dict  # (part, piece) -> the latest failure line since the last "cleared"
     without_model: dict  # (part, piece) -> the latest made_without_model line
+    incomplete: dict  # (part, piece) -> the latest incomplete line since the last "cleared"
     nothing_to_ask: set  # (section id, source run) of ambiguity passes that had nothing to ask
     spending: Spending
     commit: str | None
@@ -292,7 +297,8 @@ class _Context:
     def state(self, part: str, piece, done: bool, prerequisites: list[PartState]) -> PartState:
         """The state of `part` of `piece` that is `done` or not, after its `prerequisites`."""
         if done:
-            return PartState(DONE)
+            line = self.incomplete.get((part, piece))
+            return PartState(DONE, line["reason"], incomplete=True) if line else PartState(DONE)
         if piece in self.at_work.get(part, ()):
             return PartState(RUNNING)
         if self.stop is not None:  # waits: never made without a model for a ceiling not its own
@@ -511,14 +517,18 @@ def _context(
 
     failures: dict = {}
     without_model: dict = {}
+    incomplete: dict = {}
     nothing_to_ask: set = set()
     for line in read_outcomes(private_repo, source):
         if line["outcome"] == CLEARED:
             failures.clear()
+            incomplete.clear()
         elif line["outcome"] == FAILED:
             failures[line["part"], piece_of(line)] = line
         elif line["outcome"] == MADE_WITHOUT_MODEL:
             without_model[line["part"], piece_of(line)] = line
+        elif line["outcome"] == INCOMPLETE:
+            incomplete[line["part"], piece_of(line)] = line
         elif line["outcome"] == NOTHING_TO_ASK:
             nothing_to_ask.add((line["section"], line["source_run"]))
     working = {part: at_work(private_repo, source, part) for part in PARTS if part != holding}
@@ -552,6 +562,7 @@ def _context(
         working,
         failures,
         without_model,
+        incomplete,
         nothing_to_ask,
         spent,
         code_version()["commit"],

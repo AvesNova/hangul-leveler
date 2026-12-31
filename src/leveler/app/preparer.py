@@ -87,6 +87,7 @@ class Preparer:
         self._faults: dict[str, str] = {}  # step of the thread -> its last fault, shown
         self._shown: set[str] = set()  # books whose page was shown, not yet checked
         self._published: Published | None = None
+        self._logged: set[str] = set()  # messages of incomplete pieces already in the log
         self._resume_at: datetime | None = None  # the first time work waiting for money goes on
         self._ended: str | None = None  # why the thread ended, when it did by a fault
         self._wake = threading.Event()
@@ -307,7 +308,12 @@ class Preparer:
                 messages.append(f"The preparation status of {book} cannot be read: {error}.")
                 continue
             statuses[status.book] = statuses[status.reader_book] = status.to_json()
-            messages += [message for message in _messages(status) if message not in messages]
+            incomplete = _incomplete_messages(status)
+            for message in incomplete:
+                if message not in self._logged:
+                    log.error(message)
+                    self._logged.add(message)
+            messages += [m for m in [*_messages(status), *incomplete] if m not in messages]
             if status.resume_at is not None:
                 resumes.append(status.resume_at)
         self._resume_at = min(resumes, default=None)
@@ -326,7 +332,8 @@ class Preparer:
     def trouble(self) -> list[str]:
         """What the owner should know, as last published: the thread not running, its faults,
         and of the books prepared now a ceiling nearly reached or reached, money waited for, the
-        network waited for, and each part of which some pieces stopped, with the first reason."""
+        network waited for, each part of which some pieces stopped, with the first reason, and
+        each piece made with something missing."""
         if self.inputs is None:
             return []
         with self._guard:
@@ -395,6 +402,18 @@ def _messages(status: BookStatus) -> list[str]:
             f"({piece}): {reason}."
         )
     return messages
+
+
+def _incomplete_messages(status: BookStatus) -> list[str]:
+    """One message per piece that was made and is used with something missing."""
+    return [
+        f"The {part} of section {section.number} of {status.book} ({section.section_id}) is "
+        f"incomplete: {state.reason}. The section can be read. `leveler prepare retry "
+        f"{status.book}` takes this message away."
+        for section in status.sections
+        for part, state in section.parts.items()
+        if state.incomplete
+    ]
 
 
 def _remedy(book: str, part: str, by_ceiling: bool) -> str:

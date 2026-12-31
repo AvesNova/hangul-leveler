@@ -1,4 +1,4 @@
-"""`leveler rewrite breaks|sections|plan|run|mend-quotes|pairs|quiz-filter|meanings|ambiguity`.
+"""`leveler rewrite breaks|sections|plan|run|pairs|quiz-filter|meanings|ambiguity`.
 Registered from leveler.cli via `add_parser`."""
 
 from __future__ import annotations
@@ -7,12 +7,15 @@ import argparse
 import json
 import sys
 from collections import Counter
+from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
 from leveler.preparation import parts
 
+from .paid import reusing_paid_work
 from .roles import DEFAULT_ROLES, role_argument, role_overrides
 from .sections import cut_sections
 
@@ -43,12 +46,36 @@ def _booking(args: argparse.Namespace, source_book: str, part: str):
     return Booking(library_settings(args).private_repo, source_book, part)
 
 
+def _continuing(
+    handler: Callable[[argparse.Namespace], None],
+    asks_anew: Callable[[argparse.Namespace], bool] = lambda args: False,
+) -> Callable[[argparse.Namespace], None]:
+    """`handler` of a command that goes on with work: run again, it pays for no reply twice,
+    unless its arguments ask for new answers on purpose (`asks_anew`)."""
+
+    def handle(args: argparse.Namespace) -> None:
+        with nullcontext() if asks_anew(args) else reusing_paid_work():
+            handler(args)
+
+    return handle
+
+
 def _source_slug(book_path: Path) -> str:
     """The source book of a rewritten book, or the book itself."""
     from leveler.books.rewritten import rewrite_source
 
     source = rewrite_source(book_path)
     return (source or book_path).parent.name
+
+
+def _published_ids(book_path: Path) -> list[str]:
+    """The section ids of a rewritten book, in order; none for a book that is not rewritten."""
+    from leveler.books.rewritten import REWRITE_FILE
+
+    info = book_path.parent / REWRITE_FILE
+    if not info.is_file():
+        return []
+    return [section["id"] for section in json.loads(info.read_text(encoding="utf-8"))["sections"]]
 
 
 def _chosen_chapters(args: argparse.Namespace, library):
@@ -292,10 +319,12 @@ def _recipe(args: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...],
 def _run(args: argparse.Namespace) -> None:
     from leveler.books.glossary.calls import Budget as SpendCeiling
     from leveler.books.glossary.calls import CostCeilingReached, SpendingStopped
+    from leveler.books.rewritten import rewritten_slug
     from leveler.preparation.books import AS_WRITTEN, read_choice
 
     from .difficulty import ABOVE_LEVEL, AT_LEVEL, BELOW_LEVEL, FAR_ABOVE_LEVEL, Budget
     from .library import Library
+    from .mend import note_lost_quotes
     from .plan import BookWords, plan_sections
     from .planned import SECTION_COST_LIMIT, PlanArm
     from .prepared import PREPARED_DIR
@@ -374,7 +403,11 @@ def _run(args: argparse.Namespace) -> None:
         # Only the run the reader's book comes from may write it: an experiment's run that
         # published would replace the book being read.
         if args.publish:
-            book = write_book(library.reader.books_dir, args.book, run_dir, records)
+            books_dir = library.reader.books_dir
+            published = _published_ids(books_dir / rewritten_slug(args.book) / "book.md")
+            new = [record for record in records if record["id"] not in published]
+            note_lost_quotes(library.settings.private_repo, args.book, new)
+            book = write_book(books_dir, args.book, run_dir, records)
             print(f"  rewritten book: {book} ({len(records)} sections)", file=sys.stderr)
 
     try:
@@ -402,72 +435,6 @@ def _run(args: argparse.Namespace) -> None:
         f"{len(records)}/{len(sections)} sections done: {counts}; "
         f"spent ${calls.budget.spent:.2f} in this invocation{calls.reuse_note()}"
     )
-
-
-def _mend_quotes(args: argparse.Namespace) -> None:
-    """Put quotation marks back into written, published sections the reader has not been shown
-    (mend.py) and republish the book. The retelling's lock is held throughout (not with
-    `--list`, which changes nothing). A mended section's record is of its old text, so the
-    preparation makes its record again (preparation/states.py); until then it is not offered."""
-    from contextlib import nullcontext
-
-    from leveler.books.glossary.calls import Budget as SpendCeiling
-    from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
-    from leveler.preparation.locks import working_on
-
-    from .ahead import READING_RUN, greatest_shown_chapter
-    from .library import Library
-    from .mend import MEND_DIRECTORY, MendOutcome, candidate_ids, mend_sections
-    from .roles import Calls, roles_with
-    from .run import SECTIONS_FILE, read_records, write_book
-
-    library = Library(library_settings(args))
-    book = rewritten_slug(args.book)
-    books_dir = library.reader.books_dir
-    run_dir = library.settings.private_repo / "rewrites" / args.book / READING_RUN
-    info = books_dir / book / REWRITE_FILE
-    if not info.is_file():
-        raise SystemExit(f"{args.book} has no published rewritten book")
-    published_ids = [s["id"] for s in json.loads(info.read_text(encoding="utf-8"))["sections"]]
-    shown = greatest_shown_chapter(library.settings.private_repo / "reader" / "events.jsonl", book)
-    records = read_records(run_dir / SECTIONS_FILE)
-    missing = [section_id for section_id in published_ids if section_id not in records]
-    if missing:
-        raise SystemExit(f"{run_dir} has no records of the published sections {missing}")
-    candidates = candidate_ids(published_ids, shown)
-    print(
-        f"{len(published_ids)} published sections; the reader has been shown up to chapter "
-        f"{shown} and may hold the one after; {len(candidates)} sections may change"
-    )
-    calls = Calls(
-        roles_with(role_overrides(args.role)),
-        run_dir / MEND_DIRECTORY,
-        SpendCeiling(args.max_cost),
-        booking=_booking(args, args.book, parts.RETELLING),
-    )
-    outcome = MendOutcome()
-    lock = working_on(library.settings.private_repo, args.book, parts.RETELLING, ["mend"])
-    with nullcontext(True) if args.list else lock as held:
-        if not held:
-            raise SystemExit(f"{args.book} is being retold; mend its quotation marks later")
-        try:
-            mend_sections(calls, run_dir, candidates, args.list, outcome)
-        finally:
-            if outcome.mended:  # every record appended is published, whatever stopped the work
-                records = read_records(run_dir / SECTIONS_FILE)
-                published = write_book(
-                    books_dir, args.book, run_dir, [records[i] for i in published_ids]
-                )
-                print(f"rewritten book: {published} ({len(published_ids)} sections)")
-                print("the mended sections' records are made again by the preparation")
-    print(
-        f"mended {len(outcome.mended)} sections, rejected {len(outcome.rejected)}, "
-        f"not comparable {len(outcome.uncomparable)}; "
-        + ", ".join(f"{i} still lists {n}" for i, n in outcome.still_lost.items())
-        + f"; spent ${calls.budget.spent:.4f} on the mend calls"
-    )
-    if outcome.rejected or outcome.stopped:
-        raise SystemExit(1)
 
 
 def _ambiguity(args: argparse.Namespace) -> None:
@@ -587,6 +554,7 @@ def _meanings(args: argparse.Namespace) -> None:
         save_record,
         stored_record,
     )
+    from leveler.preparation.outcomes import INCOMPLETE, note_outcome
 
     from .library import Library
     from .meanings import (
@@ -595,6 +563,7 @@ def _meanings(args: argparse.Namespace) -> None:
         GLOSSER,
         GRAMMAR,
         WORDS,
+        missing_explanations,
         write_section_record,
     )
     from .roles import Calls, roles_with
@@ -643,6 +612,19 @@ def _meanings(args: argparse.Namespace) -> None:
             kept,
         )
         saved = save_record(path, index, record, remake=args.remake)
+        missing = missing_explanations(record)
+        if missing is not None:
+            section_ids = _published_ids(path)
+            piece = {"section": section_ids[index]} if section_ids else {"chapter": index}
+            note_outcome(
+                library.settings.private_repo,
+                _source_slug(path),
+                parts.RECORD,
+                INCOMPLETE,
+                missing,
+                **piece,
+            )
+            print(f"chapter {index}: {missing}", file=sys.stderr)
         decided = ", ".join(f"{name} {count}" for name, count in record.counts.items())
         print(f"chapter {index}: {len(record.units)} positions -> {saved}\n  {decided}")
         if kept is not None:
@@ -676,7 +658,7 @@ def add_parser(sub) -> None:
     role_argument(p, "segmenter", "anthropic claude-sonnet-5-5, 32000 tokens")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--again", action="store_true", help="Rate chapters already rated again")
-    p.set_defaults(handler=_breaks)
+    p.set_defaults(handler=_continuing(_breaks, lambda args: args.again))
 
     p = rewrite_sub.add_parser(
         "sections", help="Split chapters into sections and score them against the budget"
@@ -729,7 +711,7 @@ def add_parser(sub) -> None:
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
     model_arguments(p)
     p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
-    p.set_defaults(handler=_meanings)
+    p.set_defaults(handler=_continuing(_meanings, lambda args: args.remake))
 
     p = rewrite_sub.add_parser(
         "ambiguity",
@@ -743,7 +725,7 @@ def add_parser(sub) -> None:
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
     model_arguments(p)
     p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
-    p.set_defaults(handler=_ambiguity)
+    p.set_defaults(handler=_continuing(_ambiguity))
 
     p = rewrite_sub.add_parser(
         "quiz-filter",
@@ -755,22 +737,6 @@ def add_parser(sub) -> None:
     role_argument(p, "quiz_filter", "anthropic claude-haiku-5-5, 16000 tokens")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.set_defaults(handler=_quiz_filter)
-
-    p = rewrite_sub.add_parser(
-        "mend-quotes",
-        help="Put lost quotation marks back into written sections the reader has not been "
-        "shown (model calls)",
-    )
-    p.add_argument("book", help="The source book's slug")
-    role_argument(p, "rewriter", "anthropic claude-haiku-5-5, high effort, thinking")
-    p.add_argument("--max-cost", type=float, default=0.2, help="US dollars (default 0.2)")
-    p.add_argument(
-        "--list", action="store_true", help="Print what would be mended; no call, no change"
-    )
-    p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
-    model_arguments(p)
-    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
-    p.set_defaults(handler=_mend_quotes)
 
     p = rewrite_sub.add_parser(
         "pairs",
@@ -849,4 +815,5 @@ def add_parser(sub) -> None:
         metavar="ROLE.SETTING=VALUE",
         help=f"Change a role's model settings; roles: {', '.join(DEFAULT_ROLES)}",
     )
-    p.set_defaults(handler=_run)
+    # a run that does not publish is an experiment: it asks for its own answers
+    p.set_defaults(handler=_continuing(_run, lambda args: not args.publish))

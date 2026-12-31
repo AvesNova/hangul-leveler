@@ -50,9 +50,3 @@ def last_shown_chapter(events_path: Path, book: str) -> int | None:
         if latest is None or event.time >= latest.time:
             latest = event
     return None if latest is None else latest.chapter
-
-
-def greatest_shown_chapter(events_path: Path, book: str) -> int | None:
-    """The greatest chapter (0-based) of `book` with any `shown` event in the reader's event log
-    (the reader may have gone back, so not the latest), None when the book was never shown."""
-    return max((event.chapter for event in _shown_events(events_path, book)), default=None)

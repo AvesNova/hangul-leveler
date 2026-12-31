@@ -680,9 +680,9 @@ N`).
   under different headwords of the standard dictionary, `text/lexicon/words.py`) has them lettered
   under it, each with up to six equivalents and the start of its definition. The reply gives
   the meaning here, the letter, and only where the listing is wrong a `dictionary_form` or a
-  `kind` (`name`, `invented`, `part`). One more round asks again what was skipped or is still
-  open. The instructions take the reading language and the explaining language as inputs and
-  name no kind of book.
+  `kind` (`name`, `invented`, `part`). Up to two more rounds
+  (`meanings.ROUNDS`) ask again what was skipped, could not be read or is still open. The
+  instructions take the reading language and the explaining language as inputs and name no kind of book.
 - **Rules applied by code,** each decision counted in the record's `counts`:
   a letter settles the word; no letter leaves the most basic word, marked `default` (it is
   shown, counted and taught as that word, with the model's meaning for the sentence); a new
@@ -693,7 +693,7 @@ N`).
 - **Frozen:** a text's record is never written twice by the pipeline. `--remake` writes it
   again on purpose (`--kind words` or `--kind grammar` for one call) and prints every position
   whose kind, dictionary form, word, meaning or construction changed. A section whose text is
-  written again (a mend) gets a new record; the old one is kept under `words/replaced/` and
+  written again gets a new record; the old one is kept under `words/replaced/` and
   still reads the pages that showed the old text.
 - **Readers:** the page and popups (`app/reader.py`), and the reading evidence
   (`Reader.units_of_shown_page`). A text without a record (a draft, a section not ready) is analysed by

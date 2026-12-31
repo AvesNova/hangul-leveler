@@ -37,6 +37,7 @@ from leveler.preparation.ledger import ledger_path
 from leveler.preparation.ledger import now as ledger_now
 from leveler.preparation.outcomes import (
     FAILED,
+    INCOMPLETE,
     NETWORK_BACK,
     NETWORK_DOWN,
     NOTHING_TO_ASK,
@@ -63,6 +64,7 @@ from leveler.rewrite import meanings, roles
 from leveler.rewrite.attempt import AS_WRITTEN_ATTEMPT
 from leveler.rewrite.breaks import ratings_path, save_ratings
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES
+from leveler.rewrite.mend import MEND_SYSTEM, note_lost_quotes
 from leveler.rewrite.plan import SectionPlan
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prepared import PREPARED_DIR
@@ -265,6 +267,12 @@ class Pipeline:
         # as `rewrite run --publish` chooses its recipe
         written = read_choice(self.source.parent).reading == AS_WRITTEN
         passes = AS_WRITTEN_PASSES if written else ("draft",)
+
+        def publish(records: list[dict]) -> None:
+            new = [record for record in records if record["id"] not in self.published_ids()]
+            note_lost_quotes(self.repo, BOOK, new)
+            write_book(books, BOOK, self.run_dir, records)
+
         rewrite_sections(
             sections,
             _scorer(),
@@ -274,7 +282,7 @@ class Pipeline:
             lambda chapter: NAMES,
             {s.id: PlanArm(SectionPlan(s, 0.0, 0.0, ()), "the reader", passes) for s in sections},
             1,
-            lambda records: write_book(books, BOOK, self.run_dir, records),
+            publish,
             lambda message: None,
             prepared_dir=self.run_dir / PREPARED_DIR,
         )
@@ -532,6 +540,66 @@ def test_a_section_with_nothing_ambiguous_has_its_ambiguity_done_without_answers
     assert {s.parts[AMBIGUITY].state for s in status.sections[:7]} == {DONE}
     assert pipeline.ready() == 7
     assert [line for line in read_outcomes(pipeline.repo, BOOK) if line["outcome"] == FAILED] == []
+
+
+def test_an_incomplete_record_is_told_of_and_its_section_can_be_read(pipeline, caplog, capsys):
+    pipeline.check()
+    section_id = pipeline.published_ids()[2]
+    reason = "0 words and 1 grammar pieces have no explanation from the model"
+    note_outcome(pipeline.repo, BOOK, RECORD, INCOMPLETE, reason, section=section_id)
+    assert pipeline.ready() == 7 and pipeline.check() == []  # done: nothing is made again
+    (message,) = [m for m in pipeline.trouble() if "is incomplete" in m]
+    assert reason in message and section_id in message
+    assert any(reason in m for m in pipeline.trouble())  # it stays, and is logged once
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and reason in r.getMessage()]
+    assert len(errors) == 1
+    main(["prepare", "status", BOOK, "--private-repo", str(pipeline.repo)])
+    printed = capsys.readouterr().out
+    assert reason in printed and f"{RECORD_WITHOUT_MODEL}:" not in printed
+    main(["prepare", "retry", BOOK, "--private-repo", str(pipeline.repo)])
+    assert not any("is incomplete" in m for m in pipeline.trouble())
+
+
+@pytest.mark.parametrize(
+    ("case", "mend_calls", "message"),
+    [
+        ("repaired", 1, None),
+        ("not repaired", 2, "lack quotation marks"),
+        ("another number of paragraphs", 0, "cannot be compared"),
+    ],
+)
+def test_a_retelling_that_lost_a_mark_is_repaired_or_published_with_a_message(
+    pipeline, monkeypatch, case, mend_calls, message
+):
+    text = pipeline.source.read_text(encoding="utf-8")
+    spoken = text.replace("문단0가 시작했다.", "\u201c문단0가 시작했다.\u201d")
+    pipeline.source.write_text(spoken, encoding="utf-8")
+    list_of_present_text(pipeline.source)
+    asked = []
+
+    def model(system, messages):
+        if system == MEND_SYSTEM:
+            asked.append(messages)
+            content = messages[0]["content"]
+            told = content.split("<retelling>\n")[1].split("\n</retelling>")[0]
+            mended = f"\u201c{told}\u201d" if case == "repaired" else told
+            return json.dumps({"paragraphs": [{"paragraph": 1, "text": mended}]})
+        reply = json.loads(_model(system, messages))
+        if case == "another number of paragraphs" and reply.get("note") == "draft":
+            reply["changes"].append({"paragraph": 3, "text": "민지는 잤다"})
+        return json.dumps(reply)
+
+    monkeypatch.setattr(roles, "make_provider", lambda name, m, **o: FakeProvider(m, fn=model))
+    pipeline.preparer.started({})
+    pipeline.run()
+    assert pipeline.ready() == 7 and len(asked) == mend_calls  # published and read either way
+    book = (pipeline.repo / "books" / READER_BOOK / "book.md").read_text(encoding="utf-8")
+    assert ("\u201c" in book) == (case == "repaired")
+    told = [m for m in pipeline.trouble() if f"The {RETELLING} of section 0" in m]
+    if message is None:
+        assert not any("is incomplete" in m for m in pipeline.trouble())
+    else:
+        assert len(told) == 1 and message in told[0]
 
 
 def test_a_stopped_piece_is_tried_again_when_the_owner_asks(pipeline, monkeypatch):
