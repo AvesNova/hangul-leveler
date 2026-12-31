@@ -8,21 +8,27 @@ the run through that chapter (`acceptance.py`), writes the report again and, whe
 accepted, makes it the book's active list through that chapter. It either finishes, raises or
 returns a clear state, and never prompts, so a step of automatic preparation can call it.
 
-Which run becomes active is a rule of the code: a book's first accepted run, and from then on
-that same run as it is accepted through later chapters. An accepted run of a book whose active
-list is another run of the present text is kept and not activated
-(`ListingOutcome.not_activated`). A list made from another text of the book
-(`store.list_of_another_text`) is replaced, by a run the preparation could have made itself:
-of the present text, started with the terms role's default settings and the present prompt
-(`pipeline_terms_settings`, `run.made_like`), with no hole. The run continued is the newest
-accepted such run, else the newest such run, else a new one; once it is accepted it becomes the
-active list, with a line in the book's replacements log (`store.record_replacement`). A run
-started with other settings (an experiment's: `--role`) is never continued or activated in its
-place. A replacement applies to the sections prepared from then on: the published sections
-keep what was made for them (their per-word records are frozen). A run that stops early (cost
-ceiling) or covers no whole chapter yet is neither judged nor activated; a run that fails
-acceptance raises `RunNotAccepted`, stays on disk, and the active list stays as it was (still
-usable through the chapter it was accepted through).
+Which run is active is one rule of the code (`activate`). A run becomes the active list when it
+is of the book's present text, was made with the preparation's step size and its present
+settings and prompts of both passes, terms and recall (`pipeline_terms_settings`,
+`pipeline_recall_settings`, `run.made_like`), and is accepted at least as far as the active list
+reaches; a list made from another text of the book (`store.list_of_another_text`) reaches no
+chapter of the present one. Each change of the active run is a line in the book's replacements
+log (`store.record_replacement`). A run made with other settings of either pass (an
+experiment's: `--role`) is never made active. The active run itself stays active as it is
+extended, whatever settings a later call has.
+
+Which run is continued is `run_in_progress`: the active one, unless its text is not the present
+one, or it failed acceptance and the settings or the prompt have changed since. Then it is a run
+that could replace it, a new one when there is none. A new run starts from the first chapter; the
+preparation makes one that is to replace a list of the present text a chapter a piece
+(`replacement_chapter`), so that each piece stays under its ceiling.
+
+A replacement applies to the sections prepared from then on: the published sections keep what
+was made for them (their per-word records are frozen). A run that stops early (cost ceiling) or
+covers no whole chapter yet is neither judged nor activated; a run that fails acceptance raises
+`RunNotAccepted`, stays on disk, and the active list stays as it was (still usable through the
+chapter it was accepted through).
 """
 
 from __future__ import annotations
@@ -32,10 +38,18 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
 from leveler.books.glossary.acceptance import RunNotAccepted, acceptance_line, judge_run
 from leveler.books.glossary.recall import RecallOutcome, RecallRequest, run_recall_check
 from leveler.books.glossary.report import format_report
-from leveler.books.glossary.run import RunOutcome, RunRequest, hole, made_like, run_terms_pass
+from leveler.books.glossary.run import (
+    RunOutcome,
+    RunRequest,
+    hole,
+    made_like,
+    made_like_present,
+    run_terms_pass,
+)
 from leveler.books.glossary.store import (
     RunStore,
     active_list,
@@ -47,7 +61,7 @@ from leveler.books.glossary.store import (
     set_active,
 )
 from leveler.rewrite.providers import Provider
-from leveler.rewrite.roles import TERMS, TERMS_DEFAULT, roles_with
+from leveler.rewrite.roles import RECALL, RECALL_DEFAULT, TERMS, TERMS_DEFAULT, roles_with
 from leveler.text.resolver import Resolver
 
 
@@ -76,20 +90,31 @@ def pipeline_terms_settings() -> dict:
     return asdict(roles_with({}, {TERMS: TERMS_DEFAULT})[TERMS])
 
 
+def pipeline_recall_settings() -> dict:
+    """The same of the recall check that follows: the recall role's defaults."""
+    return asdict(roles_with({}, {RECALL: RECALL_DEFAULT})[RECALL])
+
+
 def run_in_progress(
     book_path: Path,
     step_characters: int,
     settings: dict | None = None,
+    recall_settings: dict | None = None,
     directory: Path | None = None,
 ) -> str | None:
     """The id of the run a book's list is continued in, of the book's present text and with this
-    step size: the active run; when the active list is of another text (or there is none), of
-    the runs a call with role settings `settings` (default: the preparation's,
-    `pipeline_terms_settings`) could have started itself and that have no hole, the newest
-    accepted one, else the newest; None when there is none and a new run is to be started. Run
-    ids start with their time, so the newest is the last by name."""
+    step size: the active run, unless it failed acceptance and `settings` or the prompt are not
+    those of its last step any more. Else (or when the active list is of another text, or there
+    is none), of the runs made with the terms role's `settings`, the recall role's
+    `recall_settings` (default of both: the preparation's, `pipeline_terms_settings`,
+    `pipeline_recall_settings`) and the present prompts that have no hole, the newest accepted
+    one, else the newest; None when there is none and a new run is to be started. A run that
+    failed is still one of them, so each change of the settings or prompt starts one run at
+    most. Run ids start with their time, so the newest is the last by name."""
     directory = directory or glossary_dir(book_path)
     settings = pipeline_terms_settings() if settings is None else settings
+    if recall_settings is None:
+        recall_settings = pipeline_recall_settings()
     text = book_text_sha256(book_path)
     runs = {}
     for path in sorted(directory.glob("*/run.json")):
@@ -99,14 +124,40 @@ def run_in_progress(
             runs[path.parent.name] = run
     active = active_list(directory)
     if active is not None and active.run_id in runs:
-        return active.run_id
+        failed = not runs[active.run_id].get("acceptance", {"passed": True})["passed"]
+        last_step = RunStore(directory / active.run_id).records()[-1:]
+        if not failed or all(made_like_present(step, settings) for step in last_step):
+            return active.run_id
     own = [
         run_id
-        for run_id, run in runs.items()
-        if made_like(run, settings) and hole(RunStore(directory / run_id).records()) is None
+        for run_id in runs
+        if made_like(RunStore(directory / run_id), settings, recall_settings)
+        and hole(RunStore(directory / run_id).records()) is None
     ]
     accepted = [run_id for run_id in own if runs[run_id].get("acceptance", {}).get("passed")]
     return (accepted or own or [None])[-1]
+
+
+def replacement_chapter(book_path: Path, step_characters: int) -> int | None:
+    """The chapter through which the preparation's next piece makes the run that is to replace
+    the book's active list of the present text: the first one the run is not accepted through (0
+    for a run to be started; the chapter of its last step when it was stopped before it was
+    judged there, `recall.py` having dropped the judgement before). None when no such
+    replacement is under way."""
+    directory = glossary_dir(book_path)
+    active = active_list(directory)
+    if active is None or list_of_another_text(book_path, directory) is not None:
+        return None
+    run_id = run_in_progress(book_path, step_characters)
+    if run_id == active.run_id:
+        return None
+    if run_id is None:
+        return 0
+    store = RunStore(directory / run_id)
+    acceptance = store.run().get("acceptance")
+    if acceptance is None:
+        return max((record["chapter"] for record in store.records()), default=0)
+    return acceptance["through_chapter"] + (1 if acceptance["passed"] else 0)
 
 
 def list_book_terms(
@@ -149,9 +200,10 @@ def list_book_terms(
     if not outcome.acceptance["passed"]:
         raise RunNotAccepted(
             f"{store.run_id}: {acceptance_line(outcome.acceptance)}. The active list stays as it "
-            "was; the run is tried again only by other code, so what lets the list go on is a "
-            "change to the terms pass (its prompt or the terms role's settings, which starts a "
-            "new run) or to the acceptance limits (acceptance.py)"
+            "was; what lets the list go on is a change to the terms pass (its prompt or the terms "
+            "role's settings: a new run then starts from the first chapter, and replaces the "
+            "active list once it is accepted as far) or to the acceptance limits (acceptance.py: "
+            "this run is then judged again)"
         )
     outcome.not_activated = activate(terms_request.book_path, directory, store.run_id, through)
     outcome.activated = outcome.not_activated is None
@@ -159,33 +211,41 @@ def list_book_terms(
 
 
 def activate(book_path: Path, directory: Path, run_id: str, through: int) -> str | None:
-    """Make accepted run `run_id` the book's active list through chapter `through` when the rule
-    of the module says so: the book has no list, the list is this run, or the list was made
-    from another text of the book and this run is one the preparation could have made itself
-    (it is then replaced, and the replacement logged). Returns why it was not made active, or
-    None when it was.
+    """Make run `run_id`, of the book's present text and accepted through chapter `through`, the
+    book's active list that far when it is so already or the rule of the module says so; a
+    change of the active run is logged. Returns why it was not made active, or None when it was.
 
     The log line is written before the pointer: a process stopped between the two leaves the
     line and the old pointer, so the call that activates the run again finds its line already
     there (the last one, of the same two runs) and does not write it twice."""
     active = active_list(directory)
-    replaced = None if active is None else list_of_another_text(book_path, directory)
-    if active is not None and active.run_id != run_id:
-        if replaced is None:
-            return (
-                f"the book's active list is run {active.run_id}, of the present text; an "
-                "accepted run of the same text does not replace it"
-            )
-        if not made_like(RunStore(directory / run_id).run(), pipeline_terms_settings()):
-            return (
-                f"{replaced}; run {run_id} was not made with the preparation's settings and "
-                "prompt, so it does not replace it by itself"
-            )
     if active is None or active.run_id != run_id:
-        old_run = None if active is None else active.run_id
+        store = RunStore(directory / run_id)
+        if not made_like(store, pipeline_terms_settings(), pipeline_recall_settings()):
+            return (
+                f"run {run_id} was not made with the preparation's present settings and prompts "
+                "(an experiment's run is never made the active list)"
+            )
+        step_characters = store.run()["settings"]["step_characters"]
+        if step_characters != DEFAULT_STEP_CHARACTERS:  # the preparation could not extend it
+            return (
+                f"run {run_id} was made with steps of {step_characters} characters, not the "
+                f"preparation's {DEFAULT_STEP_CHARACTERS}"
+            )
+        old_run, reason = None, "the book's first accepted list"
+        if active is not None:
+            old_run, reason = active.run_id, list_of_another_text(book_path, directory)
+            if reason is None and through < active.through_chapter:
+                return (
+                    f"the active list, run {old_run}, reaches chapter {active.through_chapter} "
+                    f"and run {run_id} is accepted through chapter {through} so far"
+                )
+            reason = reason or (
+                f"the new run, made with the present settings and prompt, is accepted through "
+                f"chapter {through}; the old one reached chapter {active.through_chapter}"
+            )
         logged = replacements(directory)
         if not logged or (logged[-1]["old_run"], logged[-1]["new_run"]) != (old_run, run_id):
-            reason = replaced or "the book's first accepted list"
             record_replacement(directory, old_run, run_id, published_sections(book_path), reason)
     set_active(directory, run_id, through)
     return None

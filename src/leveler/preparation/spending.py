@@ -96,6 +96,16 @@ class Spending:
         """What the work of `piece` may spend under `ceiling` (see the module docstring)."""
         return max(ceiling - self._in(self.charges, part, piece), 0.0)
 
+    def term_step_passed(self, piece: str | None) -> bool:
+        """Whether the term list's step `piece` (`term_step_key`) is done: the list goes on
+        with a later step of the same run."""
+        if piece is None or self.term_step is None:
+            return False
+        (run_id, step), (present_run, present) = (
+            key.rsplit("/step-", 1) for key in (piece, self.term_step)
+        )
+        return run_id == present_run and int(step) < int(present)
+
     def _in(self, counter: Counter, part: str, piece: str | int) -> float:
         if part == TERM_LIST:
             return counter[part, self.term_step] if self.term_step else 0.0

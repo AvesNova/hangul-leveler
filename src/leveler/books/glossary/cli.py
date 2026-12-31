@@ -6,17 +6,17 @@ stored in `glossary/` next to it.
     leveler books glossary run my-book --through-chapter 2   # list chapters 0 to 2
     leveler books glossary run my-book --through-chapter 3   # later: the same run, one more
     leveler books glossary run my-book                       # to the end of the book
-    leveler books glossary run my-book --new-run             # a run of its own (an experiment)
+    leveler books glossary run my-book --new-run             # a run of its own
     leveler books glossary run my-book --role terms.provider=openrouter --role terms.model=MODEL
     leveler books glossary report my-book                    # the active run
 
 `run` makes or extends a book's term list (`listing.list_book_terms`): the terms pass as far as
 asked, the recall check through the last chapter the run covers, then acceptance through that
 chapter; an accepted run becomes, or stays, the book's active list through that chapter by the
-rule in `listing.py`. It continues the book's run in progress (`listing.run_in_progress`: the
-active run, or when the active list is of another text or there is none the newest accepted run
-of the present text that this call's settings could have started), or the one `--resume`
-names; `--new-run` starts another. Each
+rule in `listing.py`. It continues the book's run in progress (`listing.run_in_progress`), or the
+one `--resume` names; `--new-run` starts another, which replaces the active list once it is
+accepted as far, unless it was made with another step size or other settings, of either pass,
+than the preparation's. Each
 pass takes its model from role settings (`terms`, `recall`; defaults in
 `leveler.rewrite.roles`), changed with `--role ROLE.SETTING=VALUE` (provider, model, effort,
 thinking, max_tokens); a run continues with whatever settings a later call has. The ambiguity
@@ -115,7 +115,9 @@ def _run(args: argparse.Namespace) -> None:
     )
     resume = args.resume
     if resume is None and not args.new_run:
-        resume = run_in_progress(book_path, args.step_characters, asdict(settings))
+        resume = run_in_progress(
+            book_path, args.step_characters, asdict(settings), asdict(roles[RECALL])
+        )
     request = RunRequest(
         book_path=book_path,
         model=provider.model,
@@ -215,7 +217,10 @@ def add_parser(books_sub) -> None:
         help="Run id to continue (default: the run in progress of the book's present text)",
     )
     which.add_argument(
-        "--new-run", action="store_true", help="Start a run of its own, for an experiment"
+        "--new-run",
+        action="store_true",
+        help="Start a run of its own; one made with other --role settings "
+        "(terms or recall) or another step size is never made the active list",
     )
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
     p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")

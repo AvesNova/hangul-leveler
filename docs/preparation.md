@@ -23,35 +23,55 @@ one rewriter works on a book. Everything else runs as soon as its prerequisites 
 
 ## When the term list is replaced
 
-A book's list is extended chapter by chapter, by one run. It is replaced, not extended, when:
+A book's list is extended chapter by chapter, by one run (the active one). Another run replaces it
+(`listing.activate`) when that run
 
-- the list was made from another text of the book (the stored text was cleaned again since).
-  This is the one replacement the pipeline makes by itself. In the product a reader who adds a
-  changed text gets a new copy of the book, so it happens only in development;
-- the terms pass is made better (a code or prompt change) and a book's list is made again with
-  it, or an extension of the list fails acceptance (`RunNotAccepted`: the piece stops, and the
-  list stays usable through the chapter it reached). Neither replacement is automatic today: a
-  new run of the same text is kept and not activated (`listing.activate`).
+- is of the book's present text,
+- was made with the preparation's step size (`DEFAULT_STEP_CHARACTERS`), and every step and
+  recall batch of it with the default settings of its role (`terms`, `recall`) and the present
+  prompt (`run.made_like`), and
+- is accepted at least as far as the active list reaches. A list made from another text of the
+  book (the stored text was cleaned again since) reaches no chapter of the present text.
 
-A list of another text (`store.list_of_another_text`) is done for no chapter, so nothing that
-reads it starts: the questions, retelling, ambiguity answers and record of every section wait,
-and the status says why in one line (`term_list_replacing`, on the home page too). Answers
-and prepared questions made with it no longer count. The term-list piece then continues the
-run `listing.run_in_progress` gives, within its ceiling as any extension: of the runs of the
-present text that the piece could have made itself (started with the terms role's default
-settings and the present prompt, `run.made_like`) and that have no hole, the newest accepted,
-else the newest, else a new run. A run of other settings (an experiment's, `--role`) is never
-continued or activated in a replacement; what tells it apart is only its settings and prompt,
-so an experiment run with the defaults counts as the piece's own. Once the run is accepted it
-becomes the active list, and `glossary/replacements.jsonl` gets one line: the old run, the new
-run, `first_section` (the number of sections published until then: the first one prepared with
-the new list) and the reason. The line is written before the pointer, and not written again
-when the last line already names the same two runs, so a process stopped between the two
-leaves a log that the next try completes. The one dead end: the piece's own run of the present
-text fails acceptance. The piece then stops for good with the numbers and what lets it go on
-(a change to the terms pass, which starts a new run, or to the acceptance limits). The questions
-of planned sections, which hold the old list's names in their fingerprint, are then asked again
-by themselves.
+A run of other settings of either role (an experiment's, `--role terms.*` or `--role recall.*`) or
+another step size is never made active. What tells it apart is only its settings and prompts, so a
+run started by hand with the defaults (`--new-run`) counts as the preparation's own and replaces the
+list once it is accepted as far.
+
+The preparation makes such a run by itself in two cases, and otherwise extends the active one
+(`listing.run_in_progress`):
+
+- **The list is of another text** (`store.list_of_another_text`). In the product a reader who adds
+  a changed text gets a new copy of the book, so it happens only in development. Such a list is
+  done for no chapter, so nothing that reads it starts: the questions, retelling, ambiguity
+  answers and record of every section wait, and the status says why in one line
+  (`term_list_replacing`, on the home page too). Answers and prepared questions made with it no
+  longer count. The run is made through the chapter due in one piece, as any extension.
+- **An extension of the list failed acceptance** (`RunNotAccepted`) **and the terms role's settings
+  or the prompt have changed since** (they are not those of the run's last step). Until then the
+  piece is stopped, and the list stays usable through the chapter it reached, also while the new
+  run is made. The new run starts from the first chapter and goes **one chapter a piece**
+  (`listing.replacement_chapter`): each piece makes one chapter, checks the run through it, and
+  is under the ceilings of any term-list piece; the check that follows a piece starts the next.
+  When the run is accepted as far as the old list reached, it becomes the active list and is
+  extended as usual.
+
+A change of the acceptance limits alone starts no new run: the active run is judged again.
+
+The run continued is, of the runs that could replace the list and have no hole, the newest accepted,
+else the newest, else a new one. **It cannot start again and again**: a run that failed is still one
+of these, so one state of the settings and prompts (of both roles) starts one run at most. When it
+fails acceptance the piece stops with the numbers. Other code judges it once more through the same
+chapter, with every step kept, and it goes on only if it passes. So a book spends at most one run
+per change of the settings or prompts on replacements, each piece of it within the term-list piece's
+ceiling and all of it within the book's and the reader's ceilings.
+
+At a replacement `glossary/replacements.jsonl` gets one line: the old run, the new run,
+`first_section` (the number of sections published until then: the first one prepared with the new
+list) and the reason. The line is written before the pointer, and not written again when the last
+line already names the same two runs, so a process stopped between the two leaves a log that the
+next try completes. The questions of planned sections, which hold the old list's names in their
+fingerprint, are then asked again by themselves where the names changed.
 
 **A replacement never reaches back into published sections.** Their per-word records are frozen
 and are what the page, the cards and the learner read; their ambiguity part stays done by the
@@ -137,7 +157,8 @@ work item started takes its lock, decides again which of its pieces are still du
 notes each failure with its kind, and then checks the book itself: the preparation goes on by
 itself, part after part, with no timer. A piece that ends without its artefact and without a
 failure is noted as a permanent failure (a fault that repeats cannot start the same work again
-and again). The term list is extended through the chapter of the section at its depth (`books
+and again); a piece of a replacement run has done its work when the run is accepted through one
+more chapter. The term list is extended through the chapter of the section at its depth (`books
 glossary run --through-chapter`), so no step meets a chapter beyond the list.
 
 The server (`app/preparer.py`, `leveler app --prepare`) checks the chosen books when it starts and when the reader is shown a page; it also
@@ -207,7 +228,8 @@ the step's room is the `--max-cost` of every step it extends the list by and of 
 check together, so a long extension can stop at that ceiling before its chapter. The list is
 one series: its latest failure beyond the chapter it reaches is the state of every chapter not
 listed yet, so a later chapter coming due does not try it again sooner (a possibly paid failure
-waits for a page view). The reader has one ceiling over all
+waits for a page view), until the step it failed in is done. The
+reader has one ceiling over all
 their books, $3 in any 24 hours (rolling, not a calendar day), and a book one in all that grows
 with it: $1 plus $0.20 per prepared section (`book_base_usd`, `book_usd_per_section`,
 `settings.book_ceiling`), so a runaway on a young book stops early. A prepared section is one

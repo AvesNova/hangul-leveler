@@ -322,11 +322,14 @@ class _Context:
     def _term_list_failure(self) -> dict | None:
         """The list's latest failure beyond the chapter it reaches: the list is one series,
         extended step by step through whichever chapter is due, so its failure is the state of
-        every chapter not listed yet (a later chapter due does not try it again sooner)."""
+        every chapter not listed yet (a later chapter due does not try it again sooner). A
+        failure that names its step is over once that step is done."""
         found = [
             line
             for (part, chapter), line in self.failures.items()
-            if part == TERM_LIST and chapter > self.term_list_through
+            if part == TERM_LIST
+            and chapter > self.term_list_through
+            and not self.spending.term_step_passed(line.get("step"))
         ]
         return max(found, key=lambda line: line["time"], default=None)
 

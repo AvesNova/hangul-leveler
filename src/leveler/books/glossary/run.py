@@ -53,6 +53,7 @@ from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
 from leveler.books.glossary.occurrences import terms_in_step
 from leveler.books.glossary.prompt import PROMPT_VERSION, SYSTEM_PROMPT, user_message
+from leveler.books.glossary.recall_prompt import RECALL_PROMPT_VERSION, RECALL_SYSTEM_PROMPT
 from leveler.books.glossary.reply import check_proposals, new_terms, parse_reply
 from leveler.books.glossary.report import format_report
 from leveler.books.glossary.store import (
@@ -309,14 +310,32 @@ def _open_store(request: RunRequest, directory: Path, run: dict) -> RunStore:
     return store
 
 
-def made_like(run: dict, settings: dict) -> bool:
-    """Whether the run of `run` (its run.json) was started with the role settings `settings`
-    and the present prompt: a run that a call with these settings could have started itself."""
-    started = {key: value for key, value in run["settings"].items() if key != "step_characters"}
+def _made_so(made: dict, settings: dict, prompt_version: str, prompt: str) -> bool:
+    """Whether what `made` describes (a run.json or a record) was made with these role settings
+    and this prompt. The records of the oldest runs do not name their settings: not made so."""
+    named = {k: v for k, v in made.get("settings", {}).items() if k != "step_characters"}
     return (
-        started == settings
-        and run.get("prompt_version") == PROMPT_VERSION
-        and run.get("system_prompt_sha256") == sha256_text(SYSTEM_PROMPT)
+        named == settings
+        and made.get("prompt_version") == prompt_version
+        and made.get("system_prompt_sha256") == sha256_text(prompt)
+    )
+
+
+def made_like_present(made: dict, settings: dict) -> bool:
+    """Whether what `made` describes (a run.json or a step record) was made with the terms
+    role's settings `settings` and the present terms prompt."""
+    return _made_so(made, settings, PROMPT_VERSION, SYSTEM_PROMPT)
+
+
+def made_like(store: RunStore, settings: dict, recall_settings: dict) -> bool:
+    """Whether run `store` was started, and every step and recall batch of it made, with the
+    role settings `settings` (terms) and `recall_settings` and the present prompts: a run that
+    calls with these settings could have made."""
+    return all(
+        made_like_present(made, settings) for made in (store.run(), *store.records())
+    ) and all(
+        _made_so(record, recall_settings, RECALL_PROMPT_VERSION, RECALL_SYSTEM_PROMPT)
+        for record in store.recall_records()
     )
 
 

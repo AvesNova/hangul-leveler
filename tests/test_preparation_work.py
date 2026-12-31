@@ -4,28 +4,39 @@ each check starts what is due, each work item checks again when it ends. The ste
 work items run one after another in this process, as the detached processes would."""
 
 import json
+import shutil
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from glossary_runs import list_of_present_text, write_active_run
+from glossary_runs import (
+    EMPTY,
+    list_of_present_text,
+    passage_of,
+    recall_reply,
+    write_active_run,
+)
 from leveler.app.preparer import Preparer
 from leveler.app.settings import AppSettings
 from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
 from leveler.books.blocks import reader_chapters, text_version
+from leveler.books.glossary import store as store_module
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.glossary.calls import SpendingStopped
 from leveler.books.glossary.listing import activate, pipeline_terms_settings
 from leveler.books.glossary.prompt import PROMPT_VERSION, SYSTEM_PROMPT
 from leveler.books.glossary.reader import GlossaryRun, names_up_to
+from leveler.books.glossary.recall_prompt import RECALL_SYSTEM_PROMPT
 from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path, source_run_id
 from leveler.books.glossary.store import (
     RunStore,
+    active_list,
     book_text_sha256,
     glossary_dir,
     list_of_another_text,
     replacements,
+    set_active,
     sha256_text,
 )
 from leveler.books.glossary.terms import KIND_NAME, Term, TermList
@@ -359,6 +370,151 @@ def test_a_list_of_another_text_is_replaced_by_itself_and_published_sections_kee
     after = {path.name: path.read_bytes() for path in sorted(records.glob("*.json"))}
     assert {name: after[name] for name in before} == before  # published: frozen
     assert not (records / "replaced").exists()
+
+
+def failed_list(pipeline, monkeypatch, reached: int, name_uses: int = 1):
+    """The book's list reaches chapter `reached`; its run failed acceptance through the next one
+    with an earlier prompt, under earlier code. The term-list steps run the real command from
+    here on, with a scripted model that lists 민지 when the passage holds her name no more than
+    once. Returns the chapters asked for (`--through-chapter`) and the terms pass's requests."""
+    text = pipeline.source.read_text(encoding="utf-8")
+    pipeline.source.write_text(text.replace("민지가 왔다.", "민지가 왔다. " * name_uses), "utf-8")
+    directory = glossary_dir(pipeline.source)
+    (directory / "active").unlink()
+    shutil.rmtree(directory / "20260101-000000-test")
+    store = write_active_run(pipeline.source, list(NAMES), through_chapter=reached)
+    earlier = {
+        "settings": pipeline_terms_settings(),
+        "prompt_version": "glossary-earlier",
+        "system_prompt_sha256": "sha256:earlier",
+    }
+    settings = {**earlier["settings"], "step_characters": DEFAULT_STEP_CHARACTERS}
+    acceptance = {"through_chapter": reached + 1, "passed": False}
+    store.update_run(**{**earlier, "settings": settings}, acceptance=acceptance)
+    for number in range(1, reached + 3):
+        store.append({"step": number, "chapter": number - 1, "status": "ok", "accepted": [],
+                      **earlier})  # fmt: skip
+    note_outcome(
+        pipeline.repo, BOOK, TERM_LIST, FAILED, "RunNotAccepted", chapter=reached + 1,
+        kind=PERMANENT, code="earlier code", time="2026-12-01T00:00:00Z",
+    )  # fmt: skip
+    asked: list[int] = []
+    requests: list[str] = []
+
+    def model(system, messages):
+        if system == RECALL_SYSTEM_PROMPT:
+            return recall_reply(messages[0]["content"], {})
+        if system != SYSTEM_PROMPT:
+            return _model(system, messages)
+        requests.append(messages[0]["content"])
+        listed = name_uses == 1 and "민지" in passage_of(messages)
+        names = [{"term": "민지", "description": "a visitor"}] if listed else []
+        return json.dumps({**EMPTY, "names": names}, ensure_ascii=False)
+
+    def step(inputs, *arguments: str) -> None:
+        if arguments[:3] != ("books", "glossary", "run"):
+            return pipeline._step(inputs, *arguments)
+        asked.append(int(arguments[arguments.index("--through-chapter") + 1]))
+        ceiling = inputs.settings().ceilings(RETOLD)[TERM_LIST]
+        assert float(arguments[arguments.index("--max-cost") + 1]) <= ceiling
+        main([*arguments, "--books-dir", str(inputs.private_repo / "books"),
+              "--lexicon", str(inputs.lexicon)])  # fmt: skip
+
+    monkeypatch.setattr(roles, "make_provider", lambda name, m, **o: FakeProvider(m, fn=model))
+    monkeypatch.setattr(work, "_step", step)
+    return store, asked, requests
+
+
+def runs_of(pipeline) -> list[str]:
+    return sorted(path.parent.name for path in glossary_dir(pipeline.source).glob("*/run.json"))
+
+
+def test_a_list_whose_run_failed_is_made_again_by_itself_a_chapter_a_piece(pipeline, monkeypatch):
+    old, asked, requests = failed_list(pipeline, monkeypatch, reached=2)
+    assert pipeline.status().term_list_through == 2  # the old list stays usable meanwhile
+    work_items = pipeline.check()
+    # chapters 0 to 2 a piece each, then the new list is active and extended as any list
+    assert asked[:3] == [0, 1, 2] and asked[3:] == sorted(asked[3:])
+    assert [item.split()[1] for item in work_items].count(TERM_LIST) == len(asked)
+    _, new = runs_of(pipeline)  # one new run
+    active = active_list(glossary_dir(pipeline.source))
+    assert active.run_id == new and active.through_chapter == asked[-1] > 2
+    assert len(requests) == active.through_chapter + 1  # each chapter asked once
+    (line,) = replacements(glossary_dir(pipeline.source))
+    assert (line["old_run"], line["new_run"]) == (old.run_id, new)
+    noted = [line for line in read_outcomes(pipeline.repo, BOOK) if line["outcome"] == FAILED]
+    assert [line["code"] for line in noted] == ["earlier code"]  # no piece failed
+    assert pipeline.ready() == 7 and pipeline.check() == []
+
+
+def test_a_replacement_that_keeps_failing_its_check_does_not_loop(pipeline, monkeypatch):
+    old, asked, requests = failed_list(pipeline, monkeypatch, reached=2, name_uses=40)
+    pipeline.check()
+    assert asked == [0] and len(requests) == 1  # it failed at its first chapter, and stopped
+    assert pipeline.status().chapter_states[TERM_LIST][3].state == STOPPED
+    assert len(runs_of(pipeline)) == 2
+    assert pipeline.check() == [] and pipeline.check(page_view=True) == [] and asked == [0]
+    for commit in ("later code", "still later code"):  # judged again, nothing asked, no new run
+        monkeypatch.setattr(store_module, "code_version", lambda c=commit: {"commit": c})
+        before = len(asked)
+        pipeline.check()
+        assert asked[before:] == [0] and pipeline.check() == []
+    assert len(requests) == 1 and len(runs_of(pipeline)) == 2
+    assert active_list(glossary_dir(pipeline.source)).run_id == old.run_id
+
+
+def test_a_lost_call_holds_a_replacement_only_until_its_step_is_done(pipeline, monkeypatch):
+    _, asked, _ = failed_list(pipeline, monkeypatch, reached=2)
+    real, lost = work._step, []
+
+    def step(inputs, *arguments: str) -> None:
+        if arguments[1] == "glossary" and asked == [0] and not lost:
+            lost.append(arguments)
+            raise ProviderError("lost", POSSIBLY_PAID)
+        real(inputs, *arguments)
+
+    monkeypatch.setattr(work, "_step", step)
+    pipeline.check()
+    assert lost and asked == [0] and pipeline.check() == []  # it waits for a page view
+    pipeline.check(page_view=True)  # one is enough for that chapter and all that follow
+    assert asked[:3] == [0, 1, 2] and len(asked) > 3
+    assert pipeline.ready() == 7
+
+
+def test_a_replacement_piece_that_gets_no_further_stops(pipeline, monkeypatch):
+    failed_list(pipeline, monkeypatch, reached=2)
+    started = []
+
+    def step(inputs, *arguments: str) -> None:
+        if arguments[1] != "glossary":
+            return pipeline._step(inputs, *arguments)
+        started.append(arguments)
+        if len(started) > 3:
+            raise RuntimeError("started again and again")
+
+    monkeypatch.setattr(work, "_step", step)
+    pipeline.check()
+    assert len(started) == 1
+    state = pipeline.status().chapter_states[TERM_LIST][3]
+    assert state.state == STOPPED and "without its artefact" in state.reason
+
+
+def test_a_replacement_accepted_beyond_the_chapter_due_lists_no_later_chapter(
+    pipeline, monkeypatch
+):
+    """The new run is accepted through chapter 9 but the pointer still names the old one (a
+    process stopped between the two): it is made active with nothing asked."""
+    old, asked, requests = failed_list(pipeline, monkeypatch, reached=2)
+    work._step(pipeline.inputs, "books", "glossary", "run", BOOK, "--through-chapter", "9",
+               "--max-cost", "0.1")  # fmt: skip
+    directory = glossary_dir(pipeline.source)
+    new = active_list(directory).run_id
+    assert new != old.run_id and len(requests) == 10
+    set_active(directory, old.run_id, 2)
+    pipeline.check()
+    assert len(asked) == 2 and asked[1] < 9 and len(requests) == 10
+    active = active_list(directory)
+    assert (active.run_id, active.through_chapter) == (new, 9)
 
 
 def test_a_book_read_as_written_is_prepared_alike_with_its_text_as_it_is(pipeline, monkeypatch):

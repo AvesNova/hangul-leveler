@@ -6,7 +6,12 @@ import re
 from pathlib import Path
 
 from leveler.books.annotation.steps import last_chapter
-from leveler.books.glossary.listing import RecallModel, list_book_terms
+from leveler.books.glossary.listing import (
+    RecallModel,
+    list_book_terms,
+    pipeline_recall_settings,
+    pipeline_terms_settings,
+)
 from leveler.books.glossary.recall_prompt import RECALL_SYSTEM_PROMPT
 from leveler.books.glossary.run import RunRequest
 from leveler.books.glossary.store import (
@@ -162,11 +167,13 @@ def request(book, **kwargs) -> RunRequest:
     return RunRequest(book_path=book, model="fake/model", **kwargs)
 
 
-def run(book, base, provider, recall_provider=None, **kwargs):
-    """The whole making of a list (`list_book_terms`): its outcome and the run's store."""
+def run(book, base, provider, recall_provider=None, recall_settings=None, **kwargs):
+    """The whole making of a list (`list_book_terms`), with the preparation's settings unless
+    `settings` or `recall_settings` says otherwise: its outcome and the run's store."""
+    kwargs.setdefault("settings", pipeline_terms_settings())
     outcome = list_book_terms(
         request(book, **kwargs),
-        RecallModel("fake/model", {}, {}),
+        RecallModel("fake/model", recall_settings or pipeline_recall_settings(), {}),
         base,
         provider,
         recall_provider or provider,

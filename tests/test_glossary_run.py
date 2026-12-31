@@ -7,6 +7,7 @@ import pytest
 from glossary_runs import (
     BOOK,
     EMPTY,
+    MISSING_NAME,
     NOTHING,
     REPLIES,
     activate_for_whole_book,
@@ -27,6 +28,7 @@ from leveler.books.annotation.steps import (
     listed_through_chapter,
 )
 from leveler.books.glossary import listing
+from leveler.books.glossary import run as run_module
 from leveler.books.glossary.acceptance import (
     RECURRING_USES,
     SMALLEST_JUDGED_TEXT,
@@ -38,7 +40,12 @@ from leveler.books.glossary.acceptance import (
     unexplained_uses,
 )
 from leveler.books.glossary.calls import Prices, timed_call
-from leveler.books.glossary.listing import pipeline_terms_settings, run_in_progress
+from leveler.books.glossary.listing import (
+    pipeline_recall_settings,
+    pipeline_terms_settings,
+    replacement_chapter,
+    run_in_progress,
+)
 from leveler.books.glossary.prompt import PROMPT_VERSION, SCHEMA, SYSTEM_PROMPT
 from leveler.books.glossary.reader import GlossaryRun
 from leveler.books.glossary.report import format_report
@@ -74,6 +81,12 @@ from leveler.rewrite.providers import (
     openrouter_extras,
 )
 from leveler.text.resolver import Resolver
+
+PIPELINE = pipeline_terms_settings()  # the role settings the preparation makes lists with
+# 벨리니, a name of the second chapter, written 33 times there: unlisted, it fails acceptance
+MUCH_USED_NAME = BOOK.replace(
+    "푸른달이 밝았다.", "벨리니는 웃었다. 벨리니가 갔다. " * 16 + "푸른달이 밝았다."
+)
 
 RESPONSE_FORMAT = json_schema_format("terms", SCHEMA)
 HELLO = [{"role": "user", "content": "hi"}]
@@ -272,14 +285,150 @@ def test_cost_ceiling_stops_before_the_call_that_could_pass_it(book, base):
     assert "cost: $0.0300 (3 of 3 calls billed)" in format_report(store)
 
 
-def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(book, base):
-    first, store = run(book, base, scripted())
-    second, _ = run(book, base, scripted())
+def test_a_second_accepted_run_of_the_same_text_replaces_the_list_once_it_reaches_as_far(
+    book, base
+):
+    first, store = run(book, base, scripted(), through_chapter=1)
     assert first.activated and first.not_activated is None
-    # a later accepted run is kept and is not made the list readers use
+    directory = glossary_dir(book)
+    second, _ = run(book, base, scripted(), through_chapter=0)
     assert second.acceptance["passed"] and not second.activated
-    assert first.terms.run_id in second.not_activated and "same text" in second.not_activated
-    assert active_list(glossary_dir(book)) == ActiveList(first.terms.run_id, 2)
+    assert "reaches chapter 1" in second.not_activated
+    assert "accepted through chapter 0 so far" in second.not_activated
+    assert active_list(directory) == ActiveList(first.terms.run_id, 1)
+    # the healthy active run is the one the preparation goes on with
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == first.terms.run_id
+    assert replacement_chapter(book, DEFAULT_STEP_CHARACTERS) is None
+
+    again, _ = run(book, base, scripted(), resume=second.terms.run_id, through_chapter=1)
+    assert again.activated
+    assert active_list(directory) == ActiveList(second.terms.run_id, 1)
+    line = replacements(directory)[-1]
+    assert (line["old_run"], line["new_run"]) == (first.terms.run_id, second.terms.run_id)
+    assert "the old one reached chapter 1" in line["reason"]
+
+
+def test_a_run_with_other_settings_is_never_activated(book, base):
+    """Neither as a book's first list, nor in place of one, nor when only a later step of a
+    run of the preparation's settings was made with others."""
+    other = {**PIPELINE, "model": "another-model"}
+    experiment, _ = run(book, base, scripted(), settings=other)
+    assert experiment.acceptance["passed"] and not experiment.activated
+    directory = glossary_dir(book)
+    assert active_list(directory) is None and replacements(directory) == []
+    first, _ = run(book, base, scripted(), through_chapter=0)
+    for resume in (experiment.terms.run_id, None):
+        outcome, _ = run(book, base, scripted(), settings=other, resume=resume)
+        assert outcome.acceptance["passed"] and "experiment" in outcome.not_activated
+    mixed, _ = run(book, base, scripted(), through_chapter=0)
+    set_active(directory, first.terms.run_id, 0)
+    outcome, _ = run(book, base, scripted(), settings=other, resume=mixed.terms.run_id)
+    assert outcome.acceptance["passed"] and not outcome.activated
+    assert active_list(directory) == ActiveList(first.terms.run_id, 0)
+
+
+def change_prompt(monkeypatch):
+    monkeypatch.setattr(run_module, "SYSTEM_PROMPT", SYSTEM_PROMPT + "\nOne more rule.")
+    monkeypatch.setattr(run_module, "PROMPT_VERSION", "glossary-changed")
+
+
+def test_a_run_whose_recall_check_had_other_settings_is_never_activated(book, base):
+    """The recall check is asked about 도윤, which the terms pass misses."""
+    first, _ = run(book, base, scripted(), through_chapter=0)
+    other = {**pipeline_recall_settings(), "effort": "low"}
+    outcome, store = run(book, base, scripted(MISSING_NAME), recall_settings=other)
+    assert store.recall_records() and outcome.acceptance["passed"]
+    assert "experiment" in outcome.not_activated
+    directory = glossary_dir(book)
+    assert active_list(directory) == ActiveList(first.terms.run_id, 0)
+    # nor is it continued by the preparation; the experiment's own command goes on with it
+    (directory / "active").unlink()
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == first.terms.run_id
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS, recall_settings=other) == (
+        outcome.terms.run_id
+    )
+    usual, store = run(book, base, scripted(MISSING_NAME))
+    assert store.recall_records() and usual.activated
+
+
+def test_a_run_of_another_step_size_is_never_activated(book, base):
+    first, _ = run(book, base, scripted(), through_chapter=0)
+    outcome, _ = run(book, base, scripted(), step_characters=4000)
+    assert outcome.acceptance["passed"] and "steps of 4000 characters" in outcome.not_activated
+    assert active_list(glossary_dir(book)) == ActiveList(first.terms.run_id, 0)
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == first.terms.run_id
+
+
+def test_an_accepted_active_run_goes_on_after_the_prompt_changed(book, base, monkeypatch):
+    first, _ = run(book, base, scripted(), through_chapter=0)
+    change_prompt(monkeypatch)
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == first.terms.run_id
+    assert replacement_chapter(book, DEFAULT_STEP_CHARACTERS) is None
+
+
+def failed_at_the_second_chapter(book, base, run_id: str) -> None:
+    with pytest.raises(RunNotAccepted):
+        run(book, base, scripted({**REPLIES, "둘째 장": {}}), resume=run_id, through_chapter=1)
+
+
+def test_a_failed_active_run_goes_on_while_nothing_changed(book, base):
+    """Also when another run could replace it later."""
+    book.write_text(MUCH_USED_NAME, encoding="utf-8")
+    first, _ = run(book, base, scripted(), through_chapter=0)
+    other, _ = run(book, base, scripted(), through_chapter=0)  # accepted as far: active
+    set_active(glossary_dir(book), first.terms.run_id, 0)
+    failed_at_the_second_chapter(book, base, first.terms.run_id)
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == first.terms.run_id
+
+
+def test_a_failed_active_run_is_judged_by_its_last_step_not_by_its_start(book, base, monkeypatch):
+    book.write_text(MUCH_USED_NAME, encoding="utf-8")
+    first, _ = run(book, base, scripted(), through_chapter=0)
+    change_prompt(monkeypatch)  # then extended, and failed, with the present prompt
+    failed_at_the_second_chapter(book, base, first.terms.run_id)
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == first.terms.run_id
+
+
+def test_a_failed_active_run_is_replaced_by_a_new_run_after_the_prompt_changed(
+    book, base, monkeypatch
+):
+    book.write_text(MUCH_USED_NAME, encoding="utf-8")
+    missing = {**REPLIES, "둘째 장": {}}
+    first, _ = run(book, base, scripted(missing), through_chapter=0)
+    failed = first.terms.run_id
+    with pytest.raises(RunNotAccepted):
+        run(book, base, scripted(missing), resume=failed, through_chapter=1)
+    # nothing changed: still that run; a changed prompt or setting: a new one
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == failed
+    assert replacement_chapter(book, DEFAULT_STEP_CHARACTERS) is None
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS, {**PIPELINE, "effort": "low"}) is None
+    change_prompt(monkeypatch)
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) is None
+    assert replacement_chapter(book, DEFAULT_STEP_CHARACTERS) == 0
+    new, store = run(book, base, scripted(), through_chapter=0)
+    assert new.activated  # accepted as far as the failed run's list reached
+    directory = glossary_dir(book)
+    assert active_list(directory) == ActiveList(new.terms.run_id, 0)
+    assert replacements(directory)[-1]["old_run"] == failed
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == new.terms.run_id
+    extended, _ = run(book, base, scripted(), resume=new.terms.run_id)
+    assert extended.activated and active_list(directory) == ActiveList(new.terms.run_id, 2)
+
+
+def test_a_replacement_stopped_before_it_was_judged_goes_on_at_its_chapter(book, base, monkeypatch):
+    first, failed_store = run(book, base, scripted())
+    failed_store.update_run(acceptance={**first.acceptance, "passed": False})
+    change_prompt(monkeypatch)
+    new, store = run(book, base, scripted(), through_chapter=1)
+    assert replacement_chapter(book, DEFAULT_STEP_CHARACTERS) == 2
+    # as the recall check leaves it when it is stopped
+    store.write_run({k: v for k, v in store.run().items() if k != "acceptance"})
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == new.terms.run_id
+    assert replacement_chapter(book, DEFAULT_STEP_CHARACTERS) == 1
+
+
+def test_the_acceptance_record_of_a_whole_book(book, base):
+    first, store = run(book, base, scripted())
     acceptance = store.run()["acceptance"]
     assert acceptance == first.acceptance and acceptance["passed"]
     assert (acceptance["through_chapter"], acceptance["chapters"]) == (2, 3)
@@ -289,9 +438,6 @@ def test_a_book_without_an_active_list_gets_its_first_accepted_run_and_keeps_it(
         "acceptance through chapter 2 of chapters 0 to 2 passed (3 of 3 steps; "
         "0 recurring unexplained words met"
     ) in format_report(store)
-
-
-PIPELINE = pipeline_terms_settings()  # the role settings the preparation makes lists with
 
 
 def changed_text(book):
@@ -352,7 +498,7 @@ def test_a_replacement_stopped_between_its_log_line_and_its_pointer_is_finished_
 
 def test_the_run_a_list_is_continued_in_is_the_active_one_or_the_newest_accepted(book, base):
     first, _ = run(book, base, scripted(), settings=PIPELINE)
-    other, _ = run(book, base, scripted(), settings=PIPELINE)  # the same text, not active
+    other, _ = run(book, base, scripted(), settings=PIPELINE, through_chapter=0)  # not as far
     assert other.not_activated and run_in_progress(book, DEFAULT_STEP_CHARACTERS) == (
         first.terms.run_id
     )  # the active run, not the newest
@@ -381,7 +527,7 @@ def test_a_run_of_other_settings_is_neither_continued_nor_activated_in_a_replace
     set_active(glossary_dir(book), first.terms.run_id, 2)
     experiment, _ = run(book, base, scripted(), settings=elsewhere)
     assert experiment.acceptance["passed"] and not experiment.activated
-    assert "not made with the preparation's settings" in experiment.not_activated
+    assert "not made with the preparation's present settings" in experiment.not_activated
     assert partial.terms.run_id != experiment.terms.run_id
     assert active_run(glossary_dir(book)) == first.terms.run_id
     assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) is None  # neither: a fresh run
@@ -453,12 +599,9 @@ def test_a_run_that_covers_no_whole_chapter_is_neither_judged_nor_activated(long
 def test_a_later_chapter_that_fails_acceptance_leaves_the_list_usable_as_far_as_accepted(
     book, base
 ):
-    """The second chapter's step lists nothing, and 벨리니 is written 33 times in a longer second
-    chapter: the run is not accepted through chapter 1, and stays active through chapter 0."""
-    text = BOOK.replace(
-        "푸른달이 밝았다.", "벨리니는 웃었다. 벨리니가 갔다. " * 16 + "푸른달이 밝았다."
-    )
-    book.write_text(text, encoding="utf-8")
+    """The second chapter's step lists nothing, and 벨리니 is written 33 times in it: the run is
+    not accepted through chapter 1, and stays active through chapter 0."""
+    book.write_text(MUCH_USED_NAME, encoding="utf-8")
     replies = {**REPLIES, "둘째 장": {}}
     outcome, store = run(book, base, scripted(replies), through_chapter=0)
     assert outcome.activated
@@ -832,8 +975,8 @@ def test_cli_run_lists_a_book_by_chapters_in_one_run_and_reports_it(
     main(["books", "glossary", "run", str(book), "--new-run", *common])  # a run of its own
     out = capsys.readouterr().out
     assert "passed" in out
-    assert f"not the book's active list: the book's active list is run {run_id}" in out
-    assert len(provider.calls) == 6 and active_run(glossary_dir(book)) == run_id
+    assert "the book's active list, usable through chapter 2" in out  # accepted as far: replaced
+    assert len(provider.calls) == 6 and active_run(glossary_dir(book)) != run_id
     with pytest.raises(SystemExit):  # one or the other
         main(["books", "glossary", "run", str(book), "--new-run", "--resume", run_id, *common])
     capsys.readouterr()

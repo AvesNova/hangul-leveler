@@ -44,21 +44,21 @@ def test_the_term_list_is_counted_as_the_step_it_goes_on_with(tmp_path):
     assert next_term_step(book) is None  # no run yet: a new one, nothing spent on it
     store = RunStore(glossary_dir(book) / "run-1")
     text = sha256_text(normalise(book.read_text(encoding="utf-8")))
-    store.create(  # a run of the preparation's own settings and prompt
-        {
-            "run_id": "run-1",
-            "book_sha256": text,
-            "settings": {**pipeline_terms_settings(), "step_characters": DEFAULT_STEP_CHARACTERS},
-            "prompt_version": PROMPT_VERSION,
-            "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
-        }
-    )
+    made = {  # a run of the preparation's own settings and prompt
+        "settings": pipeline_terms_settings(),
+        "prompt_version": PROMPT_VERSION,
+        "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
+    }
+    settings = {**made["settings"], "step_characters": DEFAULT_STEP_CHARACTERS}
+    store.create({"run_id": "run-1", "book_sha256": text, **made, "settings": settings})
     for step, status in ((1, "ok"), (2, "ok"), (3, "failed")):
-        store.append({"step": step, "status": status})
+        store.append({"step": step, "status": status, **made})
     assert next_term_step(book) == "run-1/step-3"  # the failed step is asked again
     spent = Spending(term_step="run-1/step-3")
     spent.by_piece[TERM_LIST, "run-1/step-3"] = 0.2
     assert spent.of(TERM_LIST, 5) == spent.of(TERM_LIST, 9) == 0.2  # whichever chapter is due
+    passed = [spent.term_step_passed(piece) for piece in ("run-1/step-2", "run-1/step-3", None)]
+    assert passed == [True, False, False] and not spent.term_step_passed("run-0/step-2")
 
 
 def test_a_possibly_paid_failure_is_charged_to_its_own_piece_and_room_leaves_out_the_ledger(

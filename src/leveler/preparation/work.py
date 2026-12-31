@@ -6,8 +6,10 @@ lock: each step as its own command would run it, every reply an earlier try was 
 the reader comes close (the route is asked again at every call and poll). A failure is noted
 with its kind (retry.py); a free one starts the waiting for the provider. A piece that ends
 without its artefact and without a failure is noted as a permanent failure, so that a fault that
-repeats cannot start the same work again and again. When the work ends, `check` starts what is
-due then: the preparation of a book goes on by itself, one part after another, with no timer.
+repeats cannot start the same work again and again (a piece of a term list's replacement run has
+done its work when the run is accepted through one more chapter). When the work ends, `check`
+starts what is due then: the preparation of a book goes on by itself, one part after another,
+with no timer.
 
 `check` decides (decide.py) and starts each work item as a detached process (`start_process`),
 whose output is appended to the book's `rewrites/<book>/preparation.log`.
@@ -127,6 +129,8 @@ def do_work(inputs: Inputs, book: str, work: Work) -> None:
             return
         print(f"{book}: {work.describe()}", file=sys.stderr)
         noted: set = set()
+        source_path = inputs.private_repo / "books" / book / "book.md"
+        replacing = _replacement_chapter(source_path) if work.part == TERM_LIST else None
 
         def fail(pieces: list, error: BaseException) -> None:
             _note(inputs, settings, status, work.part, pieces, error)
@@ -136,8 +140,19 @@ def do_work(inputs: Inputs, book: str, work: Work) -> None:
             _run_part(inputs, settings, status, work, fail)
         after = book_status(inputs.private_repo, book, settings, lexicon=inputs.lexicon)
         missing = [p for p in work.pieces if p not in noted and not _done(after, work.part, p)]
+        if replacing is not None:  # one chapter of the new run a piece: getting on is enough
+            reached = _replacement_chapter(source_path)
+            if reached is None or reached > replacing:
+                missing = []
         if missing:
             fail(missing, RuntimeError("the work ended without its artefact"))
+
+
+def _replacement_chapter(source_path: Path) -> int | None:
+    from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS
+    from leveler.books.glossary.listing import replacement_chapter
+
+    return replacement_chapter(source_path, DEFAULT_STEP_CHARACTERS)
 
 
 def _still_due(status: BookStatus, work: Work) -> Work:
@@ -277,10 +292,12 @@ def _run_part(inputs: Inputs, settings, status: BookStatus, work: Work, fail) ->
             lambda piece: _record_without_model(inputs, status, piece, _stop_reason(status, piece))
         )
     elif part == TERM_LIST:
-        (chapter,) = pieces  # the list is extended through the last chapter due
+        (due,) = pieces  # the list is extended through the last chapter due
+        replacing = _replacement_chapter(source_path)  # a new run goes a chapter at a time
+        through = due if replacing is None else min(due, replacing)
         guarded(pieces, lambda: _step(
-            inputs, "books", "glossary", "run", book, "--through-chapter", str(chapter),
-            "--max-cost", f"{left[chapter]:.4f}",
+            inputs, "books", "glossary", "run", book, "--through-chapter", str(through),
+            "--max-cost", f"{left[due]:.4f}",
         ))()  # fmt: skip
     elif part == BREAKS:
         each(lambda chapter: _step(
