@@ -674,6 +674,7 @@ the private repository (`rewrite/step_settings.py`); every default is Anthropic'
 | Segmenter (once per chapter) | the source chapter | — | none (Sonnet 5.5) |
 | Glosser (per-word record) | the section's text and numbered units | — | none |
 | Term list, recall check, ambiguity | the book's text (`docs/glossary.md`) | — | xhigh, high, high; thinking |
+| Phrase translator (card phrases; by a command, not the preparation) | per phrase: headword, English and definition of the sense, phrase | — | high, thinking |
 
 Roles are changed for one command with `--role ROLE.SETTING=VALUE`, e.g.
 `--role rewriter.model=...`.
@@ -841,7 +842,7 @@ systemd-run --user --scope -q --slice=leveler-tests.slice uv run --extra anthrop
 
 What exists and where:
 - This repo: the code, in the layout of §2. README lists the commands.
-- `data/external/` (private): frequency lists, KRDict exports (`glosses/`), the observation log
+- `data/external/` (private): frequency lists, KRDict exports and the English of card phrases (`glosses/`), the observation log
   (`learner/observations.jsonl`), reading events (`reader/events.jsonl`), books (`books/`), rewrite runs
   (`rewrites/`), experiments and analysis scripts (`experiments/`, `scripts/`, `analysis/`). Its `README.md` indexes everything.
 

@@ -42,6 +42,7 @@ GLOSSER = "glosser"  # the per-word record's words and grammar (meanings.py)
 AMBIGUITY = "ambiguity"  # the ambiguity pass, of a source book and of a rewritten book
 RECALL = "recall"  # the recall check of a book's term list
 TERMS = "terms"  # the terms pass of a book's term list
+PHRASE_TRANSLATOR = "phrase_translator"  # the English of card phrases (app/phrase_translation.py)
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,10 @@ DEFAULT_ROLES = {
     # The recall check (`books/glossary/recall.py`) gives a short structured judgement per form, as
     # the ambiguity pass does; not measured for this pass as yet.
     RECALL: RoleSettings(effort="high", thinking=True, max_tokens=16_000),
+    # The English of card phrases. Measured on 400 phrases (app/phrase_prompt.py): at medium effort
+    # some calls do not think, and without thinking 3% to 5% of the phrases get a wrong meaning. A
+    # call of 150 phrases used up to 13,000 output tokens; the limit leaves room for a long think.
+    PHRASE_TRANSLATOR: RoleSettings(effort="high", thinking=True, max_tokens=32_000),
 }
 
 

@@ -118,12 +118,14 @@ class ShownItem:
     screens: tuple[str, ...]
     meaning: str | None = None  # what the reveal shows; None for a test
     first_meaning: str | None = None  # the first-listed sense, when the front uses another
+    phrase_english: str | None = None  # of the whole phrase on the front, when there is one
 
     def to_dict(self) -> dict:
         follow_up = {
             "screens": list(self.screens),
             "meaning": self.meaning,
             "first_meaning": self.first_meaning,
+            "phrase_english": self.phrase_english,
         }
         front = {"text": self.front, "marked": list(self.marked) if self.marked else None}
         return {"showing": self.id, "word": self.word, "front": front, "follow_up": follow_up}
@@ -717,7 +719,9 @@ class StudyBlocks:
         if not item.with_reveal:
             return ShownItem(*shown, SCREENS_WITHOUT_REVEAL)
         first = back["first_sense"]["meaning"] if back["first_sense"] else None
-        return ShownItem(*shown, SCREENS_WITH_REVEAL, back["meaning"], first)
+        # a back logged before phrases had English has no such field, and showed none
+        english = back.get("phrase_english")
+        return ShownItem(*shown, SCREENS_WITH_REVEAL, back["meaning"], first, english)
 
     # ---- answers --------------------------------------------------------------------------------
 

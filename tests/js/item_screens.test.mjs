@@ -78,6 +78,13 @@ test("no dictionary form when the front already shows it", () => {
   assert.deepEqual(reveal(item("웃다", "웃다", null)), ["laugh"]);
 });
 
+test("the English of the phrase comes first on the back, and nothing in its place without one", () => {
+  const shown = item("웃다", "웃는 아이.", [0, 2]);
+  assert.deepEqual(reveal(shown), [["b", "웃다"], "laugh"]);
+  shown.follow_up.phrase_english = "a laughing child";
+  assert.deepEqual(reveal(shown), [["span", "a laughing child"], ["b", "웃다"], "laugh"]);
+});
+
 test("keys 1 to 4 are the four answers, once a new item has been on show for a while", () => {
   for (const [index, name] of ANSWERS.entries()) {
     const shown = item("웃다", "웃다", null);

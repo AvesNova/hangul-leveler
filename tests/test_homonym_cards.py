@@ -180,7 +180,7 @@ def test_two_words_of_a_spelling_are_homonyms_and_two_word_classes_of_a_word_are
 
 def test_a_back_adds_the_definition_when_the_equivalent_is_only_a_romanisation(homonyms):
     back = homonyms.state.study_blocks.fronts.back(
-        WITHIN, {"sense": {"entry": "301", "number": 2}}, "nae"
+        WITHIN, {"kind": "bare", "sense": {"entry": "301", "number": 2}}, "nae"
     )
     assert back["meaning"] == "nae — During a time."
     assert back["first_sense"] == {"entry": "301", "number": 1, "meaning": "nae — Within a range."}
@@ -237,7 +237,7 @@ def test_the_two_words_have_one_front_their_own_cards_and_one_spelling_for_the_q
     cards = blocks.state.cards
     assert set(cards) == {EYE, SNOW}
     for word, meaning in DICTIONARY_MEANING.items():
-        front = {"sense": {"entry": word.split(":")[1], "number": 1}}
+        front = {"kind": "bare", "sense": {"entry": word.split(":")[1], "number": 1}}
         assert blocks.fronts.back(word, front, "its gloss")["meaning"] == meaning
     # the vocabulary quiz, which shows a spelling alone, is told the spellings to keep out
     assert blocks.words_in_study() == {"눈"}

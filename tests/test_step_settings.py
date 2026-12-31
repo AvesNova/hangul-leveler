@@ -217,8 +217,10 @@ def test_a_line_of_the_file_changes_the_model_the_preparation_uses(pipeline, mon
         assert models_of(pipeline, monkeypatch, part) == expected, role
 
 
-def test_every_role_is_of_a_part():
-    assert {role for names in PART_ROLES.values() for role in names} == set(DEFAULT_ROLES)
+def test_every_role_but_the_phrase_translator_is_of_a_part():
+    of_parts = {role for names in PART_ROLES.values() for role in names}
+    # that one is called by a command alone (`leveler study translate-phrases`)
+    assert of_parts == set(DEFAULT_ROLES) - {roles.PHRASE_TRANSLATOR}
 
 
 def test_a_commands_role_option_goes_over_the_file(pipeline, monkeypatch):

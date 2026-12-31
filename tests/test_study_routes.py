@@ -133,7 +133,9 @@ def test_a_whole_block_runs_through_the_routes_and_says_why_it_ended(ready):
     for showing, item in sent.items():
         # nothing sent to the page says what the item is for
         assert set(item) == {"showing", "word", "front", "follow_up"}
-        assert set(item["follow_up"]) == {"screens", "meaning", "first_meaning"}
+        assert set(item["follow_up"]) == {
+            "screens", "meaning", "first_meaning", "phrase_english",
+        }  # fmt: skip
         line = shown[showing]
         assert item["front"] == {key: line["front"][key] for key in ("text", "marked")}
         assert item["word"] == ready.blocks.fronts.spelling(line["word"])

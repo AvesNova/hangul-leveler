@@ -195,6 +195,27 @@ it, weaker, the first-listed sense when that says something else. When the phras
 otherwise than the dictionary, the dictionary form stands above the meaning. For a bare front it is the
 first-listed sense. Definitions and Examples below give the whole entry. No model is called.
 
+The dictionary has no English for a phrase itself. When the phrase on the front has been translated, its
+English stands on the back under the phrase, and the log's `back` holds it as `phrase_english` (null:
+none was shown). A command translates what a set of words has not got yet, with the model role
+`phrase_translator` (Haiku 5.5, thinking at high effort):
+
+```bash
+leveler study translate-phrases --cards --dry-run          # words, phrases, calls, estimated cost
+leveler study translate-phrases --cards --max-cost 1       # direct calls, never over 1 US dollar
+```
+
+The sets can be combined: `--cards` (the words with a card), `--seen` (those whose answer the reader has
+seen), `--most-frequent N`, `--book BOOK`. The English goes to `glosses/phrase_english.jsonl` of the
+private repository, a row for each word and phrase (`app/phrase_english.py`), and a running server shows
+new rows without a restart. Every request and raw reply is kept in `glosses/phrase_english/`; run again
+after a stop or a fault, the command first takes what was answered there and pays for none of it again
+(`app/phrase_translation.py`). Only a whole reply counts, with every phrase of the call answered exactly
+once. Any other is asked for, and paid for, once more, and none of its answers is used; after a second
+one the call's phrases are reported and stay without English until a later run. A request that failed
+after it may have been billed, or whose process was killed meanwhile, left nothing on disk, so the next
+run asks and pays for it again (at most one call each time).
+
 **The page** (`static/study_block.js`, and `static/study_block_flow.js`, tested with Node in
 `tests/js`) is told nothing about what an item is for. It shows at most one item beyond what the
 server has taken: the item held is shown at the tap, the answer goes out behind it, and an item
@@ -421,7 +442,8 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
 - **Models:** every model call belongs to a role. The loop's roles are `rewriter`, `editor`,
   `fact_writer`, `fact_auditor`, `quiz_writer`, `quiz_filter`, `checker` and `answerer`;
   `breaks` has the role `segmenter`, `meanings` has `glosser`, `ambiguity` has `ambiguity`, and
-  `books glossary run` has `terms` and `recall`. Every role's default is in one table,
+  `books glossary run` has `terms` and `recall`; `study translate-phrases` has
+  `phrase_translator`. Every role's default is in one table,
   `DEFAULT_ROLES` in `src/leveler/rewrite/roles.py`; what you change is in
   `reader/step_settings.json` of the private repository, a line each, e.g.
   `{"rewriter.model": "MODEL", "retelling.batching": "never"}`, used by the server's preparation

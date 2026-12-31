@@ -38,6 +38,8 @@ What a change does to work already there:
   active yet was made with other settings after a change of either: a new one is started in its
   place. Whether a run is an experiment's (never made active) is judged against this file, not the
   code's defaults (`books/glossary/listing.py`).
+- `phrase_translator`: phrases that have their English keep it (`app/phrase_translation.py`). It is
+  of no part of the preparation: `leveler study translate-phrases` calls it.
 - A piece that stopped for a permanent failure stays stopped: `leveler prepare retry BOOK` tries
   it again with the new settings.
 - What was made and published stays as it is; every record names the model that made it.

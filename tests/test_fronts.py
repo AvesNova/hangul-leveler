@@ -340,10 +340,10 @@ def test_the_back_is_the_sense_of_the_phrase_and_the_first_sense_when_it_is_anot
     fronts = StudyBlocks(easy.reader).fronts
     smile, laugh = Sense("105", 1, "laugh"), Sense("105", 2, "smile")
     monkeypatch.setattr(fronts, "senses", lambda word: [smile, laugh])
-    of_second = fronts.back(LAUGH, {"sense": laugh.key()}, "gloss")
+    of_second = fronts.back(LAUGH, {"kind": BARE, "sense": laugh.key()}, "gloss")
     assert of_second["meaning"] == "smile" and of_second["sense"] == {"entry": "105", "number": 2}
     assert of_second["first_sense"] == {"entry": "105", "number": 1, "meaning": "laugh"}
-    of_first = fronts.back(LAUGH, {"sense": smile.key()}, "gloss")
+    of_first = fronts.back(LAUGH, {"kind": BARE, "sense": smile.key()}, "gloss")
     assert (of_first["meaning"], of_first["first_sense"]) == ("laugh", None)
     monkeypatch.undo()
     of_no_entry = fronts.back("spelled:없는말", {"sense": None}, "its own gloss")

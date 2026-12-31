@@ -17,7 +17,8 @@ about the other word. Cards that exist are always shown.
 The back: the meaning of the sense the front uses and, for a phrase of another sense, the word's
 first-listed sense (of those with a meaning) beside it, which the page shows weaker. The meaning of
 a sense is its English equivalent, followed by its definition when the equivalent is only a
-romanisation."""
+romanisation. For a phrase that was translated (`app/phrase_english.py`) the back has its English
+too."""
 
 from __future__ import annotations
 
@@ -28,11 +29,13 @@ from functools import lru_cache
 import numpy as np
 
 from leveler.app.dictionary import DictionarySense
+from leveler.app.phrase_english import PhraseEnglish
 from leveler.app.reader import Reader, revision
 from leveler.study.fronts import (
     FEWEST_EOJEOL,
     FIRST_SENSE_NOT_FIRST_SHOWING,
     MOST_EOJEOL,
+    PHRASE,
     Phrase,
     Sense,
     draw_front,
@@ -55,6 +58,7 @@ from leveler.text.phrase_target import find_target
 class WordFronts:
     def __init__(self, reader: Reader) -> None:
         self.reader = reader
+        self.phrase_english = PhraseEnglish(reader.settings.private_repo)
         self._phrases = lru_cache(maxsize=8192)(self._read_phrases)
         self._tables = lru_cache(maxsize=2)(self._digest_of_tables)
         self._without_numbers = lru_cache(maxsize=2)(self._asked_without_numbers)
@@ -195,11 +199,17 @@ class WordFronts:
 
     def back(self, word: str, front: dict, gloss: str) -> dict:
         """What the back shows for a front, as the log holds it: `meaning` of the front's sense and
-        `first_sense`, the first-listed one with its meaning, when that says something else.
+        `first_sense`, the first-listed one with its meaning, when that says something else;
+        `phrase_english`, the English of a phrase, None for a bare word and a phrase without.
         `gloss`: the card's own meaning, for a word the dictionary does not have."""
         senses = self.senses(word)
         if not senses:
-            return {"meaning": gloss, "sense": None, "first_sense": None}
+            return {
+                "meaning": gloss,
+                "sense": None,
+                "first_sense": None,
+                "phrase_english": None,
+            }
         (used,) = [sense for sense in senses if sense.key() == front["sense"]]
         first = self.first_sense(word)
         return {
@@ -208,6 +218,9 @@ class WordFronts:
             "first_sense": None
             if first.meaning == used.meaning
             else {**first.key(), "meaning": first.meaning},
+            "phrase_english": self.phrase_english.of(word, used, front["text"])
+            if front["kind"] == PHRASE
+            else None,
         }
 
     # ---- which words can be asked ---------------------------------------------------------------

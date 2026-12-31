@@ -130,6 +130,9 @@ function showMeaning(item) {
   if (marked && front.slice(...marked) !== item.word) {
     element("meaning").prepend(text("b", item.word));
   }
+  // the English of the phrase on the front, right under it
+  const english = item.follow_up.phrase_english;
+  if (english) element("meaning").prepend(text("span", english));
   // the word's first-listed sense, when the front uses another one
   const first = item.follow_up.first_meaning;
   if (first) element("meaning").append(text("span", `(${first})`));
