@@ -36,11 +36,11 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
-from threading import Lock
 from uuid import uuid4
 
-from leveler.stored import append_jsonl, read_jsonl
+from leveler.stored import FoldedLog, append_jsonl, read_jsonl
 
 LEDGER_FILE = "ledger.jsonl"
 BATCH = "batch"
@@ -106,7 +106,7 @@ def book_call(
         "log": log_name,
         "request_id": request_id,
     }
-    with _booked_lock:
+    with _calls_booked(booking.path).lock:  # `is_booked` never meets half a line
         append_jsonl(booking.path, line)
 
 
@@ -123,9 +123,14 @@ def _call_key(request_id: str | None, log_name: str, label: str, started: str) -
     return (request_id,) if request_id is not None else (log_name, label, started)
 
 
-# The calls booked in each ledger as far as it has been read: path -> (bytes read, keys).
-_booked: dict[Path, tuple[int, set[tuple]]] = {}
-_booked_lock = Lock()
+@cache
+def _calls_booked(path: Path) -> FoldedLog[set[tuple]]:
+    """The keys (`_call_key`) of the calls booked in the ledger at `path`."""
+
+    def take(keys: set[tuple], line: dict) -> None:
+        keys.add(_call_key(line["request_id"], line["log"], line["label"], line["started"]))
+
+    return FoldedLog(path, set, take)
 
 
 def is_booked(
@@ -134,23 +139,9 @@ def is_booked(
     """Whether the ledger of `booking` already holds this call (any part). Reads only what was
     appended since the last look."""
     key = _call_key(request_id, _log_name(booking, log), label, started)
-    path = booking.path
-    with _booked_lock:
-        offset, keys = _booked.get(path, (0, set()))
-        if path.is_file() and path.stat().st_size > offset:
-            with path.open("rb") as file:
-                file.seek(offset)
-                tail = file.read()
-            complete = tail[: tail.rfind(b"\n") + 1]  # a line being written is read next time
-            for text in complete.decode("utf-8").splitlines():
-                if text.strip():
-                    line = json.loads(text)
-                    keys.add(
-                        _call_key(line["request_id"], line["log"], line["label"], line["started"])
-                    )
-            offset += len(complete)
-        _booked[path] = (offset, keys)
-        return key in keys
+    booked = _calls_booked(booking.path)
+    with booked.lock:
+        return key in booked.current()
 
 
 def read_ledger(path: Path) -> list[dict]:

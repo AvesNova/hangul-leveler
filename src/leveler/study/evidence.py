@@ -5,8 +5,6 @@ stands for now (`card_repair`), on the buttons it was given on."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from leveler.learner.observations import (
     KIND_VOCABULARY_ANSWER,
     PATH_SELF_TEST,
@@ -15,23 +13,22 @@ from leveler.learner.observations import (
     Observation,
 )
 from leveler.learner.screen_times import ScreenTimes
-from leveler.study.state import EVIDENCE_HERE, KIND_ANSWER, StudyState
+from leveler.study.state import EVIDENCE_HERE, StudyState
 from leveler.text.lexicon.words import WordIndex
 
 OBSERVATION_SOURCE = "study-block"
 
 
 def evidence_answers(
-    lines: Sequence[dict], words: WordIndex, apply_corrections: bool = True
+    state: StudyState, words: WordIndex, apply_corrections: bool = True
 ) -> tuple[Observation, ...]:
-    """The evidence in the log's `lines`, in their order. Without `apply_corrections`, the taps as
-    first pressed."""
-    state = StudyState.from_lines(lines)
+    """The evidence in the study log that `state` was folded from, by time. Without
+    `apply_corrections`, the taps as first pressed."""
     found = []
-    for line in lines:
-        if line["kind"] != KIND_ANSWER or line["evidence_in"] != EVIDENCE_HERE:
+    for item in state.answered():
+        line = item.answer_line
+        if line["evidence_in"] != EVIDENCE_HERE:
             continue
-        item = state.items[line["item"]]
         answer, second_tap = line["answer"], line["self_grade"]
         if apply_corrections:
             answer, second_tap = item.answer, item.self_grade

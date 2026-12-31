@@ -18,8 +18,8 @@ thing is written down: the forecast each memory starts from, when the reader has
 answer for the first time (`take_in_first_sights`).
 
 Every reply is a `Step`: the item on show, the one after it when it is decided, and the one before
-it. Every line goes to the study log (`study/state.py`) before the state takes it, and the state is
-only ever what the log says.
+it. Every line goes through `write` to the study log (`study/state.py`). There is one state, folded
+from that log as it grows (`StudyLogs.study`), and the numbers are worked out from it too.
 
 The numbers of a book take up to some minutes the first time. They are made in the background
 (`warm_up` at the start of the server and when the home page opens, `readiness` when the book being
@@ -42,6 +42,7 @@ from uuid import uuid4
 
 from leveler.app.learner_fits import LearnerFits
 from leveler.app.reader import Reader, last_shown
+from leveler.app.study_logs import StudyHistory
 from leveler.app.study_numbers import StudyNumbers
 from leveler.app.word_fronts import WordFronts
 from leveler.learner.log_annotations import FIELD_ANSWER, FIELD_SELF_GRADE
@@ -50,7 +51,7 @@ from leveler.learner.quiz_types import SCREENS_WITH_REVEAL, SCREENS_WITHOUT_REVE
 from leveler.learner.screen_times import ScreenTimes, check_local_time
 from leveler.scheduling.card_memory import card_grade
 from leveler.scheduling.fsrs7 import Grade
-from leveler.stored import append_jsonl, read_jsonl
+from leveler.stored import append_jsonl
 from leveler.study import state as log
 from leveler.study.checks import MEETINGS_LOGGED
 from leveler.study.next_item import (
@@ -95,6 +96,11 @@ class NotReady(Exception):
 
 class PreparationFailed(RuntimeError):
     """The numbers could not be made; the message names the book and the error."""
+
+
+class StudyLogUnreadable(RuntimeError):
+    """The study log cannot be gone on with. No ValueError: the fault is the server's, so the page
+    keeps the request it sent and sends it again."""
 
 
 class UnknownItem(Exception):
@@ -178,7 +184,7 @@ class StudyBlocks:
         self.new_seed = new_seed
         self.in_background = in_background
         self.lock = RLock()
-        self.loaded: StudyState | None = None
+        self.checked: StudyHistory | None = None  # the last one `state` found fit to go on with
         self.ready_lock = Lock()
         # what the numbers at hand were made for, the latest last: book and stamps of its texts
         self.ready_for: list[tuple] = []
@@ -188,29 +194,36 @@ class StudyBlocks:
 
     @property
     def state(self) -> StudyState:
+        """The state as the study log says it now. After anything but added lines (`FoldedLog`) it
+        is another object, and so are its blocks and items. Raises `StudyLogUnreadable` for a log
+        with a line that cannot be read or taken in, or that is not fit to go on with."""
         with self.lock:
-            if self.loaded is None:
-                lines = read_jsonl(self.log)
-                self.reader.require_earlier_log_gone(lines)
-                state = StudyState.from_lines(lines)
-                words = [*state.cards, *state.tests, *state.closed]
-                self.fronts.index.require_canonical(words, str(self.log))
-                self.loaded = state
-            return self.loaded
+            try:
+                history = self.numbers.logs.study.current()
+                if history is not self.checked:
+                    self.check(history)
+                    self.checked = history
+            except Exception as error:
+                message = f"{self.log} cannot be used ({type(error).__name__}: {error})"
+                logging.getLogger(__name__).error("study blocks: %s", message)
+                raise StudyLogUnreadable(message) from error
+            return history.state
 
-    def write(self, kind: str, time: datetime, **fields) -> dict:
+    def check(self, history: StudyHistory) -> None:
+        """Raises for a log that was read but must not be gone on with."""
+        self.reader.require_earlier_log_gone(history.lines)
+        state = history.state
+        words = [*state.cards, *state.tests, *state.closed]
+        self.fronts.index.require_canonical(words, str(self.log))
+
+    def write(self, kind: str, time: datetime, **fields) -> None:
         """Take one line into the state and append it to the log: a line the state refuses never
         reaches the file. After any failure the state is read again from the file."""
         line = {"id": uuid4().hex, "kind": kind, "time": time.isoformat(), **fields}
-        state = self.state
-        self.log.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            state.apply(line)
-            append_jsonl(self.log, line)
-        except BaseException:
-            self.loaded = None
-            raise
-        return line
+        with self.lock:
+            _ = self.state  # raises for a log that must not be gone on with
+            self.log.parent.mkdir(parents=True, exist_ok=True)
+            self.numbers.logs.study.append(line)
 
     # ---- readiness ------------------------------------------------------------------------------
 
@@ -385,8 +398,8 @@ class StudyBlocks:
                 ).tolist(),
                 expected_seconds=asdict(numbers.seconds),
             )
-            block = state.blocks[block_id]
-            self.go_on(block, now)
+            block = self.state.blocks[block_id]
+            self.go_on(block, now, numbers)
             return self.step(block)
 
     def current(self) -> Step:
@@ -539,19 +552,21 @@ class StudyBlocks:
     # ---- the block ------------------------------------------------------------------------------
 
     def item(self, item_id: str) -> tuple[Item, Block]:
-        item = self.state.items.get(item_id)
+        state = self.state
+        item = state.items.get(item_id)
         if item is None:
             raise UnknownItem(item_id)
-        return item, self.state.blocks[item.block]
+        return item, state.blocks[item.block]
 
-    def go_on(self, block: Block, now: datetime) -> None:
+    def go_on(self, block: Block, now: datetime, numbers: WordNumbers | None = None) -> None:
         """Decide what can be decided now: the item to show if none is, and the one after it; or
         end the block. Nothing while the numbers are being made: no request waits for them. An
         error is logged and kept as the trouble the page is told of: the answer before it is taken,
-        and a failed request would have the page send that again without end."""
+        and a failed request would have the page send that again without end. `numbers`: the block's
+        at `now`, when they are at hand."""
         self.trouble = None
         try:
-            self.decide(block, now)
+            self.decide(block, now, numbers)
         except Exception as error:
             logging.getLogger(__name__).exception("study blocks: no decision in %s", block.id)
             self.trouble = (
@@ -560,13 +575,15 @@ class StudyBlocks:
                 else f"{type(error).__name__}: {error}"
             )
 
-    def decide(self, block: Block, now: datetime) -> None:
+    def decide(self, block: Block, now: datetime, numbers: WordNumbers | None) -> None:
         settings = block.settings
         if self.readiness_for(block.book) == PREPARING:
             return
-        while block.ahead() is None:
-            numbers = self.numbers_now(block.book, now, settings)
-            asked = self.fronts.can_be_asked(numbers, settings)
+        # once for both items: that an item was decided says nothing about any word
+        numbers = numbers or self.numbers_now(block.book, now, settings)
+        asked = self.fronts.can_be_asked(numbers, settings)
+        # looked up each time: the log may have been read again
+        while (block := self.state.blocks[block.id]).ahead() is None:
             decision = next_item(self.state, block, numbers, asked, now, settings)
             if decision.kind == ITEM:
                 self.show(block, decision, numbers, now)

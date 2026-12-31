@@ -163,6 +163,10 @@ def evidence_books(events: Sequence[Occasion]) -> tuple[str, ...]:
     return tuple(sorted(last, key=lambda book: (last[book], book)))
 
 
+def is_reading_outcome(event: Occasion) -> bool:
+    return event.channel == READING and event.result is not None
+
+
 def word_emission_counts(
     events: Sequence[Occasion], books: Sequence[str] = ()
 ) -> dict[str, np.ndarray]:
@@ -186,11 +190,11 @@ def word_reading_counts(
     """Each word's reading outcomes as (slots, REPEAT_COUNT_CAP + 1, outcomes) counts: slot b the
     outcomes in books[b - 1] (slot 0 with no books), at the outcome's repeat count k (counts
     above the cap at the cap), outcomes in `READING_OUTCOMES` order. Only reading outcomes are
-    counted; one without a repeat count is an error."""
+    counted (`is_reading_outcome`); one without a repeat count is an error."""
     slots = {book: number for number, book in enumerate(books, start=1)}
     counts: dict[str, np.ndarray] = {}
     for event in events:
-        if event.channel != READING or event.result is None:
+        if not is_reading_outcome(event):
             continue
         if event.repeat_count is None:
             raise ValueError(f"reading outcome of {event.word!r} has no repeat count")

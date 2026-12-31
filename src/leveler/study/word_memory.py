@@ -157,5 +157,6 @@ def forecasts_before(
         and occasion.at < sight.at
         and occasion.observation != sight.id
     ]
-    outcomes = learner.with_evidence(before).reading_outcomes([sight.word for sight in sights])
+    believing = learner.with_evidence(before, learner.count_readings(before))
+    outcomes = believing.reading_outcomes([sight.word for sight in sights])
     return (1.0 - outcomes[:, TAP_INDEX]).tolist()

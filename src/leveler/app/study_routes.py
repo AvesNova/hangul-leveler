@@ -19,7 +19,8 @@ item with a front of its own. `word` is the dictionary form; `marked` the charac
 it in a phrase, or null.
 
 An answer, correction or stop the block refuses (404, 422) is kept on record
-(`StudyBlocks.refuse`); the page drops it and says so.
+(`StudyBlocks.refuse`); the page drops it and says so. A study log that cannot be read is no fault
+of the request (`StudyLogUnreadable`, 500): the page keeps what it sent and sends it again.
 """
 
 from __future__ import annotations

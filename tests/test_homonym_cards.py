@@ -18,6 +18,7 @@ from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.reader import revision
 from leveler.app.settings import AppSettings
+from leveler.app.study_blocks import StudyLogUnreadable
 from leveler.books.word_record import BY_MODEL, SectionRecord, save_record
 from leveler.learner.event_replay import QUIZ, observed_word, occasions
 from leveler.learner.quiz_session import QuizBank
@@ -217,14 +218,16 @@ def log_with_the_two_cards(app, words=(EYE, SNOW)) -> StudyLog:
 
 def test_a_card_word_stored_under_an_identity_the_dictionary_no_longer_has_is_refused(homonyms):
     log_with_the_two_cards(homonyms, ["krdict:1"])
-    with pytest.raises(UnknownWord):
+    with pytest.raises(StudyLogUnreadable) as raised:
         homonyms.state.study_blocks.state  # noqa: B018
+    assert isinstance(raised.value.__cause__, UnknownWord)
 
 
 def test_a_card_word_that_is_one_with_another_word_now_is_refused(homonyms):
     log_with_the_two_cards(homonyms, [TODAY_ADVERB])
-    with pytest.raises(StaleIdentity, match=f"{TODAY_ADVERB} is {TODAY_NOUN}"):
+    with pytest.raises(StudyLogUnreadable, match=f"{TODAY_ADVERB} is {TODAY_NOUN}") as raised:
         homonyms.state.study_blocks.state  # noqa: B018
+    assert isinstance(raised.value.__cause__, StaleIdentity)
 
 
 def test_the_two_words_have_one_front_their_own_cards_and_one_spelling_for_the_quiz(homonyms):

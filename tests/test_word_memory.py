@@ -113,7 +113,11 @@ def test_a_forecast_is_made_from_the_evidence_of_before_the_sight_alone():
         return SimpleNamespace(word=word, at=at, observation=id_)
 
     class Learner:
-        def with_evidence(self, evidence):
+        def count_readings(self, events):
+            return tuple(events)
+
+        def with_evidence(self, evidence, readings):
+            assert readings == tuple(evidence)
             self.evidence = evidence
             return self
 

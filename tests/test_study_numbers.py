@@ -4,7 +4,7 @@ pace, the rate outside the app and the values built from them."""
 import json
 import shutil
 from collections import Counter
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
 from leveler.app.study_numbers import StudyNumbers
 from leveler.books.rewritten import run_directory
+from leveler.learner.current_strength import StrengthLearner
 from leveler.learner.observations import FOUR_BUTTON_SCALE, append_records
 from leveler.learner.ordered_readout import TAP_INDEX
 from leveler.learner.reading_events import read_reading_events
@@ -27,6 +28,7 @@ from leveler.scheduling.card_memory import scheduled
 from leveler.scheduling.fsrs7 import Grade, retrievability
 from leveler.scheduling.knowledge_start import START_FILE, KnowledgeStart
 from leveler.stored import append_jsonl
+from leveler.study.answer_times import TeachingCourse
 from leveler.study.general_frequency import RankCurve, word_rates
 from leveler.study.reading_pace import (
     FIRST_EOJEOL_PER_DAY,
@@ -36,7 +38,10 @@ from leveler.study.reading_pace import (
 )
 from leveler.study.review_load import NewCardForecast, first_week
 from leveler.study.settings import StudySettings
+from leveler.study.value import ActionValue
+from leveler.study.word_numbers import WordNumbers
 from leveler.text.lexicon.krdict import KRDICT_FILE
+from leveler.text.lexicon.words import spelled
 from occasion_simulation import observation
 from private_repo import current_format_repo
 from study_lines import PASS, StudyLog
@@ -267,6 +272,100 @@ def test_a_moment_in_the_past_has_the_numbers_it_had_then(reader):
         for name in ("chance_known", "teaching_gain", "meetings_in_book"):
             assert getattr(again, name) == pytest.approx(getattr(then, name))
         assert (again.words, again.pace, again.seconds) == (then.words, then.pace, then.seconds)
+
+
+def add_reading(reader: Reader, chapter: int, begin, looked_up: str | None = None) -> None:
+    """A section on screen from `begin` for a minute: turned at its end, or with one word looked up
+    then and not turned."""
+    shown, end = whole_section_read(reader, reader.books()[REWRITE], chapter)
+    if looked_up is not None:
+        (word_id,) = [id_ for id_, lemma in shown.lemmas.items() if lemma == looked_up]
+        end = end.model_copy(update={"kind": "tap", "word": word_id})
+    times = (begin, begin + timedelta(minutes=1))
+    reader.reading_log.append(
+        [e.model_copy(update={"time": at}) for e, at in zip((shown, end), times, strict=True)]
+    )
+
+
+def add_card(reader: Reader, word: str, at) -> None:
+    """The first card of a word, in a block of its own."""
+    log = StudyLog()
+    log.start(at=at)
+    log.answer(log.show(word, "teach", at), PASS, at)
+    (sight,) = log.state.answers_seen()
+    log.write("first_sight", at, word=word, event=sight.id, read_without_lookup=0.4)
+    reader.study_log.parent.mkdir(parents=True, exist_ok=True)
+    for line in log.lines:
+        append_jsonl(reader.study_log, line)
+
+
+def assert_same(ours, theirs, where: str) -> None:
+    """Two `WordNumbers`, or a value of theirs, in every field and to the last bit."""
+    if isinstance(theirs, np.ndarray):
+        np.testing.assert_array_equal(ours, theirs, where)
+    elif isinstance(theirs, StrengthLearner):  # the fingerprint covers the fit and the evidence
+        assert ours.fingerprint == theirs.fingerprint, where
+    elif isinstance(theirs, (WordNumbers, ActionValue, TeachingCourse)):  # which hold arrays
+        for field in fields(theirs):
+            name = field.name
+            assert_same(getattr(ours, name), getattr(theirs, name), f"{where}: {name}")
+    else:
+        assert ours == theirs, where
+
+
+def test_kept_values_follow_everything_they_are_made_from(reader, coarse_new_card_forecasts):
+    """One `StudyNumbers` that lives through all that changes the numbers, against a new one after
+    each step. Every step changes what it is there for and, where that could hide a stale value,
+    nothing else."""
+    first_reading = read_first_section(reader)
+    study, settings = StudyNumbers(reader), StudySettings()
+
+    def numbers_after(step: str, now):
+        kept = study.at(REWRITE, now, settings)
+        assert_same(kept, StudyNumbers(reader).at(REWRITE, now, settings), step)
+        return kept
+
+    now = first_reading + timedelta(hours=1)
+    before = numbers_after("the first section", now)
+
+    add_reading(reader, 1, now)
+    now += timedelta(hours=1)
+    after = numbers_after("a new page", now)
+    assert after.place != before.place and after.learner_fingerprint != before.learner_fingerprint
+
+    # a word of the first section is looked up there now, and was met again since: the lookup
+    # curve changes, and neither the place nor the pace
+    before = after
+    add_reading(reader, 0, now, looked_up="아이")
+    now += timedelta(hours=1)
+    after = numbers_after("a lookup on a page read before", now)
+    assert after.lookup_curve != before.lookup_curve
+    assert (after.texts, after.pace) == (before.texts, before.pace)
+
+    add_failed_test(reader, now)
+    now += timedelta(hours=1)
+    before = numbers_after("an answer", now)
+
+    reader.learner()
+    after = numbers_after("a refit", now)
+    assert after.fitted is not before.fitted
+
+    before = after
+    settings = StudySettings(outside_minutes_per_day=30.0)
+    after = numbers_after("other minutes outside the app", now)
+    assert (after.meetings_outside_per_day != before.meetings_outside_per_day).any()
+
+    before, elsewhere = after, spelled("없는말")
+    add_card(reader, elsewhere, now)
+    now += timedelta(hours=1)
+    after = numbers_after("a card of a word that is nowhere else", now)
+    assert elsewhere not in before.words and after.chosen[after.number(elsewhere)]
+
+    # the pace counts at least 7 days, then the days since the first reading, and 28 at most
+    for days in (8, 29):
+        before = after
+        after = numbers_after(f"{days} days", first_reading + timedelta(days=days))
+        assert after.pace != before.pace and after.texts == before.texts
 
 
 def test_a_book_is_not_analysed_again_in_a_copy_of_the_data(reader, tmp_path, monkeypatch):

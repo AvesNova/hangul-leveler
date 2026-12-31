@@ -6,7 +6,7 @@ import pytest
 from call_logs import logged_calls
 from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, Prices
-from leveler.preparation.ledger import Booking, ledger_path, read_ledger, spent
+from leveler.preparation.ledger import Booking, is_booked, ledger_path, read_ledger, spent
 from leveler.preparation.parts import BREAKS, TERM_LIST
 from leveler.rewrite.paid import BATCHES_FILE, CallLog, reusing_paid_work
 from leveler.rewrite.providers import AnthropicProvider, Completion, FakeProvider
@@ -48,6 +48,28 @@ def test_a_paid_call_is_booked_once_and_a_reused_reply_is_not_booked_again(tmp_p
         assert provider.calls == [] and calls.reused == 1
     assert len(read_ledger(ledger_path(tmp_path, "invented-book"))) == 1
     assert spent(read_ledger(ledger_path(tmp_path, "invented-book")), BREAKS) == 0.01
+
+
+def test_a_call_is_looked_up_in_the_ledger_as_it_stands_now(tmp_path):
+    """Also when the file was put back to an earlier state while the process ran."""
+    directory = tmp_path / "books" / "invented-book" / "breaks"
+    booking = Booking(tmp_path, "invented-book", BREAKS)
+    ledger = ledger_path(tmp_path, "invented-book")
+
+    def booked(line: dict) -> bool:
+        log = tmp_path / line["log"]
+        return is_booked(
+            booking, request_id=None, log=log, label=line["label"], started=line["started"]
+        )
+
+    for section in range(2):
+        messages = [{"role": "user", "content": f"문단 {section}"}]
+        calls = calls_of(tmp_path, directory, FakeProvider(script=[reply("one")]))
+        calls.text("segmenter", "SYSTEM", messages, f"invented-book/{section}/breaks")
+    first, second = read_ledger(ledger)
+    assert booked(first) and booked(second)
+    ledger.write_text(ledger.read_text(encoding="utf-8").splitlines(True)[0], encoding="utf-8")
+    assert booked(first) and not booked(second)
 
 
 def test_the_thinking_a_reply_reports_is_in_the_call_log_the_ledger_and_the_attempt(tmp_path):

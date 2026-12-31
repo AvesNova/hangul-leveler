@@ -1,11 +1,13 @@
 """Files that stay usable when their writer is stopped at any moment (leveler/stored.py)."""
 
 import json
+import os
 import threading
 
 import pytest
 
-from leveler.stored import append_jsonl, read_jsonl, write_whole
+from leveler import stored
+from leveler.stored import FoldedLog, append_jsonl, read_jsonl, write_whole
 
 
 def test_a_whole_file_replaces_the_old_one_and_leaves_no_temporary_file(tmp_path):
@@ -88,3 +90,127 @@ def test_lines_appended_from_many_threads_stay_whole(tmp_path):
     records = read_jsonl(path)
     assert len(records) == 160 and all(record["text"] == text for record in records)
     assert not (tmp_path / "log.jsonl.incomplete").exists()
+
+
+def numbers_in(path) -> FoldedLog[list[int]]:
+    """The numbers `n` of a log's records; one that is negative is refused."""
+
+    def take(numbers: list[int], record: dict) -> None:
+        if record["n"] < 0:
+            raise ValueError("refused")
+        numbers.append(record["n"])
+
+    return FoldedLog(path, list, take)
+
+
+@pytest.fixture
+def bytes_read(monkeypatch) -> list[int]:
+    """How many bytes each reading of a log took."""
+    sizes = []
+
+    def counted(data, path):
+        sizes.append(len(data))
+        return complete_lines(data, path)
+
+    complete_lines = stored.complete_lines
+    monkeypatch.setattr(stored, "complete_lines", counted)
+    return sizes
+
+
+def test_a_folded_log_reads_only_what_was_added(tmp_path, bytes_read):
+    path = tmp_path / "log.jsonl"
+    log = numbers_in(path)
+    assert log.current() == []  # no file yet
+    for n in range(100):
+        append_jsonl(path, {"n": n})
+    kept = log.current()
+    assert kept == list(range(100)) and bytes_read.pop() == path.stat().st_size
+    before = path.stat().st_size
+    append_jsonl(path, {"n": 100})
+    append_jsonl(path, {"n": 101})
+    assert log.current() is kept and kept == list(range(102))
+    assert log.current() is kept
+    assert bytes_read == [path.stat().st_size - before]
+    log.append({"n": 102})  # its own line it need not read at all
+    assert log.current() is kept and kept == list(range(103)) and len(bytes_read) == 1
+    assert read_jsonl(path) == [{"n": n} for n in range(103)]
+
+
+@pytest.mark.parametrize("numbers", [[7], [7, 8, 9], [7, 8, 9, 10]])
+@pytest.mark.parametrize("way", ["written over", "replaced"])
+def test_a_log_that_was_written_anew_is_read_again_whole(tmp_path, numbers, way):
+    path = tmp_path / "log.jsonl"
+    log = numbers_in(path)
+    for n in (1, 2, 3):
+        log.append({"n": n})
+    text = "".join(f'{{"n": {n}}}\n' for n in numbers)  # shorter, as long and longer
+    if way == "replaced":
+        write_whole(path, text)
+    else:
+        path.write_text(text)
+        os.utime(path, ns=(1, 1))  # another time, however coarse the clock of the files is
+    assert log.current() == numbers
+    path.unlink()
+    assert log.current() == []
+    log.append({"n": 5})
+    assert log.current() == [5]
+
+
+def test_half_a_line_waits_until_it_is_whole_or_set_aside(tmp_path, capsys):
+    path = tmp_path / "log.jsonl"
+    log = numbers_in(path)
+    log.append({"n": 1})
+    with path.open("a") as file:
+        file.write('{"n": ')
+    assert log.current() == [1] and log.current() == [1]
+    assert capsys.readouterr().err.count("incomplete last line") == 1  # said once, not every look
+    with path.open("a") as file:
+        file.write("2}\n")
+    assert log.current() == [1, 2]
+    with path.open("a") as file:
+        file.write('{"n": 3')
+    log.append({"n": 4})
+    assert log.current() == [1, 2, 4] and read_jsonl(path) == [{"n": 1}, {"n": 2}, {"n": 4}]
+
+
+@pytest.mark.parametrize("line", ["not json", '{"n": -1}', '{"other": 1}'])
+def test_a_line_that_cannot_be_taken_in_raises_at_every_look(tmp_path, line):
+    path = tmp_path / "log.jsonl"
+    log = numbers_in(path)
+    log.append({"n": 1})
+    whole = path.read_text()
+    path.write_text(whole + line + '\n{"n": 2}\n')
+    for _ in range(3):
+        with pytest.raises((ValueError, KeyError)):
+            log.current()
+    with pytest.raises((ValueError, KeyError)):
+        log.append({"n": 3})
+    assert path.read_text() == whole + line + '\n{"n": 2}\n'
+    path.write_text(whole)
+    assert log.current() == [1]
+
+
+def test_a_record_that_is_refused_or_not_written_leaves_the_log_as_it_was(tmp_path, monkeypatch):
+    path = tmp_path / "log.jsonl"
+    log = numbers_in(path)
+    log.append({"n": 1})
+    with pytest.raises(ValueError, match="refused"):
+        log.append({"n": -1})
+    with monkeypatch.context() as full_disk, pytest.raises(ZeroDivisionError):
+        full_disk.setattr(stored, "append_jsonl", lambda *_: 1 / 0)
+        log.append({"n": 2})
+    assert log.current() == [1] and read_jsonl(path) == [{"n": 1}]
+
+
+def test_a_line_another_process_wrote_just_before_comes_first(tmp_path, monkeypatch):
+    path = tmp_path / "log.jsonl"
+    log = numbers_in(path)
+    log.append({"n": 1})
+
+    def after_another(path, record):
+        append_jsonl(path, {"n": 2})
+        return append_jsonl(path, record)
+
+    monkeypatch.setattr(stored, "append_jsonl", after_another)
+    log.append({"n": 3})
+    assert log.current() == [1, 2, 3]

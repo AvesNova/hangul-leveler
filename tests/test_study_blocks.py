@@ -1,12 +1,19 @@
 """The study blocks of a reader of a small made-up book, from the button to the log and back."""
 
+import json
 from datetime import datetime, timedelta
 from uuid import uuid4
 
 import numpy as np
 import pytest
 
-from leveler.app.study_blocks import PREPARING, READY, NotReady, StudyBlocks
+from leveler.app.study_blocks import (
+    PREPARING,
+    READY,
+    NotReady,
+    StudyBlocks,
+    StudyLogUnreadable,
+)
 from leveler.app.study_logs import MemoriesSoFar
 from leveler.app.study_numbers import StudyNumbers
 from leveler.app.study_replay import replay_block
@@ -16,7 +23,7 @@ from leveler.scheduling.fsrs7 import Grade, next_state, retrievability
 from leveler.scheduling.knowledge_start import KnowledgeStart, after_untapped_reading
 from leveler.stored import append_jsonl, read_jsonl
 from leveler.study import review_load
-from leveler.study.state import Item, count_lapses
+from leveler.study.state import Item, StudyState, count_lapses
 from leveler.study.word_memory import FROM_CARD, FROM_READING, Step
 from leveler.study.word_numbers import WordNumbers
 from study_lines import FAIL, PASS, ZONE
@@ -162,6 +169,84 @@ def test_the_state_after_a_restart_is_the_same_and_the_choices_replay(session):
         append_jsonl(session.reader.study_log, line)
     with pytest.raises(ValueError, match="was carried over"):
         replay_block(session.reader, block.id)
+
+
+@pytest.fixture
+def lines_taken(monkeypatch) -> list[dict]:
+    """Every line that is taken into a state of the blocks, by whichever part of the app."""
+    taken, apply = [], StudyState.apply
+
+    def counted(state, line):
+        taken.append(line)
+        apply(state, line)
+
+    monkeypatch.setattr(StudyState, "apply", counted)
+    return taken
+
+
+def test_an_answer_takes_in_its_own_lines_alone(session, lines_taken, monkeypatch):
+    session.play(3)
+    session.now += timedelta(days=1)
+    step = session.blocks.start(5, ZONE)
+    monkeypatch.setattr("leveler.stored.complete_lines", None)  # nor is anything read back
+    while step.item is not None:
+        lines_taken.clear()
+        path = session.reader.study_log
+        before = path.stat().st_size
+        step = session.answer(step, FAIL)
+        with path.open("rb") as file:
+            file.seek(before)
+            added = [json.loads(line) for line in file]
+        assert added and lines_taken == added and step.trouble is None
+
+
+def test_the_blocks_and_the_numbers_go_by_one_state(session, lines_taken):
+    session.play(3)
+    study = session.blocks.numbers.logs.study
+    assert session.blocks.state is study.current().state
+    cards = session.blocks.numbers.logs.cards
+    whole = StudyState.from_log(session.reader.study_log)
+    assert vars(session.blocks.state) == vars(cards(session.now).state) == vars(whole)
+    # a line that another program adds reaches both, and is all that is read
+    lines_taken.clear()
+    word = next(iter(session.blocks.state.cards))
+    repair = {
+        "id": "repair", "kind": "card_repair", "time": session.now.isoformat(), "word": word,
+        "word_after": word, "gloss": "g", "answers_left_out": [], "closed": True,
+    }  # fmt: skip
+    append_jsonl(session.reader.study_log, repair)
+    assert word in session.blocks.state.closed and word in cards(session.now).state.closed
+    assert lines_taken == [repair]
+
+
+def test_the_numbers_are_computed_once_for_each_decision(session, monkeypatch):
+    asked, at = [], session.blocks.numbers.at
+
+    def counted(*arguments, **named):
+        asked.append(arguments)
+        return at(*arguments, **named)
+
+    monkeypatch.setattr(session.blocks.numbers, "at", counted)
+
+    def in_one_go(work, *arguments):
+        asked.clear()
+        step = work(*arguments)
+        assert len(asked) == 1
+        return step
+
+    step = in_one_go(session.blocks.start, 5, ZONE)  # two items, and what is due
+    assert step.next_item is not None
+    for _ in range(3):
+        step = in_one_go(session.answer, step, FAIL)
+    # two items answered while nothing could be decided: the next two at once
+    monkeypatch.setattr(session.blocks, "readiness_for", lambda book: PREPARING)
+    session.answer(step, FAIL)
+    held = session.blocks.state.items[step.next_item.id]
+    second = FAIL if held.with_reveal else None
+    assert session.blocks.answer(held.id, FAIL, second, session.times(held, 5)).preparing
+    monkeypatch.setattr(session.blocks, "readiness_for", lambda book: READY)
+    step = in_one_go(session.blocks.current)
+    assert step.item is not None and step.next_item is not None
 
 
 def reading_forecast(numbers: WordNumbers, word: str) -> float:
@@ -507,7 +592,7 @@ def test_a_line_the_state_refuses_never_reaches_the_log(session):
 def test_an_answer_that_could_not_be_written_can_be_sent_again(session, monkeypatch):
     step = session.blocks.start(15, ZONE)
     with monkeypatch.context() as full_disk:
-        full_disk.setattr("leveler.app.study_blocks.append_jsonl", lambda *_: 1 / 0)
+        full_disk.setattr("leveler.stored.append_jsonl", lambda *_: 1 / 0)
         with pytest.raises(ZeroDivisionError):
             session.answer(step, FAIL)
     assert not session.blocks.state.items[step.item.id].done
@@ -616,7 +701,7 @@ def test_both_logs_with_the_same_answers_raise(session):
     append_jsonl(session.reader.study_log, line)
     session.reader.block_answers()  # the earlier log is not there
     session.reader.study_log.with_name("earlier.jsonl").write_text("", encoding="utf-8")
-    with pytest.raises(ValueError, match="already holds the answers"):
+    with pytest.raises(StudyLogUnreadable, match="already holds the answers"):
         session.server().current()
     session.reader.load_block_answers.cache_clear()
     with pytest.raises(ValueError, match="already holds the answers"):

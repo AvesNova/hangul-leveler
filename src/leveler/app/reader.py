@@ -90,7 +90,7 @@ from leveler.preparation.states import has_record, offered_sections
 from leveler.scheduling.knowledge_start import START_FILE
 from leveler.stored import read_jsonl
 from leveler.study.evidence import evidence_answers
-from leveler.study.state import KIND_CARRIED_OVER
+from leveler.study.state import KIND_CARRIED_OVER, StudyState
 from leveler.study.state import LOG_FILE as STUDY_LOG_FILE
 from leveler.text import tags
 from leveler.text.analyser import READER_MODEL, Analyser, shared_analyser
@@ -334,7 +334,8 @@ class Reader:
     ) -> tuple[Observation, ...]:
         study_lines = read_jsonl(self.study_log)
         self.require_earlier_log_gone(study_lines)
-        return evidence_answers(study_lines, self.lexicon(lexicon_revision).words)
+        state = StudyState.from_lines(study_lines)
+        return evidence_answers(state, self.lexicon(lexicon_revision).words)
 
     def require_earlier_log_gone(self, study_lines: Sequence[dict]) -> None:
         """Raises ValueError when the study log holds the carried-over lines of an earlier log

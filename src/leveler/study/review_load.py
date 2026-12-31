@@ -134,9 +134,17 @@ class NewCardForecast:
 
     def seconds(self, read_without_lookup: np.ndarray, chance_known: np.ndarray) -> np.ndarray:
         """(words, days + 1): new(d) of the module docstring."""
-        known = np.asarray(chance_known, dtype=float)[:, None]
         failing, passing = (self.after(passed, read_without_lookup) for passed in (False, True))
-        return (1 - known) * failing + known * passing
+        return new_card_seconds(failing, passing, chance_known)
+
+
+def new_card_seconds(
+    failing: np.ndarray, passing: np.ndarray, chance_known: np.ndarray
+) -> np.ndarray:
+    """(words, days + 1): new(d) of the module docstring, from `NewCardForecast.after` a failed and
+    a passed first showing."""
+    known = np.asarray(chance_known, dtype=float)[:, None]
+    return (1 - known) * failing + known * passing
 
 
 def _seconds_per_showing(seconds: ExpectedSeconds, days: int) -> np.ndarray:

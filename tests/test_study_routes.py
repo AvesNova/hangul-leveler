@@ -37,7 +37,8 @@ class Phone:
         self.blocks.now = lambda: self.now
         self.blocks.new_seed = lambda: 7
         self.blocks.in_background = self.work.append
-        self.client = TestClient(self.app)
+        # an error of the server is a reply (500), as the page gets it
+        self.client = TestClient(self.app, raise_server_exceptions=False)
 
     def prepare(self) -> None:
         assert self.overview()["readiness"] == "preparing"
@@ -236,6 +237,39 @@ def test_what_is_refused_is_kept_and_what_cannot_be_is_said(ready):
         assert ready.client.post("/study/blocks", json=body).status_code == 422
     assert ready.client.get("/study/overview?time_zone=Nowhere").status_code == 422
     assert len(ready.lines("block_start")) == 1
+
+
+@pytest.mark.parametrize("fault", ["not JSON", "unknown kind", "no kind", "refused repair"])
+def test_a_bad_line_in_the_log_costs_no_answer(ready, caplog, fault):
+    """The page drops an answer refused with 4xx and sends one again that met a 5xx."""
+    item = ready.open(5).json()["item"]
+    (shown,) = [line for line in ready.lines("item_shown") if line["item"] == item["showing"]]
+    line = {"id": "bad", "time": ready.now.isoformat()}
+    repair = {
+        "kind": "card_repair", "word": shown["word"], "word_after": shown["word"],
+        "gloss": "another", "answers_left_out": [], "closed": False,
+    }  # fmt: skip
+    bad_line, reason = {
+        "not JSON": ("{not JSON", "JSONDecodeError"),
+        "unknown kind": (json.dumps({**line, "kind": "no-such-kind"}), "unknown kind"),
+        "no kind": (json.dumps(line), "KeyError: 'kind'"),
+        "refused repair": (json.dumps({**line, **repair}), "which is on show"),
+    }[fault]
+    log, body = ready.blocks.log, ready.body(item)
+    good = log.read_bytes()
+    broken = good + bad_line.encode() + b"\n"
+    log.write_bytes(broken)
+    for _ in range(2):  # the page tries again before the log is repaired
+        caplog.clear()
+        assert ready.post("answer", body).status_code == 500
+        (logged,) = [r for r in caplog.records if r.name == "leveler.app.study_blocks"]
+        assert logged.levelname == "ERROR" and reason in logged.getMessage()
+    assert log.read_bytes() == broken
+    assert not (log.parent / REFUSED_FILE).exists()
+    log.write_bytes(good)
+    for _ in range(2):  # taken, and once only
+        assert ready.post("answer", body).status_code == 200
+        assert [line["item"] for line in ready.lines("answer")] == [item["showing"]]
 
 
 def test_a_changed_answer_a_flag_and_a_stop_reach_the_log(ready):

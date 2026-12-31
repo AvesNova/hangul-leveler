@@ -27,14 +27,21 @@ import numpy as np
 
 from leveler.app.future_text import FutureText, reading_place
 from leveler.app.reader import Reader
-from leveler.app.study_logs import CardsSoFar, QuizSoFar, ReadingSoFar, StudyLogs
-from leveler.learner.current_strength import StrengthLearner
+from leveler.app.study_logs import QuizSoFar, ReadingSoFar, StudyLogs
+from leveler.learner.current_strength import CountedReadings, StrengthLearner
+from leveler.learner.event_replay import Occasion
 from leveler.learner.ordered_readout import TAP_INDEX
 from leveler.scheduling.card_memory import CardMemory, scheduled
 from leveler.scheduling.knowledge_start import KnowledgeStart
 from leveler.study.chance_known import days_since_review, with_memories
-from leveler.study.reading_pace import reading_pace
-from leveler.study.review_load import NewCardForecast, first_week, remembered_card_seconds
+from leveler.study.lookup_curve import LookupCurve
+from leveler.study.reading_pace import ReadingPace, reading_pace
+from leveler.study.review_load import (
+    NewCardForecast,
+    first_week,
+    new_card_seconds,
+    remembered_card_seconds,
+)
 from leveler.study.settings import StudySettings
 from leveler.study.value import (
     ActionValue,
@@ -50,7 +57,7 @@ from leveler.study.word_numbers import WordNumbers
 from leveler.text.lexicon.words import is_spelled
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)  # told apart by identity: it is kept and reused
 class _Vocabulary:
     """The words of the numbers and their meetings, for one place in a book."""
 
@@ -69,11 +76,14 @@ class StudyNumbers:
         self.reader = reader
         self.future = FutureText(reader)
         self.logs = StudyLogs(reader)
-        self._vocabulary = lru_cache(maxsize=2)(self._make_vocabulary)
+        # of two books, each without and with the chosen words that neither its texts nor the ranked
+        # words of the dictionary hold
+        self._vocabulary = lru_cache(maxsize=4)(self._make_vocabulary)
+        self._meetings = lru_cache(maxsize=1)(self._make_meetings)  # some 60 MB a book
+        self._counted_readings = lru_cache(maxsize=2)(self._count_readings)
         self._learner_with = lru_cache(maxsize=4)(self._make_learner_with)
-        # (words, the learner's fingerprint) -> the learner model's chance known of each word
-        self._chances = lru_cache(maxsize=2)(self._make_chances)
-        self._reading_forecasts = lru_cache(maxsize=2)(self._make_reading_forecasts)
+        self._fitted_forecasts = lru_cache(maxsize=2)(self._make_fitted_forecasts)
+        self._forecasts = lru_cache(maxsize=2)(self._make_forecasts)
 
     def at(
         self,
@@ -95,32 +105,25 @@ class StudyNumbers:
         pace = reading_pace(reading.views, now)
         samples = self.future.sample_books(path)
         place = reading_place(reading.views, book)
-        vocabulary = self._vocabulary(
+        texts = (
             path,
             place,
             self.future.stamp(path),
             samples,
             tuple(self.future.stamp(sample) for sample in samples),
-            frozenset(chosen),
         )
+        vocabulary = self._vocabulary(*texts, frozenset())
+        if elsewhere := frozenset(chosen.keys() - vocabulary.numbers.keys()):
+            vocabulary = self._vocabulary(*texts, elsewhere)
         words = vocabulary.words
         seconds, course, curve = card.seconds, card.teaching, reading.lookup_curve
         half_life = settings.half_life_days
 
-        outside = vocabulary.outside_rates * pace.outside_eojeol_per_day(
-            settings.outside_minutes_per_day
-        )
-        days = vocabulary.distances / pace.eojeol_per_day
-        lookups = expected_lookups(
-            expected_meetings(vocabulary.word_in_book, days, outside), curve.cumulative()
-        )
+        outside, lookups = self._meetings(vocabulary, pace, settings.outside_minutes_per_day, curve)
         teaching_gain = gain(lookups, course.rise, half_life)
         learner = self.learner_at(now, fitted)
-        chances = with_memories(
-            self.chances_without_memories(fitted, learner, words), words, memories, now
-        )
-
-        read_without_lookup = self.reading_forecasts(fitted, learner, words)
+        without_memories, read_without_lookup = self._forecasts(fitted, learner, vocabulary)
+        chances = with_memories(without_memories, words, memories, now)
         new_card = NewCardForecast.of(
             KnowledgeStart.load(self.reader.card_start),
             seconds,
@@ -128,15 +131,14 @@ class StudyNumbers:
             settings.desired_retention,
             card.correction,
         )
-        failed, passed = (
-            first_week(new_card.after(result, read_without_lookup)) for result in (False, True)
-        )
-        new_card_seconds = new_card.seconds(read_without_lookup, chances)
+        failing, passing = (new_card.after(result, read_without_lookup) for result in (False, True))
+        failed, passed = first_week(failing), first_week(passing)
+        seconds_if_chosen = new_card_seconds(failing, passing, chances)
         # the words that can be chosen with the memory they have
         remembered = [
             row for row, word in enumerate(words) if word in memories and word not in chosen
         ]
-        new_card_seconds[remembered] = remembered_card_seconds(
+        seconds_if_chosen[remembered] = remembered_card_seconds(
             [memories[words[row]] for row in remembered],
             now,
             seconds,
@@ -145,7 +147,7 @@ class StudyNumbers:
             card.correction,
         )
         # their first showing is drawn in the courses, passed or not: one mean for both
-        failed[remembered] = passed[remembered] = first_week(new_card_seconds[remembered])
+        failed[remembered] = passed[remembered] = first_week(seconds_if_chosen[remembered])
         has_memory = np.array([word in memories for word in words])
 
         schedule = {}
@@ -185,7 +187,7 @@ class StudyNumbers:
             fitted=fitted,
             learner=learner,
             read_without_lookup=read_without_lookup,
-            new_card_seconds=new_card_seconds,
+            new_card_seconds=seconds_if_chosen,
             typical_new_card_seconds=new_card.seconds(np.array([0.5]), np.zeros(1))[0],
             correction=card.correction,
             texts=vocabulary.digest,
@@ -203,10 +205,7 @@ class StudyNumbers:
     def learner_at(self, now: datetime, fitted: StrengthLearner) -> StrengthLearner:
         """`fitted` believing what the evidence up to `now` says, whatever it was fitted on."""
         return self._learner_with(
-            fitted,
-            self.logs.quiz(now),
-            self.logs.cards(now),
-            self.logs.reading(now),
+            fitted, self.logs.quiz(now), self.logs.cards(now).evidence, self.logs.reading(now)
         )
 
     def first_sights(self, now: datetime, fitted: StrengthLearner) -> list[tuple[WordEvent, float]]:
@@ -217,44 +216,61 @@ class StudyNumbers:
         evidence = chain.from_iterable(log.evidence for log in logs)
         return list(zip(sights, forecasts_before(fitted, sights, evidence), strict=True))
 
-    def chances_without_memories(
-        self, fitted: StrengthLearner, learner: StrengthLearner, words: tuple[str, ...]
-    ) -> np.ndarray:
-        """The learner model's chance known of `words`: that of the fit, worked out again for the
-        words whose evidence is not the fit's."""
-        chances = self._chances(fitted, words).copy()
-        numbers = {word: number for number, word in enumerate(words)}
+    # Each of these is kept for as long as what it is made from stays the same (`__init__`). The
+    # arrays are shared by the numbers of several moments: read-only.
+
+    @staticmethod
+    def _make_meetings(
+        vocabulary: _Vocabulary,
+        pace: ReadingPace,
+        outside_minutes_per_day: float | None,
+        curve: LookupCurve,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The meetings a day of each word outside the app, and `expected_lookups`."""
+        outside = vocabulary.outside_rates * pace.outside_eojeol_per_day(outside_minutes_per_day)
+        days = vocabulary.distances / pace.eojeol_per_day
+        meetings = expected_meetings(vocabulary.word_in_book, days, outside)
+        return _read_only(outside, expected_lookups(meetings, curve.cumulative()))
+
+    @staticmethod
+    def _make_fitted_forecasts(
+        fitted: StrengthLearner, words: tuple[str, ...]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The learner model's chance known of each of `words`, and the chance that it is read
+        without a lookup, on the evidence of the fit."""
+        return _read_only(
+            fitted.recall(words, _features(fitted, words)),
+            1.0 - fitted.reading_outcomes(words)[:, TAP_INDEX],
+        )
+
+    def _make_forecasts(
+        self, fitted: StrengthLearner, learner: StrengthLearner, vocabulary: _Vocabulary
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The same on the evidence of `learner`: worked out again for the words whose evidence is
+        not the fit's."""
+        known, read = (values.copy() for values in self._fitted_forecasts(fitted, vocabulary.words))
+        numbers = vocabulary.numbers
         changed = [w for w in fitted.words_believed_otherwise(learner) if w in numbers]
         if changed:
             rows = [numbers[word] for word in changed]
-            chances[rows] = learner.recall(changed, _features(learner, changed))
-        return chances
-
-    def reading_forecasts(
-        self, fitted: StrengthLearner, learner: StrengthLearner, words: tuple[str, ...]
-    ) -> np.ndarray:
-        """The chance that each of `words` is read without a lookup, as
-        `chances_without_memories`."""
-        forecasts = self._reading_forecasts(fitted, words).copy()
-        numbers = {word: number for number, word in enumerate(words)}
-        changed = [w for w in fitted.words_believed_otherwise(learner) if w in numbers]
-        rows = [numbers[word] for word in changed]
-        forecasts[rows] = 1.0 - learner.reading_outcomes(changed)[:, TAP_INDEX]
-        return forecasts
+            known[rows] = learner.recall(changed, _features(learner, changed))
+            read[rows] = 1.0 - learner.reading_outcomes(changed)[:, TAP_INDEX]
+        return _read_only(known, read)
 
     @staticmethod
-    def _make_reading_forecasts(fitted: StrengthLearner, words: tuple[str, ...]) -> np.ndarray:
-        return 1.0 - fitted.reading_outcomes(words)[:, TAP_INDEX]
+    def _count_readings(fitted: StrengthLearner, reading: ReadingSoFar) -> CountedReadings:
+        return fitted.count_readings(reading.evidence)
 
-    @staticmethod
-    def _make_chances(fitted: StrengthLearner, words: tuple[str, ...]) -> np.ndarray:
-        return fitted.recall(words, _features(fitted, words))
-
-    @staticmethod
     def _make_learner_with(
-        fitted: StrengthLearner, quiz: QuizSoFar, cards: CardsSoFar, reading: ReadingSoFar
+        self,
+        fitted: StrengthLearner,
+        quiz: QuizSoFar,
+        in_blocks: tuple[Occasion, ...],
+        reading: ReadingSoFar,
     ) -> StrengthLearner:
-        return fitted.with_evidence([*quiz.evidence, *cards.evidence, *reading.evidence])
+        return fitted.with_evidence(
+            [*quiz.evidence, *in_blocks], self._counted_readings(fitted, reading)
+        )
 
     def _make_vocabulary(
         self,
@@ -263,11 +279,11 @@ class StudyNumbers:
         stamp: tuple,
         samples: tuple[Path, ...],
         sample_stamps: tuple,
-        chosen: frozenset[str],
+        more_words: frozenset[str],
     ) -> _Vocabulary:
         ahead = self.future.words_ahead(path, place, stamp)
         _, rates = self.future.general_rates(samples, sample_stamps)
-        words = tuple(sorted({*rates, *(w for w in ahead.words if not is_spelled(w)), *chosen}))
+        words = tuple(sorted({*rates, *(w for w in ahead.words if not is_spelled(w)), *more_words}))
         numbers = {word: number for number, word in enumerate(words)}
         rows = [(numbers[w], i) for i, w in enumerate(ahead.words) if w in numbers]
         word_in_book, meeting = np.array(rows, dtype=int).reshape(-1, 2).T
@@ -284,6 +300,12 @@ class StudyNumbers:
 @lru_cache(maxsize=4096)
 def _scheduled(memory: WordMemory, desired_retention: float) -> CardMemory:
     return scheduled(memory.state, memory.last_review, desired_retention, memory.fuzz_draw)
+
+
+def _read_only(*arrays: np.ndarray) -> tuple[np.ndarray, ...]:
+    for array in arrays:
+        array.setflags(write=False)
+    return arrays
 
 
 def _features(learner: StrengthLearner, words: Sequence[str]) -> list:

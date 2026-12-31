@@ -46,8 +46,9 @@ Nothing of this is stored, so a corrected answer needs no other line to be put r
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -250,6 +251,31 @@ class StudyState:
         for line in lines:
             state.apply(line)
         return state
+
+    def snapshot(self) -> StudyState:
+        """The state as it is now, untouched by the lines that this one takes in later. The lines
+        that the items and blocks hold are shared: nothing changes a line."""
+        items = {}
+        for id_, item in self.items.items():
+            items[id_] = copied = copy.copy(item)
+            copied.corrections = set(item.corrections)
+
+        def copied_card(card: Card) -> Card:
+            return replace(card, answers=[items[answer.id] for answer in card.answers])
+
+        found = StudyState()
+        found.cards = {word: copied_card(card) for word, card in self.cards.items()}
+        found.dropped = {word: (copied_card(card), at) for word, (card, at) in self.dropped.items()}
+        found.closed = set(self.closed)
+        found.tests = {word: [items[t.id] for t in tests] for word, tests in self.tests.items()}
+        found.items = items
+        found.blocks = {
+            id_: replace(block, items=[items[item.id] for item in block.items])
+            for id_, block in self.blocks.items()
+        }
+        found.first_sights = dict(self.first_sights)
+        found.flag_keys = set(self.flag_keys)
+        return found
 
     # ---- what the block asks --------------------------------------------------------------------
 

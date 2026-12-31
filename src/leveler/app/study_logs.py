@@ -5,11 +5,16 @@ the evidence about words, and the memory of each word from the events of all thr
 Each log is cut at the moment asked: the lines dated up to it and no later one, a correction
 included, so the state is the one the server had then. A quiz or card line is dated by the server.
 A reading event is dated by the phone; one that reached the server late counts from when it
-happened. A log is parsed once and worked out once for each length it is cut to.
+happened. Each log is worked out once for each length it is cut to.
+
+The study log grows by a line or two at every answer. `StudyLogs.study` folds it line by line, and
+its `StudyHistory.state` is the state of the blocks, for the server (`StudyBlocks.state`) as for the
+numbers: the numbers are worked out from a snapshot of it, which stands still.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,7 +28,7 @@ from leveler.learner.reading_events import read_reading_events
 from leveler.learner.reading_evidence import PageView, page_alignment, page_views
 from leveler.learner.rolling_origin import book_texts, reading_occasions
 from leveler.scheduling.knowledge_start import KnowledgeStart
-from leveler.stored import read_jsonl
+from leveler.stored import FoldedLog
 from leveler.study.answer_times import (
     ExpectedSeconds,
     TeachingCourse,
@@ -83,13 +88,43 @@ class CardCourses:
     correction: RecallCorrection
 
 
+class StudyHistory:
+    """The study log as far as it was read: its lines, and the state folded from them."""
+
+    def __init__(self) -> None:
+        self.lines: list[dict] = []
+        self.times: list[datetime] = []
+        self.latest: datetime | None = None
+        self.state = StudyState()
+
+    def take(self, line: dict) -> None:
+        self.state.apply(line)
+        time = datetime.fromisoformat(line["time"])
+        self.lines.append(line)
+        self.times.append(time)
+        self.latest = time if self.latest is None else max(self.latest, time)
+
+    def lines_until(self, now: datetime) -> int:
+        """How many lines are dated up to `now`. They are in the order of their times unless the
+        server's clock was set back."""
+        if self.latest is None or self.latest <= now:
+            return len(self.lines)
+        return sum(time <= now for time in self.times)
+
+    def state_after(self, count: int) -> StudyState:
+        """The state after the first `count` lines, which later lines do not change."""
+        if count == len(self.lines):
+            return self.state.snapshot()
+        return StudyState.from_lines(self.lines[:count])
+
+
 class StudyLogs:
     """The three logs of a reader: pages read, study blocks and quiz answers."""
 
     def __init__(self, reader: Reader) -> None:
         self.reader = reader
         self._reading_events = lru_cache(maxsize=1)(self._load_reading_events)
-        self._study_lines = lru_cache(maxsize=1)(self._load_study_lines)
+        self.study = FoldedLog(reader.study_log, StudyHistory, StudyHistory.take)
         self._quiz_records = lru_cache(maxsize=1)(self._load_quiz_records)
         self._reading = lru_cache(maxsize=4)(self._read_reading)
         self._cards = lru_cache(maxsize=4)(self._read_cards)
@@ -100,17 +135,17 @@ class StudyLogs:
     def reading(self, now: datetime) -> ReadingSoFar:
         path = self.reader.reading_log.path
         events, times = self._reading_events(path, revision(path))
-        return self._reading(path, revision(path), sum(t <= now for t in times), self._lexicon())
+        return self._reading(path, revision(path), bisect_right(times, now), self._lexicon())
 
     def cards(self, now: datetime) -> CardsSoFar:
-        path = self.reader.study_log
-        lines, times = self._study_lines(path, revision(path))
-        return self._cards(path, revision(path), sum(t <= now for t in times), self._lexicon())
+        with self.study.lock:  # no line comes in while the state is copied
+            history = self.study.current()
+            return self._cards(history, history.lines_until(now), self._lexicon())
 
     def quiz(self, now: datetime) -> QuizSoFar:
         path = self.reader.settings.observations
         records, times = self._quiz_records(path, revision(path))
-        return self._quiz(path, revision(path), sum(t <= now for t in times), self._lexicon())
+        return self._quiz(path, revision(path), bisect_right(times, now), self._lexicon())
 
     def memories(self, now: datetime) -> MemoriesSoFar:
         """The memory of every word whose answer the reader has seen, as of `now`."""
@@ -127,10 +162,6 @@ class StudyLogs:
         with self.reader.reading_log.lock:
             events = sorted(read_reading_events(path), key=lambda event: event.time)
         return events, [event.time for event in events]
-
-    def _load_study_lines(self, path: Path, _revision: int | None):
-        lines = read_jsonl(path)  # each appended as it happens: already in order of time
-        return lines, [datetime.fromisoformat(line["time"]) for line in lines]
 
     def _load_quiz_records(self, path: Path, _revision: int | None):
         records = read_records(path) if path.is_file() else []
@@ -158,14 +189,13 @@ class StudyLogs:
         )
 
     def _read_cards(
-        self, path: Path, log_revision: int | None, count: int, lexicon_revision: int | None
+        self, history: StudyHistory, count: int, lexicon_revision: int | None
     ) -> CardsSoFar:
-        lines = self._study_lines(path, log_revision)[0][:count]
         words = self.reader.lexicon(lexicon_revision).words
-        state = StudyState.from_lines(lines)
+        state = history.state_after(count)
         return CardsSoFar(
             state,
-            tuple(occasions([], evidence_answers(lines, words), words)),
+            tuple(occasions([], evidence_answers(state, words), words)),
             tuple(state.answers_seen()),
         )
 

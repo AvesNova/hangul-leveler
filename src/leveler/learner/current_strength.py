@@ -29,9 +29,9 @@ from leveler.learner.current import NoObservations
 from leveler.learner.event_replay import (
     EMISSIONS,
     QUIZ,
-    READING,
     Occasion,
     evidence_books,
+    is_reading_outcome,
     occasions,
     word_emission_counts,
     word_reading_counts,
@@ -55,6 +55,20 @@ from leveler.text.scorer import scored_words, unit_reading_probability
 MODEL_VERSION = 9
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
+
+
+@dataclass(frozen=True, eq=False)
+class CountedReadings:
+    """Reading outcomes counted for one list of books. They are most of the evidence and change
+    only when a page was read, so whoever forecasts often keeps them."""
+
+    counts: dict[str, np.ndarray]  # `word_reading_counts`
+    outcomes: int
+
+    @classmethod
+    def of(cls, events: Sequence[Occasion], books: tuple[str, ...]) -> CountedReadings:
+        """The reading outcomes among `events`."""
+        return cls(word_reading_counts(events, books), sum(map(is_reading_outcome, events)))
 
 
 class StrengthLearner:
@@ -226,18 +240,26 @@ class StrengthLearner:
         four buttons."""
         return self.readout(words, features).recall
 
-    def with_evidence(self, events: Sequence[Occasion]) -> StrengthLearner:
-        """What is believed of each word on the evidence `events` alone, with the fitted parameters
-        left as they are: right after new answers, or as of an earlier moment, without the
-        seconds of a fit. `events` is all the evidence, not an addition, so nothing counts twice;
-        this learner itself when it was fitted on the same. Reading in a book the fit does not
-        know counts under the offset such a book is forecast with (`book_slot`)."""
+    def count_readings(self, events: Sequence[Occasion]) -> CountedReadings:
+        """The reading outcomes among `events`, for `with_evidence`. Reading in a book the fit does
+        not know counts under the offset such a book is forecast with (`book_slot`)."""
         latest = self.books[-1] if self.books else None
         placed = [
             event if event.book is None or event.book in self.books else replace(event, book=latest)
             for event in events
         ]
-        words, evidence = _evidence(placed, self.books)
+        return CountedReadings.of(placed, self.books)
+
+    def with_evidence(
+        self, events: Sequence[Occasion], readings: CountedReadings
+    ) -> StrengthLearner:
+        """What is believed of each word on the quiz answers among `events` and on `readings`
+        (`count_readings`) alone, with the fitted parameters left as they are: right after new
+        answers, or as of an earlier moment, without the seconds of a fit. They are all the
+        evidence, not an addition, so nothing counts twice; this learner itself when it was fitted
+        on the same."""
+        answers = [event for event in events if event.channel == QUIZ]
+        words, evidence = _evidence(answers, readings, self.books)
         if (
             words == list(self.rows)
             and np.array_equal(evidence.quiz, self.evidence.quiz)
@@ -247,7 +269,9 @@ class StrengthLearner:
         digest = hashlib.sha256(self.fingerprint.encode())
         digest.update(json.dumps(words, ensure_ascii=False).encode())
         digest.update(evidence.quiz.tobytes() + evidence.reading.tobytes())
-        design = _Design(events, self.books, words, self.lexical, np.empty(0), evidence)
+        design = _Design(
+            len(answers), readings.outcomes, self.books, words, self.lexical, np.empty(0), evidence
+        )
         return design.learner(self.fit, digest.hexdigest())
 
     def words_believed_otherwise(self, other: StrengthLearner) -> list[str]:
@@ -280,7 +304,8 @@ class _Design:
     """The evidence a fit is made on: each word's quiz answers and reading outcomes at their
     repeat counts, and the lexical design, words sorted."""
 
-    events: Sequence[Occasion]
+    quiz_count: int
+    reading_count: int
     books: tuple[str, ...]
     words: list[str]
     lexical: LexicalDesign
@@ -288,17 +313,14 @@ class _Design:
     evidence: Evidence
 
     def learner(self, fit: StrengthModel, fingerprint: str) -> StrengthLearner:
-        events = self.events
-        reading_count = sum(e.channel == READING and e.result is not None for e in events)
-        quiz_count = sum(event.channel == QUIZ for event in events)
         return StrengthLearner(
             self.lexical,
             fit,
             self.evidence,
             self.words,
             self.books,
-            reading_count,
-            quiz_count,
+            self.reading_count,
+            self.quiz_count,
             fingerprint,
         )
 
@@ -309,10 +331,11 @@ class _Design:
         return fit.parameters(self.books, books, self.features.shape[1])
 
 
-def _evidence(events: Sequence[Occasion], books: tuple[str, ...]) -> tuple[list[str], Evidence]:
-    """The words with evidence, sorted, and the evidence of each."""
-    quiz = word_emission_counts([event for event in events if event.channel == QUIZ])
-    reading = word_reading_counts(events, books)
+def _evidence(
+    answers: Sequence[Occasion], readings: CountedReadings, books: tuple[str, ...]
+) -> tuple[list[str], Evidence]:
+    """The words with evidence, sorted, and the evidence of each. `answers`: quiz occasions."""
+    quiz, reading = word_emission_counts(answers), readings.counts
     words = sorted(
         {word for word, values in quiz.items() if values.any()}
         | {word for word, values in reading.items() if values.any()}
@@ -331,11 +354,14 @@ def _evidence(events: Sequence[Occasion], books: tuple[str, ...]) -> tuple[list[
 
 def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
     books = evidence_books(events)
-    words, evidence = _evidence(events, books)
+    answers = [event for event in events if event.channel == QUIZ]
+    readings = CountedReadings.of(events, books)
+    words, evidence = _evidence(answers, readings, books)
     if not words:
         raise NoObservations("need at least one completed reading or real-word quiz observation")
     lexical = LexicalDesign(source, words)
-    return _Design(events, books, words, lexical, lexical.transform(words), evidence)
+    features = lexical.transform(words)
+    return _Design(len(answers), readings.outcomes, books, words, lexical, features, evidence)
 
 
 def fit_strength_learner(
