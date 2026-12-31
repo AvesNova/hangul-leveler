@@ -100,10 +100,6 @@ class OccasionData:
         return self.scale == FOUR_BUTTONS
 
     @property
-    def real_rows(self) -> np.ndarray:
-        return np.flatnonzero(self.word_index != NOT_A_WORD)
-
-    @property
     def made_up_rows(self) -> np.ndarray:
         return np.flatnonzero(self.word_index == NOT_A_WORD)
 

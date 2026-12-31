@@ -21,9 +21,6 @@ def test_steps_cut_at_paragraphs_and_long_paragraphs_at_sentence_ends():
     parts = cut_paragraph("가나다. 라마바. 사아자.", 8)
     assert [part for _, part in parts] == ["가나다. ", "라마바. ", "사아자."]
     assert cut_paragraph("가" * 25, 10)[1] == (10, "가" * 10)
-    step = steps[0]
-    start = step.text.index("솔미는 아침")
-    assert step.locate(start, start + 2)[1:] == (0, 2)
 
 
 def test_step_pieces_cut_at_block_boundaries_and_sentences_at_sentence_ends():

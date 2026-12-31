@@ -218,11 +218,6 @@ def _on_route(
     return wrap
 
 
-def _numbers(status: BookStatus, work: Work) -> list[int]:
-    numbers = {section.section_id: section.number for section in status.sections}
-    return [numbers[piece] for piece in work.pieces if piece in numbers]
-
-
 def _done(status: BookStatus, part: str, piece) -> bool:
     if part in CHAPTER_PARTS:
         states = status.chapter_states[part]

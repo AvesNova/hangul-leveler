@@ -124,15 +124,6 @@ def walk_unexplained(steps: list[Step], terms: TermList, base: Resolver) -> Book
     return BookWalk(tuple(uses), dict(content_words))
 
 
-def unexplained_uses(
-    steps: list[Step], terms: TermList, base: Resolver
-) -> tuple[Counter[str], int]:
-    """How often each unexplained word is written in `steps` with `terms` as the names, and the
-    number of content words there."""
-    walk = walk_unexplained(steps, terms, base)
-    return Counter(use.word for use in walk.uses), walk.content_words
-
-
 def allowed_uses(limit_per_10000: float, content_words: int) -> float:
     """The uses a limit allows in a text of `content_words` content words; a text shorter than
     `SMALLEST_JUDGED_TEXT` is allowed what that many words would be (see the module's note)."""

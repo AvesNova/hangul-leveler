@@ -7,7 +7,6 @@ import pytest
 
 from leveler.books.annotation.steps import book_steps
 from leveler.books.glossary.occurrences import (
-    homograph_terms,
     occurrences,
     resolver_with_terms,
     terms_in_step,
@@ -297,7 +296,6 @@ def test_homograph_flag_marks_terms_that_are_dictionary_words(base):
     step = one_step("하늘이 맑다. 하늘은 도윤을 보았다.")
     terms = frozenset({"하늘", "도윤"})
     assert found(step, base, terms) == [("하늘", True), ("하늘", True), ("도윤", False)]
-    assert homograph_terms(terms, base) == {"하늘"}
 
 
 # --- reader ------------------------------------------------------------------------------

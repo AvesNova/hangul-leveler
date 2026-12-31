@@ -34,9 +34,6 @@ from leveler.books.glossary.terms import Proposal, TermList
 from leveler.stored import append_jsonl, read_jsonl, write_whole
 from leveler.text.names import normalise
 
-# the settings a later pass over a run must keep to continue its records
-IDENTITY_KEYS = ("book_sha256", "model", "settings", "prompt_version", "system_prompt_sha256")
-
 
 def sha256_text(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -193,11 +190,6 @@ def recall_verdicts(store: RunStore) -> dict[str, str]:
         if record["status"] == "ok"
         for verdict in record["verdicts"]
     }
-
-
-def identity_differences(stored: dict, current: dict) -> list[str]:
-    """The identity keys whose values differ between two run.json contents."""
-    return [key for key in IDENTITY_KEYS if stored.get(key) != current.get(key)]
 
 
 def run_identity_differences(stored: dict, current: dict) -> list[str]:

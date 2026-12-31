@@ -61,7 +61,6 @@ from leveler.books.glossary.store import (
     active_run,
     code_version,
     glossary_dir,
-    identity_differences,
     new_run_id,
     now,
     run_identity_differences,
@@ -119,12 +118,6 @@ class RunOutcome:
     spent: float = 0.0  # US dollars, in this call
     # the last chapter (0-based) through which every step has a successful record; -1: none
     listed_through_chapter: int = -1
-    last_chapter: int = 0  # of the book
-
-    @property
-    def covers_book(self) -> bool:
-        """Every step of the book has a successful record."""
-        return self.listed_through_chapter == self.last_chapter
 
 
 def existing_run_store(book_path: Path, run: str | None, directory: Path | None) -> RunStore:
@@ -138,20 +131,6 @@ def existing_run_store(book_path: Path, run: str | None, directory: Path | None)
     if not store.exists() or not store.terms_path.is_file():
         raise ResumeRefused(f"no run with a terms list at {store.directory}")
     return store
-
-
-def claim_pass_identity(store: RunStore, section: str, identity: dict) -> None:
-    """Record a later pass's identity in run.json under `section` the first time; afterwards
-    refuse to continue with another one."""
-    stored = store.run().get(section)
-    if stored is None:
-        store.update_run(**{section: {"started": now(), **identity}})
-        return
-    differences = identity_differences(stored, identity)
-    if differences:
-        raise ResumeRefused(
-            f"{store.run_id} {section} were made with other {', '.join(differences)}"
-        )
 
 
 def _ask_until_ok(
@@ -413,9 +392,8 @@ def run_terms_pass(
         store.write_terms(terms)
     store.update_run(updated=now(), stopped=failure or outcome.stopped)
     done = {record["step"] for record in store.records() if record["status"] == "ok"}
-    outcome.last_chapter = last_chapter(markdown)
     outcome.listed_through_chapter = listed_through_chapter(
-        book_steps(markdown, request.step_characters), done, outcome.last_chapter + 1
+        book_steps(markdown, request.step_characters), done, last_chapter(markdown) + 1
     )
     store.report_path.write_text(format_report(store) + "\n", encoding="utf-8")
     if failure:

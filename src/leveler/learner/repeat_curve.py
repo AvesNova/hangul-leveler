@@ -26,7 +26,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from leveler.learner.ordered_readout import NO_TAP_INDEX, ordered_probabilities
+from leveler.learner.ordered_readout import ordered_probabilities
 from leveler.rewrite.sections import SECTION_LENGTH_EOJEOL
 from leveler.text.lexicon.table import Resolved
 
@@ -126,13 +126,6 @@ def outcome_probabilities(
     logits = _logits(terms, np.asarray(counts, dtype=float), curve)
     by_node = ordered_probabilities(logits, terms.check_width[:, None])
     return np.einsum("rn,rno->ro", terms.posterior, by_node)
-
-
-def no_tap_probability(
-    terms: ReadingTerms, counts: np.ndarray | Sequence[int], curve: RepeatCurve
-) -> np.ndarray:
-    """P(no tap) of each row at its repeat count `counts` (k): the gloss stays closed."""
-    return outcome_probabilities(terms, counts, curve)[:, NO_TAP_INDEX]
 
 
 def _logits(terms: ReadingTerms, counts: np.ndarray, curve: RepeatCurve) -> np.ndarray:

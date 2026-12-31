@@ -1,6 +1,7 @@
 """The terms pass's run loop, routing, backoff, CLI and consumers, with fake providers only."""
 
 import json
+from collections import Counter
 
 import pytest
 
@@ -37,7 +38,7 @@ from leveler.books.glossary.acceptance import (
     RunNotAccepted,
     allowed_uses,
     check_run,
-    unexplained_uses,
+    walk_unexplained,
 )
 from leveler.books.glossary.calls import Prices, timed_call
 from leveler.books.glossary.listing import (
@@ -562,7 +563,7 @@ def test_a_list_is_accepted_through_a_chapter_and_extended_without_asking_again(
     provider = scripted()
     outcome, store = run(book, base, provider, through_chapter=0)
     run_id = outcome.terms.run_id
-    assert outcome.terms.listed_through_chapter == 0 and not outcome.terms.covers_book
+    assert outcome.terms.listed_through_chapter == 0
     assert outcome.acceptance["passed"] and outcome.acceptance["through_chapter"] == 0
     assert (outcome.acceptance["steps"], outcome.acceptance["steps_done"]) == (1, 1)
     # the content words judged are the first chapter's; the whole book's are counted too
@@ -580,7 +581,7 @@ def test_a_list_is_accepted_through_a_chapter_and_extended_without_asking_again(
     assert store.records()[0] == first_record and [r["step"] for r in store.records()] == [1, 2]
 
     whole, _ = run(book, base, provider, resume=run_id)  # to the end of the book
-    assert whole.terms.covers_book and whole.activated
+    assert whole.terms.listed_through_chapter == 2 and whole.activated
     assert active_list(glossary_dir(book)) == ActiveList(run_id, 2)
     assert len(provider.calls) == 3 and store.records()[0] == first_record
 
@@ -641,12 +642,14 @@ def test_a_list_that_leaves_a_much_used_word_unexplained_is_not_accepted(book, b
 def test_acceptance_counts_only_recurring_unexplained_words_against_the_whole_list(book, base):
     outcome, store = run(book, base, scripted())
     steps = book_steps(BOOK)
-    uses, content_words = unexplained_uses(steps, store.replay(), base)
+    listed = walk_unexplained(steps, store.replay(), base)
+    uses = Counter(use.word for use in listed.uses)
     # a listed term is a name, and names are not content words
-    assert "도윤" not in uses and content_words > 0
+    assert "도윤" not in uses and listed.content_words > 0
     assert all(count < RECURRING_USES for count in uses.values())
-    uses, more_content_words = unexplained_uses(steps, TermList(), base)
-    assert uses["도윤"] == 4 and more_content_words > content_words
+    unlisted = walk_unexplained(steps, TermList(), base)
+    assert Counter(use.word for use in unlisted.uses)["도윤"] == 4
+    assert unlisted.content_words > listed.content_words
     record = check_run(store, BOOK.replace("웃었다", "울었다"), base, 2)
     assert record["failures"] == ["the run was made from another text of the book"]
     with pytest.raises(ValueError, match="chapters 0 to 2, not 3"):

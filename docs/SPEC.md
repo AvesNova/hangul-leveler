@@ -835,10 +835,9 @@ view (`/dev/reader`) is the same reader with a log of its own that the learner n
   `kinds` (`{word_id: kind}`, same keys as `spans`; baseline is null for every kind but content)
   and `tappable_kinds` (the kinds that were tappable on that page). Evidence re-resolves the
   stored text and counts an occurrence only if it is a content word in the current analysis; one
-  that now aligns to a grammar, title or name unit yields no vocabulary evidence (the audit
-  counts it as excluded, with the kind). Taps on trailing grammar logged on the preceding word
-  before every unit was tappable are marked `attachment_tap`, which evidence counts as neither a
-  tap nor a no-tap of that word.
+  that now aligns to a grammar, title or name unit yields no vocabulary evidence. Taps on
+  trailing grammar logged on the preceding word before every unit was tappable are marked
+  `attachment_tap`, which evidence counts as neither a tap nor a no-tap of that word.
   `leveler learner reading-summary` reports taps, tap rate and undo rate (a mis-tap proxy) per
   kind, titles as their own row, and every interruption per chapter (each tap event, as counted
   taps, checks, undone taps, grammar or attachment taps, name taps and repeat taps on an

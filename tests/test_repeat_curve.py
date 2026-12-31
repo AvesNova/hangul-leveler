@@ -9,7 +9,6 @@ from leveler.learner.repeat_curve import (
     ReadingTerms,
     RepeatCurve,
     TextUnits,
-    no_tap_probability,
     outcome_probabilities,
     repeat_counts,
     units_before,
@@ -75,8 +74,7 @@ def test_counts_above_the_cap_read_as_the_cap():
 
 def test_one_curve_moves_all_three_outcomes_along_the_one_scale():
     """A repeat that helps (shift > 0) lowers P(tap) and raises P(no tap); the three still sum
-    to one, and the gloss-opening chance the budget counts is 1 - P(no tap) = P(tap) +
-    P(check)."""
+    to one."""
     readouts = terms(200, seed=2)
     curve = RepeatCurve(shift=0.8, decay=-0.2)
     first, repeated = (
@@ -86,6 +84,3 @@ def test_one_curve_moves_all_three_outcomes_along_the_one_scale():
         np.testing.assert_allclose(outcomes.sum(axis=1), 1.0)
     assert (repeated[:, 0] < first[:, 0]).all()
     assert (repeated[:, 2] > first[:, 2]).all()
-    np.testing.assert_allclose(
-        1 - no_tap_probability(readouts, np.full(200, 3), curve), repeated[:, :2].sum(axis=1)
-    )

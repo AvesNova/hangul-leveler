@@ -136,8 +136,3 @@ def terms_in_step(step: Step, base: Resolver, candidates: frozenset[str]) -> fro
     return frozenset(
         candidate for candidate in candidates if occurrences(step, base, frozenset([candidate]))
     )
-
-
-def homograph_terms(terms: Iterable[str], base: Resolver) -> frozenset[str]:
-    """The terms that are also dictionary words."""
-    return frozenset(term for term in terms if base.lexicon.is_word(term))

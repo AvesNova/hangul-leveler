@@ -265,14 +265,6 @@ class Difficulty:
             )
         ]
 
-    def paragraph_taps(self) -> list[float]:
-        """Expected taps in each paragraph."""
-        ends = [*self.paragraph_starts[1:], self.eojeol]
-        return [
-            float(self.taps[start:end].sum())
-            for start, end in zip(self.paragraph_starts, ends, strict=True)
-        ]
-
     def paragraph_eojeol(self) -> list[int]:
         ends = [*self.paragraph_starts[1:], self.eojeol]
         return [end - start for start, end in zip(self.paragraph_starts, ends, strict=True)]

@@ -37,7 +37,6 @@ from leveler.text.lexicon.table import DICTIONARY, NO_EVIDENCE, Lexicon, Resolve
 
 ALTERNATIVE_ANALYSES = 5  # Kiwi's n best analyses tried when the best one has no real lemma
 _NAME_POS = {tags.PROPN: tags.NOUN}
-_JOINING_GRAMMAR = {"VX", "EC"}  # auxiliaries, and the connective endings before them
 # Only the short connectives of auxiliary and compound verbs (먹어 보다, 내려 놓다, 입고 되다);
 # longer endings such as the quotative 다고 (한다고 하다) never join.
 _JOINING_ENDINGS = {"아", "어", "여", "고", "게", "지"}

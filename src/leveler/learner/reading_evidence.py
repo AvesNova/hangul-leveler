@@ -12,7 +12,6 @@ not tapping it says nothing about knowing it.
 
 import logging
 from bisect import bisect_right
-from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -490,32 +489,3 @@ def _page_evidence(view: PageView, alignment: Alignment) -> Iterable[ReadingEvid
             outcome.outcome,
             shown.time,
         )
-
-
-@dataclass(frozen=True)
-class AlignmentAudit:
-    """How the current analysis treats the stored occurrences of a log."""
-
-    pages: int
-    occurrences: int
-    unaligned: int  # no current unit overlaps: the stored lemma is used
-    changed: int  # aligned to a content word, but the current lemma differs from the stored one
-    excluded: Counter  # aligned to a unit that is not content now, by its current kind
-
-
-def alignment_audit(events: Iterable[ReadingEvent], resolve_page: PageResolver) -> AlignmentAudit:
-    """Count stored occurrences the current analysis cannot align, reads differently or excludes."""
-    pages = occurrences = unaligned = changed = 0
-    excluded: Counter = Counter()
-    for shown in (event for event in events if event.kind == "shown"):
-        alignment = align_occurrences(shown, resolve_page(shown))
-        pages += 1
-        occurrences += len(shown.spans)
-        unaligned += len(alignment.unaligned)
-        excluded.update(alignment.excluded.values())
-        changed += sum(
-            lemma != shown.lemmas[word]
-            for word, lemma in alignment.lemmas.items()
-            if word not in alignment.unaligned
-        )
-    return AlignmentAudit(pages, occurrences, unaligned, changed, excluded)

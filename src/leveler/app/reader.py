@@ -670,29 +670,6 @@ class Reader:
                 chapter, title, body, self.glossary(path), revision(self.settings.lexicon), record
             )
 
-    def chapter_forecasts(
-        self, path: Path, chapter: int, learner: StrengthLearner
-    ) -> dict[str, float] | None:
-        """The no-tap forecast of each content unit (word id -> probability) of a chapter of
-        the current book file, as its page shows it; None when there is no such chapter."""
-        chapters = self.chapters(path)
-        if not 0 <= chapter < len(chapters):
-            return None
-        title, body = chapters[chapter]
-        text = self.page_text(path, chapter, title, body)
-        with self.preparation_lock:
-            return self.content_forecasts(
-                path.parent.name,
-                chapter,
-                title,
-                body,
-                text.before,
-                text.glossary,
-                text.lexicon_revision,
-                learner,
-                text.record,
-            )
-
     def content_forecasts(
         self,
         book: str,

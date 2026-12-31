@@ -62,22 +62,6 @@ class Step:
             position += len(piece.text) + len(PIECE_SEPARATOR)
         return offsets
 
-    def locate(self, start: int, end: int) -> tuple[int, int, int] | None:
-        """(block, start, end) in block coordinates of a span of `text`; None if it crosses
-        pieces."""
-        for piece, offset in zip(self.pieces, self.piece_offsets(), strict=True):
-            if offset <= start and end <= offset + len(piece.text):
-                return piece.block, piece.start + start - offset, piece.start + end - offset
-        return None
-
-    def offset_of(self, block: int, position: int) -> int | None:
-        """Where character `position` of reader block `block` is in `text`; None if this step
-        does not hold it."""
-        for piece, offset in zip(self.pieces, self.piece_offsets(), strict=True):
-            if piece.block == block and piece.start <= position <= piece.start + len(piece.text):
-                return offset + position - piece.start
-        return None
-
 
 def cut_paragraph(text: str, limit: int) -> list[tuple[int, str]]:
     """(start, part) pieces of at most `limit` characters: cut at the last sentence end below
