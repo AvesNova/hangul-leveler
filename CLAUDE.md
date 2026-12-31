@@ -43,10 +43,9 @@ don't just report results.
 - `main` is always clean, working and pushed, and the app runs from it. Work on a short-lived
   branch (WIP commits fine) and land it as soon as it works, so branches never drift far from
   `main`. Linear history, no merge commits; delete the branch once landed.
-- Every commit on `main` passes the tests and does one thing: one thread of work, idea or
-  experiment, however many files it touches. Before landing, fold fix-ups (lint, typos, WIP
-  steps) into the commit they belong to and keep real steps separate; no fixed number of
-  commits per branch.
+- Every commit on `main` passes the tests. A unit of work lands as one commit: squash the
+  branch before landing and test that commit once. Keep more than one commit only for a very
+  good reason, and say it when landing; a unit too large for one commit is too large a unit.
 - Commit messages describe the change, not how the branch was built (no lists of folded
   commits): a subject of about 72 characters saying what the change does, then a body wrapped
   near 100 columns when there is more to say.
