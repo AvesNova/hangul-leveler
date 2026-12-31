@@ -335,8 +335,8 @@ a change that would make every record stale fails the suite and needs a stored-f
 
 Every paid call goes through one function (`rewrite/paid.py` `paid_call`), whichever pass makes
 it: the rewrite loop's `Calls`, and the term list's, recall check's and ambiguity pass's
-attempts. As soon as a reply is in hand its full record is appended to its directory's
-`calls.jsonl` (with `prompts/`), and a batch it submits is noted in `batches.jsonl`, so a process
+attempts. As soon as a reply is in hand its full record is appended to its label's
+file in its directory's `calls/` (one per section; with `prompts/`), and a batch it submits is noted in `batches.jsonl`, so a process
 stopped at any moment loses no paid reply: inside `reusing_paid_work` the next process is
 answered from the log and collects owed batches. Then one line goes to the book's ledger,
 `rewrites/<book>/ledger.jsonl` (`preparation/ledger.py`): book, part, label, role, model, tokens

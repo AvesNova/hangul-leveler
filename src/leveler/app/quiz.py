@@ -2,8 +2,8 @@
 
 All choices (words, probabilities, follow-up paths) come from `leveler.learner.quiz_session`;
 this module loads its inputs, keeps a plan per quiz type ready in the background so that starting
-is instant, stores each started plan under the cache directory (a server restart does not strand
-a quiz in progress) and serialises writes to the observation log.
+is instant, stores each started plan in the private repository (what a quiz showed is kept, and a
+server restart does not strand a quiz in progress) and serialises writes to the observation log.
 
 A prepared plan is as long as the longest preset. Repeats depend on the log (a word answered in
 one session must not come back within the minimum gap in the next), and a plan is used only while
@@ -38,9 +38,11 @@ from leveler.learner.quiz_answers import (
 from leveler.learner.quiz_plan import SessionPlan
 from leveler.learner.quiz_session import QuizBank, build_session, load_quiz_bank
 from leveler.learner.quiz_types import QUIZ_TYPES, QuizType
+from leveler.stored import write_whole
 
 logger = logging.getLogger(__name__)
 SESSION_ID = re.compile(r"s\d{8}T\d{6}-[0-9a-f]{4}")
+PLANS_FOLDER = Path("learner") / "quiz_session_plans"  # in the private repository
 MAX_LENGTH = 200  # the longest session that can be asked for
 
 
@@ -133,7 +135,7 @@ class QuizService:
             plan = self._build(quiz_type, length)
         path = self._plan_path(plan.session_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(plan.to_dict(), ensure_ascii=False), encoding="utf-8")
+        write_whole(path, json.dumps(plan.to_dict(), ensure_ascii=False))
         return plan
 
     def plan(self, session_id: str) -> SessionPlan:
@@ -226,4 +228,4 @@ class QuizService:
     def _plan_path(self, session_id: str) -> Path:
         if not SESSION_ID.fullmatch(session_id):
             raise UnknownSession(session_id)
-        return self._settings.cache_dir / "sessions" / f"{session_id}.json"
+        return self._settings.private_repo / PLANS_FOLDER / f"{session_id}.json"

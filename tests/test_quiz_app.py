@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from four_button_answers import add_four_button_answers
 from leveler.app.chart_theme import PALETTES, css_variables
 from leveler.app.main import create_app
+from leveler.app.quiz import PLANS_FOLDER
 from leveler.app.settings import AppSettings
 from leveler.learner import quiz_design as design
 from leveler.learner.item_bank import Item
@@ -414,13 +415,26 @@ def test_summary_layout_counts_and_collapsed_review_list(client):
     assert client.get("/quiz/sessions/s20200101T000000-abcd/summary").status_code == 404
 
 
+def test_a_started_plan_is_kept_in_the_private_repository(client, settings, lexicon):
+    plan = start(client, "validation", 5)
+    stored = settings.private_repo / PLANS_FOLDER / f"{plan['session_id']}.json"
+    shown = json.loads(stored.read_text(encoding="utf-8"))
+    assert [item["word"] for item in shown["items"]] == [item["word"] for item in plan["items"]]
+    assert not (settings.cache_dir / "sessions").exists()
+    assert settings.private_repo / PLANS_FOLDER in client.app.state.backup._log_paths
+    # a server started later goes on with the quiz
+    with TestClient(create_app(settings, lambda: lexicon_bank(lexicon))) as later:
+        response = post_records(later, plan, answers=answers_for(plan, 1))
+        assert response.status_code == 200 and response.json()["recorded"] == 1
+
+
 def test_finishing_a_session_starts_a_background_backup(client):
     plan = start(client, "general", 5)
     response = client.post(f"/quiz/sessions/{plan['session_id']}/finish")
     assert response.status_code == 202
     client.app.state.backup.wait_until_idle(30)
     status = client.get("/backup/status").json()
-    assert status["state"] == "done" and "skipped" in status["message"]  # no repository in tests
+    assert status["finished"] and "not a git repository" in status["message"]  # none in tests
     assert client.post("/quiz/sessions/s20200101T000000-abcd/finish").status_code == 404
 
 

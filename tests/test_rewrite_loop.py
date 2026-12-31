@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.rewritten import rewrite_source
 from leveler.rewrite.attempt import apply_changes, paragraphs_of
@@ -214,7 +215,7 @@ def test_run_resumes_and_writes_the_rewritten_book(tmp_path):
     assert book.read_text().startswith("# 0-1\n\n민지는 시장에 갔다 그리고 사과를 샀다")
     assert rewrite_source(book) == books / "story" / "book.md"
     # the second section was told the first one's final rewrite
-    calls = [json.loads(line) for line in (run_dir / "calls.jsonl").read_text().splitlines()]
+    calls = logged_calls(run_dir)
     second_draft = [c for c in calls if c["role"] == "rewriter" and c["section"] == sections[1].id][
         0
     ]
@@ -397,12 +398,11 @@ def _filter_requests(calls):
 
 def _quiz_calls(calls):
     """(role, kind of call) of the quiz writer's and the filters' calls, in the order made."""
-    lines = (calls.directory / "calls.jsonl").read_text().splitlines()
     systems = {path.stem: path.read_text() for path in (calls.directory / "prompts").iterdir()}
     kinds = {QUIZ_OPTIONS_SYSTEM: "repair", ANSWER_BLIND_SYSTEM: "closed book"}
     return [
         (call["role"], kinds.get(systems[call["system"]], "other"))
-        for call in map(json.loads, lines)
+        for call in logged_calls(calls.directory)
         if call["role"] in ("quiz_writer", "quiz_filter")
     ]
 

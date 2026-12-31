@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from call_logs import logged_calls
 from leveler.books.rewritten import REWRITE_FILE
 from leveler.preparation.locks import working_on
 from leveler.preparation.parts import RETELLING
@@ -188,7 +189,7 @@ def test_an_unread_section_is_mended_and_the_book_republished(tmp_path, monkeypa
     assert SPOKEN_SOURCE in setup.model_calls[0] and SPOKEN_LOST in setup.model_calls[0]
     # its record is of the old text: the preparation makes it again
     assert "records are made again by the preparation" in capsys.readouterr().out
-    assert (setup.run_dir / mend.MEND_DIRECTORY / "calls.jsonl").is_file()
+    assert logged_calls(setup.run_dir / mend.MEND_DIRECTORY)
 
 
 def test_no_mend_while_the_book_is_being_retold(tmp_path, monkeypatch):

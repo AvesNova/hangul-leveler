@@ -40,6 +40,7 @@ from leveler.preparation.parts import (
     TERM_LIST,
 )
 from leveler.rewrite.meanings import GRAMMAR, WORDS
+from leveler.rewrite.paid import CALLS_DIRECTORY
 
 _RECORD_LABEL = re.compile(rf".*/(\d+)/({WORDS}|{GRAMMAR})$")
 _BREAKS_LABEL = re.compile(r".*/(\d+)/breaks$")
@@ -61,8 +62,16 @@ def ledger_piece(line: dict, section_ids: list[str]) -> str | int | None:
             return number
         return section_ids[number] if number < len(section_ids) else None
     if part == TERM_LIST and _STEP_LABEL.match(label):
-        return term_step_key(Path(line["log"]).parent.name, int(label.split("-")[1]))
+        return term_step_key(_run_of(line["log"]), int(label.split("-")[1]))
     return None
+
+
+def _run_of(log: str) -> str:
+    """The id of the term list run whose directory holds the raw log `log`: a call log
+    (`<run id>/calls/step-N.jsonl`), or `<run id>/steps.jsonl` in the lines seeded from the runs
+    made before the ledger."""
+    directory = Path(log).parent
+    return (directory.parent if directory.name == CALLS_DIRECTORY else directory).name
 
 
 def term_step_key(run_id: str, step: int) -> str:

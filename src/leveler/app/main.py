@@ -23,7 +23,7 @@ from leveler.app.comparisons import router as comparisons_router
 from leveler.app.computing import ResultsCache
 from leveler.app.preparation_routes import router as preparation_router
 from leveler.app.preparer import PROBE_LOOK_SECONDS, Preparer
-from leveler.app.quiz import QuizService, default_bank_loader
+from leveler.app.quiz import PLANS_FOLDER, QuizService, default_bank_loader
 from leveler.app.quiz_routes import router as quiz_router
 from leveler.app.reader import Reader, last_shown
 from leveler.app.reader import router as reader_router
@@ -54,9 +54,10 @@ def create_app(
     probe_look_seconds: float = PROBE_LOOK_SECONDS,
 ) -> FastAPI:
     """The app. Results, the quiz bank and the next quiz plans are prepared in the background
-    from startup (`load_quiz_bank` replaces the default bank loader, for tests); reading and quiz
-    logs are backed up in the background too, and the wanted books are prepared for reading
-    (app/preparer.py; `probe_look_seconds`: how often a provider waited for may be probed).
+    from startup (`load_quiz_bank` replaces the default bank loader, for tests); the learner
+    logs and the books are backed up in the background too, and the wanted books are prepared
+    for reading (app/preparer.py; `probe_look_seconds`: how often a provider waited for may be
+    probed).
     Raises `DataFormatMismatch` before reading any data unless the private repository is in the
     format this code expects."""
     check_data_format(settings.private_repo)
@@ -102,6 +103,7 @@ def create_app(
             app.state.study_blocks.log,
             app.state.study_blocks.settings.path,
             app.state.study_blocks.log.parent / REFUSED_FILE,
+            settings.private_repo / PLANS_FOLDER,
         ),
         settings.backup_interval_seconds,
     )

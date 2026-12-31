@@ -3,12 +3,16 @@ directory have already paid for, so that a process started again after a crash, 
 reboot asks for nothing twice.
 
 Every paid call, of every pass (the rewrite loop's `Calls`, and the term list's and ambiguity
-passes' attempts), goes through `paid_call`: its full record is appended to its directory's
-`calls.jsonl` as soon as the reply is in hand, and then one line to the book's ledger
-(preparation/ledger.py) when the work is booked to a book and a part.
+passes' attempts), goes through `paid_call`: its full record is appended to its label's file
+in its directory's `calls/` as soon as the reply is in hand, and then one line to the book's
+ledger (preparation/ledger.py) when the work is booked to a book and a part.
 
-  calls.jsonl    every finished call (roles.py) with `request`, a digest of everything that was
-                 sent: the same request met again is answered from its record
+  calls/<label>.jsonl
+                 every finished call (roles.py) of one label, the record's `section`: a section
+                 id for a retelling, `<book>/<chapter>/words` for a chapter's word meanings (a
+                 slash makes a folder). A file ends with its section, so none grows with the
+                 book. `request` is a digest of everything that was sent: the same request met
+                 again is answered from its record
   batches.jsonl  one line when a call is submitted as a batch ({request, batch}) and one when
                  that batch will not be asked about again ({batch, ended}): a batch without the
                  second line is still owed a reply, which the next process collects
@@ -28,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -41,9 +46,20 @@ from leveler.stored import append_jsonl, complete_lines, read_jsonl, write_whole
 
 from .providers import BatchSlot, Completion, FaultAfterSending, Provider, ProviderError
 
-CALLS_FILE = "calls.jsonl"
+CALLS_DIRECTORY = "calls"
 BATCHES_FILE = "batches.jsonl"
 COLLECTED = "collected"  # how a batch ended whose reply is in the call log
+
+# a file name in each part, so that a label can name a file and never one outside `calls/`
+_LABEL = re.compile(r"\w[\w.\-]*(/\w[\w.\-]*)*")
+
+
+def calls_path(directory: Path, label: str) -> Path:
+    """The log of the calls made under `label` in `directory`; raises ValueError for a label
+    that cannot name a file (an empty one, say)."""
+    if not isinstance(label, str) or not _LABEL.fullmatch(label):
+        raise ValueError(f"a paid call cannot be logged under the label {label!r}")
+    return directory / CALLS_DIRECTORY / f"{label}.jsonl"
 
 
 def request_digest(settings: dict, system: str, messages: list[dict], schema: dict | None) -> str:
@@ -82,9 +98,10 @@ class PaidWork:
 
     def __init__(self, directory: Path):
         self.directory = directory
-        calls = directory / CALLS_FILE
-        # only this much of the log is read: what follows is this process's own
-        self._log_bytes = calls.stat().st_size if calls.is_file() else 0
+        # only this much of each log is read: what follows is this process's own
+        self._log_bytes = {
+            path: path.stat().st_size for path in (directory / CALLS_DIRECTORY).rglob("*.jsonl")
+        }
         self._replies: dict[str, dict[str, list[dict]]] = {}  # label -> request -> records left
         self._lock = Lock()
         ended = set()
@@ -99,18 +116,17 @@ class PaidWork:
 
     def _load(self, label: str) -> dict[str, list[dict]]:
         """The reusable records of `label`, by request, in the order they were logged."""
-        path = self.directory / CALLS_FILE
+        path = calls_path(self.directory, label)
         replies: dict[str, list[dict]] = {}
-        if not self._log_bytes:
+        if path not in self._log_bytes:
             return replies
         with path.open("rb") as file:
-            lines = complete_lines(file.read(self._log_bytes), path)
-        marker = json.dumps(label, ensure_ascii=False)  # cheap: most lines are other labels'
+            lines = complete_lines(file.read(self._log_bytes[path]), path)
         for line in lines:
-            if marker not in line:
-                continue
             record = json.loads(line)
-            if record["section"] != label or "request" not in record:
+            if record["section"] != label:
+                raise ValueError(f"{path} holds a call of {record['section']!r}")
+            if "request" not in record:  # logged before requests were digested
                 continue
             if record["batch"]:
                 # its batch needs no collecting, even if the process stopped before noting so
@@ -189,7 +205,7 @@ def save_prompt(directory: Path, system: str) -> str:
 
 @dataclass(frozen=True)
 class CallLog:
-    """Where paid calls are logged (`directory`'s `calls.jsonl`) and booked (`booking`, None for
+    """Where paid calls are logged (`directory`'s `calls/`) and booked (`booking`, None for
     calls that are no book's work, such as tests)."""
 
     directory: Path
@@ -220,8 +236,8 @@ def completion_of_record(stored: dict) -> Completion:
 def _book_if_unbooked(log: CallLog, stored: dict) -> None:
     """Book a stored reply whose ledger line is missing: the reply reaches the call log before
     the ledger, so a process stopped between the two left it paid for and unbooked."""
-    path = log.directory / CALLS_FILE
     label = stored["section"]
+    path = calls_path(log.directory, label)
     if is_booked(
         log.booking, request_id=stored["request_id"], log=path, label=label, started=stored["time"]
     ):
@@ -260,10 +276,11 @@ def paid_call(
     raises `ProviderError`; a fault of the code after a direct request went, `FaultAfterSending`)
     after `before_paying()` (a cost ceiling's check). A batch the call submits is noted in
     `batches.jsonl`, so a process stopped while it waits leaves it to be collected. The reply's
-    full record is appended to `calls.jsonl` as soon as it is in hand, then its ledger line.
+    full record is appended to the label's log as soon as it is in hand, then its ledger line.
     `settings` are the role's settings, part of the request's identity."""
+    path = calls_path(log.directory, label)  # raises before anything is paid
     request = request_digest(settings, system, messages, params.get("schema"))
-    log.directory.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     paid = paid_work_of(log.directory)
     call_params = dict(params)
     slot = None
@@ -278,9 +295,7 @@ def paid_call(
     if log.booking is not None:
         from leveler.preparation.ledger import DirectCallNote
 
-        call_params["direct_note"] = note = DirectCallNote(
-            log.booking, label, log.directory / CALLS_FILE
-        )
+        call_params["direct_note"] = note = DirectCallNote(log.booking, label, path)
     before_paying()
     started = datetime.now(UTC)
     try:
@@ -319,7 +334,7 @@ def paid_call(
         "request_id": completion.request_id,
         "request": request,
     }
-    append_jsonl(log.directory / CALLS_FILE, record)
+    append_jsonl(path, record)
     if slot is not None and completion.batch:
         slot.ended(completion.request_id, COLLECTED)  # only now: the reply is in the log
     if log.booking is not None:
@@ -333,7 +348,7 @@ def paid_call(
             batch=completion.batch,
             started=record["time"],
             finished=finished,
-            log=log.directory / CALLS_FILE,
+            log=path,
             request_id=completion.request_id,
         )
     if note is not None:

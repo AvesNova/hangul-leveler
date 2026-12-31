@@ -1,9 +1,10 @@
 """Backups that never block a request: git commit and push in a background thread.
 
-Quiz answers and reading events are appended to local logs at once; this copies both to the private
-repository. One backup runs at a time. Asking while one runs makes it run once more afterwards
-(answers may have arrived meanwhile). A periodic thread asks every `interval_seconds` while any
-log has changed since the last backup; `stop` makes a last backup before the server exits.
+Answers and reading events are appended to local logs at once, and the preparation writes its
+files in processes of its own; `backup.back_up` copies both to GitHub. One backup runs at a
+time. Asking while one runs makes it run once more afterwards (answers may have arrived
+meanwhile). A periodic thread asks at the start and every `interval_seconds`; a backup that
+finds nothing new makes no network request. `stop` makes a last backup before the server exits.
 """
 
 from __future__ import annotations
@@ -11,12 +12,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from leveler.app.backup import backup_logs
-from leveler.app.computing import LogSignature, log_signature
+from leveler.app import backup_words as words
+from leveler.app.backup import BackupReport, back_up
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +26,36 @@ IDLE, RUNNING, DONE, FAILED = "idle", "running", "done", "failed"
 
 @dataclass(frozen=True)
 class BackupStatus:
-    """`state` is one of IDLE (never run), RUNNING, DONE and FAILED; `message` says what
-    happened; `finished` is when the last backup ended (ISO 8601 UTC)."""
+    """`state` is one of IDLE (never run), RUNNING, DONE and FAILED (something was not saved);
+    `message` says what happened; `finished` is when the last backup ended (ISO 8601 UTC).
+    `problems`, `warnings` and `last_saved` are the last finished backup's (`BackupReport`),
+    also while the next one runs."""
 
     state: str
     message: str
     finished: str | None
+    problems: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    last_saved: dict[str, str | None] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    def trouble(self) -> list[str]:
+        """For the home page: what was not saved or soon may not be, and when each kind was
+        last saved; empty when all is well."""
+        lines = [*self.problems, *self.warnings]
+        if lines:
+            times = "; ".join(f"{kind}: {_local(t)}" for kind, t in self.last_saved.items())
+            lines.append(f"Last change saved to GitHub: {times or 'not known'}.")
+        return lines
+
+
+def _local(time: str | None) -> str:
+    """A stored time in the server's own time zone."""
+    if time is None:
+        return "not known"
+    return datetime.fromisoformat(time).astimezone().strftime("%Y-%m-%d %H:%M")
 
 
 class BackgroundBackup:
@@ -44,7 +66,7 @@ class BackgroundBackup:
         private_repo: Path,
         log_paths: Sequence[Path],
         interval_seconds: float | None = 600,
-        backup: Callable[[Path, Sequence[Path]], str] = backup_logs,
+        backup: Callable[[Path, Sequence[Path]], BackupReport] = back_up,
     ) -> None:
         self._private_repo = private_repo
         self._log_paths = tuple(log_paths)
@@ -53,7 +75,6 @@ class BackgroundBackup:
         self._lock = threading.Lock()
         self._status = BackupStatus(IDLE, "no backup yet", None)
         self._again = False
-        self._backed_up: tuple[LogSignature, ...] = ()  # () = never
         self._finished = threading.Event()
         self._finished.set()
         self._stopping = threading.Event()
@@ -69,7 +90,7 @@ class BackgroundBackup:
             if self._status.state == RUNNING:
                 self._again = True
                 return
-            self._status = BackupStatus(RUNNING, "backing up ...", self._status.finished)
+            self._status = replace(self._status, state=RUNNING, message="backing up ...")
             self._finished.clear()
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -78,7 +99,7 @@ class BackgroundBackup:
         return self._finished.wait(timeout)
 
     def start_periodic(self) -> None:
-        """Every interval, back up if the log changed since the last backup."""
+        """Back up now, so that trouble from before a restart shows again, and every interval."""
         if self._interval is None:
             return
         self._timer = threading.Thread(target=self._periodic, daemon=True)
@@ -86,35 +107,46 @@ class BackgroundBackup:
 
     def stop(self, final_backup: bool) -> None:
         """Stop the periodic thread, let a running backup finish, then (optionally) back up once
-        more if the log changed, waiting for it."""
+        more, waiting for it."""
         self._stopping.set()
         self._finished.wait()
-        if final_backup and self._signature() != self._backed_up:
+        if final_backup:
             self.request()
             self._finished.wait()
 
-    def _signature(self) -> tuple[LogSignature, ...]:
-        return tuple(log_signature(path) for path in self._log_paths)
-
     def _periodic(self) -> None:
-        while not self._stopping.wait(self._interval):
-            if self._signature() != self._backed_up:
-                self.request()
+        while not self._stopping.is_set():
+            self.request()
+            self._stopping.wait(self._interval)
 
     def _run(self) -> None:
         while True:
-            signature = self._signature()
             try:
-                message, state = self._backup(self._private_repo, self._log_paths), DONE
-                self._backed_up = signature
-            except Exception as error:  # shown to the learner; the log itself is safe
+                report = self._backup(self._private_repo, self._log_paths)
+            except Exception as error:  # shown to the learner; the files themselves are safe
                 logger.exception("backup failed")
-                message, state = f"{type(error).__name__}: {error}", FAILED
+                report = BackupReport(
+                    problems=[f"The backup stopped before it was done. {words.reason(error)}"],
+                    last_saved=self.status().last_saved,
+                )
             finished = datetime.now(UTC).isoformat(timespec="seconds")
             with self._lock:
                 if self._again:
                     self._again = False
                     continue
-                self._status = BackupStatus(state, message, finished)
+                self._status = _status_of(report, finished)
                 self._finished.set()
-                return
+                break
+        for line in report.problems + report.warnings:
+            logger.warning("backup: %s", line)
+
+
+def _status_of(report: BackupReport, finished: str) -> BackupStatus:
+    return BackupStatus(
+        state=FAILED if report.problems else DONE,
+        message=" ".join(report.problems) if report.problems else "; ".join(report.done),
+        finished=finished,
+        problems=tuple(report.problems),
+        warnings=tuple(report.warnings),
+        last_saved=report.last_saved,
+    )

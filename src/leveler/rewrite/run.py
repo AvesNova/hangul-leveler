@@ -3,7 +3,7 @@ rewritten book the reader shows.
 
   <private repo>/rewrites/<book>/<run id>/
       config.json      settings, roles, budget, prompt version, code version
-      calls.jsonl      every model call (roles.py), prompts/ the system prompts
+      calls/           every model call (roles.py), a file per section; prompts/ the system prompts
       sections.jsonl   one record per finished section: questions, attempts, the chosen one
                        (`quiz_written`: the quiz the filters saw, after the option repair;
                        `quiz_written_before_option_repair`: as the writer first wrote it)

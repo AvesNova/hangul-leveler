@@ -87,10 +87,16 @@ What a quiz asks is set in `src/leveler/learner/quiz_types.py` (draw, follow-up 
 probabilities). The server plans a session once
 (and keeps the next plan of each type ready in the background); the phone walks each word's screens
 in `static/quiz.js` and queues the answers in localStorage until the server confirms them
-(`POST /quiz/sessions`, `.../answers`, `.../finish`, `GET .../summary`). Backups never block: the
-quiz and reading logs are committed and pushed to the private repo in a background thread when a
-quiz ends, every ten minutes while either log has changes, and when the server stops (unless `--no-backup-on-shutdown`);
-`GET /backup/status` reports how the last one went. Colours (both palettes), fonts and the chart
+(`POST /quiz/sessions`, `.../answers`, `.../finish`, `GET .../summary`). Each started quiz's plan is kept in `learner/quiz_session_plans/` in the
+private repository. Backups never block: a background thread saves the private repository when the
+server starts, every ten minutes, when a quiz ends and when the server stops (unless
+`--no-backup-on-shutdown`). It commits and pushes the learner logs first, and then everything
+changed or new under `books/` and `rewrites/` that `.gitignore` does not exclude, in a commit of
+its own that joins the branch only once GitHub has it, so that a file GitHub refuses never holds
+the logs back (`src/leveler/app/backup.py`). When the logs cannot go with the branch (it is refused,
+or a rebase or checkout there is unfinished), they go to the branch `learner-logs` on GitHub. A file over 90 MB is left out, one over 50 MB gives a
+warning; the home page says so, as it does when a commit or a push fails, with the time of the
+last save of each kind. `GET /backup/status` reports the last backup. Colours (both palettes), fonts and the chart
 theme live in `src/leveler/app/chart_theme.py`. The results are computed in a background thread and
 recomputed when the observation log changes; the page keeps showing the previous numbers and swaps
 in the new ones once.
@@ -445,12 +451,12 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   Work can be stopped at any moment (a crash, a kill, a reboot, a power cut) and costs nothing
   twice. Files are written whole or appended in one piece (`src/leveler/stored.py`; half a line
   left at the end of a log is set aside in `<log>.incomplete`). Every call's record in
-  `calls.jsonl` carries a digest of its request, and work started again answers the same
+  `calls/<section>.jsonl` carries a digest of its request, and work started again answers the same
   request from the log instead of the model, so it goes on from the call the other one stopped
   at; each batch submitted is noted in `batches.jsonl`, and a batch a stopped process was still
   waiting for is collected by the next (`src/leveler/rewrite/paid.py`). A reused reply counts
   against the same cost ceilings as the call that paid for it.
-  Calls logged in `calls.jsonl` carry `"batch": true` when a batch served them. A batch takes about
+  Calls logged there carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request
   batch): a section's fact chain and quiz chain (and the quiz's closed-book and open-book answers), the chunk calls of a chapter's meanings, and its word and grammar meanings

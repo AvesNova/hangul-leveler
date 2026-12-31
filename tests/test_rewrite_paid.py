@@ -4,11 +4,12 @@ import json
 
 import pytest
 
+from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget, CostCeilingReached
 from leveler.rewrite.paid import (
     BATCHES_FILE,
-    CALLS_FILE,
     COLLECTED,
+    calls_path,
     request_digest,
     reusing_paid_work,
 )
@@ -38,12 +39,42 @@ def test_a_request_is_made_again_when_paid_work_is_not_reused(tmp_path):
     for _ in range(2):
         calls, provider = process(tmp_path, ["one"])
         assert ask(calls, "가") == "one" and len(provider.calls) == 1 and calls.reused == 0
-    first, second = read_jsonl(tmp_path / CALLS_FILE)
+    first, second = logged_calls(tmp_path)
     messages = [{"role": "user", "content": "가"}]
     digest = request_digest(first["settings"], "SYSTEM", messages, None)
     assert first["request"] == second["request"] == digest
     assert digest != request_digest(first["settings"], "SYSTEM", messages, {"type": "object"})
     assert not (tmp_path / BATCHES_FILE).exists()
+
+
+def test_every_section_has_a_log_of_its_own_and_a_label_with_slashes_is_a_folder(tmp_path):
+    calls, _ = process(tmp_path, ["one", "two", "three"])
+    ask(calls, "가", "ch01-s01-aaaa"), ask(calls, "나", "ch01-s02-bbbb")
+    ask(calls, "다", "story-rewrite/3/words")
+    folder = tmp_path / "calls"
+    assert sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()) == [
+        "ch01-s01-aaaa.jsonl",
+        "ch01-s02-bbbb.jsonl",
+        "story-rewrite/3/words.jsonl",
+    ]
+    (record,) = read_jsonl(calls_path(tmp_path, "ch01-s02-bbbb"))
+    assert record["section"] == "ch01-s02-bbbb" and record["reply"] == "two"
+
+
+@pytest.mark.parametrize("label", ["", None, "/", "a//b", "../outside", "a/../b", "/etc/x", ".a"])
+def test_a_call_without_a_usable_section_is_refused_before_it_is_paid_for(tmp_path, label):
+    calls, provider = process(tmp_path, ["one"])
+    with pytest.raises(ValueError, match="label"):
+        ask(calls, "가", label)
+    assert provider.calls == [] and logged_calls(tmp_path) == []
+
+
+def test_a_log_that_holds_another_sections_call_is_refused(tmp_path):
+    calls, _ = process(tmp_path, ["one"])
+    ask(calls, "가", "section-1")
+    calls_path(tmp_path, "section-1").rename(calls_path(tmp_path, "section-2"))
+    with reusing_paid_work(), pytest.raises(ValueError, match="holds a call of 'section-1'"):
+        ask(process(tmp_path, [])[0], "가", "section-2")
 
 
 def test_a_process_started_again_reuses_the_replies_of_the_one_before_in_their_order(tmp_path):
@@ -62,7 +93,7 @@ def test_a_process_started_again_reuses_the_replies_of_the_one_before_in_their_o
         assert ask(calls, "A", label="section-2") == "new3"  # another section's request
         assert calls.reused == 3 and calls.budget.spent == pytest.approx(6 * COST)
         assert calls.reuse_note() == "; 3 replies paid for earlier were reused ($0.750)"
-    records = read_jsonl(tmp_path / CALLS_FILE)
+    records = logged_calls(tmp_path)
     assert [record["reply"] for record in records] == ["a1", "a2", "b1", "new1", "new2", "new3"]
 
 
@@ -130,13 +161,13 @@ def test_a_batch_left_by_a_stopped_process_is_collected_by_the_next(tmp_path, Fa
             ask(batch_calls(tmp_path, client), "A")
     (line,) = read_jsonl(tmp_path / BATCHES_FILE)
     assert line["batch"] == "batch_1" and "ended" not in line
-    assert not (tmp_path / CALLS_FILE).exists()  # paid for, and no reply yet
+    assert logged_calls(tmp_path) == []  # paid for, and no reply yet
 
     with reusing_paid_work():
         client = FakeClient(["ended"], [succeeded()])
         assert ask(batch_calls(tmp_path, client), "A") == "batch"
         assert client.created == [] and client.polls == ["batch_1"]
-    (record,) = read_jsonl(tmp_path / CALLS_FILE)
+    (record,) = logged_calls(tmp_path)
     assert record["request_id"] == "batch_1" and record["request"] == line["request"]
     assert read_jsonl(tmp_path / BATCHES_FILE)[1] | {"time": ""} == {
         "time": "",

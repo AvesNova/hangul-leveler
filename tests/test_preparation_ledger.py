@@ -3,11 +3,12 @@ as soon as they are in hand (rewrite/paid.py `paid_call`, glossary/attempts.py `
 
 import pytest
 
+from call_logs import logged_calls
 from leveler.books.glossary.attempts import ask
 from leveler.books.glossary.calls import Budget, Prices
 from leveler.preparation.ledger import Booking, ledger_path, read_ledger, spent
 from leveler.preparation.parts import BREAKS, TERM_LIST
-from leveler.rewrite.paid import BATCHES_FILE, CALLS_FILE, CallLog, reusing_paid_work
+from leveler.rewrite.paid import BATCHES_FILE, CallLog, reusing_paid_work
 from leveler.rewrite.providers import AnthropicProvider, Completion, FakeProvider
 from leveler.rewrite.roles import Calls, RoleSettings
 from leveler.stored import read_jsonl
@@ -38,7 +39,7 @@ def test_a_paid_call_is_booked_once_and_a_reused_reply_is_not_booked_again(tmp_p
     assert line["reasoning_tokens"] is None  # the reply did not report its thinking
     assert line["route"] == "direct" and line["queued"] == "2026-01-01T00:00:00+00:00"
     assert line["started"] <= line["finished"]
-    assert line["log"] == "books/invented-book/breaks/calls.jsonl"
+    assert line["log"] == "books/invented-book/breaks/calls/invented-book/0/breaks.jsonl"
 
     with reusing_paid_work():  # a process started again: the reply comes from the log
         provider = FakeProvider(script=[reply("never asked")])
@@ -54,7 +55,7 @@ def test_the_thinking_a_reply_reports_is_in_the_call_log_the_ledger_and_the_atte
     thought = Completion("목록", "m", "end_turn", USAGE | {"reasoning_tokens": 150})
     attempt = glossary_ask(log, FakeProvider(script=[thought]))
     assert attempt["reasoning_tokens"] == 150
-    (record,) = read_jsonl(tmp_path / "run" / CALLS_FILE)
+    (record,) = logged_calls(tmp_path / "run")
     assert record["usage"]["reasoning_tokens"] == 150
     (line,) = read_ledger(ledger_path(tmp_path, "invented-book"))
     assert (line["output_tokens"], line["reasoning_tokens"]) == (200, 150)
@@ -85,7 +86,7 @@ def test_a_reply_stored_without_its_thinking_is_reused_and_booked_as_not_reporte
     with monkeypatch.context() as patch, reusing_paid_work(), pytest.raises(KeyboardInterrupt):
         patch.setattr(paid, "book_call", stopped)
         glossary_ask(log, FakeProvider(script=[reply("목록")]))
-    (record,) = read_jsonl(tmp_path / "run" / CALLS_FILE)
+    (record,) = logged_calls(tmp_path / "run")
     assert "reasoning_tokens" not in record["usage"]
 
     with reusing_paid_work():
@@ -111,7 +112,7 @@ def test_a_reply_logged_and_never_booked_is_booked_when_it_is_reused(tmp_path, m
         calls_of(tmp_path, directory, FakeProvider(script=[reply("one")])).text(
             "segmenter", "SYSTEM", messages, "invented-book/0/breaks"
         )
-    assert len(read_jsonl(directory / CALLS_FILE)) == 1
+    assert len(logged_calls(directory)) == 1
     assert read_ledger(ledger_path(tmp_path, "invented-book")) == []
 
     for _ in range(2):  # two later processes: the first books it, the second finds it booked
@@ -138,13 +139,13 @@ def test_an_attempt_is_logged_and_booked_before_its_step_is_recorded(tmp_path):
 
     with reusing_paid_work(), pytest.raises(KeyboardInterrupt):
         glossary_ask(log, FakeProvider(script=[reply("목록")]), crash)
-    (record,) = read_jsonl(run_dir / CALLS_FILE)
+    (record,) = logged_calls(run_dir)
     assert record["reply"] == "목록" and record["section"] == "step-1"
     assert record["role"] == "terms" and record["cost_usd"] == 0.01
     (line,) = read_ledger(ledger_path(tmp_path, "invented-book"))
     assert (
         line["part"] == TERM_LIST
-        and line["log"] == "books/invented-book/glossary/run-1/calls.jsonl"
+        and line["log"] == "books/invented-book/glossary/run-1/calls/step-1.jsonl"
     )
 
     with reusing_paid_work():
@@ -190,7 +191,7 @@ def test_a_batch_an_attempt_submits_is_noted_and_collected_by_the_next_process(
         client = FakeClient(["ended"], [test_batch_calls.succeeded()])
         attempt = glossary_ask(log, batch_provider(client))
     assert client.created == [] and attempt["status"] == "ok" and attempt["batch"] is True
-    (record,) = read_jsonl(tmp_path / "glossary" / CALLS_FILE)
+    (record,) = logged_calls(tmp_path / "glossary")
     assert record["request_id"] == "batch_1"
 
 

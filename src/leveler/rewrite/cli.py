@@ -608,11 +608,9 @@ def _meanings(args: argparse.Namespace) -> None:
         args.reading_language or DEFAULT_LANGUAGES.reading,
         args.explaining_language or DEFAULT_LANGUAGES.explaining,
     )
-    calls_dir = path.parent / RECORDS_DIR / "calls"
-    calls_dir.mkdir(parents=True, exist_ok=True)
     calls = Calls(
         roles,
-        calls_dir,
+        path.parent / RECORDS_DIR,  # whose `calls/` holds the logs
         SpendCeiling(args.max_cost),
         booking=_booking(args, _source_slug(path), parts.RECORD),
     )

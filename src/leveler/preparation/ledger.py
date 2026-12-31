@@ -1,7 +1,7 @@
 """The ledger: one line for every paid model call, kept per book in
 `<private repo>/rewrites/<source book>/ledger.jsonl` (append-only).
 
-The full call logs (`calls.jsonl` beside each kind of work, rewrite/paid.py) stay the raw record
+The full call logs (`calls/` beside each kind of work, rewrite/paid.py) stay the raw record
 and the source a restarted process reuses replies from; the ledger holds the few fields that
 ceilings and a later cost model need, for every part of every book in one place. A line is
 written right after the call's full record, by the one function that makes paid calls

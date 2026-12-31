@@ -316,8 +316,7 @@ def write_record(reader: Reader, path: Path, chapter: int, model) -> SectionReco
     code's analysis of it and the answers of `model`."""
     book = path.parent.name
     analysed = reader.rendered_chapter(book, chapter, from_record=False)
-    calls_directory = path.parent / "words" / "calls"
-    calls_directory.mkdir(parents=True, exist_ok=True)
+    calls_directory = path.parent / "words"
     record = write_section_record(
         fake_calls(calls_directory, model),
         reader.lexicon(revision(reader.settings.lexicon)),

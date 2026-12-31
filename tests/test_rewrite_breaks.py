@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.errors import Refusal
 from leveler.rewrite.breaks import (
@@ -40,10 +41,7 @@ def test_skipped_breaks_are_asked_for_again_and_extra_ones_ignored(tmp_path):
     calls = _calls(tmp_path, [first, second])
     ratings = rate_breaks(calls, PARAGRAPHS, "book/0/breaks")
     assert {after: r["strength"] for after, r in ratings.items()} == {1: 0, 2: 1, 3: 3}
-    asks = [
-        json.loads(line)["messages"][0]["content"][1]["text"]
-        for line in (tmp_path / "calls.jsonl").read_text().splitlines()
-    ]
+    asks = [call["messages"][0]["content"][1]["text"] for call in logged_calls(tmp_path)]
     assert asks == [
         "Rate the breaks after paragraphs 1 to 3.",
         "Rate only the breaks after these paragraphs: [2].",

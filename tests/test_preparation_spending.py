@@ -19,6 +19,8 @@ def test_a_ledger_line_is_counted_for_its_piece():
     # a term list's step is a piece of its run: its tries add up whatever chapter is due
     step = {"part": TERM_LIST, "label": "step-4", "log": "books/b/glossary/run-1/steps.jsonl"}
     assert ledger_piece(step, sections) == "run-1/step-4"
+    logged = step | {"log": "books/b/glossary/run-1/calls/step-4.jsonl"}
+    assert ledger_piece(logged, sections) == "run-1/step-4"
     recall = {"part": TERM_LIST, "label": "recall-3-ca1", "log": "books/b/glossary/run-1/x"}
     assert ledger_piece(recall, sections) is None  # counted for the book only
 
@@ -76,7 +78,8 @@ def test_a_possibly_paid_failure_is_charged_to_its_own_piece_and_room_leaves_out
     book_call(
         booking, label="ch01-s01-aaaa/facts", role="fact_writer", model="m", usage={},
         cost_usd=0.3, batch=False, started="2026-12-26T00:00:00+00:00",
-        finished="2026-12-26T00:00:01+00:00", log=tmp_path / "calls.jsonl", request_id=None,
+        finished="2026-12-26T00:00:01+00:00",
+        log=tmp_path / "calls" / "ch01-s01-aaaa" / "facts.jsonl", request_id=None,
     )  # fmt: skip
     note_failure(
         tmp_path, "story", QUESTIONS, POSSIBLY_PAID, "lost", section="ch01-s01-aaaa",

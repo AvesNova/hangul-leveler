@@ -56,8 +56,11 @@ def web_app_manifest() -> JSONResponse:
 @router.get("/", response_class=HTMLResponse)
 def home(request: Request):
     request.app.state.study_blocks.warm_up()  # sections written since: before the block is opened
-    trouble = request.app.state.preparer.trouble()  # as the preparation last published it
-    return templates.TemplateResponse(request, "home.html", {"preparation_trouble": trouble})
+    trouble = {
+        "preparation_trouble": request.app.state.preparer.trouble(),  # as it last published it
+        "backup_trouble": request.app.state.backup.status().trouble(),
+    }
+    return templates.TemplateResponse(request, "home.html", trouble)
 
 
 @router.get("/results", response_class=HTMLResponse)
@@ -97,7 +100,7 @@ def chart_specification(request: Request, name: str, scheme: str = SCHEMES[0]):
 
 @router.post("/backup", status_code=202)
 def backup(request: Request):
-    """Start a background backup of the quiz and reading logs (returns at once)."""
+    """Start a background backup of the learner logs and the books (returns at once)."""
     request.app.state.backup.request()
     return request.app.state.backup.status().to_dict()
 

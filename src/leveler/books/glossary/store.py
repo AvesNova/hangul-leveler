@@ -6,7 +6,7 @@
                                          reply whole, what was accepted and dropped
     <glossary dir>/<run id>/recall.jsonl  one record per batch of the recall check, append-only
     <glossary dir>/<run id>/ambiguity.jsonl  one record per batch of the ambiguity pass, append-only
-    <glossary dir>/<run id>/calls.jsonl  every paid call of the run's passes as soon as its reply
+    <glossary dir>/<run id>/calls/       every paid call of the run's passes as soon as its reply
                                          is in hand, before its step or batch is recorded
                                          (rewrite/paid.py; with prompts/ and batches.jsonl)
     <glossary dir>/<run id>/terms.json   the running list after the last recorded step

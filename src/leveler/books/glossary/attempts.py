@@ -4,7 +4,7 @@ An attempt record holds the request, the reply, the reasoning, usage, cost, host
 reason; `status` is ok, error, cut_off or parse_error. The caller decides whether to try again.
 
 An attempt's call goes through `rewrite.paid.paid_call`: its reply is in the
-log's `calls.jsonl` as soon as it is in hand (not only once the step or batch it belongs to is
+log's `calls/` as soon as it is in hand (not only once the step or batch it belongs to is
 recorded), it is booked in the book's ledger, a batch it submits is noted, and inside
 `reusing_paid_work` a reply paid for by an earlier process is reused.
 """

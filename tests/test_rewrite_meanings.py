@@ -875,6 +875,12 @@ def test_the_meanings_command_writes_a_texts_record_once(
     assert by_form["학교"].meaning == "학교 first" and by_form["학교"].kind == KIND_WORD
     assert by_form["에"].meaning == "에 first" and by_form["에"].kind == KIND_GRAMMAR
     assert all(unit.meaning is not None for unit in record.units.values())
+    folder = command.file.parent
+    assert sorted(path.name for path in folder.iterdir()) == ["00.json", "calls", "prompts"]
+    assert sorted(str(path.relative_to(folder)) for path in folder.rglob("*.jsonl")) == [
+        "calls/story/0/grammar.jsonl",
+        "calls/story/0/words.jsonl",
+    ]
 
     # a second run asks the model nothing and leaves the file as it is
     stored = (command.file.read_bytes(), command.file.stat().st_mtime_ns)

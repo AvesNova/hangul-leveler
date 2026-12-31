@@ -1,7 +1,8 @@
 """Which model plays each role of the rewrite loop, and the one place calls are made and logged.
 
-Every call is appended to the run's `calls.jsonl` with its full messages, reply, usage and cost
-(system prompts once, in `prompts/<hash>.txt`), so any attempt can be read or re-scored later.
+Every call is appended to its section's file in the run's `calls/` with its full messages, reply,
+usage and cost (system prompts once, in `prompts/<hash>.txt`), so any attempt can be read or
+re-scored later.
 The retry rules and the cost ceiling are the glossary passes' (`books/glossary/calls.py`).
 Inside `reusing_paid_work()` the log is also the memory of what was paid for: a request already
 answered there is not made again, and a batch submitted by a process that was stopped is

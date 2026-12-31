@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.rewrite.difficulty import AT_LEVEL, Band, Budget, SectionScorer
 from leveler.rewrite.level import reader_level
@@ -154,7 +155,7 @@ def _rewrite(
     finally:
         if spent is not None:
             spent.append(calls.budget.spent)
-    records = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    records = logged_calls(tmp_path)
     return result, [record for record in records if record["role"] == "rewriter"]
 
 
