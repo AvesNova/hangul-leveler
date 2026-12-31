@@ -207,7 +207,7 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
     assert final.tap == pytest.approx(expected[0, 0], abs=1e-4)
 
 
-def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started():
+def test_the_final_taps_count_from_every_view_of_the_page_whenever_they_were_made():
     lemmas = {"0:0": "이", "0:2": "병"}
 
     def view(at, marks, chapter=0, completed=True):
@@ -228,8 +228,8 @@ def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started
     back = view(START + 2 * hour, [], completed=False)  # went back to check after reading on
     back.append(mark(back, "tap", "0:2", START + 2 * hour + timedelta(seconds=5)))
     other_chapter = view(START + 3 * hour, [], chapter=1)
-    late = view(START + 4 * hour, [], completed=False)  # a re-read after the next chapter
-    late.append(mark(late, "tap", "0:0", START + 4 * hour + timedelta(seconds=5)))
+    late = view(START + 4 * hour, [], completed=False)  # back again after the next chapter
+    late.append(mark(late, "check", "0:0", START + 4 * hour + timedelta(seconds=5)))
     events = before + finished + back + other_chapter + late
     evidence = [
         (item.word, item.outcome, item.chapter)
@@ -238,9 +238,9 @@ def test_taps_count_from_every_view_of_the_page_until_another_chapter_is_started
     assert sorted(evidence) == [
         (spelled("병"), "no_tap", 1),
         (spelled("병"), "tap", 0),  # tapped when going back after finishing the page
+        (spelled("이"), "check", 0),  # tapped before the page was finished, checked at last
         (spelled("이"), "no_tap", 1),
-        (spelled("이"), "tap", 0),  # tapped on a view left before the page was finished
-    ]  # the re-read tap after chapter 1 was started does not count
+    ]
 
 
 def test_a_word_looked_up_only_as_part_of_a_grammar_point_is_no_evidence():

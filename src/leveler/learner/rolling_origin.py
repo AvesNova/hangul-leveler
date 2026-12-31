@@ -47,7 +47,6 @@ from leveler.learner.reading_evidence import (
     PageResolver,
     ResolvedSpan,
     align_occurrences,
-    outcomes_available_at,
     page_views,
     unit_outcomes,
 )
@@ -72,7 +71,7 @@ class BookOccurrence:
     page: int  # index of its page among the book's pages read, in book order
     shown_at: datetime  # when the view that read it first was shown
     available_at: datetime  # when its outcome was known
-    outcome_at: datetime  # the first tap or check, or the page's completion when neither
+    outcome_at: datetime  # the tap or check that decided it, or the page's completion
     unit: ResolvedSpan
     outcome: str  # tap | check | no_tap | glossed (an occurrence, but no evidence)
     word_ids: tuple[str, ...]  # the stored occurrences in the unit
@@ -121,7 +120,6 @@ def book_texts(
         for page, view in enumerate(ordered):
             shown = view.shown
             alignment = align_occurrences(shown, resolve_page(shown))
-            available = outcomes_available_at(view)
             window_start = shown.page_window[0] if shown.page_window else 0
             for outcome in sorted(unit_outcomes(view, alignment), key=lambda o: o.unit.start):
                 unit = outcome.unit
@@ -136,7 +134,7 @@ def book_texts(
                         shown.chapter,
                         page,
                         shown.time,
-                        available,
+                        outcome.available_at,
                         outcome.at,
                         unit,
                         outcome.outcome,

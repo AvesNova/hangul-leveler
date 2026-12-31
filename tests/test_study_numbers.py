@@ -306,14 +306,12 @@ class View:
 
     def __init__(self, at, eojeol, seconds):
         self.first_reading, self.completed_at, self.counted_groups = eojeol > 0, at, eojeol
-        self.events = seconds
+        self.seconds_on_screen = seconds
 
 
-def test_the_pace_by_hand(monkeypatch):
-    from leveler.study import reading_pace as module
+def test_the_pace_by_hand():
     from study_lines import NOW
 
-    monkeypatch.setattr(module, "seconds_on_screen", lambda seconds: seconds)
     views = [
         View(NOW, 500, 300.0),
         View(NOW + timedelta(days=9), 1500, 5000.0),  # left open: 600 s count

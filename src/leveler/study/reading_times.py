@@ -13,18 +13,16 @@ One meeting is one event of the word (`word_memory.WordEvent`). A meeting is one
 page's text, as its units are now, read for the first time. The meetings and their outcomes are the
 learner model's own (`reading_evidence.unit_outcomes`): several stored occurrences that lie in one
 unit now (an older analysis cut a word in two) are one meeting, and the reader's last mark on an
-occurrence, in any view of the section until another chapter is opened, says how it went, however
-often the word was opened:
+occurrence, in any view of the section, says how it went, however often the word was opened:
 
-  no tap, or the last mark an undo (a misclick)   read without a tap
+  no tap, or none that was not undone             read without a tap
   the last mark "just checking"                   Hard: thought about, and known
   the last mark a tap                             Again: the meaning was needed
 
 So tap, close, tap again, "just checking" is one Hard, and tap, "just checking", tap (the
-check taken back, or the word looked up after all) is one Again. An occurrence that was opened is
-timed at the first tap after the last undo: the reader tried to recall the word then, and what they
-saw after it is no second try. One nobody tapped, or whose taps were undone, has a time interpolated
-between the two anchors around it in proportion to its place in the text.
+check taken back, or the word looked up after all) is one Again. An occurrence that was marked is
+timed at that last mark, as in the learner model. One nobody tapped, or whose taps were undone, has
+a time interpolated between the two anchors around it in proportion to its place in the text.
 
 A page is evidence once it counts as read (`reading_evidence.PageView`), for the memories as for
 the learner model. Words shown with an inline English gloss, and content words looked up only as
@@ -85,13 +83,6 @@ def interpolated_time(anchors: Sequence[tuple[float, datetime]], position: float
     return anchors[-1][1]
 
 
-def _opening_mark(marks: Sequence[ReadingEvent]) -> ReadingEvent:
-    """The first mark after the last undo, of the marks on an occurrence in time order, the
-    last of which is no undo: the tap that opened it."""
-    undone = max((index for index, mark in enumerate(marks) if mark.kind == "undo"), default=-1)
-    return marks[undone + 1]
-
-
 def page_events(view: PageView, alignment: Alignment) -> list[WordEvent]:
     """The events of the words a view counts (`PageView.counted_words`), one per content unit at
     most. `alignment`: how the page's stored occurrences map onto its units
@@ -104,16 +95,14 @@ def page_events(view: PageView, alignment: Alignment) -> list[WordEvent]:
         if meeting.outcome == GLOSSED:
             continue
         first = meeting.word_ids[0]
-        id_ = f"{view.shown.page_view}/{first}"
-        at = interpolated_time(anchors, positions[first])
-        if meeting.outcome != NO_TAP:
-            opened = (
-                _opening_mark([mark for mark in view.marks_events if mark.word == occurrence])
-                for occurrence in meeting.word_ids
-                if view.outcome(occurrence) == meeting.outcome
-            )
-            tap = min(opened, key=lambda mark: mark.time)
-            id_, at = str(tap.id), tap.time
+        if meeting.outcome == NO_TAP:
+            id_ = f"{view.shown.page_view}/{first}"
+            at = interpolated_time(anchors, positions[first])
+        else:
+            # Under the id of its first mark: a later mark on the word is no new event of it.
+            marks = [mark for word in meeting.word_ids for mark in view.marks_on(word)]
+            opened = min(marks, key=lambda mark: mark.time)
+            id_, at = str(opened.id), meeting.at
         grade = READING_GRADES[meeting.outcome]
         events.append(WordEvent(meeting.unit.word, id_, at, grade, FROM_READING))
     return events

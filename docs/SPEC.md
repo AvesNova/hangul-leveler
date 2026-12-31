@@ -335,9 +335,12 @@ text), never per page: a page is a window cut by the screen and type size of the
 same text is often seen in several views. A group is read once a page holding it has been turned
 forward and it has been on screen, summed over every view of it, for at least a quarter of the
 reader's usual time per group (the median over the groups they read last; 2 seconds until they
-have read 1,000). It counts once, in the view where that first holds. Text flipped past, or on a
-page never turned, supplies no implicit understood labels; a lookup on it still counts for its
-word once the text is read (`reading_evidence.PageView`).
+have read 1,000). It counts once, in the view where that first holds. A view lasts until its page
+is first turned forward, else until the next page view begins; time in the background is left out.
+Text flipped past, or on a page never turned, supplies no implicit understood labels; a lookup on
+it still counts for its word once the text is read. The last lookup or check of a word that was not
+undone counts, in whichever view of the text and whenever it was made; an undo takes back every
+earlier one on its word, as the page shows it (`reading_evidence.PageView`).
 
 The reading outcome does not specify the model's latent states or require binary quiz inputs.
 The strength model forecasts it for each occurrence from the word's strength, its repeat count

@@ -10,7 +10,7 @@ import pytest
 
 from leveler.app.study_logs import StudyLogs
 from leveler.learner.observations import FOUR_BUTTON_SCALE
-from leveler.learner.reading_evidence import page_alignment, page_views
+from leveler.learner.reading_evidence import page_alignment, page_views, reading_evidence
 from leveler.scheduling.fsrs7 import Grade, next_state, retrievability
 from leveler.scheduling.knowledge_start import KnowledgeStart, after_untapped_reading
 from leveler.study.quiz_sights import quiz_grade, quiz_sights
@@ -194,20 +194,21 @@ def test_an_answer_that_two_logs_hold_is_one_event():
     assert found.not_taken_in == ()
 
 
-def test_a_tap_is_an_event_at_its_own_time_and_under_its_own_id():
-    """Of taps with an undo between them the first one after it counts."""
+def test_a_looked_up_word_has_one_event_at_the_time_of_its_last_mark():
+    """The learner model's evidence has the same time. The id is that of the first mark."""
 
     def event_and_taps(marks):
         log = page_log({"0:0": "이", "0:2": "병", "0:4": "물"}, PAGE_SHOWN, marks)
         (view,) = page_views(log)
         found = page_events(view, page_alignment(view.shown, word_per_token_resolver))
         (tapped,) = [e for e in found if e.word == spelled("병")]
-        return tapped, [e for e in log if e.kind == "tap" and e.word == "0:2"]
+        rows = reading_evidence(log, word_per_token_resolver)
+        assert [row.time for row in rows if row.word == spelled("병")] == [tapped.at]
+        return tapped, [e for e in log if e.kind in ("tap", "check") and e.word == "0:2"]
 
     tapped, (tap,) = event_and_taps([("tap", "0:0"), ("tap", "0:2")])
     assert (tapped.id, tapped.at) == (str(tap.id), tap.time)
     tapped, (_, second) = event_and_taps([("tap", "0:2"), ("undo", "0:2"), ("tap", "0:2")])
     assert (tapped.id, tapped.at, tapped.grade) == (str(second.id), second.time, Grade.AGAIN)
-    # looked at twice without an undo: the word was tried at the first
-    tapped, (first, _) = event_and_taps([("tap", "0:2"), ("tap", "0:2"), ("check", "0:2")])
-    assert (tapped.id, tapped.at, tapped.grade) == (str(first.id), first.time, Grade.HARD)
+    tapped, (first, _, check) = event_and_taps([("tap", "0:2"), ("tap", "0:2"), ("check", "0:2")])
+    assert (tapped.id, tapped.at, tapped.grade) == (str(first.id), check.time, Grade.HARD)

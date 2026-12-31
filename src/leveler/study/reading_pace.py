@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from leveler.learner.reading_evidence import PageView, seconds_on_screen
+from leveler.learner.reading_evidence import PageView
 from leveler.rewrite.sections import SECTION_LENGTH_EOJEOL
 
 PACE_DAYS = 28.0
@@ -47,7 +47,7 @@ def reading_pace(views: Sequence[PageView], now: datetime) -> ReadingPace:
     if not eojeol:
         return ReadingPace(FIRST_EOJEOL_PER_DAY, FIRST_EOJEOL_PER_MINUTE)
     since_first = (now - min(view.completed_at for view in read)) / timedelta(days=1)
-    seconds = sum(min(seconds_on_screen(view.events), LONGEST_VIEW_SECONDS) for view in recent)
+    seconds = sum(min(view.seconds_on_screen, LONGEST_VIEW_SECONDS) for view in recent)
     return ReadingPace(
         eojeol / min(max(since_first, LEAST_DAYS), PACE_DAYS),
         60.0 * eojeol / seconds if seconds > 0 else FIRST_EOJEOL_PER_MINUTE,

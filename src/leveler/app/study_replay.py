@@ -6,10 +6,11 @@ as of its time, with the settings of the block and the learner fit it was chosen
 (`study/fronts.py`). Four things can make a choice come out differently although the code is right,
 and the replay names them: the fit is not kept any more; the texts ahead have changed (a section was
 written since); the evidence about words is not what it was (a page read before the choice whose
-record reached the server after it); or the dictionary tables or the lexicon have changed, which say
-what words there are, which have homonyms and which phrases a front is drawn from. A
-change of the code, or of the numbers a card's memory starts from, shows as a difference with none
-of them.
+record reached the server after it, or a change since of the rule for what a page read says about
+its words, `learner/reading_evidence.py`); or the dictionary tables or the lexicon have changed,
+which say what words there are, which have homonyms and which phrases a front is drawn from. Any
+other change of the code, or of the numbers a card's memory starts from, shows as a difference with
+none of them.
 """
 
 from __future__ import annotations

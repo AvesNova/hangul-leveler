@@ -602,14 +602,11 @@ class Reader:
             return "not_written_yet"
         return "unknown"
 
-    def measurements(self, book: str | None = None) -> list[ReadingEvidence]:
+    def measurements(self) -> list[ReadingEvidence]:
         """Materialize evidence from a consistent read of the append-only log."""
         with self.reading_log.lock:
             events = read_reading_events(self.reading_log.path)
-        return reading_evidence(
-            (event for event in events if book is None or event.book == book),
-            self.units_of_shown_page,
-        )
+        return reading_evidence(events, self.units_of_shown_page)
 
     def measurements_by_spelling(self) -> list[ReadingEvidence]:
         """`measurements` with each word named by its spelling: what the bare quiz, which shows
