@@ -37,7 +37,6 @@ from .roles import (
     QUIZ_FILTER,
     QUIZ_WRITER,
     RoleSettings,
-    roles_with,
 )
 from .sections import Section
 
@@ -113,7 +112,9 @@ class Preparation:
 
 
 def fingerprint(roles: dict[str, RoleSettings], names: Collection[str]) -> dict:
-    """What a preparation is made by (see the module docstring), as it reads back from JSON."""
+    """What a preparation is made by (see the module docstring), as it reads back from JSON: of
+    `roles`, those it calls; `names`: the book's up to the section's chapter
+    (`glossary.reader.names_up_to`)."""
     return {
         "roles": {role: asdict(roles[role]) for role in PREPARATION_ROLES},
         "prompts": {
@@ -128,12 +129,6 @@ def fingerprint(roles: dict[str, RoleSettings], names: Collection[str]) -> dict:
         },
         "names": list(names),
     }
-
-
-def current_fingerprint(names: Collection[str]) -> dict:
-    """The fingerprint the writer's preparation of a section has now: the default roles, and
-    `names`, the book's names up to the section's chapter (`glossary.reader.names_up_to`)."""
-    return fingerprint(roles_with({}), names)
 
 
 def preparation_path(directory: Path, section: Section) -> Path:

@@ -37,7 +37,7 @@ from leveler.rewrite.providers import (
     ProviderError,
     content_text,
 )
-from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.roles import DEFAULT_ROLES, Calls
 from leveler.rewrite.run import rewrite_sections
 from leveler.rewrite.sections import Chapter, Section
 from leveler.rewrite.style import pronoun_counts, pronoun_rate
@@ -144,7 +144,7 @@ def _rewrite(
         _settings(introduction_share=1.0),
     )
     calls = Calls(
-        roles_with({}),
+        DEFAULT_ROLES,
         tmp_path,
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
@@ -501,7 +501,7 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
         _settings(introduction_share=1.0),
     )
     calls = Calls(
-        roles_with({}),
+        DEFAULT_ROLES,
         tmp_path,
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=_model),

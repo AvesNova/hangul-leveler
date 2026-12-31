@@ -22,13 +22,18 @@ class Prices:
     """US dollars per million tokens, for calls whose provider reports no billed cost.
     Output includes reasoning tokens (they are billed as output)."""
 
-    input_per_million: float = 0.0
-    output_per_million: float = 0.0
+    input_per_million: float
+    output_per_million: float
 
     def cost(self, input_tokens: float, output_tokens: float) -> float:
         return (
             input_tokens * self.input_per_million + output_tokens * self.output_per_million
         ) / 1_000_000
+
+
+def stored_prices(prices: Prices | None) -> list[float]:
+    """How a run.json names a pass's own prices; zeros when it was given none."""
+    return [0.0, 0.0] if prices is None else [prices.input_per_million, prices.output_per_million]
 
 
 class CostCeilingReached(RuntimeError):

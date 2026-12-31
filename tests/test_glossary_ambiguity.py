@@ -28,7 +28,7 @@ from leveler.books.glossary.ambiguity_prompt import (
 )
 from leveler.books.glossary.ambiguity_reply import check_ambiguity_reply, parse_ambiguity_reply
 from leveler.books.glossary.ambiguity_run import pending_batches, run_batch
-from leveler.books.glossary.calls import Budget, Prices
+from leveler.books.glossary.calls import Budget
 from leveler.books.glossary.decisions import ReadingCorrection, TermDecision, sentence_key
 from leveler.books.glossary.reader import GlossaryRun, ReaderUnit, shown_units
 from leveler.books.glossary.report import format_report
@@ -51,11 +51,13 @@ from leveler.rewrite.providers import (
     FakeProvider,
     OpenAICompatibleProvider,
 )
-from leveler.rewrite.roles import AMBIGUITY_DEFAULT, call_params, provider_for
+from leveler.rewrite.roles import AMBIGUITY, DEFAULT_ROLES, call_params, provider_for
 from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.resolver import Resolver
+
+AMBIGUITY_DEFAULT = DEFAULT_ROLES[AMBIGUITY]
 
 
 def entry(lemma, pos, rank):
@@ -343,7 +345,7 @@ def ask_batches(book, base, provider, steps):
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
     chosen = [step for step in book_steps(BOOK) if step.number in steps]
     batches = pending_batches(chosen, store.terms(), base, set())
-    asking = (provider, Budget(None), Prices(), base.lexicon.is_word)
+    asking = (provider, Budget(None), None, base.lexicon.is_word)
     log = CallLog(store.directory)
     return [
         run_batch(batch, *asking, None, log, f"batch-{batch.index}") for batch in batches

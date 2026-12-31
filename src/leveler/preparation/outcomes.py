@@ -20,7 +20,8 @@ A line of a piece (a section, or a source chapter for the parts of a chapter):
                 so the ledger has no line of it)
     provider    of a free failure: the provider whose network or server failed
     code        of a failure: the commit of the code that failed (a permanent failure stops the
-                piece until the code changes)
+                piece until the code changes or the owner asks; a change of the step
+                settings alone does not start it again)
 
 A line of the book: "network_down" (the provider's requests fail; `provider`) when the waiting
 for the network begins, "network_back" (`provider`, `tries`: the probes it took) when it ends,

@@ -61,7 +61,7 @@ def run_batch(
     batch: Batch,
     provider: Provider,
     budget: Budget,
-    prices: Prices,
+    prices: Prices | None,
     is_word: Callable[[str], bool],
     params: dict | None,
     log: CallLog,

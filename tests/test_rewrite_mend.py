@@ -14,7 +14,7 @@ from leveler.rewrite.mend import (
     reply_problem,
 )
 from leveler.rewrite.providers import Completion, FakeProvider
-from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.roles import DEFAULT_ROLES, Calls
 
 SPOKEN_SOURCE = "“안녕, 친구.” 민지가 말했다."
 SPOKEN_LOST = "안녕, 친구. 민지가 말했다."
@@ -97,7 +97,7 @@ def _mend(tmp_path, replies: list, source: list[str], paragraphs: list[str], max
         for reply in replies
     ]
     provider = FakeProvider(script=script)
-    calls = Calls(roles_with({}), tmp_path, Budget(max_cost), lambda settings: provider)
+    calls = Calls(DEFAULT_ROLES, tmp_path, Budget(max_cost), lambda settings: provider)
     record = mend_quotes(calls, _record(0, source, paragraphs), lambda message: None)
     return record, provider
 

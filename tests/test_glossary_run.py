@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter
+from dataclasses import asdict
 
 import pytest
 
@@ -40,10 +41,8 @@ from leveler.books.glossary.acceptance import (
     check_run,
     walk_unexplained,
 )
-from leveler.books.glossary.calls import Prices, timed_call
+from leveler.books.glossary.calls import timed_call
 from leveler.books.glossary.listing import (
-    pipeline_recall_settings,
-    pipeline_terms_settings,
     replacement_chapter,
     run_in_progress,
 )
@@ -81,9 +80,10 @@ from leveler.rewrite.providers import (
     make_provider,
     openrouter_extras,
 )
+from leveler.rewrite.roles import DEFAULT_ROLES, RECALL, TERMS
 from leveler.text.resolver import Resolver
 
-PIPELINE = pipeline_terms_settings()  # the role settings the preparation makes lists with
+PIPELINE = asdict(DEFAULT_ROLES[TERMS])  # the role settings the preparation makes lists with
 # 벨리니, a name of the second chapter, written 33 times there: unlisted, it fails acceptance
 MUCH_USED_NAME = BOOK.replace(
     "푸른달이 밝았다.", "벨리니는 웃었다. 벨리니가 갔다. " * 16 + "푸른달이 밝았다."
@@ -336,7 +336,7 @@ def change_prompt(monkeypatch):
 def test_a_run_whose_recall_check_had_other_settings_is_never_activated(book, base):
     """The recall check is asked about 도윤, which the terms pass misses."""
     first, _ = run(book, base, scripted(), through_chapter=0)
-    other = {**pipeline_recall_settings(), "effort": "low"}
+    other = {**asdict(DEFAULT_ROLES[RECALL]), "effort": "low"}
     outcome, store = run(book, base, scripted(MISSING_NAME), recall_settings=other)
     assert store.recall_records() and outcome.acceptance["passed"]
     assert "experiment" in outcome.not_activated
@@ -776,7 +776,7 @@ def test_run_step_leaves_the_callers_list_alone_and_folds_parts_on_a_copy(
     )
     terms = TermList()
     log = CallLog(tmp_path / "calls")
-    record = run_step(step, terms, base, provider, Budget(), Prices(), None, log)
+    record = run_step(step, terms, base, provider, Budget(), None, None, log)
     assert len(terms) == 0 and record["listed_before"] == 0 and record["parts"] == 2
     assert [item["term"] for item in record["accepted"]] == [
         "도윤", "푸른달 서점", "루미나크", "푸른달", "도윤",

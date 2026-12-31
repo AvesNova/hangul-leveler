@@ -44,7 +44,7 @@ from leveler.books.glossary.acceptance import (
     walk_unexplained,
 )
 from leveler.books.glossary.attempts import ask
-from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
+from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices, stored_prices
 from leveler.books.glossary.recall_prompt import (
     RECALL_PROMPT_VERSION,
     RECALL_SYSTEM_PROMPT,
@@ -118,7 +118,7 @@ class RecallRequest:
     model: str
     settings: dict = field(default_factory=dict)  # the role settings; stored with every record
     params: dict = field(default_factory=dict)  # per-call settings of the provider
-    prices: Prices = field(default_factory=Prices)
+    prices: Prices | None = None
     max_cost: float | None = None
     run: str | None = None  # run id (default: the active run)
     directory: Path | None = None  # default: glossary/ next to the book
@@ -341,7 +341,7 @@ def _started_with(request: RecallRequest, markdown: str, step_characters: int) -
         },
         "prompt_version": RECALL_PROMPT_VERSION,
         "system_prompt_sha256": sha256_text(RECALL_SYSTEM_PROMPT),
-        "prices": [request.prices.input_per_million, request.prices.output_per_million],
+        "prices": stored_prices(request.prices),
         "max_cost": request.max_cost,
         "code": code_version(),
     }

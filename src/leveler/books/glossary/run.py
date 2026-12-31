@@ -50,7 +50,7 @@ from leveler.books.annotation.steps import (
     step_pieces,
 )
 from leveler.books.glossary.attempts import ask
-from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices
+from leveler.books.glossary.calls import Budget, CostCeilingReached, Prices, stored_prices
 from leveler.books.glossary.occurrences import terms_in_step
 from leveler.books.glossary.prompt import PROMPT_VERSION, SYSTEM_PROMPT, user_message
 from leveler.books.glossary.recall_prompt import RECALL_PROMPT_VERSION, RECALL_SYSTEM_PROMPT
@@ -101,7 +101,7 @@ class RunRequest:
     settings: dict = field(default_factory=dict)  # the role settings; stored with every step
     params: dict = field(default_factory=dict)  # per-call settings of the provider
     step_characters: int = DEFAULT_STEP_CHARACTERS
-    prices: Prices = field(default_factory=Prices)  # for calls with no billed cost
+    prices: Prices | None = None  # of a model with no listed price
     max_cost: float | None = None
     steps: tuple[int, int] | None = None  # first and last step number to run
     through_chapter: int | None = None  # stop after this chapter (0-based, as in the reader)
@@ -139,7 +139,7 @@ def _ask_until_ok(
     attempts: list[dict],
     provider: Provider,
     budget: Budget,
-    prices: Prices,
+    prices: Prices | None,
     params: dict | None,
     log: CallLog,
     label: str,
@@ -179,7 +179,7 @@ def run_step(
     base: Resolver,
     provider: Provider,
     budget: Budget,
-    prices: Prices,
+    prices: Prices | None,
     params: dict | None,
     log: CallLog,
 ) -> dict:
@@ -266,7 +266,7 @@ def _run_settings(request: RunRequest, markdown: str) -> dict:
         "settings": {**request.settings, "step_characters": request.step_characters},
         "prompt_version": PROMPT_VERSION,
         "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
-        "prices": [request.prices.input_per_million, request.prices.output_per_million],
+        "prices": stored_prices(request.prices),
         "max_cost": request.max_cost,
         "code": code_version(),
     }

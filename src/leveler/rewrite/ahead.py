@@ -15,7 +15,7 @@ from leveler.learner.reading_events import ReadingEvent
 
 # Written with the retelling's defaults: the passes (retelling.DEFAULT_PASSES), the plan's
 # settings (plan.PlanSettings), what the rewriter is told of the reader (level.DEFAULT_PARTS)
-# and the models (roles.DEFAULT_ROLES).
+# and the models as they are set (step_settings.py).
 READING_RUN = "reading"
 
 

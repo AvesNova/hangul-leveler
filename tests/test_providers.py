@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from leveler.rewrite.providers import completion_of, cost_usd
+from leveler.rewrite.providers import NoListedPrice, completion_of, cost_usd
 
 # --- providers without a network -------------------------------------------------
 
@@ -147,7 +147,8 @@ def test_the_thinking_of_an_anthropic_reply_is_kept_only_when_it_is_reported(det
 def test_cost_from_usage_and_prices():
     usage = {"input_tokens": 1_000_000, "output_tokens": 100_000, "cache_read_input_tokens": 0}
     assert cost_usd("claude-sonnet-5-5", usage) == pytest.approx(2.0 + 1.0)
-    assert cost_usd("claude-unknown", usage) is None
+    with pytest.raises(NoListedPrice, match="claude-unknown"):
+        cost_usd("claude-unknown", usage)
     assert cost_usd("any/model", {"cost_usd": 0.25}) == 0.25
     # cache writes: 5-minute ones at the write price, 1-hour ones at twice the input price
     writes = {"cache_creation_input_tokens": 3_000_000, "cache_creation_1h_input_tokens": 1_000_000}

@@ -16,8 +16,10 @@ from pathlib import Path
 from leveler.preparation import parts
 
 from .paid import reusing_paid_work
-from .roles import DEFAULT_ROLES, role_argument, role_overrides
+from .providers import check_price
+from .roles import LOOP_ROLES, RoleSettings, role_argument, role_overrides, roles_with
 from .sections import cut_sections
+from .step_settings import step_settings
 
 
 def _base():
@@ -43,7 +45,18 @@ def _booking(args: argparse.Namespace, source_book: str, part: str):
     (preparation/parts.py)."""
     from leveler.preparation.ledger import Booking
 
-    return Booking(library_settings(args).private_repo, source_book, part)
+    return Booking(args.private_repo, source_book, part)
+
+
+def _roles(args: argparse.Namespace, *names: str) -> dict[str, RoleSettings]:
+    """The settings of the roles `names` for this command: as they are set (step_settings.py),
+    with its `--role` changes. Raises for a model with no listed price: before the command calls
+    any of them."""
+    settings = step_settings(args.private_repo).roles
+    roles = roles_with(role_overrides(args.role), {name: settings[name] for name in names})
+    for role in roles.values():
+        check_price(role.provider, role.model)
+    return roles
 
 
 def _continuing(
@@ -97,15 +110,15 @@ def _chosen_chapters(args: argparse.Namespace, library):
 def _breaks(args: argparse.Namespace) -> None:
     from leveler.books.glossary.calls import Budget as SpendCeiling
 
-    from .breaks import DEFAULT_SEGMENTER, SEGMENTER, has_ratings, rate_breaks, save_ratings
+    from .breaks import SEGMENTER, has_ratings, rate_breaks, save_ratings
     from .library import Library
-    from .roles import Calls, roles_with
+    from .roles import Calls
 
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     directory = path.parent / "breaks"
     directory.mkdir(parents=True, exist_ok=True)
-    roles = roles_with(role_overrides(args.role), {SEGMENTER: DEFAULT_SEGMENTER})
+    roles = _roles(args, SEGMENTER)
     calls = Calls(
         roles,
         directory,
@@ -329,7 +342,7 @@ def _run(args: argparse.Namespace) -> None:
     from .planned import SECTION_COST_LIMIT, PlanArm
     from .prepared import PREPARED_DIR
     from .retelling import AS_WRITTEN_PASSES
-    from .roles import Calls, roles_with
+    from .roles import Calls
     from .run import (
         SECTIONS_FILE,
         continue_run,
@@ -343,7 +356,7 @@ def _run(args: argparse.Namespace) -> None:
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     sizes = _section_sizes(args)
-    roles = roles_with(role_overrides(args.role))
+    roles = _roles(args, *LOOP_ROLES)
     budget = Budget()
     scorer = library.scorer(path)
     run_dir = args.run_dir or (
@@ -439,7 +452,7 @@ def _run(args: argparse.Namespace) -> None:
 
 def _ambiguity(args: argparse.Namespace) -> None:
     """The ambiguity pass over a rewritten book's sections (`rewrite_ambiguity.py`). Its model
-    is the `ambiguity` role (default: Haiku 5.5, thinking, high effort); `--role` changes it."""
+    is that of the `ambiguity` role; `--role` changes it."""
     from leveler.app.reader import revision
     from leveler.books.glossary.ambiguity_prompt import AMBIGUITY_SCHEMA
     from leveler.books.glossary.calls import SpendingStopped
@@ -452,15 +465,14 @@ def _ambiguity(args: argparse.Namespace) -> None:
     from leveler.preparation.outcomes import NOTHING_TO_ASK, note_outcome
 
     from .library import Library
-    from .roles import AMBIGUITY, AMBIGUITY_DEFAULT, call_params, provider_for, roles_with
+    from .roles import AMBIGUITY, call_params, provider_for
 
     library = Library(library_settings(args))
     path = library.book_path(args.book)
     source, run_id = rewrite_source(path), source_run_id(path)
     if source is None or run_id is None:
         raise SystemExit(f"{args.book} is not a rewritten book whose source has a glossary run")
-    roles = roles_with(role_overrides(args.role), {AMBIGUITY: AMBIGUITY_DEFAULT})
-    settings = roles[AMBIGUITY]
+    settings = _roles(args, AMBIGUITY)[AMBIGUITY]
     provider = provider_for(settings)
     sections = None
     if args.chapter:
@@ -503,7 +515,7 @@ def _quiz_filter(args: argparse.Namespace) -> None:
 
     from .masking import capitalised_names
     from .questions import Question, answer, closed_book_answers
-    from .roles import QUIZ_FILTER, Calls, roles_with
+    from .roles import QUIZ_FILTER, Calls
     from .run import SECTIONS_FILE, read_records
 
     records = read_records(args.run_dir / SECTIONS_FILE)
@@ -512,7 +524,7 @@ def _quiz_filter(args: argparse.Namespace) -> None:
     out = args.run_dir / "quiz-filter-recheck"
     out.mkdir(exist_ok=True)
     calls = Calls(
-        roles_with(role_overrides(args.role)),
+        _roles(args, *LOOP_ROLES),
         out,
         SpendCeiling(args.max_cost),
         booking=_booking(args, args.run_dir.parent.name, parts.EXPERIMENT),
@@ -558,7 +570,6 @@ def _meanings(args: argparse.Namespace) -> None:
 
     from .library import Library
     from .meanings import (
-        DEFAULT_GLOSSER,
         DEFAULT_LANGUAGES,
         GLOSSER,
         GRAMMAR,
@@ -566,12 +577,12 @@ def _meanings(args: argparse.Namespace) -> None:
         missing_explanations,
         write_section_record,
     )
-    from .roles import Calls, roles_with
+    from .roles import Calls
 
     library = Library(library_settings(args))
     reader = library.reader
     path = library.book_path(args.book)
-    roles = roles_with(role_overrides(args.role), {GLOSSER: DEFAULT_GLOSSER})
+    roles = _roles(args, GLOSSER)
     languages = Languages(
         args.book_language or DEFAULT_LANGUAGES.book,
         args.reading_language or DEFAULT_LANGUAGES.reading,
@@ -655,7 +666,7 @@ def add_parser(sub) -> None:
         "breaks", help="Rate every paragraph break as a stopping point (model calls)"
     )
     book_arguments(p)
-    role_argument(p, "segmenter", "anthropic claude-sonnet-5-5, 32000 tokens")
+    role_argument(p, "segmenter")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--again", action="store_true", help="Rate chapters already rated again")
     p.set_defaults(handler=_continuing(_breaks, lambda args: args.again))
@@ -706,7 +717,7 @@ def add_parser(sub) -> None:
     )
     for name in ("book", "reading", "explaining"):
         p.add_argument(f"--{name}-language", help="Default: that of `meanings.DEFAULT_LANGUAGES`")
-    role_argument(p, "glosser", "anthropic claude-haiku-5-5, 32000 tokens")
+    role_argument(p, "glosser")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
     model_arguments(p)
@@ -720,7 +731,7 @@ def add_parser(sub) -> None:
     )
     p.add_argument("book", help="A rewritten book's slug (<source>-rewrite)")
     p.add_argument("--chapter", type=int, action="append", help="Only this chapter (repeatable)")
-    role_argument(p, "ambiguity", "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens")
+    role_argument(p, "ambiguity")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
     p.add_argument("--lexicon", type=Path, default=base.DEFAULT_LEXICON)
     model_arguments(p)
@@ -734,8 +745,9 @@ def add_parser(sub) -> None:
     )
     p.add_argument("run_dir", type=Path, help="A run directory with sections.jsonl")
     p.add_argument("--section", action="append", help="Only this section id (repeatable)")
-    role_argument(p, "quiz_filter", "anthropic claude-haiku-5-5, 16000 tokens")
+    role_argument(p, "quiz_filter")
     p.add_argument("--max-cost", type=float, required=True, help="US dollars")
+    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
     p.set_defaults(handler=_quiz_filter)
 
     p = rewrite_sub.add_parser(
@@ -813,7 +825,9 @@ def add_parser(sub) -> None:
         action="append",
         default=[],
         metavar="ROLE.SETTING=VALUE",
-        help=f"Change a role's model settings; roles: {', '.join(DEFAULT_ROLES)}",
+        help="Change a role's model settings for this run (default: what "
+        "reader/step_settings.json of the private repository sets, else roles.DEFAULT_ROLES); "
+        f"roles: {', '.join(LOOP_ROLES)}",
     )
     # a run that does not publish is an experiment: it asks for its own answers
     p.set_defaults(handler=_continuing(_run, lambda args: not args.publish))

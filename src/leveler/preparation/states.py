@@ -750,10 +750,12 @@ def _prepared(source_path: Path, rewrites: Path, planned: list[str], lexicon: Pa
     """The planned sections whose stored preparation was made with the fingerprint the writer
     has now (a file of an older one is not used by the writer)."""
     from leveler.books.glossary.reader import ChapterBeyondList, GlossaryRun, names_up_to
-    from leveler.rewrite.prepared import current_fingerprint
+    from leveler.rewrite.prepared import fingerprint
+    from leveler.rewrite.step_settings import settings_for_book
 
     # as the writer's (`Library.names`)
     names = names_up_to(GlossaryRun.load(source_path), lambda: base_resolver(lexicon))
+    roles = settings_for_book(source_path).roles
     current: dict[int, dict | None] = {}
     done = set()
     for section_id in planned:
@@ -763,7 +765,7 @@ def _prepared(source_path: Path, rewrites: Path, planned: list[str], lexicon: Pa
         chapter = int(re.match(r"ch(\d+)-", section_id).group(1))
         if chapter not in current:
             try:
-                current[chapter] = current_fingerprint(names(chapter))
+                current[chapter] = fingerprint(roles, names(chapter))
             except ChapterBeyondList:
                 current[chapter] = None
         record = json.loads(path.read_text(encoding="utf-8"))

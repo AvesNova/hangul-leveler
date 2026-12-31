@@ -61,7 +61,8 @@ from leveler.books.glossary.store import (
     set_active,
 )
 from leveler.rewrite.providers import Provider
-from leveler.rewrite.roles import RECALL, RECALL_DEFAULT, TERMS, TERMS_DEFAULT, roles_with
+from leveler.rewrite.roles import RECALL, TERMS
+from leveler.rewrite.step_settings import settings_for_book
 from leveler.text.resolver import Resolver
 
 
@@ -84,15 +85,16 @@ class ListingOutcome:
     not_activated: str | None = None  # why an accepted run was not made the active list
 
 
-def pipeline_terms_settings() -> dict:
-    """The role settings the preparation's term-list piece makes and extends lists with: the
-    terms role's defaults (`books glossary run` with no `--role`)."""
-    return asdict(roles_with({}, {TERMS: TERMS_DEFAULT})[TERMS])
+def pipeline_terms_settings(book_path: Path) -> dict:
+    """The role settings the preparation's term-list piece makes and extends the book's list
+    with: the terms role's as they are set now (`rewrite/step_settings.py`; `books glossary run`
+    with no `--role`)."""
+    return asdict(settings_for_book(book_path).roles[TERMS])
 
 
-def pipeline_recall_settings() -> dict:
-    """The same of the recall check that follows: the recall role's defaults."""
-    return asdict(roles_with({}, {RECALL: RECALL_DEFAULT})[RECALL])
+def pipeline_recall_settings(book_path: Path) -> dict:
+    """The same of the recall check that follows: the recall role's."""
+    return asdict(settings_for_book(book_path).roles[RECALL])
 
 
 def run_in_progress(
@@ -112,9 +114,9 @@ def run_in_progress(
     failed is still one of them, so each change of the settings or prompt starts one run at
     most. Run ids start with their time, so the newest is the last by name."""
     directory = directory or glossary_dir(book_path)
-    settings = pipeline_terms_settings() if settings is None else settings
+    settings = pipeline_terms_settings(book_path) if settings is None else settings
     if recall_settings is None:
-        recall_settings = pipeline_recall_settings()
+        recall_settings = pipeline_recall_settings(book_path)
     text = book_text_sha256(book_path)
     runs = {}
     for path in sorted(directory.glob("*/run.json")):
@@ -200,10 +202,10 @@ def list_book_terms(
     if not outcome.acceptance["passed"]:
         raise RunNotAccepted(
             f"{store.run_id}: {acceptance_line(outcome.acceptance)}. The active list stays as it "
-            "was; what lets the list go on is a change to the terms pass (its prompt or the terms "
-            "role's settings: a new run then starts from the first chapter, and replaces the "
-            "active list once it is accepted as far) or to the acceptance limits (acceptance.py: "
-            "this run is then judged again)"
+            "was; what lets the list go on is a change to the terms pass (its prompt, or the terms "
+            "role's settings and `leveler prepare retry`: a new run then starts from the first "
+            "chapter, and replaces the active list once it is accepted as far) or to the "
+            "acceptance limits (acceptance.py: this run is then judged again)"
         )
     outcome.not_activated = activate(terms_request.book_path, directory, store.run_id, through)
     outcome.activated = outcome.not_activated is None
@@ -221,7 +223,8 @@ def activate(book_path: Path, directory: Path, run_id: str, through: int) -> str
     active = active_list(directory)
     if active is None or active.run_id != run_id:
         store = RunStore(directory / run_id)
-        if not made_like(store, pipeline_terms_settings(), pipeline_recall_settings()):
+        present = pipeline_terms_settings(book_path), pipeline_recall_settings(book_path)
+        if not made_like(store, *present):
             return (
                 f"run {run_id} was not made with the preparation's present settings and prompts "
                 "(an experiment's run is never made the active list)"

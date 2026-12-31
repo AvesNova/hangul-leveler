@@ -5,7 +5,7 @@ import pytest
 
 from call_logs import logged_calls
 from leveler.books.glossary.attempts import ask
-from leveler.books.glossary.calls import Budget, Prices
+from leveler.books.glossary.calls import Budget
 from leveler.preparation.ledger import Booking, is_booked, ledger_path, read_ledger, spent
 from leveler.preparation.parts import BREAKS, TERM_LIST
 from leveler.rewrite.paid import BATCHES_FILE, CallLog, reusing_paid_work
@@ -146,7 +146,7 @@ def test_a_reply_logged_and_never_booked_is_booked_when_it_is_reused(tmp_path, m
 
 
 def glossary_ask(log: CallLog, provider, parse=lambda text: text):
-    return ask("first", "SYSTEM", "단계", provider, Budget(None), Prices(), parse,
+    return ask("first", "SYSTEM", "단계", provider, Budget(None), None, parse,
                None, log=log, label="step-1", role="terms")  # fmt: skip
 
 

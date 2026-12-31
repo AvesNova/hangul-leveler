@@ -739,9 +739,10 @@ A hybrid of open guidance and specific rules, each where it works best:
 
 ### Roles, providers and models
 
-Each role's provider, model, effort, thinking and output limit are settings. The defaults are in
-the code (`rewrite/roles.py`; `breaks.py` for the segmenter, `meanings.py` for the glosser);
-every default is Anthropic's Haiku 5.5 except the segmenter's Sonnet 5.5.
+Each role's provider, model, effort, thinking and output limit are settings, and so is whether each
+part of the preparation goes in batches. The defaults are one table in the code
+(`rewrite/roles.py`, `DEFAULT_ROLES`); what the owner changed is in `reader/step_settings.json` of
+the private repository (`rewrite/step_settings.py`); every default is Anthropic's Haiku 5.5 except the segmenter's Sonnet 5.5.
 
 | Role | Sees | Never sees | Default effort |
 |---|---|---|---|
@@ -759,7 +760,7 @@ every default is Anthropic's Haiku 5.5 except the segmenter's Sonnet 5.5.
 | Term list, recall check, ambiguity | the book's text (`docs/glossary.md`) | — | xhigh, high, high; thinking |
 
 Not built in V0: a brief writer (the vocabulary plan and the names list stand in), a
-reverse check (facts extracted from the rewrite, compared with the source). Roles are changed per
+reverse check (facts extracted from the rewrite, compared with the source). Roles are changed for one
 command with `--role ROLE.SETTING=VALUE`, e.g. `--role rewriter.model=...`.
 
 - **Provider layer: our own thin adapters**, not LiteLLM or a framework: native Anthropic (exact

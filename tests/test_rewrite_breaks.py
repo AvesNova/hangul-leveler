@@ -8,7 +8,6 @@ from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.errors import Refusal
 from leveler.rewrite.breaks import (
-    DEFAULT_SEGMENTER,
     SEGMENTER,
     break_strengths,
     has_ratings,
@@ -16,7 +15,7 @@ from leveler.rewrite.breaks import (
     save_ratings,
 )
 from leveler.rewrite.providers import FakeProvider
-from leveler.rewrite.roles import Calls
+from leveler.rewrite.roles import DEFAULT_ROLES, Calls
 
 PARAGRAPHS = ["첫 문단", "둘째 문단", "셋째 문단", "넷째 문단"]
 
@@ -24,7 +23,7 @@ PARAGRAPHS = ["첫 문단", "둘째 문단", "셋째 문단", "넷째 문단"]
 def _calls(tmp_path, replies: list[dict]) -> Calls:
     script = [json.dumps(reply) for reply in replies]
     return Calls(
-        {SEGMENTER: DEFAULT_SEGMENTER},
+        {SEGMENTER: DEFAULT_ROLES[SEGMENTER]},
         tmp_path,
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, script=script),

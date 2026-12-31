@@ -427,11 +427,19 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   section has cost `--section-cost` (default 0.30) no further pass starts and the text it has
   is the retelling, so `--max-cost` is only the emergency stop.
 - **Models:** every model call belongs to a role. The loop's roles are `rewriter`, `editor`,
-  `fact_writer`, `fact_auditor`, `quiz_writer`, `quiz_filter`, `checker` and `answerer`
-  (defaults in `src/leveler/rewrite/roles.py`); `breaks` has the role `segmenter`, `meanings` has `glosser`
-  and `ambiguity` has `ambiguity`. Change one setting of a role with
-  `--role ROLE.SETTING=VALUE`, where the setting is `provider`, `model`, `effort`, `thinking` or
-  `max_tokens`, e.g. `--role rewriter.provider=openrouter --role rewriter.model=MODEL`.
+  `fact_writer`, `fact_auditor`, `quiz_writer`, `quiz_filter`, `checker` and `answerer`;
+  `breaks` has the role `segmenter`, `meanings` has `glosser`, `ambiguity` has `ambiguity`, and
+  `books glossary run` has `terms` and `recall`. Every role's default is in one table,
+  `DEFAULT_ROLES` in `src/leveler/rewrite/roles.py`; what you change is in
+  `reader/step_settings.json` of the private repository, a line each, e.g.
+  `{"rewriter.model": "MODEL", "retelling.batching": "never"}`, used by the server's preparation
+  and every command from their next start of work. What a change does to work already there (some of
+  it is paid for again) is in `src/leveler/rewrite/step_settings.py`. For one command, change a
+  setting of a role with `--role ROLE.SETTING=VALUE`, where the setting is `provider`, `model`,
+  `effort`, `thinking` or `max_tokens`, e.g.
+  `--role rewriter.provider=openrouter --role rewriter.model=MODEL`. A model with no listed price
+  (`ANTHROPIC_PRICES` in `providers.py`; OpenRouter bills each reply) is refused before a call, as no
+  ceiling would hold for it.
 - **Providers** (`src/leveler/rewrite/providers.py`): `anthropic` needs `uv sync --extra anthropic`
   and `ANTHROPIC_API_KEY`; `openrouter` needs `OPENROUTER_API_KEY`; `openai-compatible` talks to a
   `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional

@@ -17,8 +17,8 @@ rule in `listing.py`. It continues the book's run in progress (`listing.run_in_p
 one `--resume` names; `--new-run` starts another, which replaces the active list once it is
 accepted as far, unless it was made with another step size or other settings, of either pass,
 than the preparation's. Each
-pass takes its model from role settings (`terms`, `recall`; defaults in
-`leveler.rewrite.roles`), changed with `--role ROLE.SETTING=VALUE` (provider, model, effort,
+pass takes its model from role settings (`terms`, `recall`; `leveler.rewrite.step_settings`),
+changed for one command with `--role ROLE.SETTING=VALUE` (provider, model, effort,
 thinking, max_tokens); a run continues with whatever settings a later call has. The ambiguity
 questions (name or word, ㄹ-irregular readings) are asked of the retold sections, not of the
 book (`leveler rewrite ambiguity`).
@@ -41,21 +41,21 @@ from leveler.books.glossary.report import format_report
 from leveler.books.glossary.run import ResumeRefused, RunRequest, StepFailed
 from leveler.books.glossary.store import RunStore, active_run, glossary_dir
 from leveler.rewrite.paid import reusing_paid_work
-from leveler.rewrite.providers import ProviderError
+from leveler.rewrite.providers import ProviderError, check_price
 from leveler.rewrite.roles import (
     RECALL,
-    RECALL_DEFAULT,
     TERMS,
-    TERMS_DEFAULT,
     call_params,
     provider_for,
     role_argument,
     role_overrides,
     roles_with,
 )
-
-TERMS_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, xhigh effort, 32000 tokens"
-RECALL_DEFAULT_TEXT = "anthropic claude-haiku-5-5, thinking, high effort, 16000 tokens"
+from leveler.rewrite.step_settings import (
+    holding_step_settings,
+    private_repo_of,
+    settings_for_book,
+)
 
 
 def _book_path(args: argparse.Namespace) -> Path:
@@ -76,9 +76,19 @@ def _booking(book_path: Path):
     from leveler.preparation.ledger import Booking
     from leveler.preparation.parts import TERM_LIST
 
-    if book_path.parent.parent.name != "books":
+    private_repo = private_repo_of(book_path)
+    if private_repo is None:
         return None
-    return Booking(book_path.parents[2], book_path.parent.name, TERM_LIST)
+    return Booking(private_repo, book_path.parent.name, TERM_LIST)
+
+
+def _own_prices(args: argparse.Namespace) -> Prices | None:
+    given = (args.price_input, args.price_output)
+    if None not in given:
+        return Prices(*given)
+    if given != (None, None):
+        raise SystemExit("give both --price-input and --price-output, or neither")
+    return None
 
 
 def _resolver(args: argparse.Namespace):
@@ -106,7 +116,18 @@ def step_range(text: str) -> tuple[int, int]:
 
 def _run(args: argparse.Namespace) -> None:
     book_path = _book_path(args)
-    roles = roles_with(role_overrides(args.role), {TERMS: TERMS_DEFAULT, RECALL: RECALL_DEFAULT})
+    # the run is judged at its end by the settings it started with (`listing.activate`)
+    with holding_step_settings(private_repo_of(book_path)):
+        _list(args, book_path)
+
+
+def _list(args: argparse.Namespace, book_path: Path) -> None:
+    present = settings_for_book(book_path).roles
+    roles = roles_with(role_overrides(args.role), {name: present[name] for name in (TERMS, RECALL)})
+    prices = _own_prices(args)
+    if prices is None:  # before a run is started for them
+        for role in roles.values():
+            check_price(role.provider, role.model)
     settings = roles[TERMS]
     provider = provider_for(settings)
     recall_provider = provider_for(roles[RECALL])
@@ -124,7 +145,7 @@ def _run(args: argparse.Namespace) -> None:
         settings=asdict(settings),
         params=call_params(settings, SCHEMA),
         step_characters=args.step_characters,
-        prices=Prices(args.price_input or 0.0, args.price_output or 0.0),
+        prices=prices,
         max_cost=args.max_cost,
         steps=args.steps,
         through_chapter=args.through_chapter,
@@ -201,7 +222,7 @@ def add_parser(books_sub) -> None:
     p = sub.add_parser("run", help="Make a book's term list, or extend it by chapters")
     _book_options(p)
     # and recall.SETTING, for the recall check that follows
-    role_argument(p, "terms", TERMS_DEFAULT_TEXT)
+    role_argument(p, "terms")
     p.add_argument("--step-characters", type=int, default=DEFAULT_STEP_CHARACTERS)
     p.add_argument("--steps", type=step_range, help="Only these steps, e.g. 1-4")
     p.add_argument(
@@ -223,7 +244,11 @@ def add_parser(books_sub) -> None:
         "(terms or recall) or another step size is never made the active list",
     )
     p.add_argument("--max-cost", type=float, help="Hard stop in US dollars")
-    p.add_argument("--price-input", type=float, help="$ per million input tokens (no billed cost)")
+    p.add_argument(
+        "--price-input",
+        type=float,
+        help="$ per million input tokens, of a model with no listed price",
+    )
     p.add_argument("--price-output", type=float, help="$ per million output tokens")
     lexicon_options(p)
     p.set_defaults(handler=_run)

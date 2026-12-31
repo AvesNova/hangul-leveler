@@ -82,7 +82,7 @@ from leveler.rewrite.prepared import PREPARED_DIR
 from leveler.rewrite.prompts import PLAN_REWRITER_SYSTEM
 from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID, FakeProvider, ProviderError
 from leveler.rewrite.retelling import AS_WRITTEN_PASSES
-from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.roles import DEFAULT_ROLES, Calls
 from leveler.rewrite.run import (
     SECTIONS_FILE,
     published_text,
@@ -257,7 +257,10 @@ class Pipeline:
         directory = glossary_dir(self.source)
         store = RunStore(directory / "20260102-000000-present")
         text = book_text_sha256(self.source)
-        settings = {**pipeline_terms_settings(), "step_characters": DEFAULT_STEP_CHARACTERS}
+        settings = {
+            **pipeline_terms_settings(self.source),
+            "step_characters": DEFAULT_STEP_CHARACTERS,
+        }
         made = {
             "prompt_version": PROMPT_VERSION,
             "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
@@ -273,7 +276,7 @@ class Pipeline:
         chapters = book_chapters(self.source)
         finished = read_records(self.run_dir / SECTIONS_FILE)
         sections = cut_sections(self.source, chapters, chosen, finished, SectionSizes())
-        calls = Calls(roles_with({}), self.run_dir, SpendCeiling(None))
+        calls = Calls(DEFAULT_ROLES, self.run_dir, SpendCeiling(None))
         books = self.repo / "books"
         # as `rewrite run --publish` chooses its recipe
         written = read_choice(self.source.parent).reading == AS_WRITTEN
@@ -384,7 +387,7 @@ def failed_list(pipeline, monkeypatch, reached: int, name_uses: int = 1):
     shutil.rmtree(directory / "20260101-000000-test")
     store = write_active_run(pipeline.source, list(NAMES), through_chapter=reached)
     earlier = {
-        "settings": pipeline_terms_settings(),
+        "settings": pipeline_terms_settings(pipeline.source),
         "prompt_version": "glossary-earlier",
         "system_prompt_sha256": "sha256:earlier",
     }

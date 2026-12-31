@@ -34,6 +34,7 @@ from leveler.app.study_blocks import REFUSED_FILE, StudyBlocks
 from leveler.app.study_routes import router as study_router
 from leveler.data_format import check_data_format
 from leveler.learner.quiz_session import QuizBank
+from leveler.rewrite.step_settings import step_settings_path
 
 PACKAGE_DIR = Path(__file__).parent
 
@@ -102,6 +103,7 @@ def create_app(
             app.state.comparisons.log,
             app.state.study_blocks.log,
             app.state.study_blocks.settings.path,
+            step_settings_path(settings.private_repo),
             app.state.study_blocks.log.parent / REFUSED_FILE,
             settings.private_repo / PLANS_FOLDER,
         ),

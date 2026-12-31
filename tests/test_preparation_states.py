@@ -47,8 +47,9 @@ from leveler.preparation.states import (
     offered_sections,
 )
 from leveler.rewrite.breaks import save_ratings
-from leveler.rewrite.prepared import current_fingerprint
+from leveler.rewrite.prepared import fingerprint
 from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID
+from leveler.rewrite.roles import DEFAULT_ROLES
 from leveler.rewrite.run import write_book
 from leveler.rewrite.sections import book_chapters
 from private_repo import current_format_repo
@@ -162,7 +163,7 @@ def test_a_chapter_whose_breaks_are_rated_has_planned_rows(app):
     glossary = GlossaryRun.load(private / "books" / "story" / "book.md")
     names = names_up_to(glossary, lambda: base_resolver(lexicon))(2)
     prepared = private / "rewrites" / "story" / "reading" / "prepared"
-    record = {"section_id": failed.section_id, "fingerprint": current_fingerprint(names)}
+    record = {"section_id": failed.section_id, "fingerprint": fingerprint(DEFAULT_ROLES, names)}
     (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
     after = book_status(private, "story", lexicon=lexicon).sections[-1]
     assert after.parts[QUESTIONS].state == DONE

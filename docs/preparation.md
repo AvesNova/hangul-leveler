@@ -28,14 +28,15 @@ A book's list is extended chapter by chapter, by one run (the active one). Anoth
 
 - is of the book's present text,
 - was made with the preparation's step size (`DEFAULT_STEP_CHARACTERS`), and every step and
-  recall batch of it with the default settings of its role (`terms`, `recall`) and the present
+  recall batch of it with the present settings of its role (`terms`, `recall`; see "The model of
+  each step") and the present
   prompt (`run.made_like`), and
 - is accepted at least as far as the active list reaches. A list made from another text of the
   book (the stored text was cleaned again since) reaches no chapter of the present text.
 
 A run of other settings of either role (an experiment's, `--role terms.*` or `--role recall.*`) or
 another step size is never made active. What tells it apart is only its settings and prompts, so a
-run started by hand with the defaults (`--new-run`) counts as the preparation's own and replaces the
+run started by hand with no `--role` (`--new-run`) counts as the preparation's own and replaces the
 list once it is accepted as far.
 
 The preparation makes such a run by itself in two cases, and otherwise extends the active one
@@ -48,7 +49,8 @@ The preparation makes such a run by itself in two cases, and otherwise extends t
   (`term_list_replacing`, on the home page too). Answers and prepared questions made with it no
   longer count. The run is made through the chapter due in one piece, as any extension.
 - **An extension of the list failed acceptance** (`RunNotAccepted`) **and the terms role's settings
-  or the prompt have changed since** (they are not those of the run's last step). Until then the
+  or the prompt have changed since** (they are not those of the run's last step; a changed setting
+  also needs `leveler prepare retry`, as the piece has stopped). Until then the
   piece is stopped, and the list stays usable through the chapter it reached, also while the new
   run is made. The new run starts from the first chapter and goes **one chapter a piece**
   (`listing.replacement_chapter`): each piece makes one chapter, checks the run through it, and
@@ -216,6 +218,33 @@ one-request batch, submitted side by side with the others: a batch takes about a
 its size, so this costs no wall time and keeps a section's failure its own. A batch call asks at
 every call and poll whether the reader came close, and is then made directly.
 
+The owner may set a part to go always or never in batches (`PART.batching`, below) instead.
+
+## The model of each step
+
+Every model call has a role, with its provider, model, effort, thinking and output limit. The
+defaults are one table (`DEFAULT_ROLES` in `rewrite/roles.py`); what the owner changed is in
+`reader/step_settings.json` of the private repository, with each part's batching
+(`rewrite/step_settings.py`, which says the names and every side effect). Every check reads
+the file, and every work process once as it starts, so a change counts for the work started from
+then on, with no commit and no restart; work under way ends, and is judged, by the settings it
+started with. In short:
+
+- a changed role that makes questions puts the questions prepared for sections not yet published
+  out of date: they are made, and paid for, again;
+- after a change of `terms` or `recall` an accepted list is extended with the new settings; an
+  active run that failed is replaced after a change of `terms` only (a change of `recall` alone
+  goes on with the same run); a run not active yet is given up for a new one after either;
+- a piece that stopped for a permanent failure waits for `leveler prepare retry BOOK`;
+- the expected times, costs and ceilings in `preparation/settings.py` are of the default models and
+  do not follow: a costlier model can pass a piece's ceiling, and a record whose ceiling is
+  reached is made without a model.
+
+A file with an unknown name, a value that cannot be, a model with no listed price, or a provider
+without batch calls for a part that is not `never` batched, is refused whole: the server does not
+start with it, and a running one starts no work, notes no failure and shows the fault on the home
+page until the file is mended.
+
 ## Ceilings and failures
 
 Every piece has a ceiling in US dollars over all its tries (settings: about five times its median
@@ -334,7 +363,8 @@ retries are off, `max_retries=0`); its kind decides:
   process is gone (killed during the call) becomes a possibly paid failure of its piece at the
   next check, counted once under a lock on the book's notes (two checks may run at once).
 - **permanent** (400, 401, 403, 404, 413, a billing error, a reply the step cannot use, a fault of
-  the code): stopped at once with the reason, until the code changes or the owner asks. A fault
+  the code): stopped at once with the reason, until the code changes or the owner asks
+  (`leveler prepare retry BOOK`, also after a change of the step settings). A fault
   of the code after a direct request went (`FaultAfterSending`) is also charged once at the
   part's direct price: the reply may have been paid for.
 - **ceiling**: the piece's own: stopped until the ceiling is raised.

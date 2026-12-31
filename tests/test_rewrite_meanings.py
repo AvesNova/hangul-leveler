@@ -31,7 +31,6 @@ from leveler.preparation.outcomes import INCOMPLETE, read_outcomes
 from leveler.rewrite import meanings as meanings_module
 from leveler.rewrite import roles
 from leveler.rewrite.meanings import (
-    DEFAULT_GLOSSER,
     DEFAULT_LANGUAGES,
     GLOSSER,
     GRAMMAR,
@@ -60,7 +59,7 @@ from leveler.rewrite.providers import (
     ProviderError,
     content_text,
 )
-from leveler.rewrite.roles import Calls
+from leveler.rewrite.roles import DEFAULT_ROLES, Calls
 from leveler.text import tags
 from leveler.text.analyser import Candidate, Morph, Unit
 from leveler.text.lexicon.krdict import WORD_CLASSES, KrdictIndex
@@ -177,7 +176,7 @@ def glosser(extra=lambda unit: {}, rounds: list[list[Listed]] | None = None):
 
 def fake_calls(tmp_path, model) -> Calls:
     return Calls(
-        {GLOSSER: DEFAULT_GLOSSER},
+        {GLOSSER: DEFAULT_ROLES[GLOSSER]},
         tmp_path,
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),
@@ -263,8 +262,7 @@ def test_the_commands_with_one_role_take_its_settings_like_the_loop():
     """`--role ROLE.SETTING=VALUE` on meanings, breaks and quiz-filter: the provider and model of
     every model call are settings, and a setting of a role the command does not have is refused."""
     from leveler.cli import build_parser
-    from leveler.rewrite.breaks import DEFAULT_SEGMENTER, SEGMENTER
-    from leveler.rewrite.roles import role_overrides, roles_with
+    from leveler.rewrite.roles import SEGMENTER, role_overrides, roles_with
 
     parser = build_parser()
     endpoint = ["--role", "{0}.provider=openrouter", "--role", "{0}.model=some/model"]
@@ -273,16 +271,13 @@ def test_the_commands_with_one_role_take_its_settings_like_the_loop():
         SEGMENTER: ["breaks", "book"],
         "quiz_filter": ["quiz-filter", "run"],
     }
-    defaults = {GLOSSER: {GLOSSER: DEFAULT_GLOSSER}, SEGMENTER: {SEGMENTER: DEFAULT_SEGMENTER}}
     for role, command in commands.items():
         role_arguments = [argument.format(role) for argument in endpoint]
         args = parser.parse_args(["rewrite", *command, "--max-cost", "1", *role_arguments])
-        chosen = roles_with(
-            role_overrides(args.role), *([defaults[role]] if role in defaults else [])
-        )
+        chosen = roles_with(role_overrides(args.role), {role: DEFAULT_ROLES[role]})
         assert (chosen[role].provider, chosen[role].model) == ("openrouter", "some/model")
     with pytest.raises(Refusal, match="unknown role"):
-        roles_with(role_overrides(["rewriter.model=m"]), {GLOSSER: DEFAULT_GLOSSER})
+        roles_with(role_overrides(["rewriter.model=m"]), {GLOSSER: DEFAULT_ROLES[GLOSSER]})
 
 
 def test_the_words_instructions_name_the_languages_of_the_reading():
@@ -401,7 +396,7 @@ def test_words_and_grammar_are_written_at_the_same_time(tmp_path):
     meanings = [unit.meaning for unit in record.units.values() if unit.kind != KIND_GRAMMAR]
     assert meanings == ["m1", "m2", "m3", "m4", "m5"]
     assert (record.text_version, record.languages) == ("a" * 16, DEFAULT_LANGUAGES)
-    assert (record.model, record.prompt_version) == (DEFAULT_GLOSSER.model, PROMPT_VERSION)
+    assert (record.model, record.prompt_version) == (DEFAULT_ROLES[GLOSSER].model, PROMPT_VERSION)
     assert record.counts["positions"] == 6 and record.counts["content_positions"] == 5
     assert record.counts["grammar_without_explanation"] == 0
 
@@ -991,7 +986,7 @@ def test_the_meanings_command_writes_a_texts_record_once(
     assert f"chapter 0: {len(record.units)} positions -> {command.file}" in written
     assert command.file == command.book.parent / "words" / "00.json"
     assert sorted(set(command.asked)) == sorted([words_system(DEFAULT_LANGUAGES), GRAMMAR_SYSTEM])
-    assert (record.model, record.prompt_version) == (DEFAULT_GLOSSER.model, PROMPT_VERSION)
+    assert (record.model, record.prompt_version) == (DEFAULT_ROLES[GLOSSER].model, PROMPT_VERSION)
     assert record.languages == DEFAULT_LANGUAGES
     by_form = {unit.form: unit for unit in record.units.values()}
     assert by_form["학교"].meaning == "학교 first" and by_form["학교"].kind == KIND_WORD
@@ -1057,7 +1052,7 @@ def test_explanations_missing_after_three_rounds_are_noted_and_the_record_is_kep
     command.run()
     assert Counter(asked) == {words_system(DEFAULT_LANGUAGES): 3, GRAMMAR_SYSTEM: 3}
     record = stored_record(command.book, 0)
-    assert record.model == DEFAULT_GLOSSER.model
+    assert record.model == DEFAULT_ROLES[GLOSSER].model
     assert all(unit.meaning is None for unit in record.units.values())
     (line,) = read_outcomes(command.private, "source")
     assert (line["part"], line["section"], line["outcome"]) == ("record", "ch00-s01-x", INCOMPLETE)

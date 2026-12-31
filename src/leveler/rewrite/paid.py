@@ -44,7 +44,14 @@ from leveler.books.glossary.calls import CUT_OFF_REASONS, timed_call
 from leveler.preparation.ledger import Booking, book_call, is_booked
 from leveler.stored import append_jsonl, complete_lines, read_jsonl, write_whole
 
-from .providers import BatchSlot, Completion, FaultAfterSending, Provider, ProviderError
+from .providers import (
+    BatchSlot,
+    Completion,
+    FaultAfterSending,
+    NoListedPrice,
+    Provider,
+    ProviderError,
+)
 
 CALLS_DIRECTORY = "calls"
 BATCHES_FILE = "batches.jsonl"
@@ -319,7 +326,12 @@ def paid_call(
         raise
     finished = _now()
     completion = result.completion
-    cost = cost_of(completion)
+    try:
+        cost = cost_of(completion)
+    except NoListedPrice as error:  # a reply that does not say what was billed: paid all the same
+        if note is not None:
+            note.done()
+        raise FaultAfterSending(f"the cost of a reply is not known: {error}") from error
     record = {
         "time": started.isoformat(timespec="seconds"),
         "section": label,

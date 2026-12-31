@@ -23,7 +23,7 @@ from leveler.rewrite.prompts import (
     QUIZ_SYSTEM,
 )
 from leveler.rewrite.providers import PERMANENT, FakeProvider, ProviderError, content_text
-from leveler.rewrite.roles import Calls, roles_with
+from leveler.rewrite.roles import DEFAULT_ROLES, Calls
 from leveler.rewrite.run import continue_run, rewrite_sections, section_record, write_book
 from leveler.rewrite.sections import Section
 from leveler.text import tags
@@ -93,7 +93,7 @@ def _model(system: str, messages: list[dict]) -> str:
 
 def _calls(tmp_path, model=_model) -> Calls:
     return Calls(
-        roles_with({}),
+        DEFAULT_ROLES,
         tmp_path,
         SpendCeiling(None),
         provider_factory=lambda settings: FakeProvider(settings.model, fn=model),

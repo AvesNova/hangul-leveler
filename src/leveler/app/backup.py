@@ -32,6 +32,7 @@ from pathlib import Path, PurePosixPath
 from leveler.app import backup_words as words
 from leveler.app.git_saving import GitError, Repository, Upstream
 from leveler.preparation.ledger import IN_FLIGHT_DIR
+from leveler.rewrite.step_settings import SETTINGS_FILE as STEP_SETTINGS_FILE
 from leveler.study.settings import SETTINGS_FILE
 from leveler.study.state import LOG_FILE
 
@@ -224,6 +225,8 @@ def _log_changes(repository: Repository, head: str, names: list[str], changed: l
             continue
         elif path.name == SETTINGS_FILE:
             changes.append("Study settings changed")
+        elif path.name == STEP_SETTINGS_FILE:
+            changes.append("Step settings changed")
         else:
             committed = repository.git("show", f"{head}:{name}", check=False)
             before = committed.stdout if committed.returncode == 0 else ""

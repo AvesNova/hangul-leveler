@@ -75,11 +75,9 @@ from leveler.text.lexicon.krdict import dictionary_classes
 from leveler.text.lexicon.table import DICTIONARY, Lexicon, Resolved
 from leveler.text.lexicon.words import DictionaryEntry, DistinctWord
 
-from .roles import Calls, ReplyCutOff, RoleSettings
+from .roles import GLOSSER, Calls, ReplyCutOff
 from .together import run_together
 
-GLOSSER = "glosser"
-DEFAULT_GLOSSER = RoleSettings(model="claude-haiku-5-5", max_tokens=32000)
 BATCH_UNITS = 150  # units per call: a whole chapter's reply can pass the output limit
 ROUNDS = 3  # the most times a unit is asked
 WORDS = "words"

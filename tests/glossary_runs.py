@@ -170,10 +170,10 @@ def request(book, **kwargs) -> RunRequest:
 def run(book, base, provider, recall_provider=None, recall_settings=None, **kwargs):
     """The whole making of a list (`list_book_terms`), with the preparation's settings unless
     `settings` or `recall_settings` says otherwise: its outcome and the run's store."""
-    kwargs.setdefault("settings", pipeline_terms_settings())
+    kwargs.setdefault("settings", pipeline_terms_settings(book))
     outcome = list_book_terms(
         request(book, **kwargs),
-        RecallModel("fake/model", recall_settings or pipeline_recall_settings(), {}),
+        RecallModel("fake/model", recall_settings or pipeline_recall_settings(book), {}),
         base,
         provider,
         recall_provider or provider,

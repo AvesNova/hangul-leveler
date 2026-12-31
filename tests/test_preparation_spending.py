@@ -45,7 +45,7 @@ def test_the_term_list_is_counted_as_the_step_it_goes_on_with(tmp_path):
     store = RunStore(glossary_dir(book) / "run-1")
     text = sha256_text(normalise(book.read_text(encoding="utf-8")))
     made = {  # a run of the preparation's own settings and prompt
-        "settings": pipeline_terms_settings(),
+        "settings": pipeline_terms_settings(book),
         "prompt_version": PROMPT_VERSION,
         "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
     }

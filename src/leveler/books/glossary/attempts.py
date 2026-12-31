@@ -22,16 +22,21 @@ from leveler.books.glossary.calls import (
 )
 from leveler.books.glossary.store import now
 from leveler.rewrite.paid import CallLog, paid_call
-from leveler.rewrite.providers import Completion, Provider, cost_usd
+from leveler.rewrite.providers import (
+    ANTHROPIC_PRICES,
+    Completion,
+    Provider,
+    check_price,
+    reply_cost,
+)
 
 
-def attempt_cost(completion: Completion, prices: Prices) -> float:
+def attempt_cost(completion: Completion, provider: Provider, prices: Prices | None) -> float:
     """US dollars of a reply: the provider's billed cost or the Anthropic price table, else the
-    pass's own prices."""
+    pass's own `prices`. Raises NoListedPrice when none of them says it."""
     usage = completion.usage
-    computed = cost_usd(completion.model, usage, completion.batch)
-    if computed is not None:
-        return computed
+    if prices is None or "cost_usd" in usage or completion.model in ANTHROPIC_PRICES:
+        return reply_cost(completion, provider.name, provider.model)
     return prices.cost(usage.get("input_tokens", 0), usage.get("output_tokens", 0))
 
 
@@ -41,9 +46,9 @@ def attempt_record(
     user: str,
     completion: Completion | None,
     extra: dict,
-    prices: Prices,
+    cost: float,
 ) -> dict:
-    """One call, whole: request, reply, reasoning, usage, cost, host, finish reason."""
+    """One call, whole: request, reply, reasoning, usage, `cost`, host, finish reason."""
     record = {"kind": kind, "time": now(), "system": system, "request": user, **extra}
     if completion is None:
         return record
@@ -64,7 +69,7 @@ def attempt_record(
         "cached_input_tokens": usage.get("cached_input_tokens", 0),
         "output_tokens": output_tokens,
         "reasoning_tokens": usage.get("reasoning_tokens"),  # None: the reply did not report it
-        "cost_usd": attempt_cost(completion, prices),
+        "cost_usd": cost,
         "cost_source": "billed" if billed is not None else "price table",
     }
 
@@ -75,7 +80,7 @@ def ask(
     user: str,
     provider: Provider,
     budget: Budget,
-    prices: Prices,
+    prices: Prices | None,
     parse: Callable[[str], Any],
     params: dict | None,
     *,
@@ -86,8 +91,11 @@ def ask(
     """One attempt: call the model and `parse` its reply (raising ValueError when it is not the
     answer). `params` are the per-call settings the provider takes (effort, thinking, schema,
     max_tokens). The record's `status` is ok (with the parsed answer under `parsed`), cut_off or
-    parse_error. A failed request raises its `ProviderError`. The call is logged to `log` under
+    parse_error. A failed request raises its `ProviderError`, a model whose cost would not be
+    known `NoListedPrice`, before the call. The call is logged to `log` under
     `label` and booked as the pass `role` (see the module docstring)."""
+    if prices is None:
+        check_price(provider.name, provider.model)
     messages = [{"role": "user", "content": user}]
     reply = paid_call(
         log,
@@ -98,11 +106,11 @@ def ask(
         system,
         messages,
         params or {},
-        lambda completion: attempt_cost(completion, prices),
+        lambda completion: attempt_cost(completion, provider, prices),
     )
     result = CallResult(reply.completion, reply.latency_ms)
     extra = {"latency_ms": round(result.latency_ms)}
-    attempt = attempt_record(kind, system, user, result.completion, extra, prices)
+    attempt = attempt_record(kind, system, user, result.completion, extra, reply.cost_usd)
     budget.charge(attempt["cost_usd"])  # a reused reply too: the run goes on as it would have
     if attempt["cut_off"]:
         return {**attempt, "status": "cut_off", "problem": "cut off"}

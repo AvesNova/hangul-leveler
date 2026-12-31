@@ -46,7 +46,7 @@ class RewriteAmbiguityRequest:
     settings: dict = field(default_factory=dict)  # stored with every record
     params: dict = field(default_factory=dict)  # per-call settings of the provider
     concurrency: int = DEFAULT_CONCURRENCY
-    prices: Prices = field(default_factory=Prices)
+    prices: Prices | None = None
     max_cost: float | None = None
     sections: frozenset[str] | None = None  # only these section ids (None: every section)
     booking: Booking | None = None  # the ledger the calls are booked in; None: not booked

@@ -1,4 +1,5 @@
-"""Which model plays each role of the rewrite loop, and the one place calls are made and logged.
+"""Which model plays each role by default (`DEFAULT_ROLES`, the one table; what the owner changed
+is in `step_settings.py`), and the one place the rewrite commands' calls are made and logged.
 
 Every call is appended to its section's file in the run's `calls/` with its full messages, reply,
 usage and cost (system prompts once, in `prompts/<hash>.txt`), so any attempt can be read or
@@ -25,7 +26,7 @@ from leveler.errors import Refusal
 from leveler.preparation.ledger import Booking
 
 from .paid import CallLog, paid_call
-from .providers import Completion, Provider, cost_usd, make_provider
+from .providers import Completion, Provider, check_price, make_provider, reply_cost
 
 REWRITER = "rewriter"
 EDITOR = "editor"
@@ -35,10 +36,12 @@ QUIZ_WRITER = "quiz_writer"
 QUIZ_FILTER = "quiz_filter"
 CHECKER = "checker"
 ANSWERER = "answerer"
-# The glossary passes are not roles of the loop either (see below).
+# The roles below are not of the loop.
+SEGMENTER = "segmenter"  # rates a chapter's paragraph breaks (breaks.py)
+GLOSSER = "glosser"  # the per-word record's words and grammar (meanings.py)
 AMBIGUITY = "ambiguity"  # the ambiguity pass, of a source book and of a rewritten book
 RECALL = "recall"  # the recall check of a book's term list
-TERMS = "terms"
+TERMS = "terms"  # the terms pass of a book's term list
 
 
 @dataclass(frozen=True)
@@ -50,8 +53,24 @@ class RoleSettings:
     max_tokens: int = 16000
 
 
-# Haiku in every role (the recipe of 2026-12-15: about 7 cents a section). The writing roles
-# think at high effort; the question writers need room for their thinking.
+# The roles of the rewrite loop. A run's config.json stores the settings of these and no others: a
+# new entry would make every earlier experiment run refuse to continue (a book's reading run
+# records the change in config-history.jsonl and carries on).
+LOOP_ROLES = (
+    REWRITER,
+    EDITOR,
+    FACT_WRITER,
+    FACT_AUDITOR,
+    QUIZ_WRITER,
+    QUIZ_FILTER,
+    CHECKER,
+    ANSWERER,
+)
+
+
+# Every model step and its default. Haiku in every role of the loop (the recipe of 2026-12-15:
+# about 7 cents a section). The writing roles think at high effort; the question writers need room
+# for their thinking.
 DEFAULT_ROLES = {
     REWRITER: RoleSettings(effort="high", thinking=True, max_tokens=64000),
     EDITOR: RoleSettings(effort="high", thinking=True, max_tokens=64000),
@@ -61,32 +80,29 @@ DEFAULT_ROLES = {
     QUIZ_FILTER: RoleSettings(),
     CHECKER: RoleSettings(),
     ANSWERER: RoleSettings(),
+    # chosen on one chapter (breaks.py): Haiku did not use the whole scale
+    SEGMENTER: RoleSettings(model="claude-sonnet-5-5", max_tokens=32_000),
+    GLOSSER: RoleSettings(max_tokens=32_000),
+    # The ambiguity pass (`books/glossary/rewrite_ambiguity.py`) asks a short structured question
+    # per flagged word. High effort is measured: at low effort this model rarely thinks and errs on
+    # about 9 flagged items in 100 (docs/glossary.md 3.3).
+    AMBIGUITY: RoleSettings(effort="high", thinking=True, max_tokens=16_000),
+    # The terms pass (`books/glossary/run.py`). The effort is measured on the fixed test
+    # (docs/glossary.md section 5): this model misses fewer rare terms the harder it thinks, and at
+    # extra-high effort it matches the model the pass was developed with. The limit is room so that
+    # a long think is not cut off (a step used about 6,000 output tokens in the test).
+    TERMS: RoleSettings(effort="xhigh", thinking=True, max_tokens=32_000),
+    # The recall check (`books/glossary/recall.py`) gives a short structured judgement per form, as
+    # the ambiguity pass does; not measured for this pass as yet.
+    RECALL: RoleSettings(effort="high", thinking=True, max_tokens=16_000),
 }
-
-
-# The ambiguity pass (`books/glossary/rewrite_ambiguity.py`) asks a short structured question per
-# flagged word. It is kept out of DEFAULT_ROLES because a run's config.json stores every role of
-# the loop, and a new entry would make every earlier experiment run refuse to continue (a
-# book's reading run records the change in config-history.jsonl and carries on). High effort is
-# measured: at low effort this model rarely thinks and errs on about 9 flagged items in 100
-# (docs/glossary.md 3.3).
-AMBIGUITY_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
-# The terms pass (`books/glossary/run.py`), kept out of DEFAULT_ROLES for the same reason. The
-# effort is measured on the fixed test (docs/glossary.md section 5): this model misses fewer
-# rare terms the harder it thinks, and at extra-high effort it matches the model the pass was
-# developed with. The limit is room so that a long think is not cut off (a step used about
-# 6,000 output tokens in the test).
-TERMS_DEFAULT = RoleSettings(effort="xhigh", thinking=True, max_tokens=32_000)
-# The recall check (`books/glossary/recall.py`) gives a short structured judgement per form, as
-# the ambiguity pass does; not measured for this pass as yet.
-RECALL_DEFAULT = RoleSettings(effort="high", thinking=True, max_tokens=16_000)
 
 
 ROLE_SETTINGS = ("provider", "model", "effort", "thinking", "max_tokens")
 
 
 def role_overrides(items: list[str]) -> dict[str, dict]:
-    """`role.setting=value` items, e.g. rewriter.model=claude-sonnet-5-5, checker.effort=low."""
+    """`role.setting=value` items, e.g. rewriter.model=MODEL, checker.effort=low."""
     overrides: dict[str, dict] = {}
     for item in items:
         key, _, value = item.partition("=")
@@ -102,7 +118,7 @@ def role_overrides(items: list[str]) -> dict[str, dict]:
     return overrides
 
 
-def role_argument(parser: argparse.ArgumentParser, role: str, default: str) -> None:
+def role_argument(parser: argparse.ArgumentParser, role: str) -> None:
     """The model settings of a command with one role, changed one setting at a time."""
     parser.add_argument(
         "--role",
@@ -110,16 +126,17 @@ def role_argument(parser: argparse.ArgumentParser, role: str, default: str) -> N
         default=[],
         metavar=f"{role}.SETTING=VALUE",
         help=f"Change the model settings ({', '.join(ROLE_SETTINGS)}); "
-        f"default: {default}, e.g. "
+        f"default: what reader/step_settings.json of the private repository sets, else "
+        f"{DEFAULT_ROLES[role]}; e.g. "
         f"--role {role}.provider=openrouter --role {role}.model=MODEL",
     )
 
 
 def roles_with(
-    overrides: dict[str, dict], defaults: dict[str, RoleSettings] = DEFAULT_ROLES
+    overrides: dict[str, dict], roles: dict[str, RoleSettings]
 ) -> dict[str, RoleSettings]:
-    """The default roles with some settings replaced, e.g. {"rewriter": {"model": ...}}."""
-    roles = dict(defaults)
+    """`roles` with some settings replaced, e.g. {"rewriter": {"model": ...}}."""
+    roles = dict(roles)
     for role, changes in overrides.items():
         if role not in roles:
             raise Refusal(f"unknown role {role!r}; roles: {', '.join(roles)}")
@@ -217,6 +234,7 @@ class Calls:
     def _provider(self, role: str) -> Provider:
         with self._lock:
             if role not in self.providers:
+                check_price(self.roles[role].provider, self.roles[role].model)
                 self.providers[role] = self.provider_factory(self.roles[role])
             return self.providers[role]
 
@@ -243,10 +261,7 @@ class Calls:
             params["system_cache_ttl"] = system_cache_ttl
 
         def cost_of(completion: Completion) -> float:
-            cost = cost_usd(completion.model, completion.usage, completion.batch)
-            if cost is None:
-                cost = cost_usd(settings.model, completion.usage, completion.batch) or 0.0
-            return cost
+            return reply_cost(completion, settings.provider, settings.model)
 
         reply = paid_call(
             CallLog(self.directory, self.booking),

@@ -71,7 +71,11 @@ class Inputs:
     facts: Path
 
     def settings(self) -> PreparationSettings:
-        return preparation_settings()
+        """The preparation's settings with the owner's batching, read now. Raises for a file of
+        step settings that cannot be, before anything is started with it."""
+        from leveler.rewrite.step_settings import step_settings
+
+        return replace(preparation_settings(), batching=step_settings(self.private_repo).batching)
 
     def model_arguments(self) -> list[str]:
         return [
@@ -112,11 +116,17 @@ def _step(inputs: Inputs, *arguments: str) -> None:
 
 
 def do_work(inputs: Inputs, book: str, work: Work) -> None:
-    """Do `work` for source `book`; returns at once when another process does this part."""
+    """Do `work` for source `book`; returns at once when another process does this part. The step
+    settings are read once, before anything: the work calls with them and is judged by them, so a
+    file changed meanwhile, or broken, is the next check's and fails nothing here."""
     from leveler.rewrite.paid import reusing_paid_work
+    from leveler.rewrite.step_settings import holding_step_settings
 
-    settings = inputs.settings()
-    with working_on(inputs.private_repo, book, work.part, list(work.pieces)) as held:
+    with (
+        holding_step_settings(inputs.private_repo),
+        working_on(inputs.private_repo, book, work.part, list(work.pieces)) as held,
+    ):
+        settings = inputs.settings()
         if not held:
             print(f"{book}: {work.part} is being done by another process", file=sys.stderr)
             return
@@ -343,8 +353,9 @@ def _questions(inputs: Inputs, status: BookStatus, section_id: str, max_cost: fl
     from leveler.preparation.ledger import Booking
     from leveler.rewrite.library import Library
     from leveler.rewrite.loop import Context, prepare_section
-    from leveler.rewrite.prepared import PREPARED_DIR, current_fingerprint, store_preparation
-    from leveler.rewrite.roles import Calls, roles_with
+    from leveler.rewrite.prepared import PREPARED_DIR, fingerprint, store_preparation
+    from leveler.rewrite.roles import Calls
+    from leveler.rewrite.step_settings import step_settings
 
     library = Library(inputs.app_settings())
     path = library.book_path(status.book)
@@ -354,9 +365,10 @@ def _questions(inputs: Inputs, status: BookStatus, section_id: str, max_cost: fl
     run_dir = inputs.private_repo / "rewrites" / status.book / READING_RUN
     run_dir.mkdir(parents=True, exist_ok=True)
     booking = Booking(inputs.private_repo, status.book, QUESTIONS)
-    calls = Calls(roles_with({}), run_dir, SpendCeiling(max_cost), booking=booking)
+    roles = step_settings(inputs.private_repo).roles
+    calls = Calls(roles, run_dir, SpendCeiling(max_cost), booking=booking)
     preparation = prepare_section(calls, section, Context(path.parent.name, names))
-    store_preparation(run_dir / PREPARED_DIR, section, current_fingerprint(names), preparation)
+    store_preparation(run_dir / PREPARED_DIR, section, fingerprint(roles, names), preparation)
     print(f"prepared {section_id}: ${preparation.cost_usd:.3f}{calls.reuse_note()}")
 
 

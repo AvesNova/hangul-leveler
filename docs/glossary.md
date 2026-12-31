@@ -187,7 +187,7 @@ Passage:
   The cost ceiling is checked before every half as before every step.
 
 **Models, hosts and failed requests.** The passes run from role settings (`terms` and `recall`,
-`RoleSettings` in `rewrite/roles.py`, changed with `--role ROLE.SETTING=VALUE` like the rewrite
+`rewrite/step_settings.py`; for one command `--role ROLE.SETTING=VALUE`, like the rewrite
 loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at
 extra-high effort (`xhigh`, measured on the fixed test, section 5) with a 32,000-token limit, and
 `ambiguity` is as in section 3.3. Another endpoint is
@@ -594,8 +594,8 @@ sentence can use a term both ways (바다는 바다를 좋아한다: the girl, t
 **On a rewritten book.** `leveler rewrite ambiguity BOOK [--chapter N] --max-cost D` (and so
 the preparation) asks the same questions of each published section (`rewrite_ambiguity.py`),
 with the terms listed by the end of the section's source chapter. Its model is a setting, the
-`ambiguity` role (`RoleSettings` in `rewrite/roles.py`, changed with `--role ambiguity.SETTING=
-VALUE` like the rewrite loop's roles): by default the Anthropic API, `claude-haiku-5-5`,
+`ambiguity` role (`rewrite/step_settings.py`; for one command `--role ambiguity.SETTING=
+VALUE`, like the rewrite loop's roles): by default the Anthropic API, `claude-haiku-5-5`,
 thinking at high effort, 16,000 output tokens, cost from the Anthropic price table. The same
 schema goes to any provider (`output_config.format` on Anthropic, `response_format` on
 OpenRouter and other OpenAI-compatible servers), so

@@ -22,10 +22,8 @@ from pathlib import Path
 from leveler.errors import Refusal
 from leveler.stored import write_whole
 
-from .roles import Calls, RoleSettings
+from .roles import SEGMENTER, Calls
 
-SEGMENTER = "segmenter"
-DEFAULT_SEGMENTER = RoleSettings(model="claude-sonnet-5-5", max_tokens=32000)
 STRONGEST = 3
 SEGMENTER_SYSTEM = """\
 You are an editor splitting a Korean novel's chapter into reading sessions for a learner. \

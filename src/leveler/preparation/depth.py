@@ -20,6 +20,9 @@ cheapest route that still has it ready for the reader (`reader` sections ahead) 
 is already at the end of the section they are on: the reader must never wait, while the depth ahead
 may be reached a little late.
 
+The owner may set a part to go always or never in batches (`batching`, rewrite/step_settings.py):
+the route is then that one at any distance. The depths stay as they are.
+
 Per-chapter parts (term list, break ratings) are asked of the chapter of the section at their
 depth: the chapter is their smallest step.
 
@@ -34,7 +37,7 @@ import math
 from functools import cache
 
 from leveler.preparation.parts import PARTS, PREREQUISITES, RETELLING
-from leveler.preparation.settings import BATCH, DIRECT, PreparationSettings
+from leveler.preparation.settings import ALWAYS, BATCH, DIRECT, NEVER, PreparationSettings
 
 ROUTES = (BATCH, DIRECT)
 
@@ -65,7 +68,12 @@ def ahead(part: str, settings: PreparationSettings) -> int:
 
 
 def route(part: str, distance: int, settings: PreparationSettings) -> str:
-    """The route of `part` for the section `distance` after the one being read (0: that one)."""
+    """The route of `part` for the section `distance` after the one being read (0: that one): as
+    the module says, unless the owner set the part to go always or never in batches."""
+    if settings.batching[part] == ALWAYS:
+        return BATCH
+    if settings.batching[part] == NEVER:
+        return DIRECT
     spare = distance - settings.reader_sections - 1
     in_time = [
         way for way in ROUTES if _sections_of(chain_minutes(part, way, settings), settings) <= spare

@@ -408,7 +408,9 @@ def test_the_reader_opens_no_card_block(phone):
 
 def test_the_backup_holds_the_study_log_and_the_settings(phone):
     names = [path.name for path in phone.app.state.backup._log_paths]
-    assert {"study_blocks.jsonl", "study_settings.json", REFUSED_FILE} <= set(names)
+    assert {"study_blocks.jsonl", "study_settings.json", "step_settings.json", REFUSED_FILE} <= set(
+        names
+    )
     assert "word_lanes.jsonl" not in names
 
 

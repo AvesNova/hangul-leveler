@@ -17,6 +17,7 @@ from leveler.preparation.retry import (
     stop_waiting,
 )
 from leveler.preparation.settings import PreparationSettings
+from leveler.rewrite.step_settings import step_settings_path
 from private_repo import current_format_repo
 
 BOOK = "story"
@@ -277,8 +278,14 @@ def test_the_status_is_published_when_something_changed_or_while_the_reader_read
     log.write_text("ended work\n")  # a work process ended
     _until(lambda: len(published) == 2)
     time.sleep(0.1)
-    preparer.stop()
     assert len(published) == 2
+    settings = step_settings_path(repo)
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text("{}")  # the owner changed the step settings
+    _until(lambda: len(published) == 3)
+    time.sleep(0.1)
+    preparer.stop()
+    assert len(published) == 3
     reading = {BOOK: datetime.now(UTC)}  # a page was shown just now
     preparer, _ = preparer_of(repo, lambda provider: (True, None), monkeypatch)
     _, published = _thread_with(preparer, monkeypatch, [_Status()], lambda: reading)

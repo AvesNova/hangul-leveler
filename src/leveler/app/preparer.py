@@ -49,6 +49,7 @@ from leveler.preparation.retry import (
 from leveler.preparation.settings import PreparationSettings, preparation_settings
 from leveler.preparation.states import STOPPED, WAITING, BookStatus, book_status
 from leveler.preparation.work import LOG_FILE, Inputs, Start, check, start_process
+from leveler.rewrite.step_settings import step_settings_path
 
 PROBE_LOOK_SECONDS = 1.0  # how often the probe loop looks whether a probe is due: files only
 PUBLISH_SECONDS = 60.0  # how often the thread publishes the status while the reader reads
@@ -79,7 +80,7 @@ class Preparer:
             else None
         )
         if self.inputs is not None:
-            self.inputs.settings()  # settings that would keep a book waiting refuse the start
+            self.inputs.settings()  # settings that cannot be refuse the start
         self.start_work = start
         self.prober = prober
         self.page_probed: dict[str, float] = {}  # provider -> monotonic time of a page's probe
@@ -97,7 +98,9 @@ class Preparer:
 
     @property
     def settings(self) -> PreparationSettings:
-        return preparation_settings() if self.inputs is None else self.inputs.settings()
+        """The numbers of the code. The owner's step settings are read by the checks and the
+        work (`Inputs.settings`), whose faults do not end the thread."""
+        return preparation_settings()
 
     def chosen(self, last_shown: dict[str, datetime]) -> list[str]:
         """The source books prepared now; `last_shown`: book shown -> when, last."""
@@ -195,8 +198,8 @@ class Preparer:
 
     def _changes(self, last_shown: dict[str, datetime]) -> tuple:
         """What changes when the preparation of the chosen books changes, cheaply (the times of
-        their log, outcomes and ledger, and the network's states): a check, a work started or
-        ended, a failure, a payment, a probe."""
+        their log, outcomes and ledger, the step settings, and the network's states): a check, a
+        work started or ended, a failure, a payment, a changed setting, a probe."""
 
         def changed(path) -> int | None:
             try:
@@ -209,7 +212,7 @@ class Preparer:
             changed(books / book / name)
             for book in self.chosen(last_shown)
             for name in (LOG_FILE, OUTCOMES_FILE, LEDGER_FILE)
-        )
+        ) + (changed(step_settings_path(self.private_repo)),)
         network = tuple(
             (s.provider, s.tries, s.next_try, s.fault, tuple(s.books))
             for s in waiting_providers(self.private_repo)

@@ -31,6 +31,11 @@ from leveler.preparation.parts import (
 BATCH = "batch"
 DIRECT = "direct"
 
+# How a part is batched
+AUTO = "auto"
+ALWAYS = "always"
+NEVER = "never"
+
 
 @dataclass(frozen=True)
 class PartCost:
@@ -84,6 +89,9 @@ class PreparationSettings:
     reader_sections: int = 1
     reading_minutes_per_section: float = 30.0
     parts: dict[str, PartCost] = field(default_factory=_parts)
+    # part -> "auto", "always" or "never" in batches (depth.route): as the owner set them
+    # (rewrite/step_settings.py), read with the settings of a check (work.Inputs.settings)
+    batching: dict[str, str] = field(default_factory=lambda: dict.fromkeys(PARTS, AUTO))
     ceilings_usd: dict[str, float] = field(default_factory=_ceilings)
     # The retelling of a book read as written (no rewriter call: one fact check of the source
     # text, often a stored reply, and the quiz's answers; under a cent so far)

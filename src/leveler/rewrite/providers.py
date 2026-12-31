@@ -49,9 +49,6 @@ from typing import Protocol
 
 from leveler.errors import Refusal
 
-ANTHROPIC_MODELS = ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
-
-
 # US dollars per million tokens: input, output, cache read, 5-minute cache write.
 # Haiku 5.5's rate is for prompts of at most 100K tokens; a call with a longer prompt costs
 # `LONG_PROMPT_FACTOR` times as much, input and output.
@@ -70,15 +67,36 @@ LONG_PROMPT_FACTOR = 5
 BATCH_DISCOUNT = 0.5  # a Message Batches call costs half the standard price, every token kind
 
 
-def cost_usd(model: str, usage: dict[str, float], batch: bool = False) -> float | None:
+BATCH_PROVIDERS = ("anthropic", "fake")  # those with batch calls (fake: made as any call)
+BILLING_PROVIDERS = ("openrouter",)  # every reply says what it was billed (`cost_usd`)
+
+
+class NoListedPrice(Refusal):
+    """A model whose calls cannot be costed, so no spending ceiling would hold for it."""
+
+    def __init__(self, model: str):
+        super().__init__(
+            f"no price is listed for {model!r}: add it to ANTHROPIC_PRICES in "
+            "rewrite/providers.py (a model that costs nothing, with zeros)"
+        )
+
+
+def check_price(provider: str, model: str) -> None:
+    """Raises NoListedPrice unless the cost of a call to `model` of `provider` can be known: asked
+    before a call is made."""
+    if provider != "fake" and provider not in BILLING_PROVIDERS and model not in ANTHROPIC_PRICES:
+        raise NoListedPrice(model)
+
+
+def cost_usd(model: str, usage: dict[str, float], batch: bool = False) -> float:
     """The cost of one call: the provider's billed cost when reported (OpenRouter), else
     computed from Anthropic usage and `ANTHROPIC_PRICES` (`batch`: the call was served by the
-    Message Batches API, at `BATCH_DISCOUNT`); None for an unknown model."""
+    Message Batches API, at `BATCH_DISCOUNT`). Raises NoListedPrice for a model not listed."""
     if "cost_usd" in usage:
         return float(usage["cost_usd"])
     prices = ANTHROPIC_PRICES.get(model)
     if prices is None:
-        return None
+        raise NoListedPrice(model)
     input_price, output_price, read_price, write_price = prices
     long_writes = usage.get("cache_creation_1h_input_tokens", 0)
     prompt = sum(
@@ -119,6 +137,17 @@ class Completion:
     provider: str | None = None  # the host that served it (OpenRouter reports it)
     reasoning: str | None = None  # reasoning text, when the API returns it
     batch: bool = False  # served by the Message Batches API (half price: see `cost_usd`)
+
+
+def reply_cost(completion: Completion, provider: str, asked_model: str) -> float:
+    """US dollars of a reply of `provider`, by the model that answered, or by the one asked when
+    the reply names it otherwise (a dated version). The fake provider's cost nothing unless
+    they say so. Raises NoListedPrice when neither says what it cost."""
+    listed = completion.model in ANTHROPIC_PRICES
+    if provider == "fake" and not listed and "cost_usd" not in completion.usage:
+        return 0.0
+    model = completion.model if listed else asked_model
+    return cost_usd(model, completion.usage, completion.batch)
 
 
 FREE = "free"
@@ -683,13 +712,15 @@ class FakeProvider:
 
 def make_provider(name: str, model: str | None, **opts) -> Provider:
     if name == "anthropic":
+        if not model:
+            raise Refusal("--model is required for the anthropic provider")
         return AnthropicProvider(
-            model or "claude-opus-5-5",
+            model,
             max_tokens=opts.get("max_tokens") or 16000,
             effort=opts.get("effort"),
             direct_needed=opts.get("direct_needed"),
         )
-    if opts.get("direct_needed") is not None and name != "fake":
+    if opts.get("direct_needed") is not None and name not in BATCH_PROVIDERS:
         raise Refusal(f"the {name} provider has no batch calls (only anthropic does)")
     if name == "openai-compatible":
         if not model:
@@ -723,4 +754,5 @@ def make_provider(name: str, model: str | None, **opts) -> Provider:
     raise Refusal(f"unknown provider {name!r}")
 
 
-PROVIDERS = ("anthropic", "openai-compatible", "openrouter", "fake")
+# those a setting may name: all but the fake one
+PROVIDERS = ("anthropic", "openai-compatible", "openrouter")
