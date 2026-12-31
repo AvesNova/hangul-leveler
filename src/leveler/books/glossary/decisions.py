@@ -88,16 +88,6 @@ class Decisions:
                 decisions.terms.setdefault(item["sentence"], []).append(TermDecision(**fields))
         return decisions
 
-    def then(self, later: Decisions) -> Decisions:
-        """These decisions and then `later`'s: within a sentence, these apply first."""
-        merged = Decisions()
-        for name in ("readings", "terms"):
-            table = getattr(merged, name)
-            for source in (getattr(self, name), getattr(later, name)):
-                for sentence, items in source.items():
-                    table.setdefault(sentence, []).extend(items)
-        return merged
-
     @property
     def count(self) -> int:
         return sum(len(items) for table in (self.readings, self.terms) for items in table.values())

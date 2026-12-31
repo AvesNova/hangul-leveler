@@ -5,7 +5,6 @@
     <glossary dir>/<run id>/steps.jsonl  one record per step, append-only: every request and
                                          reply whole, what was accepted and dropped
     <glossary dir>/<run id>/recall.jsonl  one record per batch of the recall check, append-only
-    <glossary dir>/<run id>/ambiguity.jsonl  one record per batch of the ambiguity pass, append-only
     <glossary dir>/<run id>/calls/       every paid call of the run's passes as soon as its reply
                                          is in hand, before its step or batch is recorded
                                          (rewrite/paid.py; with prompts/ and batches.jsonl)
@@ -104,10 +103,6 @@ class RunStore:
         return self.directory / "steps.jsonl"
 
     @property
-    def ambiguity_path(self) -> Path:
-        return self.directory / "ambiguity.jsonl"
-
-    @property
     def recall_path(self) -> Path:
         return self.directory / "recall.jsonl"
 
@@ -142,13 +137,6 @@ class RunStore:
 
     def append(self, record: dict) -> None:
         append_jsonl(self.steps_path, record)
-
-    def ambiguity_records(self) -> list[dict]:
-        """The ambiguity pass's records (one per batch), in the order they were written."""
-        return read_jsonl(self.ambiguity_path)
-
-    def append_ambiguity_record(self, record: dict) -> None:
-        append_jsonl(self.ambiguity_path, record)
 
     def recall_records(self) -> list[dict]:
         """The recall check's records (one per batch asked), in the order they were written."""
@@ -298,11 +286,10 @@ def replacements(directory: Path) -> list[dict]:
 
 def run_files(book_path: Path) -> list[Path]:
     """The files the book's glossary view is made of (some may not exist): the book, the active
-    pointer, the active run's terms and ambiguity records."""
+    pointer, the active run's terms."""
     directory = glossary_dir(book_path)
     run_id = active_run(directory)
     paths = [book_path, directory / "active"]
     if run_id:
-        store = RunStore(directory / run_id)
-        paths += [store.terms_path, store.ambiguity_path]
+        paths.append(RunStore(directory / run_id).terms_path)
     return paths

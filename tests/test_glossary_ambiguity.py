@@ -31,7 +31,6 @@ from leveler.books.glossary.ambiguity_run import pending_batches, run_batch
 from leveler.books.glossary.calls import Budget
 from leveler.books.glossary.decisions import ReadingCorrection, TermDecision, sentence_key
 from leveler.books.glossary.reader import GlossaryRun, ReaderUnit, shown_units
-from leveler.books.glossary.report import format_report
 from leveler.books.glossary.rewrite_ambiguity import (
     RewriteAmbiguityRequest,
     run_rewrite_ambiguity_pass,
@@ -39,6 +38,7 @@ from leveler.books.glossary.rewrite_ambiguity import (
 from leveler.books.glossary.rewrite_view import (
     load_rewrite_glossary,
     own_ambiguity_records,
+    rewrite_ambiguity_path,
     source_chapter,
 )
 from leveler.books.glossary.store import RunStore, glossary_dir
@@ -52,6 +52,7 @@ from leveler.rewrite.providers import (
     OpenAICompatibleProvider,
 )
 from leveler.rewrite.roles import AMBIGUITY, DEFAULT_ROLES, call_params, provider_for
+from leveler.stored import append_jsonl
 from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
@@ -400,59 +401,6 @@ def test_a_cut_off_batch_is_retried_once_then_marked_failed(book, base):
     )
 
 
-def test_report_has_a_section_for_a_run_that_holds_ambiguity_records(book, base):
-    records, store = ask_batches(book, base, answering(lambda is_term: "B"), {1, 2})
-    for record in records:
-        store.append_ambiguity_record(record)
-    report = format_report(store)
-    assert "Ambiguity pass of run" in report and "items: rieul x4, homograph x1" in report
-    assert "answers: A 0, B 5, neither 0; unanswered 0" in report
-    assert "decisions: wrong_reading x4, term word x1" in report
-    assert "dropped answers: none" in report and "cut off 0" in report
-
-
-# --- the stored decisions in the reader view ------------------------------------------------
-
-S_VERB = "친구가 사는 곳."
-
-
-def ambiguity_record(*accepted):
-    """A record with the fields the report and the reader read, holding the accepted items."""
-    return {
-        "attempts": [],
-        "items": [],
-        "problems": [],
-        "choices": {},
-        "unanswered": 0,
-        "status": "ok",
-        "step": 1,
-        "batch": 1,
-        "time": "2026-01-01T00:00:00Z",
-        "chapter": 0,
-        "accepted": list(accepted),
-    }
-
-
-def test_glossary_run_loads_the_ambiguity_decisions_and_the_reader_applies_them(book, base):
-    store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    without = shown_units(S_VERB, base, GlossaryRun.load(book), 1)
-    assert "사다" in [u.resolved.lemma for u in without]
-    correction = ReadingCorrection(sentence_key(S_VERB), "사는", "살다")
-    store.append_ambiguity_record(ambiguity_record(correction.to_json()))
-    glossary = GlossaryRun.load(book)
-    assert glossary.decisions.readings == {sentence_key(S_VERB): [correction]}
-    lemmas = [u.resolved.lemma for u in shown_units(S_VERB, base, glossary, 1)]
-    assert "살다" in lemmas and "사다" not in lemmas
-
-
-def test_a_stored_word_item_that_is_no_reading_correction_is_refused(book):
-    store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    correction = ReadingCorrection(sentence_key(S_VERB), "사는", "살다")
-    store.append_ambiguity_record(ambiguity_record({**correction.to_json(), "problem": "slang"}))
-    with pytest.raises(ValueError, match="not a reading correction"):
-        GlossaryRun.load(book)
-
-
 # --- rewritten books -----------------------------------------------------------------------
 
 SKY = "그가 하늘을 보았다."
@@ -604,6 +552,32 @@ def test_the_rewrite_ambiguity_pass_asks_each_section_once_and_the_reader_applie
     activate_for_whole_book(rewritten.parent.parent / "story" / "book.md", other.run_id)
     assert own_ambiguity_records(rewritten) == []
     assert ("하늘", "proper") in shown_sky(base, load_rewrite_glossary(rewritten), 2)
+
+
+def store_decision(rewritten, accepted: dict) -> None:
+    """One ambiguity record of the rewritten book, with the fields the reader view reads."""
+    record = {"source_run": "20260101-000000-test", "accepted": [accepted]}
+    glossary_dir(rewritten).mkdir()
+    append_jsonl(rewrite_ambiguity_path(rewritten), record)
+
+
+def test_the_view_applies_a_stored_reading_correction(rewritten, base):
+    correction = ReadingCorrection(sentence_key(SKY), "보았다", "사다")
+    assert "사다" not in {
+        lemma for lemma, _ in shown_sky(base, load_rewrite_glossary(rewritten), 2)
+    }
+    store_decision(rewritten, correction.to_json())
+    view = load_rewrite_glossary(rewritten)
+    assert view.decisions.readings == {sentence_key(SKY): [correction]}
+    lemmas = {lemma for lemma, _ in shown_sky(base, view, 2)}
+    assert "사다" in lemmas and "보다" not in lemmas
+
+
+def test_a_stored_word_item_that_is_no_reading_correction_is_refused(rewritten):
+    correction = ReadingCorrection(sentence_key(SKY), "보았다", "사다")
+    store_decision(rewritten, {**correction.to_json(), "problem": "slang"})
+    with pytest.raises(ValueError, match="not a reading correction"):
+        load_rewrite_glossary(rewritten)
 
 
 def test_the_rewrite_pass_sends_effort_thinking_and_schema_and_costs_an_anthropic_reply(

@@ -44,13 +44,10 @@ def _thinking_total(attempts: list[dict]) -> str:
 
 
 def format_report(store: RunStore) -> str:
-    """The terms pass's report, then the recall check's and the ambiguity pass's when the run
-    has them."""
+    """The terms pass's report, then the recall check's when the run has one."""
     report = _terms_report(store)
     if store.recall_records():
         report += "\n\n" + format_recall_report(store)
-    if store.ambiguity_records():
-        report += "\n\n" + format_ambiguity_report(store)
     return report
 
 
@@ -87,60 +84,6 @@ def format_recall_report(store: RunStore) -> str:
             f"cost: ${_sum(attempts, 'cost_usd'):.4f} ({billed} of {len(attempts)} calls billed)",
             f"calls: {len(attempts)}; cut off {statuses['cut_off']}, "
             f"unparseable {statuses['parse_error']}, errors {statuses['error']}",
-        ]
-    )
-
-
-def format_ambiguity_report(store: RunStore) -> str:
-    """The ambiguity pass: items by kind, the answers and decisions, drops, cost, tokens."""
-    run, records = store.run(), store.ambiguity_records()
-    ambiguity = run.get("ambiguity", {})
-    attempts = [attempt for record in records for attempt in record["attempts"]]
-    failed = [
-        (record["step"], record["batch"]) for record in records if record["status"] == "failed"
-    ]
-    items = Counter(item["kind"] for record in records for item in record["items"])
-    choices = Counter()
-    for record in records:
-        choices.update(record["choices"])
-    accepted = [item for record in records for item in record["accepted"]]
-    decisions = Counter(
-        item["problem"] if item["kind"] == "word" else f"term {item['use']}" for item in accepted
-    )
-    unanswered = sum(record["unanswered"] for record in records)
-    billed = sum(attempt.get("cost_source") == "billed" for attempt in attempts)
-    statuses = Counter(attempt["status"] for attempt in attempts)
-    hosts = Counter(attempt.get("provider") or "?" for attempt in attempts if "reply" in attempt)
-    dropped = Counter(
-        problem.rsplit(": ", 1)[1] for record in records for problem in record["problems"]
-    )
-    return "\n".join(
-        [
-            f"Ambiguity pass of run {run['run_id']}: started {kst(ambiguity.get('started'))}, "
-            f"updated {kst(ambiguity.get('updated'))}",
-            f"model {ambiguity.get('model')}; settings {ambiguity.get('settings')}; "
-            f"prompt {ambiguity.get('prompt_version')}",
-            f"batches recorded: {len(records)}; failed: {len(failed)} {failed or ''}".rstrip(),
-            *([f"stopped early: {ambiguity['stopped']}"] if ambiguity.get("stopped") else []),
-            "items: "
-            + (", ".join(f"{kind} x{count}" for kind, count in items.most_common()) or "none"),
-            f"answers: A {choices['A']}, B {choices['B']}, neither {choices['neither']}; "
-            f"unanswered {unanswered}",
-            "decisions: "
-            + (", ".join(f"{name} x{count}" for name, count in decisions.most_common()) or "none"),
-            "dropped answers: "
-            + (
-                ", ".join(f"{reason} x{count}" for reason, count in dropped.most_common()) or "none"
-            ),
-            f"cost: ${_sum(attempts, 'cost_usd'):.4f} ({billed} of {len(attempts)} calls billed)",
-            f"tokens: input {_sum(attempts, 'input_tokens'):.0f} "
-            f"(cached {_sum(attempts, 'cached_input_tokens'):.0f}), "
-            f"output {_sum(attempts, 'output_tokens'):.0f} "
-            f"(thinking {_thinking_total(attempts)})",
-            f"calls: {len(attempts)}; cut off {statuses['cut_off']}, "
-            f"unparseable {statuses['parse_error']}, errors {statuses['error']}",
-            "hosts: "
-            + (", ".join(f"{host} x{count}" for host, count in hosts.most_common()) or "-"),
         ]
     )
 

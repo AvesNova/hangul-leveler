@@ -416,6 +416,17 @@ def test_a_failed_active_run_is_replaced_by_a_new_run_after_the_prompt_changed(
     assert extended.activated and active_list(directory) == ActiveList(new.terms.run_id, 2)
 
 
+def test_an_active_run_that_was_never_judged_counts_as_passed(book, base, monkeypatch):
+    """A list made before runs were judged stays the book's list after the prompt changed: no
+    new (paid) run is started to replace it."""
+    first, store = run(book, base, scripted())
+    store.write_run({k: v for k, v in store.run().items() if k != "acceptance"})
+    change_prompt(monkeypatch)
+    assert active_list(glossary_dir(book)).run_id == first.terms.run_id
+    assert run_in_progress(book, DEFAULT_STEP_CHARACTERS) == first.terms.run_id
+    assert replacement_chapter(book, DEFAULT_STEP_CHARACTERS) is None
+
+
 def test_a_replacement_stopped_before_it_was_judged_goes_on_at_its_chapter(book, base, monkeypatch):
     first, failed_store = run(book, base, scripted())
     failed_store.update_run(acceptance={**first.acceptance, "passed": False})
@@ -862,7 +873,7 @@ def test_cli_run_exits_non_zero_when_a_step_fails(book, lexicon_path, tmp_path, 
         main(["books", "glossary", "run", str(book), "--lexicon", str(lexicon_path),
               "--data-dir", str(tmp_path)])  # fmt: skip
     store = only_run(book)
-    assert store.ambiguity_records() == [] and active_run(glossary_dir(book)) is None
+    assert store.exists() and active_run(glossary_dir(book)) is None
 
 
 # --- routing and rate limits -------------------------------------------------------------
@@ -928,7 +939,7 @@ def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, ba
     first, second = "루미나크가 학교에 왔다.", "벨리니는 루미나크와 학교를 보았다."
     path.write_text(f"# 첫 장\n\n{first}\n\n# 둘째 장\n\n{second}\n", encoding="utf-8")
     store = RunStore(glossary_dir(path) / "20260101-000000-test")
-    store.create({"run_id": store.run_id})
+    store.create({"run_id": store.run_id, "settings": {"step_characters": 8000}})
     # the model listed all three only in the second chapter's step
     listed = [
         Term("루미나크", KIND_INVENTED, "a made-up thing", 2, 1, gloss="lumina"),

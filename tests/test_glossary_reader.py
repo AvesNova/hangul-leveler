@@ -22,6 +22,7 @@ from leveler.books.glossary.reader import (
     reader_step,
     shown_units,
 )
+from leveler.books.glossary.rewrite_view import rewrite_ambiguity_path
 from leveler.books.glossary.store import RunStore, glossary_dir
 from leveler.books.glossary.terms import (
     KIND_ALIAS,
@@ -31,7 +32,10 @@ from leveler.books.glossary.terms import (
     Proposal,
     TermList,
 )
+from leveler.books.rewritten import section_id
 from leveler.learner.reading_pages import page_snapshot
+from leveler.rewrite.run import write_book
+from leveler.stored import append_jsonl
 from leveler.text.analyser import READER_MODEL, shared_analyser
 from leveler.text.lexicon.krdict import KrdictIndex
 from leveler.text.lexicon.table import Entry, Lexicon
@@ -213,15 +217,26 @@ def make_run_json(run_id, settings):
     }  # fmt: skip
 
 
-def ambiguity_record(*items):
-    """An ambiguity record with the one field the reader view reads."""
-    return {"step": 1, "batch": 1, "chapter": 0, "accepted": [item.to_json() for item in items]}
+@pytest.mark.parametrize("settings", [{}, {"step_characters": None}, {"step_characters": 0}])
+def test_a_run_that_does_not_name_its_step_size_is_refused(tmp_path, settings):
+    book = tmp_path / "book.md"
+    book.write_text(f"# 장\n\n{LIVES}\n", encoding="utf-8")
+    store = RunStore(glossary_dir(book) / "20260101-000000-test")
+    store.create(make_run_json(store.run_id, settings))
+    store.write_terms(term_list((KIND_NAME, "친구", None)))
+    activate_for_whole_book(book, store.run_id)
+    with pytest.raises(ValueError, match="run.json does not name the run's step size"):
+        GlossaryRun.load(book)
 
 
 def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
-    reader, book = make_reader(
-        tmp_path, lexicon_path, text=f"# 장\n\n{LIVES} 하늘을 오색찬란한 집에 갔다.\n"
-    )
+    text = f"{LIVES} 하늘을 오색찬란한 집에 갔다."
+    reader, source = make_reader(tmp_path, lexicon_path, text=f"# 장\n\n{text}\n")
+    section = {
+        "id": section_id(0, 1, text), "title": "장", "level": "at level", "lost_facts": 0,
+        "quiz": [], "paragraphs": [text],
+    }  # fmt: skip
+    book = write_book(source.parent.parent, "book", tmp_path / "run", [section])
     title, body = reader.chapters(book)[0]
 
     def lemma_rows():
@@ -236,7 +251,7 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     place = {
         row["surface"]: (key, row) for key, row in before["layout"]["words"].items()
     }  # the first sentence's surfaces are distinct
-    after_shown = dict(book="book", version=plain_version, baseline=None)
+    after_shown = dict(book="book-rewrite", version=plain_version, baseline=None)
     after_shown.update(dict.fromkeys(_SNAPSHOT_FIELDS))
     reader.reading_log.append(
         [
@@ -249,17 +264,20 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     marked = reader.chapter_data(book, 0, title, body)
     assert marked["marks"] == sorted([place["친구"][0], place["는"][0]])
     assert marked["checks"] == [place["사"][0]]
-    # an active run: 친구 is an invented term with a gloss
-    store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    store.create(make_run_json(store.run_id, {}))
+    # an active run of the source book: 친구 is an invented term with a gloss
+    store = RunStore(glossary_dir(source) / "20260101-000000-test")
+    store.create(make_run_json(store.run_id, {"step_characters": 8000}))
     store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
-    activate_for_whole_book(book, store.run_id)
+    activate_for_whole_book(source, store.run_id)
     named_version, named = lemma_rows()
     # its gloss, then the description the list has of it (the helper's "x")
     assert named["친구"]["kind"] == "name" and named["친구"]["meanings"] == ("pal", "x")
     assert named_version == plain_version  # the same text: recorded marks stay with it
-    # an ambiguity record: the corrected lemma is shown
-    store.append_ambiguity_record(ambiguity_record(correction(LIVES, "사는", "살다")))
+    # an ambiguity record of the retold book: the corrected lemma is shown
+    accepted = [correction(LIVES, "사는", "살다").to_json()]
+    glossary_dir(book).mkdir()
+    record = {"source_run": store.run_id, "accepted": accepted}
+    append_jsonl(rewrite_ambiguity_path(book), record)
     corrected_version, corrected = lemma_rows()
     assert "살다" in corrected and "사다" not in corrected and corrected_version == named_version
     # the marks made on the first analysis are still on their words
@@ -269,30 +287,31 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
         marked["checks"],
     )
     # the stored page context resolves with the same view
-    chapter = reader.rendered_chapter("book", 0)
+    chapter = reader.rendered_chapter("book-rewrite", 0)
     layout = chapter["layout"]
-    shown = shown_page(page_snapshot(layout, 0, len(layout.groups)), chapter["units"])
+    snapshot = page_snapshot(layout, 0, len(layout.groups))
+    shown = shown_page(snapshot, chapter["units"], "book-rewrite")
     assert {u.lemma for u in reader.units_of_shown_page(shown)} >= {"살다", "친구"}
 
 
 def test_a_page_built_while_the_glossary_changes_is_not_saved_as_the_new_glossarys(
     tmp_path, lexicon_path
 ):
-    """A build that started before an ambiguity record was written saves its page under the
-    glossary it read: after a restart the page is built with the record, not served stale."""
+    """A build that started before the term list changed saves its page under the glossary it
+    read: after a restart the page is built with the new list, not served stale."""
     reader, book = make_reader(tmp_path, lexicon_path, text=f"# 장\n\n{LIVES}\n")
     title, body = reader.chapters(book)[0]
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    store.create(make_run_json(store.run_id, {}))
+    store.create(make_run_json(store.run_id, {"step_characters": 8000}))
     store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
     activate_for_whole_book(book, store.run_id)
-    text_before_the_record = reader.page_text(book, 0, title, body)
-    store.append_ambiguity_record(ambiguity_record(correction(LIVES, "사는", "살다")))
-    reader.build_page(book, 0, text_before_the_record, None)  # the build ends after the change
+    text_before_the_change = reader.page_text(book, 0, title, body)
+    store.write_terms(term_list((KIND_INVENTED, "친구", "mate")))
+    reader.build_page(book, 0, text_before_the_change, None)  # the build ends after the change
 
     restarted = create_app(reader.settings).state.reader
     words = restarted.chapter_data(book, 0, title, body)["words"].values()
-    assert "살다" in {row["lemma"] for row in words}
+    assert [row["meanings"] for row in words if row["lemma"] == "친구"] == [("mate", "x")]
 
 
 def test_two_threads_asking_for_the_glossary_at_once_get_the_same_run(tmp_path, lexicon_path):
@@ -300,7 +319,7 @@ def test_two_threads_asking_for_the_glossary_at_once_get_the_same_run(tmp_path, 
     the same stamp would make a page just built look like a page of another text."""
     reader, book = make_reader(tmp_path, lexicon_path, text=f"# 장\n\n{LIVES}\n")
     store = RunStore(glossary_dir(book) / "20260101-000000-test")
-    store.create(make_run_json(store.run_id, {}))
+    store.create(make_run_json(store.run_id, {"step_characters": 8000}))
     store.write_terms(term_list((KIND_INVENTED, "친구", "pal")))
     activate_for_whole_book(book, store.run_id)
     # Both loads would meet here if two could run at once; one alone gives up waiting.

@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from leveler.books.annotation.steps import last_chapter
+from leveler.books.annotation.steps import DEFAULT_STEP_CHARACTERS, last_chapter
 from leveler.books.glossary.listing import (
     RecallModel,
     list_book_terms,
@@ -40,7 +40,13 @@ def write_active_run(
     chapter `through_chapter` (default: the book's last), made from the book's present text."""
     directory = glossary_dir(book_path)
     store = RunStore(directory / "20260101-000000-test")
-    store.create({"run_id": store.run_id, "book_sha256": book_text_sha256(book_path)})
+    store.create(
+        {
+            "run_id": store.run_id,
+            "book_sha256": book_text_sha256(book_path),
+            "settings": {"step_characters": DEFAULT_STEP_CHARACTERS},
+        }
+    )
     store.write_terms(TermList([Term(term, kind, "a test term", 1, 0) for term in terms]))
     if through_chapter is None:
         activate_for_whole_book(book_path, store.run_id)

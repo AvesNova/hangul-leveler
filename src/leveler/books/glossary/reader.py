@@ -26,7 +26,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from leveler.books.annotation.steps import (
-    DEFAULT_STEP_CHARACTERS,
     TITLE_BLOCK,
     Step,
     book_steps,
@@ -85,8 +84,9 @@ class ChapterBeyondList(LookupError):
 
 @dataclass(eq=False)  # compared by identity: a reloaded run is a new glossary (cache keys)
 class GlossaryRun:
-    """A book's active glossary run: the term list, the ambiguity pass's decisions and where
-    each reader block lies in the run's steps."""
+    """A book's active glossary run: the term list, the ambiguity pass's decisions (only a
+    rewritten book's view has any, `rewrite_view.py`) and where each reader block lies in the
+    run's steps."""
 
     terms: TermList
     decisions: Decisions = field(default_factory=Decisions)
@@ -200,21 +200,19 @@ class GlossaryRun:
 
     @classmethod
     def load(cls, book_path: Path) -> GlossaryRun | None:
-        """The book's active run, or None without one (or before its first terms step)."""
+        """The book's active run, or None without one (or before its first terms step). A run
+        whose `run.json` does not name its step size raises: with another size its step numbers
+        would name other passages, and a term would apply from the wrong place."""
         directory = glossary_dir(book_path)
         active = active_list(directory)
         store = RunStore(directory / active.run_id) if active else None
         if store is None or not store.terms_path.is_file():
             return None
         characters = store.run().get("settings", {}).get("step_characters")
-        steps = book_steps(
-            normalise(book_path.read_text(encoding="utf-8")), characters or DEFAULT_STEP_CHARACTERS
-        )
-        loaded = cls(
-            store.terms(),
-            Decisions.from_records(store.ambiguity_records()),
-            accepted_through_chapter=active.through_chapter,
-        )
+        if not characters:
+            raise ValueError(f"{store.run_path} does not name the run's step size")
+        steps = book_steps(normalise(book_path.read_text(encoding="utf-8")), characters)
+        loaded = cls(store.terms(), accepted_through_chapter=active.through_chapter)
         for step in steps:
             for piece in step.pieces:
                 if piece.block != TITLE_BLOCK:

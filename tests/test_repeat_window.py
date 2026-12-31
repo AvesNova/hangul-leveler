@@ -187,7 +187,7 @@ def test_the_rewrite_loop_reads_the_terms_listed_by_the_end_of_a_sections_chapte
     settings = _settings(tmp_path, lexicon_path)
     source, _ = _write_rewrite(settings, SCHOOL)
     store = RunStore(glossary_dir(source) / "20260101-000000-test")
-    store.create({"run_id": store.run_id})
+    store.create({"run_id": store.run_id, "settings": {"step_characters": 8000}})
     terms = TermList()
     terms.fold([Proposal(KIND_NAME, "학교", "a made-up name")], 2, 1)  # listed in chapter 1
     store.write_terms(terms)
@@ -219,7 +219,7 @@ def test_a_chapter_beyond_the_books_list_is_refused_except_for_counting_the_book
     settings = _settings(tmp_path, lexicon_path)
     source, rewrite = _write_rewrite(settings, SCHOOL)
     store = RunStore(glossary_dir(source) / "20260101-000000-test")
-    store.create({"run_id": store.run_id})
+    store.create({"run_id": store.run_id, "settings": {"step_characters": 8000}})
     terms = TermList()
     terms.fold([Proposal(KIND_NAME, "학교", "a made-up name")], 1, 0)
     store.write_terms(terms)

@@ -481,7 +481,7 @@ def test_a_listed_invented_term_keeps_its_gloss_in_the_record_and_on_the_page(
     reader = reader_with_dictionary(tmp_path, lexicon_path)
     path = plain_book(reader, "루미나크가 눈을 보았다.")
     store = RunStore(glossary_dir(path) / "20260101-000000-test")
-    store.create({"run_id": store.run_id})
+    store.create({"run_id": store.run_id, "settings": {"step_characters": 8000}})
     term = Term("루미나크", TERM_INVENTED, "lights the market", 1, 0, gloss="glow moth")
     store.write_terms(TermList([term]))
     activate_for_whole_book(path, store.run_id)

@@ -8,11 +8,13 @@ from functools import lru_cache
 from threading import Event
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
 from leveler.app.reader import FROM_DISK, revision
+from leveler.app.section_quiz import SectionRating, SectionRatings
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
@@ -454,7 +456,7 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     answered = client.get(url).json()["quiz"]["answered"]
     assert answered == {"0": {"choice": "C", "key": "C", "id": "a2"}}
 
-    # "How was it?": asked once, a retry is logged once, an old three-way rating still counts
+    # "How was it?": asked once, a retry is logged once, a line of another form is refused
     assert client.get(url).json()["quiz"]["rated"] is False
     rating = {"id": "r1", "ease": 4, "enjoyment": 5, "time": "2026-12-16T12:00:00Z"}
     assert client.post(f"{url}/rating", json=rating).json() == {"ease": 4, "enjoyment": 5}
@@ -464,10 +466,55 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     logged = [json.loads(line) for line in ratings.read_text().splitlines()]
     assert [(line["id"], line["ease"], line["enjoyment"]) for line in logged] == [("r1", 4, 5)]
     assert client.get(url).json()["quiz"]["rated"] is True
-    old_line = {"id": "r0", "time": "2026-12-13T12:00:00+00:00", "book": "story-rewrite"}
-    old_line |= {"chapter": 0, "section": "ch00-s01-x", "rating": "ok"}
-    ratings.write_text(json.dumps(old_line) + "\n", encoding="utf-8")
-    assert client.get(url).json()["quiz"]["rated"] is True
+    with ratings.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(OLD_RATING) + "\n")
+    with pytest.raises(ValueError, match="section_ratings.jsonl, line 2: not a rating"):
+        client.get(url)
+
+
+OLD_RATING = {
+    "id": "r0", "time": "2026-12-13T12:00:00+00:00", "book": "story-rewrite", "chapter": 0,
+    "section": "ch00-s01-x", "rating": "ok",
+}  # fmt: skip
+PRESENT_RATING = {
+    **{name: value for name, value in OLD_RATING.items() if name != "rating"},
+    "ease": 4, "enjoyment": 5,
+}  # fmt: skip
+
+
+def without(field: str) -> dict:
+    return {name: value for name, value in PRESENT_RATING.items() if name != field}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        OLD_RATING,
+        *(without(field) for field in PRESENT_RATING),
+        {**PRESENT_RATING, "rating": "ok"},  # both forms at once
+        {**PRESENT_RATING, "ease": 6},
+        {**PRESENT_RATING, "enjoyment": 0},
+        {**PRESENT_RATING, "ease": None},
+        {**PRESENT_RATING, "ease": "4"},
+        {**PRESENT_RATING, "enjoyment": 4.0},
+        [],
+    ],
+)
+def test_a_rating_line_of_any_form_but_the_present_one_is_refused(tmp_path, line):
+    log = tmp_path / "section_ratings.jsonl"
+    log.write_text(json.dumps(PRESENT_RATING) + "\n", encoding="utf-8")
+    ratings = SectionRatings(log)
+    assert ratings.rated("story-rewrite", "ch00-s01-x")
+    assert not ratings.rated("story-rewrite", "ch00-s02-x")
+    assert not ratings.rated("other-rewrite", "ch00-s01-x")
+    log.write_text(f"{json.dumps(PRESENT_RATING)}\n{json.dumps(line)}\n", encoding="utf-8")
+    stored = log.read_bytes()
+    with pytest.raises(ValueError, match="section_ratings.jsonl, line 2: not a rating"):
+        ratings.rated("story-rewrite", "ch00-s01-x")
+    new = SectionRating(id="r9", ease=3, enjoyment=3, time="2026-12-16T12:00:00Z")
+    with pytest.raises(ValueError, match="line 2: not a rating"):
+        ratings.record("story-rewrite", 0, "ch00-s01-x", new)
+    assert log.read_bytes() == stored
 
 
 def test_stored_marks_go_to_the_units_that_now_hold_their_positions():

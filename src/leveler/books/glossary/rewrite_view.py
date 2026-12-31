@@ -5,7 +5,7 @@ rewritten section (reader chapter i is section i of `rewrite.json`) reads the te
 to the end of its source chapter, the chapter in its section id (`ch03-s02-...`), as the
 rewriter's prompts list them: a term the book introduces later is ordinary text until then.
 The decisions are the rewrite's own ambiguity pass's (`rewrite_ambiguity.py`, for the source
-run in use), then the source run's, which reach the sentences a rewrite left unchanged.
+run in use).
 
 What a tap on a term tells of it (`GlossaryRun.description`) is held back further: a section
 shows what the list said at the last of its steps that ends at or before the end of the part of
@@ -154,10 +154,9 @@ def load_rewrite_glossary(book_path: Path) -> GlossaryRun | None:
     source = GlossaryRun.load(source_path) if source_path else None
     if source is None:
         return None
-    own = Decisions.from_records(own_ambiguity_records(book_path))
     view = GlossaryRun(
         source.terms,
-        own.then(source.decisions),
+        Decisions.from_records(own_ambiguity_records(book_path)),
         first_use=source.first_use,
         descriptions=source.descriptions,
         described_through_text={},

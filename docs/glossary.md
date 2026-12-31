@@ -522,10 +522,6 @@ prompt, version `glossary-v0-ambiguity`, strict schema, user message), `ambiguit
 (parse and answer handling), `ambiguity_run.py` (the batches), `rewrite_ambiguity.py` (the pass
 over a book's published sections).
 
-A run's own `ambiguity.jsonl`, of questions asked about the original text, is still read where
-there is one: its decisions apply to the original text's sentences, and the run report has a
-section on it. No command writes one.
-
 **Why flagged words only.** The analyser misreads ㄹ-irregular verbs: it shows 사는 as 사다 when
 it is 살다, or 파는 as 파다 when it is 팔다. A model that reads whole pieces of the text for
 misread words misses them with reasoning off. Low reasoning finds them, but over whole pieces it
@@ -620,9 +616,6 @@ Thinking is adaptive (the model decides whether to think), and the errors follow
 did not think, so a run should watch the share of calls with reasoning tokens. 0 errors against
 1 in 278 does not separate the default from DeepSeek.
 
-**Report:** items by kind, answers (A, B, neither, unanswered), decisions, dropped answers by
-reason, cost, tokens, cut-offs and hosts.
-
 **Evidence** (section 5): in the pilot novel, ㄹ-pair flags occur in 4.7% of sentences and
 homograph flags in about 0.3%. On 42 flagged items, low reasoning with 7 items per call answered
 every pair right in every window tried, at about 100 to 200 reasoning tokens and 0.006¢ per item,
@@ -633,13 +626,13 @@ was a homograph, and the labels are one annotator's.
 
 `reader.shown_units` is the one reader view; code in `reader.py`.
 
-- **Application:** the decisions are read when the list is loaded: for a book's published sections, those of
-  its own `glossary/ambiguity.jsonl` made with the source book's active run, then the source
-  run's. Decisions are stored by the sentence's text and applied to that written word in that sentence only,
-  never spread. A reading correction shows the decided lemma in place of the analyser's; a
-  homograph decision `use: word` shows the term's written word as ordinary text. Corrected units
-  are resolved in the lexicon again, so they keep an entry and rank for scoring. A written word
-  that is a name stays a name.
+- **Application:** the decisions are read when the list is loaded for a book's published sections:
+  those of its own `glossary/ambiguity.jsonl` made with the source book's active run. The source
+  book's own text has none. Decisions are stored by the sentence's text and applied to that
+  written word in that sentence only, never spread. A reading correction shows the decided lemma
+  in place of the analyser's; a homograph decision `use: word` shows the term's written word as
+  ordinary text. Corrected units are resolved in the lexicon again, so they keep an entry and rank
+  for scoring. A written word that is a name stays a name.
 - **Consumers:** the ambiguity pass's items (`reader_step`), the app's chapter view and the
   re-resolution of stored page contexts all call `shown_units`. With an active run the app
   shows names and invented terms (a tap shows gloss and description), the ambiguity pass's

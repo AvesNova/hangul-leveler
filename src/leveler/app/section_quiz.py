@@ -11,8 +11,7 @@ The latest answer to a question counts.
 Before the questions the reader is asked once "How was it?": how easy the section was and
 how much they enjoyed it, each from 1 to 5, asked at its end so that reading itself is not
 interrupted. Ratings go to `reader/section_ratings.jsonl` (id, time, book, chapter, section,
-ease, enjoyment); the latest counts. Lines from before 2026-12-16 have one `rating` (easy, ok
-or hard) instead of the two numbers.
+ease, enjoyment: `LoggedRating`); the latest counts, and a line of any other form raises.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Lock
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 LETTERS = "ABCDE"
 
@@ -45,6 +44,16 @@ class SectionRating(BaseModel):
     time: datetime
 
 
+class LoggedRating(SectionRating):
+    """A line of the ratings log: exactly these fields, the two numbers as whole numbers."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    book: str
+    chapter: int = Field(ge=0)
+    section: str
+
+
 class SectionRatings:
     """How each section read, as the reader rated it at its end."""
 
@@ -52,17 +61,24 @@ class SectionRatings:
         self.log = log
         self.lock = Lock()
 
-    def _records(self) -> list[dict]:
+    def _records(self) -> list[LoggedRating]:
         if not self.log.is_file():
             return []
+        records = []
         lines = self.log.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
+        for number, line in enumerate(lines, start=1):
+            if line.strip():
+                try:
+                    records.append(LoggedRating.model_validate_json(line))
+                except ValidationError as error:
+                    raise ValueError(f"{self.log}, line {number}: not a rating: {error}") from None
+        return records
 
     def rated(self, book: str, section: str) -> bool:
-        """Whether the section has been rated (in either the old or the present form)."""
+        """Whether the section has been rated."""
         with self.lock:
             records = self._records()
-        return any(r["book"] == book and r["section"] == section for r in records)
+        return any(r.book == book and r.section == section for r in records)
 
     def record(self, book: str, chapter: int, section: str, rating: SectionRating) -> None:
         """Log one rating (once per id)."""
@@ -76,7 +92,7 @@ class SectionRatings:
             "enjoyment": rating.enjoyment,
         }
         with self.lock:
-            if any(r["id"] == rating.id for r in self._records()):
+            if any(r.id == rating.id for r in self._records()):
                 return
             self.log.parent.mkdir(parents=True, exist_ok=True)
             with self.log.open("a", encoding="utf-8") as file:
