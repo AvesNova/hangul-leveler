@@ -1,4 +1,4 @@
-# Glossary V0
+# Glossary
 
 ## 1. What it is
 
@@ -56,15 +56,10 @@ list holds everything before it.
 
 **Output format: constrained JSON.** The reply is a JSON object with decoding constrained to the
 schema below (OpenRouter `response_format` `json_schema` with `strict`, plus `require_parameters`
-so only hosts that enforce it are used; Anthropic `output_config.format`). Measured on the pilot
-steps against delimited lines, headed sections and unconstrained JSON (2 runs each, DeepSeek V4.1
-Flash at low reasoning and Claude Haiku 5.5 without thinking):
-- **Zero malformed output.** Haiku without thinking wrote 8–14 lines of reasoning per run into the
-  text formats ("… no wait, skip"); JSON has no place for them.
-- **Fewer DeepSeek thinking tokens:** about 21,000 per 4 steps, against 25,700 for lines and
-  29,400 for sections.
-- **Equal or better coverage**, and the lowest cost for DeepSeek.
-- JSON keys cost about 300 more answer tokens than lines per 4 steps, which is negligible.
+so only hosts that enforce it are used; Anthropic `output_config.format`).
+Constrained JSON was chosen over delimited lines, headed sections and unconstrained JSON because no
+reply was malformed and Haiku without thinking wrote its reasoning into the text formats
+(2026-12-09).
 
 ```json
 {"type": "object", "additionalProperties": false,
@@ -189,7 +184,7 @@ Passage:
 **Models, hosts and failed requests.** The passes run from role settings (`terms` and `recall`,
 `rewrite/step_settings.py`; for one command `--role ROLE.SETTING=VALUE`, like the rewrite
 loop's roles): by default the Anthropic API, `claude-haiku-5-5`. The terms pass thinks at
-extra-high effort (`xhigh`, measured on the fixed test, section 5) with a 32,000-token limit, and
+extra-high effort (`xhigh`, section 5) with a 32,000-token limit, and
 `ambiguity` is as in section 3.3. Another endpoint is
 `--role terms.provider=openrouter --role terms.model=MODEL` (`run` takes `terms.*` and
 `recall.*`; `leveler rewrite ambiguity` takes `ambiguity.*`). The commands do not route by host
@@ -198,9 +193,6 @@ or precision: on OpenRouter a call goes to any eligible host.
   the command ends with the kind of the failure, and run again it goes on where it stopped.
   `books glossary run` and the preparation then reuse every reply paid for. The preparation decides when to try again
   (docs/preparation.md).
-- **A fixed test, rerun on any change** (model, settings, prompt) and monthly: the pilot's
-  first four steps, scored against the reference terms (a few cents a run). A new model is
-  adopted only if it scores as well.
 - **Monitoring on every run:** per step, the host, thinking tokens, cost and time, and over the
   run the retried steps and terms per 1,000 characters, so drift shows in the run report.
 
@@ -280,110 +272,13 @@ words stand in the whole book (`rewrite/plan.py`, `SectionScorer.for_counting`) 
 chapters beyond the list with the list so far, so a name not yet listed is counted as a word
 there. Those counts are corrected when the list reaches the chapter.
 
-The limit of 30 is a tripwire for a list that failed grossly, not a measure of a good one.
-Measured on four novels (2026-12-25, with the reader's analyser, as the command judges), uses of
-recurring unexplained words per 10,000 content words:
-
-| Novel (content words) | With its list | With no list |
-|---|---|---|
-| 34,000 | 9.6 | 268 |
-| 50,000 | 6.4 | 143 |
-| 139,000 | 12.4 (another list of the same text: 16.4) | 524 |
-| 181,000 | 6.5 | 523 |
-
-A list removes 95 to 99 percent of them. What is left is mostly ordinary words the dictionary
-lacks (loanwords, forms of address) and inflected forms the analyser misreads beside a listed
-term. One missed term of moderate frequency passes (100 uses in the 139,000-word novel is 7 per
-10,000); the recall check below is what looks at each of those. Four books are few: the limit
-says "this is far outside anything seen", and no more.
-
-**Acceptance through a chapter, shown on the four novels (2026-12-25, no model call).** Each
-novel's complete list was cut at chapter C as chapter-by-chapter making would have left it: the
-items the terms pass listed in chapters 0 to C, then the recall check through C, simulated (a
-form it would ask about gets the verdict `name` when the complete list reads that form as a
-name, else `word`; so every form asked has a verdict). C counts from 0. One counted thing is one
-written use of a recurring unexplained word in chapters 0 to C; in brackets the uses before the
-recall check. The 139,000-word novel is measured with its list of the present text (the list its
-readers use was made from an earlier text and cannot be cut by the present chapters).
-
-| Novel (content words, chapters) | C | Content words in chapters 0 to C | Uses (before recall) | Per 10,000 content words | Uses allowed | Accepted |
-|---|---|---|---|---|---|---|
-| 34,000, 15 | 1 | 231 | 0 (0) | 0.0 | 30 | yes |
-| | 3 | 7,808 | 4 (4) | 5.1 | 30 | yes |
-| | 5 | 13,696 | 11 (11) | 8.0 | 41.1 | yes |
-| | 14 (last) | 34,262 | 32 (32) | 9.3 | 102.8 | yes |
-| 50,000, 39 | 1 | 828 | 0 (0) | 0.0 | 30 | yes |
-| | 3 | 2,218 | 1 (1) | 4.5 | 30 | yes |
-| | 5 | 5,624 | 5 (5) | 8.9 | 30 | yes |
-| | 38 (last) | 50,228 | 32 (32) | 6.4 | 150.7 | yes |
-| 139,000, 42 | 1 | 3,411 | 0 (0) | 0.0 | 30 | yes |
-| | 3 | 8,595 | 7 (16) | 8.1 | 30 | yes |
-| | 5 | 17,168 | 11 (11) | 6.4 | 51.5 | yes |
-| | 41 (last) | 138,100 | 226 (226) | 16.4 | 414.3 | yes |
-| 181,000, 43 | 1 | 6,772 | 1 (2) | 1.5 | 30 | yes |
-| | 3 | 15,841 | 2 (2) | 1.3 | 47.5 | yes |
-| | 5 | 22,731 | 6 (6) | 2.6 | 68.2 | yes |
-| | 42 (last) | 181,004 | 117 (117) | 6.5 | 543.0 | yes |
-
-Every prefix of every novel is accepted, at every C and not only those shown (139 prefixes). The
-highest rate at any C with 10,000 content words or more is 10.3, 10.2, 16.4 and 8.6 per 10,000;
-the most uses in a prefix shorter than that is 4, 5, 7 and 1, where 30 are allowed. The share
-alone, without the floor, would have accepted these prefixes too; the floor is there because the
-share of a short text swings on a use or two (7 uses, as one novel has at C = 3, would be 32 per
-10,000 in the 2,218 content words another has there). The limits were not tuned on these lists:
-they are good lists, and all the table shows is that the rule does not stop a good list early.
-
-**What the recall check asks when a list is made by chapters** (the same simulation): 9, 7, 19
-and 20 forms over the whole book, in 6, 6, 8 and 13 calls (most extensions by a chapter ask
-nothing); 0, 0, 5 and 4 of the forms were names the terms pass listed only later, which the
-check now lists at their first use. Asked once at the end, the 139,000-word novel's check was
-one call of 14 forms.
-
-**What a margin buys** (measured, not fixed in code). The reader reads a block with the terms
-that apply up to its step, and a term that is no dictionary word applies from its first use, so
-a term listed late changes how earlier chapters are read. If a list is cut at chapter C + m
-(margin m), how many word positions of chapters 0 to C are read differently than with the
-complete list? One position is one tappable unit of the complete list's reading; it is different
-when the cut list gives no unit with the same span, dictionary form and kind there.
-
-| Novel | C | Positions in chapters 0 to C | Different at m = 0 | m = 1 | m = 2 | m = 3 |
-|---|---|---|---|---|---|---|
-| 34,000 | 1 | 490 | 0 | 0 | 0 | 0 |
-| | 3 | 17,639 | 1 (0.006%) | 1 | 1 | 1 |
-| | 5 | 31,199 | 5 (0.016%) | 5 | 4 | 0 |
-| | 7 (middle) | 48,334 | 4 (0.008%) | 0 | 0 | 0 |
-| 50,000 | 1, 3, 5, 19 | 1,886 to 60,671 | 0 | 0 | 0 | 0 |
-| 139,000 | 1 | 8,006 | 0 | 0 | 0 | 0 |
-| | 3 | 20,492 | 2 (0.010%) | 2 | 2 | 2 |
-| | 5 | 41,442 | 5 (0.012%) | 5 | 5 | 5 |
-| | 20 (middle) | 166,082 | 67 (0.040%) | 67 | 67 | 67 |
-| 181,000 | 1 | 15,725 | 5 (0.032%) | 5 | 5 | 5 |
-| | 3 | 36,979 | 7 (0.019%) | 7 | 7 | 7 |
-| | 5 | 53,225 | 12 (0.023%) | 9 | 9 | 9 |
-| | 21 (middle) | 220,263 | 89 (0.040%) | 89 | 87 | 87 |
-
-(The cut lists are those of the simulation above, recall check included. Cut without it, the
-differences at m = 0 are 11 at C = 3 of the 139,000-word novel and 14 and 20 at C = 3 and 5 of
-the 181,000-word one; the other cells are the same or within one.) Over every C, at most 0.05
-percent of the positions differ at any margin, except the first chapter alone of one novel (4 of
-1,736). With no list at all 2.6 to 4.1 percent differ (13,560 of 330,803 in the 139,000-word
-novel). A margin of one to three chapters buys almost nothing, because the terms that change an
-earlier reading are listed four or more chapters after their first use (7, 6, 21 and 64 such
-terms in the four lists, against 8, 3, 10 and 17 listed one to three chapters after it). Whether
-those few positions matter for a section that is already published is a question for the states
-of a prepared section, not for the list.
-
-**What making a list by chapters costs.** The terms pass asks the same steps with the same list
-so far, so its cost is the same: the 139,000-word novel's run was 110 calls, 0.513 dollars,
-0.0122 dollars a chapter. The recall check is asked up to once per extension in place of once:
-8 calls for 19 forms where the one call for 14 forms cost 0.0013 dollars (1,672 input and 2,084
-output tokens). At that call's cost per call that is at most 0.011 dollars for the book, or
-0.0125 dollars a chapter in all against 0.0122 (2 percent more, one cent a book); by its tokens
-per form, about 0.003 dollars. One small paid run (2026-12-25, same model, prompt and settings)
-made that novel's list through chapter 1 and then extended it to chapter 2: 6 terms calls, 0.0326
-dollars (the earlier run's same 6 steps: 0.0279; the model wrote more output this time), and one
-recall call for 2 forms, 0.0005 dollars; 0.0110 dollars a chapter over these three chapters. The
-extension asked only the new chapter's 2 steps and left the first 4 records as they were.
+The limit of 30 is a tripwire for a list that failed grossly, not a measure of a good one: four
+novels had 6 to 16 such uses per 10,000 content words with their lists and 143 to 524 with none
+(2026-12-25). What is left with a list is mostly ordinary words the dictionary lacks (loanwords,
+forms of address) and inflected forms the analyser misreads beside a listed term. One missed term of
+moderate frequency passes; the recall check below is what looks at each of those. The rule does not
+stop a good list early: cut at any chapter, each of the four lists was accepted (139 cuts,
+2026-12-25).
 
 **A run's identity.** A run is one text of a book cut into steps of one size: `book_sha256` and
 `settings.step_characters` in `run.json`. Those two fix which passage a step number names, so a
@@ -404,8 +299,10 @@ names one).
 step is done, and the rewriter needs the terms of a chapter before it starts it. The chapters a
 run has listed are those whose steps, and every earlier step, have a successful record
 (`steps.listed_through_chapter`); a list is used through the last of them it is accepted
-through. There is no margin of chapters in code: the caller chooses `--through-chapter`. What a
-margin would buy is measured above.
+through. There is no margin of chapters in code, the caller chooses `--through-chapter`: a list that
+stops at a chapter reads at most 0.05 percent of the word positions up to there differently from the
+complete list, with or without one to three chapters more (four novels, the first chapter alone of
+one excepted; 2026-12-25).
 
 #### Recall check
 
@@ -465,14 +362,8 @@ Limits:
 - `word` and `form` verdicts are recorded but change nothing the reader sees: a name the model
   calls a `word` stays unlisted, and only the rate limit of acceptance sees it.
 
-First run on a whole novel (2026-12-25, the 139,000-word novel, a list of 436 terms made by the
-terms pass with Haiku 5.5): 14 forms asked in one call (2,100 output tokens, 0.13 cents); 13
-judged `word` and 1 `form`, none a name or an invented word, so nothing was added. The words
-were loanwords and forms of address the dictionary lacks (one of them written 100 times),
-polite set phrases and a sound word; reading the sentences, the verdicts fit the definitions.
-On that list the check confirmed the terms pass and repaired nothing. What it does not settle
-is what the reader should do with a frequent word the dictionary lacks. It is not a term; where
-such a word gets its meaning is an open question.
+A frequent word the dictionary lacks is judged `word` and is not a term; where such a word gets its
+meaning is an open question.
 
 ### 3.2 Code
 
@@ -525,9 +416,9 @@ over a book's published sections).
 **Why flagged words only.** The analyser misreads ㄹ-irregular verbs: it shows 사는 as 사다 when
 it is 살다, or 파는 as 파다 when it is 팔다. A model that reads whole pieces of the text for
 misread words misses them with reasoning off. Low reasoning finds them, but over whole pieces it
-walks through every sentence: about 20 times the cost, and a piece hit the 16,000-token cap in
-every run (section 5). Sending only the pieces that hold a flag would not help either: ㄹ flags
-fall in 83% of pieces. So the ambiguity pass asks the question only where the code finds it: the
+walks through every sentence, at about 20 times the cost (section 5). Sending only the pieces that
+hold a flag would not help either: ㄹ flags fell in 83% of the pieces of the pilot novel
+(2026-12-09). So the ambiguity pass asks the question only where the code finds it: the
 flagged words, each with its sentence and a little context.
 
 **Flags.** Each flag becomes one item with two choices; A is what the reader shows now.
@@ -599,28 +490,10 @@ OpenRouter and other OpenAI-compatible servers), so
 code changes. Every record of the rewritten book's `glossary/ambiguity.jsonl` carries
 the role settings used.
 
-The default's effort is measured (2026-12-19, the 278 flagged items of the 17 published rewrite
-sections in 46 batches; errors judged by one reader on the items where any setting differed,
-shown shuffled without the models' names; an error every setting shares is invisible):
-
-| Setting | Calls that thought | Agrees with DeepSeek low | Judged errors | Cost per section |
-|---|---|---|---|---|
-| DeepSeek, reasoning low (section 5's setting, `--role ambiguity.provider=openrouter`) | 46 | – | 1 | $0.0010 |
-| Haiku 5.5, thinking, low | 3 | 246 | 25 | $0.0005 |
-| Haiku 5.5, thinking, medium | 42 | 274 | 3 | $0.0009 |
-| **Haiku 5.5, thinking, high (the default)** | 46 | 277 | 0 | $0.0011 |
-| Haiku 5.5, no thinking, answers spelt out | 0 | 242 | 23 | $0.0007 |
-| Sonnet 5.5, thinking, low | 0 | 277 | 0 | $0.0113 |
-
-Thinking is adaptive (the model decides whether to think), and the errors follow the calls that
-did not think, so a run should watch the share of calls with reasoning tokens. 0 errors against
-1 in 278 does not separate the default from DeepSeek.
-
-**Evidence** (section 5): in the pilot novel, ㄹ-pair flags occur in 4.7% of sentences and
-homograph flags in about 0.3%. On 42 flagged items, low reasoning with 7 items per call answered
-every pair right in every window tried, at about 100 to 200 reasoning tokens and 0.006¢ per item,
-with no cut-offs. Estimated cost: about 2¢ per novel. Weaknesses: the items were easy, only one
-was a homograph, and the labels are one annotator's.
+High effort is the default because it made no judged error in 278 flagged items, against 25 at low
+effort and 3 at medium (2026-12-19). Thinking is adaptive (the model decides whether to think), and
+the errors follow the calls that did not think, so a run should watch the share of calls with
+reasoning tokens.
 
 ### 3.4 Reader view
 
@@ -673,10 +546,11 @@ N`).
 - **The words call:** every content word is listed with its dictionary form and written form;
   a word whose spelling and exact word class leave several distinct words (dictionary entries
   under different headwords of the standard dictionary, `text/lexicon/words.py`) has them lettered
-  under it, each with up to six equivalents and the start of its definition. The reply gives
+  under it, each with every equivalent and the start of each entry's definition. The reply gives
   the meaning here, the letter, and only where the listing is wrong a `dictionary_form` or a
   `kind` (`name`, `invented`, `part`). Up to two more rounds
-  (`meanings.ROUNDS`) ask again what was skipped, could not be read or is still open. The
+  (`meanings.ROUNDS`) ask again what was skipped, could not be read or is still open (a lettered
+  word without a valid letter). The
   instructions take the reading language and the explaining language as inputs and name no kind of book.
 - **Rules applied by code,** each decision counted in the record's `counts`:
   a letter settles the word; no letter leaves the most basic word, marked `default` (it is
@@ -694,118 +568,19 @@ N`).
   (`Reader.units_of_shown_page`). A text without a record (a draft, a section not ready) is analysed by
   code: every word the most basic word of its spelling, no meanings in context.
 
-## 5. Evaluation
+## 5. Settings and what was measured
 
-- **Trial:** the terms pass alone on the first four steps of the pilot novel, with
-  DeepSeek V4.1 Flash and Claude Haiku 5.5, each with thinking at low and off. Measured:
-  - thinking tokens per call, cut-offs, cost;
-  - the lists, compared with every name and invented term the runs of glossary-4 (the earlier, candidate-based glossary) on the same steps
-    found (their union, a noisy reference): what each finds that the other doesn't.
-- **Trial result, five runs** of the chosen setting (DeepSeek V4.1 Flash, low reasoning,
-  constrained JSON; every call was served by one fp4 host), coverage counted
-  as occurrences of the reference terms (338 in four steps,
-  excluding two split-name fragments):
-
-  | | Mean | Range |
-  |---|---|---|
-  | Occurrences covered | 335 | 331–338 |
-  | Terms listed | 42 | 38–45 |
-  | Thinking tokens per 4 steps | 22,600 | 19,000–29,000 |
-  | Largest call | 9,800 thinking tokens | no cut-offs |
-  | Cost per 4 steps | 0.52¢ | about 4–5¢ for a 28-step novel (the list grows) |
-
-  Every miss was a term with one or two occurrences (book and dream titles, a product name, a
-  one-off name). A step lost to rate limits cost one occurrence: later steps found the other
-  names again.
-- **Precision, fp8 against fp4:** five more runs routed to fp8 hosts only, with fallbacks among
-  them (six different hosts answered):
-
-  | | fp4 (one host) | fp8 (any fp8 host) |
-  |---|---|---|
-  | Occurrences covered | 335 (331–338) | 335 (333–338) |
-  | Terms listed | 42 (38–45) | 43 (41–47) |
-  | Thinking tokens per 4 steps | 22,600 | 29,400 (one call cut off at 16,000, retried) |
-  | Answer tokens per 4 steps | 1,600 | 2,400 |
-  | Cost per 4 steps | 0.52¢ | 1.46¢ |
-  | Rate-limit waits | 14 in 5 runs | none |
-  | Median call | 52 s | 55 s |
-
-  Coverage is the same within run-to-run noise. fp8 costs about 2.8 times as much (higher prices
-  and more tokens), about 10¢ for a novel, still far inside the budget, and with several eligible
-  hosts it was never rate-limited.
-- **Claude Haiku 5.5 on the fixed test (2026-12-25).** The pilot's first four steps through the
-  Anthropic API, thinking on, constrained JSON, against the three stored DeepSeek V4.1 Flash runs
-  of the same steps (low reasoning, fp8). The reference here is every term of the glossary-4 (the earlier, candidate-based glossary)
-  runs, 370 occurrences; 28 of them (two fragments of split names) are listed by no run and are
-  left out, which leaves 342. Missed occurrences of the 342:
-
-  | Setting | Runs | Missed occurrences | Terms listed | Output tokens per 4 steps | Cost per 4 steps |
-  |---|---|---|---|---|---|
-  | DeepSeek, low reasoning | 3 | 6, 5, 0 | 41, 52, 55 | 30,000–59,000 | 1.3–3.3¢ |
-  | Haiku, medium effort | 2 | 10, 9 | 39, 35 | 5,300–6,700 | 0.6¢ |
-  | Haiku, high effort | 3 | 6, 7, 7 | 36, 36, 39 | 11,600–12,400 | 0.9¢ |
-  | **Haiku, extra-high effort (the default)** | 2 | 4, 5 | 44, 43 | 23,600–24,600 | 1.5¢ |
-
-  Every miss at high and extra-high effort is a term that occurs once in the four steps; at medium
-  one run missed a term with four occurrences. The misses fall as the effort rises, and at
-  extra-high effort Haiku is inside the range of the DeepSeek runs, at about the same cost. No
-  call was cut off (limit 32,000 tokens). Two or three runs a setting is little: the order of
-  the three efforts is the finding, not the single counts.
-- **General wording against novel wording (2026-12-26).** `glossary-v0-terms-4` and
-  `glossary-recall-2` name no kind of book; `glossary-v0-terms-3` and `glossary-recall-1` said
-  "novel" and "the story's world". Haiku 5.5 at the default settings. On the fixed test:
-
-  | Prompt | Runs | Missed occurrences of the 342 | Terms listed | Cost per 4 steps |
-  |---|---|---|---|---|
-  | terms-3 (two runs of 2026-12-25, two new) | 4 | 4, 5, 3, 6 | 44, 43, 48, 40 | 1.5–1.8¢ |
-  | terms-4 | 3 | 3, 3, 5 | 43, 42, 41 | 1.6–1.8¢ |
-
-  Two lists differ by 8.1 terms on average (listed by one only) when the prompts differ and by 7.7
-  when the prompt is the same. On the first five chapters of a collection of short stories, two
-  runs each: 40 and 41 terms against 41 and 39; 6.5 terms differ between prompts, 5.5 between
-  runs of one prompt. The recall check, asked the same 14 forms three times with each prompt,
-  changed its verdict on one form, once with each prompt. So no difference beyond the run-to-run
-  noise; the samples are too small to rule out a small one. Not tested: non-fiction, and the
-  rule for a listed name used again for someone else (no name in these chapters is).
-- **Reasoning off against low reasoning on whole pieces.** The model was sent pieces of about
-  1,500 characters, each sentence with the forms the reader shows for it, and asked to list the
-  words shown wrongly. The first 4 steps of the pilot novel, the 17 pieces without a homograph,
-  3 runs each (DeepSeek V4.1 Flash, fp8):
-
-  | | Reasoning off | Low reasoning |
-  |---|---|---|
-  | Corrections kept per run | 22–29 | 17–22 |
-  | Dropped per run | 56–59 | 10–12 |
-  | Pieces failed at the 16k cap | 0 per run | 1 per run |
-  | Cost | 0.5–0.7¢ | 10–13¢ |
-  | Median call | 2 s | ~70 s |
-
-  Low reasoning alone found ㄹ-irregular misreadings: a verb shown as a non-verb syllable, 살다
-  shown as 사다, 팔다 shown as 파다, plus a few others. Reasoning off alone found words split
-  into syllables and other splits. Hence the ㄹ question is asked with reasoning, and only
-  where the code flags it.
-- **How often the flags occur** (the whole pilot novel: 5,557 sentences, 132 pieces, 28 steps):
-  ㄹ-pair flags in 259 sentences (4.7%), but in 110 of 132 pieces (83%): routing whole pieces to
-  reasoning would cost almost as much as reasoning everywhere. Homograph flags in about 0.3% of
-  sentences.
-- **Context window of an ambiguity item.** 42 flagged items (41 ㄹ, 1 homograph), low reasoning,
-  7 items per call, 2 runs each, so 84 answers per window. The analyser was wrong on 7 of the 41.
-
-  | Window | Right | "neither" answers | Reasoning tokens per item | Cost | Cut off |
-  |---|---|---|---|---|---|
-  | Sentence alone | 82 | 2 | 151 | 0.63¢ | 0 |
-  | 1 before + 1 after | 84 | 0 | 128 | 0.71¢ | 0 |
-  | 2 before | 81 | 3 | 200 | 1.01¢ | 0 |
-  | 2 before + 1 after | 84 | 0 | 97 | 0.53¢ | 0 |
-  | Page (15 + 15) | 83 | 1 | 84 | 1.56¢ | 0 |
-
-  Every "neither" answer named a compound verb (a verb plus 가다, 보다 or 버리다), which is
-  arguably right; no window picked the wrong member of a pair. Two sentences before and one
-  after was the cheapest of the windows that tied, and is the one used. Estimated cost: about 2¢
-  per novel. Weaknesses: the items were easy, only one was a homograph, and the labels are one
-  annotator's.
-- **Then:** the stress test, rescored for the new outputs; references and native-speaker
-  adjudication on real book text, with occurrence-weighted accuracy as the main number.
+- **Terms pass, extra-high effort:** on the first four steps of the pilot novel Claude Haiku 5.5
+  missed 4 and 5 of 342 occurrences of the reference terms, against 6 to 7 at high effort and 9 to
+  10 at medium (2026-12-25).
+- **Prompts that name no kind of book:** the terms and recall prompts list the same as their earlier
+  wording for novels, within the noise between runs (2026-12-26); non-fiction was not tested.
+- **The ㄹ question only for flagged words, with reasoning:** over whole pieces of text, only the
+  runs with reasoning found the ㄹ-irregular misreadings, at about 20 times the cost of those without
+  (2026-12-09).
+- **Context of an ambiguity item, 2 sentences before and 1 after:** all 84 answers were right, and it
+  was the cheapest window of those that tied (2026-12-09). The items were easy, only one was a
+  homograph, and the labels are one annotator's.
 
 ## 6. Open questions
 

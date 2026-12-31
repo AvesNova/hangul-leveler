@@ -86,9 +86,7 @@ of the pipeline.
 
 `books/<book>/preparation.json` (`preparation/books.py`): `reading` (`retold` or `as_written`)
 and `wanted` (prepared without being asked). `leveler books add` takes `--reading` with no
-default and marks the book wanted; `leveler books wanted SLUG yes|no` changes the mark. Data
-format 9 gave every stored source book its choice: retold when its `-rewrite` copy exists, else
-as written; only the pilot book wanted.
+default and marks the book wanted; `leveler books wanted SLUG yes|no` changes the mark.
 
 Both readings go through the same pipeline into the reader's book `books/<book>-rewrite/` (the
 name is kept for both): cut into sections, questions, ambiguity answers, per-word record, the
@@ -103,12 +101,11 @@ section has its quiz and its level like any other. On a three-chapter invented s
 eojeol) the three retellings asked four small calls in all ($0.0007); the whole preparation of
 the three sections cost $0.063.
 
-**The old chapter-by-chapter reading.** Before this, a book read as written was read straight
-from `books/<book>/book.md`, one chapter a page. That view is gone: only a reader's book of the
-pipeline (`rewrite.json` names its source) is listed in the library, in the reading and the dev
-view, and has its chapters and quizzes served (`states.offered_sections`: any other
-stored book offers none, so no link leads to it). Kept, unchanged, for the learner's evidence
-replay (every page shown is resolved back to its units, `Reader.units_of_shown_page`): the book's
+**Which books are listed.** Only a reader's book of the pipeline (`rewrite.json` names its
+source) is listed in the library, in the reading and the dev view, and has its chapters and quizzes
+served (`states.offered_sections`: any other stored book offers none, so no link leads to it). Some
+source books were once read directly from `books/<book>/book.md`. Kept for the learner's evidence
+replay of those pages (every page shown is resolved back to its units, `Reader.units_of_shown_page`): the book's
 entry and text, its per-chapter records under `books/<book>/words/`, its `preparation.json`
 (as written, not wanted, so it is never re-cut or prepared) and its reading events (still
 accepted from a page left open). A page whose record is gone or of another text is resolved by
@@ -204,10 +201,9 @@ A part is started for a section at most `ahead(part)` sections after the one bei
 section `d` after it is made by batch (half price, no time limit) unless the reader would wait.
 The staggering falls out: the questions go one section deeper than the retelling (8 against 7),
 the chapter parts are asked of the chapter of the section at their depth (an uncut chapter
-counts as the sections its length makes). With today's numbers this is what the constants it
-replaced decided (`SECTIONS_AHEAD` 7, `DIRECT_WITHIN_SECTIONS` 2): the retelling up to 7
-sections ahead and directly within 2, the questions up to 8 and directly within 3; the ambiguity
-answers and records are direct within 2 (they were within 1: fractions of a cent, and safer).
+counts as the sections its length makes). With the present numbers the retelling is
+made up to 7 sections ahead and directly within 2, the questions up to 8 and directly within 3; the
+ambiguity answers and records are direct within 2.
 The learner model's view of how far ahead the book is written (`rolling_origin.SECTIONS_AHEAD`)
 is `ahead(retelling)`, 7.
 
@@ -265,8 +261,7 @@ with it: $1 plus $0.20 per prepared section (`book_base_usd`, `book_usd_per_sect
 published (its retelling done) or, of a book read as written, published with its per-word record
 (its retelling costs a cent or less); experiments are not counted. The pilot book at 33 sections
 had spent $4.70 of its $7.60. What
-was spent comes from the ledgers, plus the possibly paid failures. These replace milestone 1's
-rule of at most 3 paid stale records per run.
+was spent comes from the ledgers, plus the possibly paid failures.
 
 **Settings that fit together** (`settings.check_settings`). A piece starts only when its whole
 ceiling fits in the money left, so settings alone could keep a new book waiting for ever (a
@@ -408,7 +403,5 @@ Known and left as is: the reuse digest of a glossary attempt covers its provider
 and schema, not its effort or output limit, so a run started again with only those changed
 reuses the earlier replies.
 
-Data format 8 seeded each book's ledger from the logs written before it (queued is null there).
-Data format 10 added the thinking tokens (`reasoning_tokens`; null where the reply did not report
-them, as in every Anthropic call booked before it) and made them null instead of 0 in the glossary
-attempts of those calls.
+In the oldest ledger lines `queued` is null (they were made from the raw logs), and `reasoning_tokens`
+is null where the reply did not report them.

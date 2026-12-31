@@ -1,11 +1,10 @@
 # hangul-leveler
 
-A deterministic scorer for Korean text against one learner's vocabulary. Given
-a text and a model of which words the learner knows, it reports what share of
-the content words are known (coverage), which words are unknown, and how
-coverage changes with vocabulary size. It is the first part of a tool that will
-rewrite Korean novels down to a learner's level. Later it will check those
-rewrites.
+Retells Korean books section by section at one learner's level, so that they can be read with
+enjoyment. A web app holds the reader, a vocabulary quiz and flashcards; every answer and every tap
+in the reader feeds a model of which words the learner knows. That model plans and checks the
+retelling, and scores any Korean text: what share of its content words are known (coverage) and
+which are not.
 
 Design and status: [`docs/SPEC.md`](docs/SPEC.md). Notes for coding agents: [`CLAUDE.md`](CLAUDE.md).
 
@@ -45,8 +44,7 @@ The data directory defaults to `data/` in the checkout; set `LEVELER_DATA_DIR` t
 leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
 leveler lexicon headwords STANDARD KRDICT   # which Standard dictionary headword each entry is
-leveler names FILE > FILE.names          # propose a names list; edit it by hand
-leveler score FILE --names FILE.names    # coverage, lookups (all, and first-time only), unknowns, validity
+leveler score FILE --names names.txt     # coverage, lookups (all, and first-time only), unknowns, validity
 leveler books add BOOK.epub --book-language ko --reading-language ko --explaining-language en --reading retold
                                          # add a book (epub or Markdown): text, chapters, quality check, record; no model call (docs/intake.md)
 leveler books wanted SLUG yes|no         # whether the server prepares the book without being asked
@@ -74,7 +72,7 @@ the app with `leveler app --tailscale`, which runs it) and open the HTTPS addres
 prints. To have the server started at login and started again whenever it ends, install the
 systemd user unit `tools/hangul-leveler.service` (its first lines say how). Pages: home, the
 quiz (a `general` and a developer `validation` quiz type, each with 20 / 40 / 80 words or a
-number of your choice) and results (estimate with its 90% range, answer
+number of your choice), the reader, the study blocks and results (estimate with its 90% range, answer
 counts, θ by rank, answers by rank band, out-of-fold calibration; tap near a dot to see its word). Pages
 and charts follow the phone's light or dark setting. The installed app stays
 upright when the phone is turned (the manifest's `orientation`); a page in a browser tab turns
@@ -121,8 +119,8 @@ Every item, here and in the vocabulary quiz, is the same one or two screens:
   key 1 is its first button and keys 2, 3 and 4 its second, each under the answer of the same
   key. A key is a tap on its button, so the 600 ms hold for keys too.
 
-Every command takes `--json`. `FILE` may be
-`-` to read from stdin.
+`lexicon match-report`, `score`, `explain` and `prepare status` take `--json`. The `FILE` of `score`
+may be `-` to read from stdin.
 
 ### Study blocks
 
@@ -241,9 +239,9 @@ uv run leveler study replay BLOCK_ID  # make the choices of a block again and co
 
 ## How a text is scored
 
-The scorer places a rewrite at a level (below, at, above or far above the learner's) and may
-become an RL reward, so every rule below is written to close a way of getting high coverage
-without a good rewrite. Each rule is documented again where it lives.
+The scorer places a rewrite at a level (below, at, above or far above the learner's), so every rule
+below is written to close a way of getting high coverage without a good rewrite. Each rule is
+documented again where it lives.
 
 1. **Clean up** (`text/names.py`). The text is NFC-normalised (decomposed Hangul
    would otherwise analyse as unknown proper nouns) and zero-width characters
@@ -254,8 +252,7 @@ without a good rewrite. Each rule is documented again where it lives.
    matched as a whole string at the start of an eojeol before Kiwi runs and
    forced to one token, so Kiwi cannot split an invented word into real ones
    (숨돌 is not 숨 + 돌) and every occurrence is treated alike. Particles and
-   endings may follow it. `leveler names FILE` proposes a list (what Kiwi tags
-   NNP and nouns outside the lexicon, occurring twice or more) for you to edit.
+   endings may follow it. For a book the list is its term list (docs/glossary.md).
 3. **Analyse** (`text/analyser.py`). [Kiwi](https://github.com/bab2min/kiwipiepy) splits
    the text into morphemes. The analyser groups them into *lexical units*, which
    use the same dictionary form as the word lists:
@@ -348,8 +345,9 @@ and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3).
 - **Three classes** (`learner/class_model.py`): each word is unknown, learning or known. The
   features give the class probabilities (an ordered logit); every answer (first tap, self-grade)
   is evidence with its own probabilities per class, estimated by EM, and
-  made-up words (always unknown) anchor the guessing rates. θ is the chance of a "knew"
-  self-grade, averaged over the word's class probabilities. The model is fitted to the quiz
+  made-up words (always unknown) anchor the guessing rates. θ is the chance of the
+  answer Know and then Match (the older three buttons), averaged over the word's class
+  probabilities. The model is fitted to the quiz
   answers (a real word's answers after the first one that showed its meaning are left out), and
   `leveler learner check` scores it on held-out words (`learner/model_checks.py`).
 - **Item generation** for the quiz: made-up words (`learner/made_up_words.py`, one jamo
@@ -395,11 +393,6 @@ Credit: 한국어기초사전 and 표준국어대사전, 국립국어원 (Nation
 under the same licence, separately from this code's.
 
 ## Rewriting
-
-The live shared continuous learner uses quiz answers and completed reading encounters. Reader
-chapter data includes the expected number of lookups and rates by paragraph. Text scoring and
-rewrite plans use the reading forecast. General quiz selection uses the bare-quiz forecast and
-its uncertainty. The results page retains the three-class quiz baseline diagnostics.
 
 `leveler rewrite` retells a book section by section at the learner's level with an LLM. Code plans
 the vocabulary, checks every attempt and decides the next step; the model only writes. The loop,

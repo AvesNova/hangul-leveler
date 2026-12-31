@@ -29,8 +29,7 @@ list, the retelling) is made afterwards, a chapter at a time (docs/glossary.md).
      count upwards by one through it, the first stands before any text of the chapter (images
      may come first), there are two or more (or one that continues the count of the part
      before), and the pieces between them are chapter-sized (median at least 500 eojeol). Each
-     number then starts a chapter `<part title> – <n>`. This was a per-book script a person ran
-     with the pattern typed (`number_chapters.py`); it is a rule now, and numbered sub-sections
+     number then starts a chapter `<part title> – <n>`. Numbered sub-sections
      of a short story (a few dozen to a few hundred eojeol) are left alone.
    - *Stretches too long to be a chapter.* A book whose chapters cannot be found is not
      refused. A chapter longer than 12,000 eojeol (a whole book under one heading, a part with
@@ -85,7 +84,6 @@ the stored text, so the same novel from another edition or file is another text.
 
 ## What is not here
 
-A screen to upload a book, starting the first paid step, states of a book's parts, and cost
-records across the pipeline are later work. Splitting one file that holds a whole series into
-books was done by a per-series script; there is no rule for it, and such a file is refused
-(`unsupported file`).
+There is no screen to upload a book. There is no rule for splitting one file that holds a whole
+series into books. The paid steps, the states of a book's parts and the cost records are in
+[docs/preparation.md](preparation.md).
