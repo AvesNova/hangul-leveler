@@ -11,7 +11,8 @@ the stop reason, so every attempt can be logged and costed.
                      `direct_needed` callable it calls through the Message Batches API at half
                      price and calls directly only while that callable says so. A batch
                      submitted by a process that was stopped is collected by the next one
-                     (`BatchSlot`).
+                     (`BatchSlot`). It is also the one `BatchProvider`: many requests that do
+                     not depend on each other as one batch (rewrite/paid_batch.py).
   openai-compatible  POST {base_url}/chat/completions with urllib; for Ollama,
                      LM Studio, llama.cpp server, vLLM ... Optional key from
                      OPENAI_API_KEY
@@ -45,7 +46,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol
+from datetime import datetime
+from typing import Protocol, runtime_checkable
 
 from leveler.errors import Refusal
 
@@ -198,10 +200,60 @@ class Provider(Protocol):
     def complete(self, system: str, messages: list[dict], **params) -> Completion: ...
 
 
+@dataclass(frozen=True)
+class BatchRequest:
+    """One request of a batch; `id` is its own in the batch and comes back with its result."""
+
+    id: str  # 1 to 64 letters, digits, hyphens and underscores
+    system: str
+    messages: list[dict]
+    params: dict  # as `Provider.complete` takes them
+
+
+@dataclass(frozen=True)
+class BatchState:
+    """A batch as its provider reports it."""
+
+    id: str
+    created: datetime
+    ended: bool
+    results_gone: bool  # archived: its results can no longer be read (29 days after `created`)
+    counts: dict[str, int]  # requests by state; all are `processing` until the whole batch ended
+
+    @property
+    def size(self) -> int:
+        return sum(self.counts.values())
+
+
+@runtime_checkable
+class BatchProvider(Protocol):
+    """A provider that takes many independent requests as one batch, at `BATCH_DISCOUNT`."""
+
+    name: str
+    model: str
+    sleep: Callable[[float], None]
+
+    def submit_batch(self, requests: list[BatchRequest]) -> str:
+        """Send the batch, which commits its cost; its id."""
+
+    def batch_state(self, batch_id: str) -> BatchState: ...
+
+    def batch_results(self, batch_id: str) -> list[tuple[str, Completion | str]]:
+        """Of a batch that ended, each result with its request's id, in any order: the reply (its
+        `request_id` is the batch's id), or why there is none (`errored: ...`, `expired`,
+        `canceled`), which costs nothing."""
+
+    def batches_since(self, time: datetime) -> list[BatchState]:
+        """The account's batches created at `time` or later."""
+
+
 # --- anthropic ---------------------------------------------------------------
 
 
 BATCH_POLL_SECONDS = 10
+# What one batch may hold (platform.claude.com, "Batch processing").
+BATCH_MAX_REQUESTS = 100_000
+BATCH_MAX_BYTES = 256_000_000
 
 
 # The error types of an `error` event in a streamed reply that are worth trying again.
@@ -370,11 +422,7 @@ class AnthropicProvider:
             if batch_id is None:
                 if self.direct_needed():
                     return self._complete_directly(kwargs, note)
-                batch_id = _sending(
-                    lambda: self.client.messages.batches.create(
-                        requests=[{"custom_id": "call", "params": kwargs}]
-                    )
-                ).id
+                batch_id = self._submit([{"custom_id": "call", "params": kwargs}])
                 slot.submitted(batch_id)
                 cancelled = self._wait_for_end(batch_id)
                 outcome = self._only_result(batch_id)
@@ -404,6 +452,40 @@ class AnthropicProvider:
                 raise ProviderError(f"batch {batch_id} ended as {outcome.type}", FREE)
             batch_id = None  # expired unprocessed after a day: the same request again
 
+    def _submit(self, requests: list[dict]) -> str:
+        return _sending(lambda: self.client.messages.batches.create(requests=requests)).id
+
+    def _results(self, batch_id: str) -> list:
+        return self._asking(lambda: list(self.client.messages.batches.results(batch_id)))
+
+    def submit_batch(self, requests: list[BatchRequest]) -> str:
+        return self._submit(
+            [
+                {"custom_id": r.id, "params": self.request(r.system, r.messages, **r.params)}
+                for r in requests
+            ]
+        )
+
+    def batch_state(self, batch_id: str) -> BatchState:
+        return batch_state_of(self._asking(lambda: self.client.messages.batches.retrieve(batch_id)))
+
+    def batch_results(self, batch_id: str) -> list[tuple[str, Completion | str]]:
+        return [
+            (entry.custom_id, _reply_or_reason(entry.result, batch_id))
+            for entry in self._results(batch_id)
+        ]
+
+    def batches_since(self, time: datetime) -> list[BatchState]:
+        def listed() -> list[BatchState]:
+            states = []
+            for batch in self.client.messages.batches.list(limit=100):  # the newest first
+                if batch.created_at < time:
+                    break
+                states.append(batch_state_of(batch))
+            return states
+
+        return self._asking(listed)
+
     def _wait_for_end(self, batch_id: str) -> bool:
         """Poll until the batch has ended; cancel it as soon as a direct call is needed.
         Returns whether it was cancelled."""
@@ -419,7 +501,7 @@ class AnthropicProvider:
 
     def _only_result(self, batch_id: str):
         """The result of the batch's one request."""
-        entries = self._asking(lambda: list(self.client.messages.batches.results(batch_id)))
+        entries = self._results(batch_id)
         if len(entries) != 1:
             raise ProviderError(f"batch {batch_id} has {len(entries)} results", PERMANENT)
         return entries[0].result
@@ -434,6 +516,29 @@ class AnthropicProvider:
             if failure is None:
                 raise
             raise failure from error
+
+
+def batch_state_of(batch) -> BatchState:
+    """The SDK's `MessageBatch` as a BatchState."""
+    counts = batch.request_counts
+    return BatchState(
+        id=batch.id,
+        created=batch.created_at,
+        ended=batch.processing_status == "ended",
+        results_gone=batch.archived_at is not None,
+        counts={
+            state: getattr(counts, state)
+            for state in ("processing", "succeeded", "errored", "expired", "canceled")
+        },
+    )
+
+
+def _reply_or_reason(result, batch_id: str) -> Completion | str:
+    if result.type == "succeeded":
+        return completion_of(result.message, batch_id, batch=True)
+    if result.type == "errored":
+        return f"errored: {result.error.error.type}: {result.error.error.message}"
+    return result.type
 
 
 # The events of a streamed reply that show the model had begun its content (a block, thinking

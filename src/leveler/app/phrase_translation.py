@@ -10,29 +10,42 @@ gives each later phrase its neighbour's English. The same call is then made once
 second reply that is not whole its phrases are reported and stay without English, and a later run
 asks them again.
 
-No whole reply on disk is paid for again. `paid.paid_call` writes the request and the raw reply to
+The calls go out in rounds, each one batch at half price (`rewrite/paid_batch.py`): all the calls
+that are left, or as many as the ceiling allows when each costs the most a call can. The next round
+has the rest, sized by what was really spent, and the second asks of the round before. A model
+setting whose provider has no batches is refused: there is one way of sending.
+
+No whole reply is paid for again. `PaidBatches` writes the raw replies to
 `glosses/phrase_english/calls/` before anything here looks at them, and what is stored is worked out
 from that log alone (`LoggedAnswers`): a run first takes from it every answer the store does not
 have, by the line that was asked, whatever call the line was in and whatever stopped the run that
-paid for it. Only answers made with the same prompt and the same settings count. Two things are paid
-for again: a call whose reply was not whole is asked again; and a request that failed after it may
-have been billed, or whose process was killed while it was under way, left nothing on disk, so the
-next run asks it again (at most one call each time)."""
+paid for it. Only answers made with the same prompt and the same settings count. A run that is
+stopped leaves its batch, and the next one collects it before it asks anything, for the words it was
+sent for: its cost counts against the ceiling of the run that collects it. Paid for again is a call
+whose reply was not whole."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from leveler.app.phrase_prompt import PHRASE_PROMPT, PHRASE_PROMPT_VERSION, PHRASE_REPLY_SCHEMA
 from leveler.app.word_fronts import WordFronts
 from leveler.books.glossary.calls import Budget, CostCeilingReached
 from leveler.rewrite.paid import CALLS_DIRECTORY, calls_path, request_digest
-from leveler.rewrite.providers import POSSIBLY_PAID, Provider, ProviderError, cost_usd
-from leveler.rewrite.roles import PHRASE_TRANSLATOR, Calls, ReplyCutOff, RoleSettings
+from leveler.rewrite.paid_batch import BatchResultsGone, Collected, PaidBatches
+from leveler.rewrite.providers import (
+    BATCH_MAX_BYTES,
+    BATCH_MAX_REQUESTS,
+    Provider,
+    ProviderError,
+    cost_usd,
+)
+from leveler.rewrite.roles import PHRASE_TRANSLATOR, RoleSettings, provider_for
 from leveler.stored import FoldedLog, read_jsonl
 from leveler.study.fronts import Phrase
 
@@ -42,7 +55,7 @@ SEPARATOR = " | "
 
 # Measured with Haiku 5.5 at high effort on 400 phrases, 150 a call: for the estimate only.
 INPUT_TOKENS_PER_PHRASE, OUTPUT_TOKENS_PER_PHRASE = 46, 82
-PROMPT_TOKENS = 1_429  # read from the cache by every call but the first
+PROMPT_TOKENS = 1_429
 
 
 @dataclass(frozen=True)
@@ -101,10 +114,7 @@ class LoggedAnswers:
     def take(self, record: dict) -> None:
         if record["system"] != PHRASE_PROMPT_VERSION or record["settings"] != self.settings:
             return
-        lines = {}
-        for asked in record["messages"][0]["content"].split("\n"):
-            number, _, line = asked.partition(SEPARATOR)
-            lines[int(number)] = line
+        lines = _lines_asked(record["messages"])
         for number, english in (checked_reply(record["reply"], lines.keys()) or {}).items():
             self.by_line.setdefault(lines[number], Answer(english, record))
 
@@ -117,11 +127,20 @@ class Work:
     words_with_phrases: int
     translated: int
     answered: list[PhraseToTranslate]  # in the call log and not in the store: they cost nothing
+    under_way: int  # in a batch that was sent, or may have been, and is not collected
     calls: list[list[PhraseToTranslate]]
 
     @property
     def to_translate(self) -> int:
         return sum(len(call) for call in self.calls)
+
+
+@dataclass(frozen=True)
+class Call:
+    number: int  # in the run, from 1
+    phrases: list[PhraseToTranslate]
+    request: str  # its digest
+    again: SecondAsk | None = None  # set when this is its second ask
 
 
 @dataclass
@@ -147,7 +166,9 @@ class Outcome:
     from_log: int = 0  # how many of them were paid for by an earlier run
     unanswered: list[PhraseToTranslate] = field(default_factory=list)  # asked, without an answer
     not_asked: int = 0
+    under_way: int = 0  # in the batch the run left behind
     replies: int = 0
+    failures: list[str] = field(default_factory=list)  # why a request got no reply, one each
     second_asks: list[SecondAsk] = field(default_factory=list)
     spent: float = 0.0
     stopped: str | None = None  # why the run ended before its last call
@@ -169,13 +190,19 @@ class PhraseTranslation:
         fronts: WordFronts,
         settings: RoleSettings,
         label: str,
-        provider_factory: Callable[[RoleSettings], Provider] | None = None,
+        provider_factory: Callable[[RoleSettings], Provider] = provider_for,
+        tell: Callable[[str], None] = lambda line: None,
     ) -> None:
         self.fronts, self.settings, self.label = fronts, settings, label
-        self.provider_factory = provider_factory
+        self.tell = tell
         self.directory = fronts.reader.settings.private_repo / CALLS_FOLDER
-        path = calls_path(self.directory, label)
-        self.log = FoldedLog(path, lambda: self._answers_of_other_files(path), LoggedAnswers.take)
+        self.batches = PaidBatches(self.directory, provider_factory, tell)
+        self.log = self._read_log()
+
+    def _read_log(self) -> FoldedLog[LoggedAnswers]:
+        """The answers in the call log; only what is added to this run's own file is seen later."""
+        path = calls_path(self.directory, self.label)
+        return FoldedLog(path, lambda: self._answers_of_other_files(path), LoggedAnswers.take)
 
     def _answers_of_other_files(self, own: Path) -> LoggedAnswers:
         answers = LoggedAnswers(asdict(self.settings))
@@ -188,8 +215,9 @@ class PhraseTranslation:
     def work(self, words: Iterable[str]) -> Work:
         words = sorted(set(words))
         answers = self.log.current().by_line
+        sent = self._lines_under_way()
         answered, left = [], {}
-        translated = with_phrases = 0
+        translated = with_phrases = under_way = 0
         for word in words:
             phrases = self.fronts.phrases(word)
             with_phrases += bool(phrases)
@@ -200,108 +228,188 @@ class PhraseTranslation:
                 asked = PhraseToTranslate(word, phrase, phrase_line(self.fronts, word, phrase))
                 if asked.line in answers:
                     answered.append(asked)
+                elif asked.line in sent:
+                    under_way += 1
                 else:
                     left.setdefault(word, []).append(asked)
         order = mixed(left)
         calls = [order[at : at + PHRASES_PER_CALL] for at in range(0, len(order), PHRASES_PER_CALL)]
-        return Work(len(words), with_phrases, translated, answered, calls)
+        return Work(len(words), with_phrases, translated, answered, under_way, calls)
+
+    def _lines_under_way(self) -> set[str]:
+        batch = self.batches.open
+        if batch is None or batch.system != PHRASE_PROMPT_VERSION:
+            return set()
+        if batch.settings != asdict(self.settings):
+            return set()
+        return {line for asked in batch.calls.values() for line in _lines_asked(asked).values()}
 
     def estimated_cost(self, work: Work) -> float:
-        """US dollars by the tokens measured in the test."""
+        """US dollars by the tokens measured in the test, at the batch price. The calls of a batch
+        run side by side and may each write the prompt to the cache: it is counted as written."""
         return sum(
             cost_usd(
                 self.settings.model,
                 {
                     "input_tokens": len(call) * INPUT_TOKENS_PER_PHRASE,
                     "output_tokens": len(call) * OUTPUT_TOKENS_PER_PHRASE,
-                    "cache_read_input_tokens": PROMPT_TOKENS,
+                    "cache_creation_input_tokens": PROMPT_TOKENS,
                 },
+                batch=True,
             )
             for call in work.calls
         )
 
-    def most_a_call_can_cost(self, work: Work) -> float:
-        """US dollars of the dearest call: a token for every byte sent and 1,000 more, all written
-        to the cache, and a reply up to the limit. Raises NoListedPrice for a model without a
-        price: no ceiling would hold before its first call."""
+    def _largest_call_bytes(self, work: Work) -> int:
         fixed = len((PHRASE_PROMPT + json.dumps(PHRASE_REPLY_SCHEMA)).encode()) + 1_000
-        longest = max((len(_message(call).encode()) for call in work.calls), default=0)
+        return fixed + max((len(_message(call).encode()) for call in work.calls), default=0)
+
+    def most_a_call_can_cost(self, work: Work) -> float:
+        """US dollars of the dearest call at the batch price: a token for every byte sent and 1,000
+        more, all written to the cache, and a reply up to the limit. Raises NoListedPrice for a
+        model without a price: no ceiling would hold."""
         usage = {
-            "cache_creation_input_tokens": fixed + longest,
+            "cache_creation_input_tokens": self._largest_call_bytes(work),
             "output_tokens": self.settings.max_tokens,
         }
-        return cost_usd(self.settings.model, usage)
+        return cost_usd(self.settings.model, usage, batch=True)
 
-    def run(
-        self, work: Work, max_cost: float, tell: Callable[[str], None] = lambda line: None
-    ) -> Outcome:
-        """Make the calls of `work`, one after another, and store each one's answers before the
-        next. No call is made that could take the run's spending over `max_cost`; that, and a
-        request that failed, end the run with what it has. Only one process at a time may run."""
-        budget = Budget(max_cost, largest_call=self.most_a_call_can_cost(work))
-        calls = Calls(
-            {PHRASE_TRANSLATOR: self.settings}, self.directory, budget, self.provider_factory
-        )
-        outcome = Outcome()
+    def description(self, work: Work) -> str:
+        """What there is to do and what it can cost, for the owner."""
+        lines = [
+            f"words: {work.words}, of which {work.words_with_phrases} have a phrase",
+            f"phrases already translated: {work.translated}",
+        ]
+        if work.answered:
+            count = len(work.answered)
+            lines.append(f"phrases answered in the call log and not stored yet: {count} (free)")
+        if batch := self.batches.open:
+            lines.append(
+                f"phrases in a batch that is not collected: {work.under_way} (batch "
+                f"{batch.batch or 'of unknown id'}, {len(batch.calls)} calls, sent {batch.time}). "
+                "The next run collects it first, and its cost counts against that run's ceiling"
+            )
+        lines.append(f"phrases to translate: {work.to_translate}, in {len(work.calls)} calls")
+        if not work.calls:
+            return "\n".join(lines)
+        most = self.most_a_call_can_cost(work)
+        together = len(work.calls) * most
+        lines += [
+            f"expected cost at the batch price: ${self.estimated_cost(work):.3f} with "
+            f"{self.settings.model} (tokens as measured with Haiku 5.5 at high effort; second "
+            "asks not counted)",
+            f"the most it can cost: ${most:.4f} a call, ${together:.4f} for all calls once",
+            "ceiling needed to send all calls in one batch: "
+            f"--max-cost {math.ceil(together * 100) / 100:.2f}",
+        ]
+        return "\n".join(lines)
+
+    def run(self, words: Iterable[str], max_cost: float) -> Outcome:
+        """Collect the batch an earlier run left, then send the calls for `words` in rounds and
+        store each round's answers before the next. No batch is sent that could take the run's
+        spending over `max_cost`; that, and a failure of the batch as a whole, end the run with
+        what it has. Only one process at a time may run."""
+        budget, outcome = Budget(max_cost), Outcome()
+        try:
+            if collected := self.batches.collect():
+                self._charge(collected, budget, outcome)
+                self.tell(
+                    f"batch {collected.batch} of an earlier run: {len(collected.costs)} replies, "
+                    f"${collected.cost:.4f}"
+                )
+        except (BatchResultsGone, ProviderError) as error:
+            outcome.stopped = self._why_stopped(error)
+        self.log = self._read_log()  # the batch's replies are in the file of the run that sent it
+        work = self.work(words)
+        self.tell(self.description(work))
         self._store(work.answered, outcome)
         outcome.from_log = len(outcome.english)
-        asked = 0
-        for number, call in enumerate(work.calls, start=1):
-            before = len(outcome.english)
+        waiting = [
+            Call(number, phrases, self._request(phrases))
+            for number, phrases in enumerate(work.calls, start=1)
+        ]
+        budget.largest_call = max(budget.largest_call, self.most_a_call_can_cost(work))
+        in_one_batch = min(BATCH_MAX_REQUESTS, BATCH_MAX_BYTES // self._largest_call_bytes(work))
+        while waiting and not outcome.stopped:
             try:
-                self._ask(calls, number, call, outcome)
-            except (CostCeilingReached, ProviderError) as error:
-                outcome.stopped = str(error)
-                if isinstance(error, ProviderError):
-                    outcome.stopped = f"a request failed ({error.kind}): {error}"
-                    if error.kind == POSSIBLY_PAID:
-                        outcome.stopped += (
-                            f"; it may have cost up to ${budget.largest_call:.4f}, "
-                            "which is not in the sum"
-                        )
+                size = min(budget.calls_that_fit(len(waiting)), in_one_batch)
+                collected = self._send(waiting[:size], size * budget.largest_call)
+            except (BatchResultsGone, CostCeilingReached, ProviderError) as error:
+                outcome.stopped = self._why_stopped(error)
                 break
-            self._store(call, outcome)
-            asked += len(call)
-            if outcome.second_asks and outcome.second_asks[-1].call == number:
-                tell(str(outcome.second_asks[-1]))
-            tell(
-                f"call {number} of {len(work.calls)}: {len(outcome.english) - before} of "
-                f"{len(call)} phrases translated, ${budget.spent:.4f} spent"
+            self._charge(collected, budget, outcome)
+            again = self._take_replies(waiting[:size], collected, outcome)
+            waiting = again + waiting[size:]
+            self.tell(
+                f"{len(outcome.english)} phrases stored, ${budget.spent:.4f} spent, "
+                f"{len(waiting)} calls left, of which {len(again)} are second asks"
             )
-        outcome.spent, outcome.not_asked = budget.spent, work.to_translate - asked
+        outcome.spent = budget.spent
+        left = sum(len(call.phrases) for call in waiting)
+        outcome.under_way = self.work(words).under_way
+        # those of the round whose batch this run leaves behind were asked
+        outcome.not_asked = left - (outcome.under_way - work.under_way)
         return outcome
 
-    def _ask(
-        self, calls: Calls, number: int, call: list[PhraseToTranslate], outcome: Outcome
-    ) -> None:
-        """Make call `number` of the run, and once more when its reply is not whole."""
-        if self._reply_is_whole(calls, call, outcome):
-            return
-        messages = _messages(call)
-        request = request_digest(
-            asdict(self.settings), PHRASE_PROMPT, messages, PHRASE_REPLY_SCHEMA
-        )
-        again = SecondAsk(number, len(call), request)
-        outcome.second_asks.append(again)
-        again.whole = self._reply_is_whole(calls, call, outcome)
+    def _request(self, phrases: list[PhraseToTranslate]) -> str:
+        settings = asdict(self.settings)
+        return request_digest(settings, PHRASE_PROMPT, _messages(phrases), PHRASE_REPLY_SCHEMA)
 
-    def _reply_is_whole(
-        self, calls: Calls, call: list[PhraseToTranslate], outcome: Outcome
-    ) -> bool:
-        """Ask once; whether the log has the answers now."""
-        try:
-            calls.text(
-                PHRASE_TRANSLATOR,
-                PHRASE_PROMPT,
-                _messages(call),
-                self.label,
-                PHRASE_REPLY_SCHEMA,
-            )
-        except ReplyCutOff:
-            pass  # in the log, and not whole
-        outcome.replies += 1
+    def _send(self, calls: list[Call], most: float) -> Collected:
+        """One round: its batch, sent and collected."""
+        self.batches.submit(
+            self.label,
+            PHRASE_TRANSLATOR,
+            self.settings,
+            PHRASE_PROMPT,
+            [_messages(call.phrases) for call in calls],
+            PHRASE_REPLY_SCHEMA,
+            most,
+        )
+        collected = self.batches.collect()
+        if collected is None:
+            raise RuntimeError("the batch just sent is not there to be collected")
+        return collected
+
+    def _charge(self, collected: Collected, budget: Budget, outcome: Outcome) -> None:
+        for cost in collected.costs.values():
+            budget.charge(cost)
+        outcome.replies += len(collected.costs)
+        outcome.failures += collected.failures.values()
+
+    def _take_replies(
+        self, calls: list[Call], collected: Collected, outcome: Outcome
+    ) -> list[Call]:
+        """Store what the round's whole replies answer; the calls to ask once more."""
         answers = self.log.current().by_line
-        return all(asked.line in answers for asked in call)
+        second_asks = []
+        for call in calls:
+            replied = call.request in collected.costs
+            whole = replied and all(asked.line in answers for asked in call.phrases)
+            if call.again and replied:
+                call.again.whole = whole
+                self.tell(str(call.again))
+            if replied and not whole and not call.again:
+                again = SecondAsk(call.number, len(call.phrases), call.request)
+                outcome.second_asks.append(again)
+                second_asks.append(replace(call, again=again))
+            else:
+                self._store(call.phrases, outcome)
+        return second_asks
+
+    def _why_stopped(self, error: Exception) -> str:
+        if not isinstance(error, ProviderError):
+            return str(error)
+        why = f"a request failed ({error.kind}): {error}"
+        batch = self.batches.open
+        if batch is None:
+            return f"{why}; no batch was sent"
+        if batch.batch is None:
+            return (
+                f"{why}; a batch of {len(batch.calls)} calls may have been created all the same, "
+                "and its cost is not in the sum. The next run looks for it before it sends anything"
+            )
+        return f"{why}; batch {batch.batch} is paid for, and the next run collects it"
 
     def _store(self, phrases: Iterable[PhraseToTranslate], outcome: Outcome) -> None:
         """Add the logged answers to `phrases` to the store."""
@@ -336,3 +444,12 @@ def _message(call: Sequence[PhraseToTranslate]) -> str:
 
 def _messages(call: Sequence[PhraseToTranslate]) -> list[dict]:
     return [{"role": "user", "content": _message(call)}]
+
+
+def _lines_asked(messages: list[dict]) -> dict[int, str]:
+    """The lines of a call by their numbers, from its messages."""
+    lines = {}
+    for asked in messages[0]["content"].split("\n"):
+        number, _, line = asked.partition(SEPARATOR)
+        lines[int(number)] = line
+    return lines

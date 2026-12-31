@@ -201,20 +201,31 @@ none was shown). A command translates what a set of words has not got yet, with 
 `phrase_translator` (Haiku 5.5, thinking at high effort):
 
 ```bash
-leveler study translate-phrases --cards --dry-run          # words, phrases, calls, estimated cost
-leveler study translate-phrases --cards --max-cost 1       # direct calls, never over 1 US dollar
+leveler study translate-phrases --cards --dry-run          # words, phrases, calls, expected cost,
+                                                           # the ceiling for a single batch
+leveler study translate-phrases --cards --max-cost 1       # batch calls, never over 1 US dollar
 ```
 
 The sets can be combined: `--cards` (the words with a card), `--seen` (those whose answer the reader has
 seen), `--most-frequent N`, `--book BOOK`. The English goes to `glosses/phrase_english.jsonl` of the
 private repository, a row for each word and phrase (`app/phrase_english.py`), and a running server shows
-new rows without a restart. Every request and raw reply is kept in `glosses/phrase_english/`; run again
-after a stop or a fault, the command first takes what was answered there and pays for none of it again
-(`app/phrase_translation.py`). Only a whole reply counts, with every phrase of the call answered exactly
-once. Any other is asked for, and paid for, once more, and none of its answers is used; after a second
-one the call's phrases are reported and stay without English until a later run. A request that failed
-after it may have been billed, or whose process was killed meanwhile, left nothing on disk, so the next
-run asks and pays for it again (at most one call each time).
+new rows without a restart.
+
+All calls go out together as one Anthropic message batch, at half price; it usually ends within an hour,
+at the latest after 24. A batch is paid for once it is sent, so it holds only as many calls as the
+ceiling allows when each costs the most a call can; the rest follow in further batches, each sized by
+what was really spent. Only a whole reply counts, with every phrase of the call answered exactly once.
+Any other is asked for, and paid for, once more in the next batch, and none of its answers is used; after
+a second one the call's phrases are reported and stay without English until a later run. So do those of a
+request that errored or expired, which costs nothing. A model setting whose provider has no batches is
+refused.
+
+The command can be stopped while it waits: the next run collects the batch before it sends anything, and
+its cost counts against that run's `--max-cost`. What was sent is on disk before it goes
+(`glosses/phrase_english/open_batch.json`; do not delete it, it is what keeps a batch from being paid for
+twice), so also a batch whose submission got no answer is looked for in the account and collected.
+Every raw reply is kept in `glosses/phrase_english/calls/` before it is read, and no whole reply is paid
+for again (`app/phrase_translation.py`, `rewrite/paid_batch.py`).
 
 **The page** (`static/study_block.js`, and `static/study_block_flow.js`, tested with Node in
 `tests/js`) is told nothing about what an item is for. It shows at most one item beyond what the
@@ -457,7 +468,8 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
 - **Providers** (`src/leveler/rewrite/providers.py`): `anthropic` needs `uv sync --extra anthropic`
   and `ANTHROPIC_API_KEY`; `openrouter` needs `OPENROUTER_API_KEY`; `openai-compatible` talks to a
   `/v1/chat/completions` server (default `http://localhost:11434/v1`) and reads an optional
-  `OPENAI_API_KEY`; `fake` is for tests.
+  `OPENAI_API_KEY`; `fake` is for tests. Only `anthropic` takes many calls as one batch, which
+  `study translate-phrases` needs.
 - **Preparation and batch calls:** the server (`leveler app --prepare`, within the ceilings of
   `preparation/settings.py`) prepares the wanted books ahead of the reader, part by part, each
   piece of work a detached process that checks the book again when it ends

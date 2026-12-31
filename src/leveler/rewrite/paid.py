@@ -1,10 +1,11 @@
-"""Paid model calls: the one function that makes them (`paid_call`), and what the calls of one
+"""Paid model calls: the function that makes one (`paid_call`; many at once, as one batch, are
+`paid_batch.py`'s), and what the calls of one
 directory have already paid for, so that a process started again after a crash, a kill or a
 reboot asks for nothing twice.
 
-Every paid call, of every pass (the rewrite loop's `Calls`, and the term list's and ambiguity
-passes' attempts), goes through `paid_call`: its full record is appended to its label's file
-in its directory's `calls/` as soon as the reply is in hand, and then one line to the book's
+Every single paid call, of every pass (the rewrite loop's `Calls`, and the term list's and
+ambiguity passes' attempts), goes through `paid_call`: its full record is appended to its label's
+file in its directory's `calls/` as soon as the reply is in hand, and then one line to the book's
 ledger (preparation/ledger.py) when the work is booked to a book and a part.
 
   calls/<label>.jsonl
@@ -271,6 +272,43 @@ def _book_if_unbooked(log: CallLog, stored: dict) -> None:
     )
 
 
+def call_record(
+    completion: Completion,
+    cost_usd: float,
+    *,
+    label: str,
+    role: str,
+    settings: dict,
+    system: str,
+    messages: list[dict],
+    has_schema: bool,
+    request: str,
+    started: datetime,
+    latency_ms: float,
+) -> dict:
+    """The full record of a paid call, as every call log has it. `system` is the digest of the
+    system prompt (`save_prompt`), `request` that of the whole request (`request_digest`)."""
+    return {
+        "time": started.isoformat(timespec="seconds"),
+        "section": label,
+        "role": role,
+        "settings": settings,
+        "system": system,
+        "messages": messages,
+        "schema": has_schema,
+        "reply": completion.text,
+        "reasoning": completion.reasoning,
+        "model": completion.model,
+        "stop_reason": completion.stop_reason,
+        "usage": completion.usage,
+        "batch": completion.batch,
+        "cost_usd": cost_usd,
+        "latency_ms": round(latency_ms),
+        "request_id": completion.request_id,
+        "request": request,
+    }
+
+
 def paid_call(
     log: CallLog,
     label: str,
@@ -332,25 +370,19 @@ def paid_call(
         if note is not None:
             note.done()
         raise FaultAfterSending(f"the cost of a reply is not known: {error}") from error
-    record = {
-        "time": started.isoformat(timespec="seconds"),
-        "section": label,
-        "role": role,
-        "settings": settings,
-        "system": save_prompt(log.directory, system),
-        "messages": messages,
-        "schema": params.get("schema") is not None,
-        "reply": completion.text,
-        "reasoning": completion.reasoning,
-        "model": completion.model,
-        "stop_reason": completion.stop_reason,
-        "usage": completion.usage,
-        "batch": completion.batch,
-        "cost_usd": cost,
-        "latency_ms": round(result.latency_ms),
-        "request_id": completion.request_id,
-        "request": request,
-    }
+    record = call_record(
+        completion,
+        cost,
+        label=label,
+        role=role,
+        settings=settings,
+        system=save_prompt(log.directory, system),
+        messages=messages,
+        has_schema=params.get("schema") is not None,
+        request=request,
+        started=started,
+        latency_ms=result.latency_ms,
+    )
     append_jsonl(path, record)
     if slot is not None and completion.batch:
         slot.ended(completion.request_id, COLLECTED)  # only now: the reply is in the log

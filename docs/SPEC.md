@@ -692,6 +692,10 @@ Roles are changed for one command with `--role ROLE.SETTING=VALUE`, e.g.
   memory of what was paid for: work started again after a crash reuses every reply already given
   to the same request and collects the batches left waiting; a failed request is tried again by
   the rule of its kind, inside the piece's ceiling (README, "Preparation and batch calls").
+  The phrase translator's calls do not depend on each other and nobody waits for them: they go
+  as one batch, or as several when the command's ceiling does not allow the dearest outcome of
+  all at once (`rewrite/paid_batch.py`). What is sent is on disk before it goes, so a batch
+  outlives its process and even the loss of its id, and is collected instead of sent again.
 - **Stored annotations carry their source.** A per-word record names its text version, model and
   prompt version.
 - **Credentials** are injected locally with the existing `with-secrets` helper, requesting only

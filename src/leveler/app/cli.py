@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import math
 import subprocess
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,7 +18,7 @@ from leveler.paths import DATA_DIR
 from leveler.rewrite.roles import PHRASE_TRANSLATOR, role_argument
 
 if TYPE_CHECKING:
-    from leveler.app.phrase_translation import Outcome, PhraseTranslation, Work
+    from leveler.app.phrase_translation import Outcome
     from leveler.app.reader import Reader
 
 
@@ -100,16 +101,16 @@ def _translate_phrases(args: argparse.Namespace) -> None:
     settings = roles_with(role_overrides(args.role), of_role)[PHRASE_TRANSLATOR]
     words = _chosen_words(args, reader)
     today = datetime.now(UTC).date().isoformat()
-    translation = PhraseTranslation(WordFronts(reader), settings, today)
+    translation = PhraseTranslation(
+        WordFronts(reader), settings, today, tell=lambda line: print(line, flush=True)
+    )
     if args.dry_run:
-        _tell_work(translation, translation.work(words))
+        print(translation.description(translation.work(words)))
         return
     with working_on(private_repo, "glosses", "phrase-english", []) as held:
         if not held:
             raise Refusal("another process is translating phrases")
-        work = translation.work(words)
-        _tell_work(translation, work)
-        outcome = translation.run(work, args.max_cost, lambda line: print(line, flush=True))
+        outcome = translation.run(words, args.max_cost)
     _tell_outcome(outcome)
     if outcome.stopped:
         raise SpendingStopped(f"{outcome.stopped}. Run the command again to go on")
@@ -130,20 +131,6 @@ def _chosen_words(args: argparse.Namespace, reader: Reader) -> set[str]:
     return words
 
 
-def _tell_work(translation: PhraseTranslation, work: Work) -> None:
-    print(f"words: {work.words}, of which {work.words_with_phrases} have a phrase")
-    print(f"phrases already translated: {work.translated}")
-    if work.answered:
-        print(f"phrases answered in the call log and not stored yet: {len(work.answered)} (free)")
-    print(f"phrases to translate: {work.to_translate}, in {len(work.calls)} calls")
-    print(
-        f"estimated cost: ${translation.estimated_cost(work):.3f} with "
-        f"{translation.settings.model} (tokens as measured with Haiku 5.5 at high effort; second "
-        f"asks not counted); one call can cost at most "
-        f"${translation.most_a_call_can_cost(work):.4f}"
-    )
-
-
 def _tell_outcome(outcome: Outcome) -> None:
     print(
         f"stored: the English of {len(outcome.english)} phrases, {outcome.from_log} of them from "
@@ -156,7 +143,12 @@ def _tell_outcome(outcome: Outcome) -> None:
     print(f"calls that needed a second ask: {len(outcome.second_asks)}")
     for again in outcome.second_asks:
         print(f"  {again}")
-    print(f"asked and without an answer: {len(outcome.unanswered)}; not asked: {outcome.not_asked}")
+    for reason, count in Counter(outcome.failures).most_common():
+        print(f"calls without a reply, which cost nothing: {count} ({reason})")
+    print(
+        f"asked and without an answer: {len(outcome.unanswered)}; not asked: {outcome.not_asked}; "
+        f"in a batch that is not collected: {outcome.under_way}"
+    )
     for asked in outcome.unanswered:
         print(f"  {asked.word}  {asked.line}")
 

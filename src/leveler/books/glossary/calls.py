@@ -62,10 +62,27 @@ class Budget:
     def check(self) -> None:
         with self._lock:
             if self.max_cost is not None and self.spent + self.largest_call > self.max_cost:
-                raise CostCeilingReached(
-                    f"spent ${self.spent:.4f}; the next call (up to ${self.largest_call:.4f}) "
-                    f"could pass the ceiling of ${self.max_cost:.4f}"
-                )
+                raise self._reached()
+
+    def _reached(self) -> CostCeilingReached:
+        return CostCeilingReached(
+            f"spent ${self.spent:.4f}; the next call (up to ${self.largest_call:.4f}) "
+            f"could pass the ceiling of ${self.max_cost:.4f}"
+        )
+
+    def calls_that_fit(self, wanted: int) -> int:
+        """How many of `wanted` calls may be sent together, at least one: with every one of them as
+        dear as the most expensive call so far, the ceiling holds. Raises CostCeilingReached when
+        not even one may."""
+        with self._lock:
+            if self.max_cost is None or self.spent + wanted * self.largest_call <= self.max_cost:
+                return wanted
+            fit = max(0, int((self.max_cost - self.spent) / self.largest_call))
+            while fit and self.spent + fit * self.largest_call > self.max_cost:  # rounding
+                fit -= 1
+            if not fit:
+                raise self._reached()
+            return fit
 
     def charge(self, cost: float) -> None:
         with self._lock:
