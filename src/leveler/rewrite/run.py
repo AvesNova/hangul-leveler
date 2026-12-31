@@ -37,7 +37,6 @@ from leveler.stored import append_jsonl, read_jsonl, write_whole
 from .attempt import AS_WRITTEN_ATTEMPT
 from .difficulty import Budget, SectionScorer
 from .loop import Context, SectionResult, rewrite_section
-from .marks import CUE_TAP_SHARE, published
 from .mend import mend_quotes
 from .plan import PlanSettings
 from .planned import PlanArm
@@ -90,7 +89,6 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         "level": result.level,
         "lost_facts": result.final.failed_facts,
         "plan": result.plan,
-        "marked_paragraphs": result.final.paragraphs,
         "paragraphs": published_text(result),
         "cost_usd": round(cost, 4),
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -98,12 +96,11 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
 
 
 def published_text(result: SectionResult) -> list[str]:
-    """The section's paragraphs as published: the final attempt's with its support marks
-    removed; of a book read as written, its source paragraphs exactly, braces included (a
-    `{word}` of the source is text, not a mark), or ValueError when the attempt is not them."""
+    """The section's paragraphs as published: the final attempt's. Of a book read as written
+    they are its source paragraphs exactly, or ValueError."""
     final = result.final
     if final.kind != AS_WRITTEN_ATTEMPT:
-        return [published(paragraph) for paragraph in final.paragraphs]
+        return final.paragraphs
     source = list(result.section.paragraphs)
     if final.paragraphs != source:
         raise ValueError(
@@ -198,7 +195,6 @@ def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) ->
             "book",
             "section_sizes",
             "budget",
-            "scoring",
             "roles",
             "prompt_version",
             "plan",
@@ -235,7 +231,6 @@ def run_config(
         "chapters": chapters,
         "section_sizes": asdict(section_sizes),
         "budget": asdict(budget),
-        "scoring": {"cue_tap_share": CUE_TAP_SHARE},
         "roles": {role: asdict(settings) for role, settings in roles.items()},
         "plan": asdict(plan_settings),
         "retelling": retelling,

@@ -417,7 +417,6 @@ leveler prepare retry BOOK                    # try again what stopped for a fai
 leveler rewrite meanings BOOK --chapter N --max-cost USD   # the per-word record of a section: what each word is and means
 leveler rewrite meanings BOOK --chapter N --remake --kind words --max-cost USD   # development: re-make it, print what changed
 leveler rewrite ambiguity BOOK-rewrite --max-cost USD   # is a listed term the name or the word?
-leveler rewrite quiz-filter RUN_DIR --max-cost USD      # rerun the closed-book quiz filter
 leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs to the blind page
 ```
 

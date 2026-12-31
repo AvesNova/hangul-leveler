@@ -396,7 +396,7 @@ file in its directory's `calls/` (one per section; with `prompts/`), and a batch
 stopped at any moment loses no paid reply: inside `reusing_paid_work` the next process is
 answered from the log and collects owed batches. The preparation runs inside it, and so do the
 typed commands that go on with work; those that ask for new answers (`rewrite breaks --again`,
-`rewrite meanings --remake`, `rewrite quiz-filter`, a `rewrite run` without `--publish`) do not. Then one line goes to the book's ledger,
+`rewrite meanings --remake`, a `rewrite run` without `--publish`) do not. Then one line goes to the book's ledger,
 `rewrites/<book>/ledger.jsonl` (`preparation/ledger.py`): book, part, label, role, model, tokens
 (the thinking among the output tokens too), cost, batch or direct, queued, started, finished, the
 raw log and the request id. Booking is exactly-once: a reused reply is not booked again, unless its

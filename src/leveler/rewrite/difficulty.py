@@ -47,7 +47,7 @@ from leveler.learner.repeat_curve import (
 from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 
-from .marks import CUE, CUE_TAP_SHARE, GLOSS, GLOSS_TEXT, published, read_marks, support_at
+from .marks import GLOSS, GLOSS_TEXT, read_marks, support_at
 
 
 class AnalysedUnit(Protocol):
@@ -126,10 +126,8 @@ class WordTap:
     eojeol: int  # index of the eojeol it starts in, counted over the whole section
     surface: str
     lemma: str
-    # expected tap (gloss opening: lookup or check) as counted: 1 - P(no tap), reduced for a cue
-    tap: float
-    model_tap: float  # 1 - P(no tap) from the learner model, before any support mark
-    support: str = ""  # cue | gloss (marks.py) | empty
+    tap: float  # expected tap (gloss opening: lookup or check): 1 - P(no tap)
+    support: str = ""  # gloss (marks.py) | empty
 
 
 @dataclass(frozen=True)
@@ -265,10 +263,6 @@ class Difficulty:
             )
         ]
 
-    def paragraph_eojeol(self) -> list[int]:
-        ends = [*self.paragraph_starts[1:], self.eojeol]
-        return [end - start for start, end in zip(self.paragraph_starts, ends, strict=True)]
-
     def supported(self, kind: str) -> list[WordTap]:
         return [w for w in self.words if w.support == kind]
 
@@ -327,17 +321,16 @@ class SectionScorer:
         )
 
     def content_units(self, paragraphs: Sequence[str]) -> list[list[Resolved]]:
-        """The content units of each paragraph (plain text, no support marks), in order."""
+        """The content units of each paragraph, in order."""
         return [
             [unit.resolved for unit in units if unit.kind == tags.KIND_CONTENT]
             for units in self.analyse(list(paragraphs))
         ]
 
     def text_units(self, paragraphs: Sequence[str]) -> TextUnits:
-        """The content units of a text (its paragraphs, support marks allowed), placed on the
-        eojeol each starts in. Units are taken from the published text, as the reader analyses
-        it."""
-        paragraphs = [published(paragraph) for paragraph in paragraphs]
+        """The content units of a text (its paragraphs), placed on the eojeol each starts
+        in, as the reader analyses it."""
+        paragraphs = list(paragraphs)
         starts, group_starts, count = _eojeol_starts(paragraphs)
         placed = []
         for number, units in enumerate(self.analyse(paragraphs)):
@@ -361,12 +354,11 @@ class SectionScorer:
         return units_before(needed)
 
     def difficulty(self, paragraphs: Sequence[str], before: Sequence[PlacedUnit]) -> Difficulty:
-        """Difficulty of paragraphs that may hold support marks (marks.py); the returned
-        paragraphs and word positions are those of the published text. `before` are the
+        """Difficulty of paragraphs that may hold inline glosses (marks.py). `before` are the
         content units of the text before this one (`units_before`), so a word here has their
         uses of its lemma in its repeat count."""
-        marked = [read_marks(paragraph) for paragraph in paragraphs]
-        paragraphs = [plain for plain, _ in marked]
+        paragraphs = list(paragraphs)
+        marks = [read_marks(paragraph) for paragraph in paragraphs]
         analysed = self.analyse(paragraphs)
         starts, group_starts, count = _eojeol_starts(paragraphs)
         placed = []
@@ -374,7 +366,7 @@ class SectionScorer:
         for number, units in enumerate(analysed):
             offsets = group_starts[number]
             for unit in units:
-                support = support_at(marked[number][1], unit.start)
+                support = support_at(marks[number], unit.start)
                 if unit.kind != tags.KIND_CONTENT or (support and support.kind == GLOSS_TEXT):
                     continue
                 if support and support.kind == GLOSS:
@@ -392,9 +384,8 @@ class SectionScorer:
         taps = np.zeros(count)
         words = []
         for (number, position, unit, support), probability in zip(placed, no_tap, strict=True):
-            model_tap = 1 - probability
-            counted = model_tap * CUE_TAP_SHARE if support == CUE else model_tap
-            taps[position] += counted
+            tap = 1 - probability
+            taps[position] += tap
             paragraph = paragraphs[number]
             end = max((m.end for m in unit.resolved.unit.morphs), default=unit.start)
             words.append(
@@ -403,8 +394,7 @@ class SectionScorer:
                     position,
                     paragraph[unit.start : end],
                     unit.resolved.lemma,
-                    counted,
-                    model_tap,
+                    tap,
                     support,
                 )
             )

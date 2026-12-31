@@ -1,7 +1,6 @@
 """The vocabulary plan: which hard words of a section code keeps, introduces or leaves to the
 rewriter, with a made-up learner model."""
 
-from dataclasses import replace
 from math import exp
 from types import SimpleNamespace
 
@@ -138,12 +137,6 @@ def test_a_word_the_whole_book_uses_often_stays_whatever_the_budget_pays_for():
     assert "book: 1 words" in plan_report([first, second])
 
 
-def test_a_cap_on_new_words_stops_introductions_the_budget_would_pay_for():
-    first, second = _plans(_settings(introduction_share=1.0, most_new_words=0))
-    assert _groups(first)["자주"] == REPLACE
-    assert not second.group(INTRODUCED)
-
-
 def test_report_lists_each_group():
     report = plan_report(_plans(_settings(introduction_share=1.0)))
     assert "introduced: 1 words" in report
@@ -185,12 +178,6 @@ def test_a_section_is_planned_after_the_text_before_it_as_written_or_planned():
     assert len(next_chapter.units_before) > 4
 
 
-def test_without_keep_words_every_unknown_word_is_left_to_the_rewriter():
-    first, second = _plans(_settings(introduction_share=1.0, keep_words=False))
-    assert _groups(first) == {"쉬운": FREE, "자주": REPLACE, "드문": REPLACE}
-    assert _groups(second) == {"쉬운": FREE, "자주": REPLACE, "흔한": REPLACE}
-
-
 def test_a_word_that_recurs_only_far_ahead_is_not_introduced():
     # the same appearances, discounted so hard that 자주 is worth 1 + exp(-2) + 4 exp(-4) = 1.2
     first, second = _plans(_settings(introduction_share=1.0, keep_scale_eojeol=5.0))
@@ -198,13 +185,8 @@ def test_a_word_that_recurs_only_far_ahead_is_not_introduced():
     assert not first.group(INTRODUCED) and not second.group(KEPT)
 
 
-def test_a_kept_word_that_must_recur_is_replaced_where_it_no_longer_does():
+def test_a_kept_word_is_replaced_where_it_no_longer_recurs_enough():
     # with a scale of 100, 자주 is worth 1 + e^-0.1 + 4 e^-0.2 = 5.18 in the first section and
     # 1 + 4 e^-0.1 = 4.62 in the second
-    settings = _settings(
-        introduction_share=1.0, least_keep_value=5.0, free_tap=0.2, kept_must_recur=False
-    )
-    first, second = _plans(settings)
-    assert _groups(first)["자주"] == INTRODUCED and _groups(second)["자주"] == KEPT
-    first, second = _plans(replace(settings, kept_must_recur=True))
+    first, second = _plans(_settings(introduction_share=1.0, least_keep_value=5.0, free_tap=0.2))
     assert _groups(first)["자주"] == INTRODUCED and _groups(second)["자주"] == REPLACE

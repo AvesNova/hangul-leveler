@@ -69,7 +69,6 @@ def _record(number: int, source: list[str], paragraphs: list[str]) -> dict:
         "scene_breaks": [],
         "attempts": [attempt],
         "chosen": 0,
-        "marked_paragraphs": paragraphs,
         "paragraphs": paragraphs,
     }
 

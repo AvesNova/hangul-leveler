@@ -27,16 +27,6 @@ PLACEHOLDERS = (
     "Brask", "Yeven", "Lomi", "Kestrin", "Avit", "Nolle", "Garro", "Hesk", "Wenna", "Tirso",
 )  # fmt: skip
 
-# Capitalised words that start English questions and options (numbers among them, so an
-# option that is a number stays readable); not names.
-_COMMON_CAPITALISED = frozenset(
-    "A An The I In On At By To For Of With As If After Before Because Why What How Which Who "
-    "Whom Whose When Where According She He They It We You His Her Their Its Our Your Was Were "
-    "Did Does Do Is Are Has Had Have Not No Yes None Both All Only Some Each Every Many Most "
-    "One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Twenty Hundred First Second "
-    "Third Last Once Twice".split()
-)
-
 
 def placeholder(number: int) -> str:
     if number < len(PLACEHOLDERS):
@@ -73,20 +63,3 @@ def mask_names(
         for q in questions
     ]
     return result, masks
-
-
-def capitalised_names(questions: list[Question]) -> list[str]:
-    """Names guessed from English questions written before the quiz writer listed its names:
-    runs of capitalised words, leaving out common words that start a sentence. Over-inclusive
-    by design (a place such as Earth is masked too)."""
-    found: dict[str, None] = {}
-    for question in questions:
-        for text in (question.question, *question.options):
-            for match in re.finditer(r"[A-Z][\w\-]*(?:\s+[A-Z][\w\-]*)*", text):
-                words = match.group().split()
-                while words and words[0] in _COMMON_CAPITALISED:
-                    words = words[1:]
-                if words:
-                    found[" ".join(words)] = None
-    names = list(found)
-    return [n for n in names if not (n.endswith("s") and n[:-1] in found)]

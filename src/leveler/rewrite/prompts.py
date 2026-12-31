@@ -264,7 +264,7 @@ what this reader knows and keeps the old paragraph where yours is harder.
 - No harder grammar and no longer sentences than the text has now.
 - Every fact and its order, who says what, each speaker's speech level, the names: exactly \
 as given. Add nothing and drop nothing. A paragraph stays one paragraph, under its number.
-- A word in {braces} is marked on purpose: keep it and its braces. No English.
+- No English.
 
 Reply in JSON: `paragraphs` holds one item for every paragraph in order, with its number and \
 its `versions` (one version, each the complete paragraph); `note` says in a sentence what you \

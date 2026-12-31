@@ -498,7 +498,6 @@ def test_a_record_written_before_the_option_repair_is_still_read(tmp_path):
     """Old run records stay on disk: a run resumes past them, the book and its quiz are
     published from them, and the closed-book recheck reads their written questions."""
     from leveler.books.rewritten import section_quiz
-    from leveler.rewrite.questions import Question
 
     sections = [Section(0, "장", 1, 2, SOURCE), Section(0, "장", 2, 2, ("민지는 잤다",))]
     old_question = {**QUIZ, "paragraphs": [1]}
@@ -536,10 +535,6 @@ def test_a_record_written_before_the_option_repair_is_still_read(tmp_path):
     )
     assert records[0] == old_record  # kept as written, not written again
     assert "quiz_written_before_option_repair" in records[1]
-    # as `leveler rewrite quiz-filter` reads the written questions
-    assert [Question.from_json(q) for q in records[0]["quiz_written"]] == [
-        Question(QUIZ["question"], tuple(QUIZ["options"]), "B", (1,))
-    ]
     book = books / "story-rewrite" / "book.md"
     assert section_quiz(book, 0) == {"section": sections[0].id, "questions": [old_question]}
 

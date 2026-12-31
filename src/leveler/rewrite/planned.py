@@ -168,7 +168,7 @@ def check_plan(
         first.setdefault(word.lemma, word)
         costs[word.lemma] = costs.get(word.lemma, 0.0) + word.tap
     hard = sorted(
-        (w for w in first.values() if w.lemma not in keep and w.model_tap >= HARD_TAP),
+        (w for w in first.values() if w.lemma not in keep and w.tap >= HARD_TAP),
         key=lambda w: -costs[w.lemma],
     )
     return PlanCheck(
@@ -241,7 +241,7 @@ def ease_points(
             listed += [
                 word
                 for word in stretch.words
-                if word.lemma not in check.keep and word.model_tap >= LESS_KNOWN_TAP
+                if word.lemma not in check.keep and word.tap >= LESS_KNOWN_TAP
             ]
     points: dict[int, list[WordTap]] = {}
     listed = [word for word in listed if word.lemma not in needed]
@@ -258,7 +258,7 @@ def _first_uses(check: PlanCheck, least_tap: float) -> list[WordTap]:
     for word in check.difficulty.words:
         first.setdefault(word.lemma, word)
         costs[word.lemma] = costs.get(word.lemma, 0.0) + word.tap
-    chosen = [w for w in first.values() if w.lemma not in check.keep and w.model_tap >= least_tap]
+    chosen = [w for w in first.values() if w.lemma not in check.keep and w.tap >= least_tap]
     return sorted(chosen, key=lambda word: -costs[word.lemma])
 
 
@@ -351,7 +351,7 @@ def _check_summary(check: PlanCheck) -> dict:
             {
                 "lemma": w.lemma,
                 "surface": w.surface,
-                "tap": round(w.model_tap, 3),
+                "tap": round(w.tap, 3),
                 "new": w.lemma in check.new_hard,
             }
             for w in check.hard

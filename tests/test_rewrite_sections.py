@@ -212,16 +212,13 @@ def test_non_content_units_are_not_scored():
     assert difficulty.taps.tolist() == [0.0, 1.0]
 
 
-def test_cue_counts_half_and_a_glossed_word_in_full_and_is_a_problem():
-    paragraphs = ["{잠옷}, 그러니까 잘 때 입는 옷을 입고 가운(gown)을 걸쳤다"]
-    scorer = _scorer({"잠옷,": 0.8, "가운(gown)을": 0.8})
+def test_a_glossed_word_counts_in_full_and_is_a_problem():
+    paragraphs = ["잠옷을 입고 가운(gown)을 걸쳤다"]
+    scorer = _scorer({"가운(gown)을": 0.8})
     difficulty = scorer.difficulty(paragraphs, ())
-    assert difficulty.paragraphs == ["잠옷, 그러니까 잘 때 입는 옷을 입고 가운(gown)을 걸쳤다"]
-    [cue] = difficulty.supported("cue")
-    assert (cue.surface, cue.model_tap, cue.tap) == ("잠옷,", 0.8, 0.4)
     [gloss] = difficulty.supported("gloss")
-    assert gloss.tap == gloss.model_tap == 0.8
-    assert difficulty.expected_taps == pytest.approx(1.2)
+    assert gloss.tap == 0.8
+    assert difficulty.expected_taps == pytest.approx(0.8)
     assert [
         p.kind for p in difficulty.problems(Budget(target=Band(0, 60, ()), accept=Band(0, 70, ())))
     ] == ["glosses"]
@@ -291,7 +288,7 @@ def test_a_few_hard_words_in_a_row_are_at_level_unless_the_wider_stretch_is_over
 def test_inline_glosses_are_not_part_of_the_level():
     from leveler.rewrite.difficulty import WordTap
 
-    words = [WordTap(0, 0, "단어", "단어", 0.03, 0.03, "gloss")]
+    words = [WordTap(0, 0, "단어", "단어", 0.03, "gloss")]
     difficulty = Difficulty(["글"], [0], np.array(_flat(3.0)), words)
     assert difficulty.gloss_problems() and difficulty.level(Budget()) == AT_LEVEL
 

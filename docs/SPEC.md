@@ -564,11 +564,8 @@ the final text's level and its `lost_facts` (story and character facts still los
 Windows slide across paragraph breaks. Unedited
 Dallergut sections score about 17–24 expected taps per 100 eojeol.
 
-Scoring: a cued occurrence (a `{…}` mark in a retelling) counts at half its tap chance (a
-provisional guess, to be fitted from taps on cued words). The present prompts do not ask for cues;
-the mark is still parsed (`rewrite/marks.py`). The length ratio (rewrite against source) is
-logged; it is not a rule and is not shown to the rewriter. Rewrites made
-before 2026-12-13 keep their English glosses: the reader shows them inline or small and grey (a
+The length ratio (rewrite against source) is logged; it is not a rule and is not shown to the
+rewriter. Rewrites made before 2026-12-13 keep their English glosses: the reader shows them inline or small and grey (a
 reader setting) and never makes the English tappable; the glossed word stays tappable but is no
 reading evidence, tapped or not.
 
@@ -662,8 +659,7 @@ its breaks are rated. A failed preparation is noted with its kind and tried agai
    the same one throughout, and the model is told the story is unpublished: in run-01 and run-02
    Haiku got 13 and 16 of 20 right without the text against 4 by chance, most likely from memory
    of the published novel (`rewrite/masking.py`). The section record counts the questions each
-   filter dropped. `leveler rewrite quiz-filter RUN_DIR` reruns only the closed-book filter on a
-   run's questions, without and with masking. The rewriter never sees it. The reader asks it when the owner turns past the section's
+   filter dropped. The rewriter never sees it. The reader asks it when the owner turns past the section's
    last page (one question at a time, A–E or "I don't know", right or wrong shown after each,
    a misclick can be changed, "Later" postpones it); answers are graded on the server and
    logged in `reader/section_quizzes.jsonl` in the private repo.

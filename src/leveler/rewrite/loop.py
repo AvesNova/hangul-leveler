@@ -35,7 +35,6 @@ from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import Attempt
 from .difficulty import Budget, Difficulty, SectionScorer
-from .marks import published
 from .planned import (
     PlanArm,
     plan_block,
@@ -285,7 +284,5 @@ def rewrite_section(
     result.plan["choices"] = telling.choices
     final = result.final
     result.level = final.difficulty.level(budget)
-    result.quiz_answers = final_answers(
-        calls, section.id, quiz, [published(p) for p in final.paragraphs]
-    )
+    result.quiz_answers = final_answers(calls, section.id, quiz, final.paragraphs)
     return result

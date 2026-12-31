@@ -116,43 +116,31 @@ def aligned(stored_span, resolved, stored_lemma="저장"):
         for unit in resolved
     ]
     alignment = align_occurrences(event, units)
-    lemma = alignment.lemmas.get("0:0")
-    assert alignment.words.get("0:0") == (None if lemma is None else spelled(lemma))
-    return lemma, alignment.unaligned, alignment.excluded
+    unit = alignment.units.get("0:0")
+    assert alignment.words.get("0:0") == (None if unit is None else spelled(unit.lemma))
+    return (None if unit is None else unit.lemma), alignment.unaligned
 
 
 def test_stored_span_is_matched_exactly_then_by_first_character_then_by_overlap():
-    assert aligned((0, 2), [(0, 2, "새"), (2, 5, "다른")]) == ("새", [], {})
+    assert aligned((0, 2), [(0, 2, "새"), (2, 5, "다른")]) == ("새", [])
     # Now two words where one was stored: the word containing the first character wins.
-    assert aligned((1, 5), [(0, 3, "앞"), (3, 5, "뒤")]) == ("앞", [], {})
+    assert aligned((1, 5), [(0, 3, "앞"), (3, 5, "뒤")]) == ("앞", [])
     # The first character falls between words: the earliest overlapping word wins.
-    assert aligned((1, 5), [(2, 3, "가운데"), (3, 5, "뒤")]) == ("가운데", [], {})
+    assert aligned((1, 5), [(2, 3, "가운데"), (3, 5, "뒤")]) == ("가운데", [])
     # A stored span inside a larger word belongs to that word.
-    assert aligned((1, 3), [(0, 5, "큰")]) == ("큰", [], {})
+    assert aligned((1, 3), [(0, 5, "큰")]) == ("큰", [])
 
 
 def test_occurrence_without_an_overlapping_unit_keeps_its_logged_lemma_and_is_counted():
-    assert aligned((1, 3), [(3, 5, "멀리")]) == ("저장", ["0:0"], {})
-    assert aligned((1, 3), []) == ("저장", ["0:0"], {})
+    assert aligned((1, 3), [(3, 5, "멀리")]) == ("저장", ["0:0"])
+    assert aligned((1, 3), []) == ("저장", ["0:0"])
 
 
-def test_occurrence_that_is_not_content_now_is_excluded_and_never_mapped_to_a_content_word():
-    assert aligned((0, 1), [(0, 1, "A", "name"), (1, 3, "양", "title")]) == (
-        None,
-        [],
-        {"0:0": "name"},
-    )
+def test_occurrence_that_is_not_content_now_is_left_out_and_never_mapped_to_a_content_word():
+    assert aligned((0, 1), [(0, 1, "A", "name"), (1, 3, "양", "title")]) == (None, [])
     # The unit that wins the alignment decides, even if a content word also overlaps.
-    assert aligned((0, 2), [(0, 2, "한테", "grammar"), (1, 5, "다른")]) == (
-        None,
-        [],
-        {"0:0": "grammar"},
-    )
-    assert aligned((1, 3), [(0, 1, "앞"), (1, 3, "에", "grammar")]) == (
-        None,
-        [],
-        {"0:0": "grammar"},
-    )
+    assert aligned((0, 2), [(0, 2, "한테", "grammar"), (1, 5, "다른")]) == (None, [])
+    assert aligned((1, 3), [(0, 1, "앞"), (1, 3, "에", "grammar")]) == (None, [])
 
 
 def test_evidence_uses_the_current_analysis_of_the_stored_page_text():

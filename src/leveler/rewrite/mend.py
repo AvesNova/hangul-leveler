@@ -122,7 +122,7 @@ def apply_reply(paragraphs: Sequence[str], reply: dict) -> list[str]:
 def mended_record(record: dict, paragraphs: list[str], now: datetime | None = None) -> dict:
     """A copy of the section's record with `paragraphs` as its text: a new attempt of kind
     "mend" (the chosen attempt's summary, as only quotation marks changed) is chosen, and
-    `mended` lists what was done. The marked paragraphs (support braces) are the new text."""
+    `mended` lists what was done."""
     changed = [
         i
         for i, (old, new) in enumerate(zip(record["paragraphs"], paragraphs, strict=True))
@@ -140,7 +140,6 @@ def mended_record(record: dict, paragraphs: list[str], now: datetime | None = No
     return {
         **record,
         "paragraphs": paragraphs,
-        "marked_paragraphs": paragraphs,
         "attempts": [*record["attempts"], mend],
         "chosen": len(record["attempts"]),
         "mended": [

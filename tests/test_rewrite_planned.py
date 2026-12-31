@@ -542,7 +542,7 @@ def test_an_ease_lists_the_words_of_a_hard_stretch_and_not_of_a_small_place():
     places = [0, 1, 100, 108, 116, 124, 132, 140]
     taps = np.zeros(300)
     taps[places] = 0.9
-    words = [WordTap(0, place, f"낱말{place}", f"낱말{place}", 0.9, 0.9) for place in places]
+    words = [WordTap(0, place, f"낱말{place}", f"낱말{place}", 0.9) for place in places]
     check = SimpleNamespace(
         difficulty=Difficulty(["글"], [0], taps, words), hard=words, keep=frozenset()
     )

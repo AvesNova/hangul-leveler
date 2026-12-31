@@ -554,13 +554,13 @@ def test_a_section_read_as_written_is_published_only_as_its_source():
     exact = Fields(
         section=section, final=Fields(kind=AS_WRITTEN_ATTEMPT, paragraphs=["하나.", "{둘}."])
     )
-    assert published_text(exact) == ["하나.", "{둘}."]  # its braces are text, not marks
+    assert published_text(exact) == ["하나.", "{둘}."]
     for wrong in (["하나."], ["하나.", "둘."], ["하나.", "{둘}.", "{둘}."], ["{둘}.", "하나."]):
         result = Fields(section=section, final=Fields(kind=AS_WRITTEN_ATTEMPT, paragraphs=wrong))
         with pytest.raises(ValueError, match="read as written, but the text to publish is not"):
             published_text(result)
-    retold = Fields(section=section, final=Fields(kind="draft", paragraphs=["{셋}이다."]))
-    assert published_text(retold) == ["셋이다."]  # a rewriter's cue mark is removed
+    retold = Fields(section=section, final=Fields(kind="draft", paragraphs=["셋이다."]))
+    assert published_text(retold) == ["셋이다."]
 
 
 @pytest.mark.parametrize("reading", [RETOLD, AS_WRITTEN])

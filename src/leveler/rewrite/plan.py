@@ -7,14 +7,13 @@ dictionary word (lemma) of a section falls into one group:
   free        the reader very likely knows it (first-meeting tap chance below `free_tap`);
               never mentioned to the rewriter
   kept        introduced by the plan of an earlier section and still recurring enough to
-              be introduced (`kept_must_recur`); it stays in the text
+              be introduced (`least_keep_value`); it stays in the text
   book        a word the whole book uses very often (`book_word_rate`): mostly the
               vocabulary of its world, which no telling can do without. It stays in the text
               wherever the source uses it, whatever it costs and however soon it recurs
-  introduced  new in this section and worth meeting: it recurs soon or often in the book.
-              Chosen greedily by keep value per expected tap (the usual rule for a knapsack:
-              most value per unit of budget first) until the introduction budget is spent
-              (or, with `most_new_words`, that many are chosen)
+  introduced  new in this section and worth meeting: it recurs soon or often in the book
+              (`least_keep_value`). Chosen greedily, the highest keep value first whatever it
+              costs, each that still fits in the introduction budget
   replace     everything else: the rewriter is told the reader does not know it and tells the
               story without it, but for a few it has no other way to say
 
@@ -78,17 +77,9 @@ class PlanSettings:
     # written (two sections, three runs each) the text came out 0.29 per 100 harder (about 1.8
     # standard errors), facts and cost the same (private repo, notes/recipe-redesign-2026-12-20).
     keep_scale_eojeol: float = 3000.0
-    least_keep_value: float = 3.0  # a word must recur at least this much to be introduced
-    most_new_words: int | None = None  # at most this many introduced per section; None: no cap
-    # True: the words that recur most are introduced first, whatever they cost; False: the
-    # most recurrence per expected tap first, which favours words the reader nearly knows
-    most_recurring_first: bool = True
-    # Experiment switches of 2026-12-20 (each goes, with the losing option, once decided):
-    # False: no word is kept or introduced; every word that is not free is to be replaced
-    keep_words: bool = True
-    # True: a word introduced earlier is kept in a section only while it still passes the
-    # test a new word must pass (`least_keep_value`); otherwise it is to be replaced there
-    kept_must_recur: bool = True
+    # A word must recur at least this much to be introduced, and in a later section to be kept
+    # there; otherwise it is to be replaced.
+    least_keep_value: float = 3.0
     # A hard word the whole book uses at least this often, in uses per 10,000 eojeol, is a
     # book word. At 10 a novel has 7 to 16 of them (three books) and the plan of a section
     # costs 0.1 to 0.3 expected taps per 100 eojeol more; at 5 it has 16 to 57, and one section
@@ -224,38 +215,32 @@ def plan_sections(
                 in_book,
                 ranks.get(lemma),
             )
-            still_worth_it = (
-                not settings.kept_must_recur or word.keep_value >= settings.least_keep_value
-            )
-            if lemma in kept and still_worth_it:
+            if lemma in kept and word.keep_value >= settings.least_keep_value:
                 plan.words.append(_grouped(word, KEPT))
             elif word.tap_chance < settings.free_tap:
                 plan.words.append(_grouped(word, FREE))
             elif book.rate(lemma) >= settings.book_word_rate:
                 book_words.add(lemma)
                 plan.words.append(_grouped(word, BOOK))
-            elif lemma in kept or not settings.keep_words:
+            elif lemma in kept:
                 plan.words.append(word)
             else:
                 candidates.append(word)
         left = plan.budget_taps - plan.taps(FREE) - plan.taps(KEPT) - plan.taps(BOOK)
         to_spend = settings.introduction_share * max(left, 0.0)
-        # most keep value per expected tap first; the more common word wins a tie
+        # the words that recur most first; the more common word wins a tie
         candidates.sort(
             key=lambda w: (
-                -(w.keep_value if settings.most_recurring_first else w.keep_value / w.keep_cost),
+                -w.keep_value,
                 w.rank is None,
                 w.rank or 0,
                 w.lemma,
             )
         )
-        new_words_left = settings.most_new_words
         for word in candidates:
             worth_it = word.keep_value >= settings.least_keep_value
-            room = new_words_left is None or new_words_left > 0
-            if worth_it and room and word.keep_cost <= to_spend:
+            if worth_it and word.keep_cost <= to_spend:
                 to_spend -= word.keep_cost
-                new_words_left = None if new_words_left is None else new_words_left - 1
                 kept.add(word.lemma)
                 plan.words.append(_grouped(word, INTRODUCED))
             else:

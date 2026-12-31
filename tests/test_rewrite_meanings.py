@@ -259,7 +259,7 @@ def test_a_grammar_point_of_several_units_is_one_entry_for_all_its_grammar_units
 
 
 def test_the_commands_with_one_role_take_its_settings_like_the_loop():
-    """`--role ROLE.SETTING=VALUE` on meanings, breaks and quiz-filter: the provider and model of
+    """`--role ROLE.SETTING=VALUE` on meanings and breaks: the provider and model of
     every model call are settings, and a setting of a role the command does not have is refused."""
     from leveler.cli import build_parser
     from leveler.rewrite.roles import SEGMENTER, role_overrides, roles_with
@@ -269,7 +269,6 @@ def test_the_commands_with_one_role_take_its_settings_like_the_loop():
     commands = {
         GLOSSER: ["meanings", "book", "--chapter", "0"],
         SEGMENTER: ["breaks", "book"],
-        "quiz_filter": ["quiz-filter", "run"],
     }
     for role, command in commands.items():
         role_arguments = [argument.format(role) for argument in endpoint]

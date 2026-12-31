@@ -45,7 +45,6 @@ from leveler.learner.repeat_curve import PlacedUnit
 
 from .attempt import AS_WRITTEN_ATTEMPT, Attempt, all_paragraphs, apply_changes, checked_attempt
 from .difficulty import Budget, Difficulty, SectionScorer
-from .marks import published
 from .plan import KEEP_GROUPS
 from .planned import (
     PlanArm,
@@ -249,7 +248,7 @@ def _wrong_twice(shop: Workshop, telling: Telling, index: int) -> list[Graded]:
         shop.calls,
         shop.section.id,
         [attempt.facts[number].question for number in failed],
-        [published(paragraph) for paragraph in attempt.paragraphs],
+        attempt.paragraphs,
     )
     telling.choices.append(
         {

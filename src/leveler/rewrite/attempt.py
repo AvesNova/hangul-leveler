@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from leveler.learner.repeat_curve import PlacedUnit
 
 from .difficulty import Budget, Difficulty, Problem, SectionScorer
-from .marks import CUE, GLOSS, published
+from .marks import GLOSS
 from .questions import Graded, Question, check_facts
 from .roles import Calls
 from .together import Pending
@@ -27,7 +27,7 @@ AS_WRITTEN_ATTEMPT = "as_written"
 @dataclass
 class Attempt:
     kind: str  # draft | ease | fix | natural | as_written (AS_WRITTEN_ATTEMPT)
-    paragraphs: list[str]  # with support marks
+    paragraphs: list[str]
     difficulty: Difficulty
     problems: list[Problem]
     pending_facts: Pending[list[Graded]]  # the checker's answers, still coming
@@ -54,7 +54,6 @@ class Attempt:
             "level": d.level(budget),
             "eojeol": d.eojeol,
             "length_ratio": round(d.eojeol / max(source.eojeol, 1), 3),
-            "cues": [w.surface for w in d.supported(CUE)],
             "glosses": [w.surface for w in d.supported(GLOSS)],
             "expected_taps": round(d.expected_taps, 2),
             "rate": round(d.rate, 3),
@@ -84,13 +83,12 @@ def checked_attempt(
     checker answer the facts from them. The checker's call starts now and is not waited for:
     see the module docstring."""
     difficulty = scorer.difficulty(paragraphs, units_before)
-    rewrite = [published(p) for p in paragraphs]
     return Attempt(
         kind,
         paragraphs,
         difficulty,
         difficulty.problems(budget),
-        Pending(lambda: check_facts(calls, section_id, facts, rewrite)),
+        Pending(lambda: check_facts(calls, section_id, facts, paragraphs)),
         note,
     )
 

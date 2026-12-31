@@ -1,20 +1,17 @@
-"""Support marks in rewritten text, how glossed words are scored and refused, and how the
-reader shows the English glosses of earlier rewrites."""
+"""Inline English glosses: how glossed words are scored and refused, and how the reader shows
+those of earlier rewrites."""
 
 from leveler.app.reader import flag_glosses
 from leveler.books.rewritten import english_gloss_spans
-from leveler.rewrite.marks import CUE, GLOSS, GLOSS_TEXT, published, read_marks
+from leveler.rewrite.marks import GLOSS, GLOSS_TEXT, read_marks
 
 
-def test_marks_are_read_and_cue_braces_removed():
-    plain, supports = read_marks(
-        "페니는 {잠옷}, 그러니까 잘 때 입는 옷과 가운(night gown)을 입었다"
-    )
-    assert plain == "페니는 잠옷, 그러니까 잘 때 입는 옷과 가운(night gown)을 입었다"
-    spans = [(s.kind, plain[s.start : s.end]) for s in supports]
-    assert spans == [(CUE, "잠옷"), (GLOSS, "가운"), (GLOSS_TEXT, "(night gown)")]
+def test_glosses_are_read():
+    paragraph = "페니는 가운(night gown)을 입었다"
+    supports = read_marks(paragraph)
+    spans = [(s.kind, paragraph[s.start : s.end]) for s in supports]
+    assert spans == [(GLOSS, "가운"), (GLOSS_TEXT, "(night gown)")]
     assert [s.english for s in supports if s.kind == GLOSS] == ["night gown"]
-    assert published("{잠옷}") == "잠옷"
 
 
 def test_only_english_right_after_hangul_is_a_gloss():
@@ -66,7 +63,7 @@ def _scorer(analysed_as_two=()):
 def test_a_glossed_word_counts_its_full_tap_chance_and_the_english_none():
     difficulty = _scorer().difficulty(["갈퀴(rake)를 들고 갈퀴를 썼다"], ())
     glossed, *others = difficulty.words
-    assert glossed.support == GLOSS and glossed.tap == glossed.model_tap == 0.6
+    assert glossed.support == GLOSS and glossed.tap == 0.6
     assert [w.tap for w in others] == [0.6, 0.6, 0.6]
     assert difficulty.expected_taps == 4 * 0.6
 

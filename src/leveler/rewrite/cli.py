@@ -1,4 +1,4 @@
-"""`leveler rewrite breaks|sections|plan|run|pairs|quiz-filter|meanings|ambiguity`.
+"""`leveler rewrite breaks|sections|plan|run|pairs|meanings|ambiguity`.
 Registered from leveler.cli via `add_parser`."""
 
 from __future__ import annotations
@@ -206,28 +206,14 @@ def _sections(args: argparse.Namespace) -> None:
 def _plan_settings(args: argparse.Namespace):
     from .plan import PlanSettings
 
-    settings = PlanSettings(most_new_words=args.most_new_words)
-    for name in (
-        "most_recurring_first",
-        "free_tap",
-        "keep_scale_eojeol",
-        "keep_words",
-        "kept_must_recur",
-        "book_word_rate",
-    ):
+    settings = PlanSettings()
+    for name in ("free_tap", "keep_scale_eojeol", "book_word_rate"):
         if getattr(args, name) is not None:
             settings = replace(settings, **{name: getattr(args, name)})
     return settings
 
 
 def _plan_arguments(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--most-new-words", type=int, help="Words introduced per section at most")
-    p.add_argument(
-        "--most-recurring-first",
-        action=argparse.BooleanOptionalAction,
-        help="Introduce the words that recur most first, whatever they cost "
-        "(default), or with --no-most-recurring-first the most recurrence per expected tap",
-    )
     p.add_argument(
         "--free-tap",
         type=float,
@@ -238,18 +224,6 @@ def _plan_arguments(p: argparse.ArgumentParser) -> None:
         type=float,
         help="How far ahead in the book an appearance still counts towards keeping a word: "
         "it counts exp(-distance / this) (default 3000)",
-    )
-    p.add_argument(
-        "--keep-words",
-        action=argparse.BooleanOptionalAction,
-        help="With --no-keep-words no word is kept or introduced: every word the reader "
-        "probably does not know is to be replaced",
-    )
-    p.add_argument(
-        "--kept-must-recur",
-        action=argparse.BooleanOptionalAction,
-        help="Keep a word introduced earlier only in sections where it still recurs enough "
-        "to be introduced (default); with --no-kept-must-recur it is kept for good",
     )
     p.add_argument(
         "--book-word-rate",
@@ -508,49 +482,6 @@ def _ambiguity(args: argparse.Namespace) -> None:
         raise SpendingStopped(outcome.stopped)
 
 
-def _quiz_filter(args: argparse.Namespace) -> None:
-    """Rerun only the closed-book quiz filter on a run's written questions, without and with
-    the names masked, to see how much of its pass rate came from memory of the novel."""
-    from leveler.books.glossary.calls import Budget as SpendCeiling
-
-    from .masking import capitalised_names
-    from .questions import Question, answer, closed_book_answers
-    from .roles import QUIZ_FILTER, Calls
-    from .run import SECTIONS_FILE, read_records
-
-    records = read_records(args.run_dir / SECTIONS_FILE)
-    if not records:
-        raise SystemExit(f"{args.run_dir} has no finished sections")
-    out = args.run_dir / "quiz-filter-recheck"
-    out.mkdir(exist_ok=True)
-    calls = Calls(
-        _roles(args, *LOOP_ROLES),
-        out,
-        SpendCeiling(args.max_cost),
-        booking=_booking(args, args.run_dir.parent.name, parts.EXPERIMENT),
-    )
-    for record in records.values():
-        if args.section and record["id"] not in args.section:
-            continue
-        questions = [Question.from_json(q) for q in record["quiz_written"]]
-        recorded = sum(q["closed_book"] == q["answer"] for q in record["quiz_written"])
-        names = record.get("quiz_names") or capitalised_names(questions)
-        plain = answer(calls, QUIZ_FILTER, record["id"], questions, None)
-        masked, masks = closed_book_answers(calls, record["id"], questions, names)
-
-        keys = [q.answer for q in questions]
-        unmasked_right = sum(a == k for a, k in zip(plain, keys, strict=True))
-        masked_right = sum(a == k for a, k in zip(masked, keys, strict=True))
-        count = len(questions)
-        print(
-            f"{record['id']}: closed book answered {recorded}/{count} right in the run, "
-            f"{unmasked_right}/{count} now without masking, {masked_right}/{count} with masking "
-            f"(chance: {count / 5:.0f})"
-        )
-        print(f"  masked: {', '.join(f'{name} -> {mask}' for name, mask in masks.items())}")
-    print(f"spent ${calls.budget.spent:.3f}; calls logged in {out}")
-
-
 def _meanings(args: argparse.Namespace) -> None:
     """Write the per-word record of each named chapter's text (`books/word_record.py`) from the
     code's analysis and the model's answers. A text that has its record is left alone, and
@@ -737,18 +668,6 @@ def add_parser(sub) -> None:
     model_arguments(p)
     p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
     p.set_defaults(handler=_continuing(_ambiguity))
-
-    p = rewrite_sub.add_parser(
-        "quiz-filter",
-        help="Rerun the closed-book quiz filter of a run without and with names masked "
-        "(model calls)",
-    )
-    p.add_argument("run_dir", type=Path, help="A run directory with sections.jsonl")
-    p.add_argument("--section", action="append", help="Only this section id (repeatable)")
-    role_argument(p, "quiz_filter")
-    p.add_argument("--max-cost", type=float, required=True, help="US dollars")
-    p.add_argument("--private-repo", type=Path, default=base.DATA_DIR / "external")
-    p.set_defaults(handler=_quiz_filter)
 
     p = rewrite_sub.add_parser(
         "pairs",

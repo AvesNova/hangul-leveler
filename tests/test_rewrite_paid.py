@@ -150,14 +150,13 @@ def test_a_command_run_as_a_step_of_reusing_work_goes_on_with_the_same_paid_work
         ("ambiguity book-rewrite --max-cost 1", True),
         ("run book --max-cost 1 --publish", True),
         ("run book --max-cost 1", False),  # an experiment
-        ("quiz-filter directory --max-cost 1", False),
     ],
 )
 def test_a_typed_command_reuses_paid_work_unless_it_asks_for_new_answers(
     tmp_path, monkeypatch, command, reuses
 ):
     seen = []
-    for name in ("_breaks", "_meanings", "_ambiguity", "_run", "_quiz_filter"):
+    for name in ("_breaks", "_meanings", "_ambiguity", "_run"):
         monkeypatch.setattr(cli, name, lambda args: seen.append(paid_work_of(tmp_path)))
     parser = argparse.ArgumentParser()
     cli.add_parser(parser.add_subparsers())

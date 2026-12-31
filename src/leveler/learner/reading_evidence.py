@@ -72,12 +72,6 @@ class Alignment(NamedTuple):
     # occurrence gets a unit made from its stored span and lemma, without a resolution.
     units: dict[str, ResolvedSpan]
     unaligned: list[str]  # no current unit overlaps: the stored lemma is used, as spelled
-    excluded: dict[str, str]  # word id -> current kind, for occurrences that are not content
-
-    @property
-    def lemmas(self) -> dict[str, str]:
-        """word id -> dictionary form, for occurrences that are content words now."""
-        return {word: unit.lemma for word, unit in self.units.items()}
 
     @property
     def words(self) -> dict[str, str]:
@@ -91,12 +85,11 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
     For each stored span, in order of preference: the resolved unit with exactly that span; else
     the overlapping unit that contains the span's first character (a stored span that now covers
     several units belongs to the one it starts in); else the earliest overlapping unit. A span
-    that aligns to a unit that is not content now is excluded (never mapped to a content word).
+    that aligns to a unit that is not content now is left out (never mapped to a content word).
     With no overlapping unit at all the stored lemma is kept and the occurrence is unaligned.
     """
     units = {}
     unaligned = []
-    excluded = {}
     for word_id, (start, end) in shown.spans.items():
         overlapping = [unit for unit in resolved if unit.start < end and unit.end > start]
         exact = [unit for unit in overlapping if (unit.start, unit.end) == (start, end)]
@@ -107,9 +100,7 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
             units[word_id] = ResolvedSpan.unresolved(start, end, shown.lemmas[word_id])
         elif chosen.kind == KIND_CONTENT:
             units[word_id] = chosen
-        else:
-            excluded[word_id] = chosen.kind
-    return Alignment(units, unaligned, excluded)
+    return Alignment(units, unaligned)
 
 
 def page_alignment(shown: ReadingEvent, resolve_page: PageResolver) -> Alignment:
