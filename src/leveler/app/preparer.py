@@ -34,6 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from leveler.app import spending_words
 from leveler.app.settings import AppSettings
 from leveler.preparation.books import chosen_books
 from leveler.preparation.ledger import LEDGER_FILE
@@ -71,7 +72,7 @@ log = logging.getLogger(__name__)
 
 class Preparer:
     def __init__(self, settings: AppSettings, start: Start = start_process, prober: Probe = probe):
-        self.private_repo = settings.private_repo
+        self.private_repo, self.lexicon = settings.private_repo, settings.lexicon
         self.inputs = (
             Inputs(settings.private_repo, settings.lexicon, settings.observations, settings.facts)
             if settings.prepare_books
@@ -300,13 +301,13 @@ class Preparer:
         statuses, messages, resumes = {}, [], []
         for book in self.chosen(last_shown):
             try:
-                status = book_status(self.private_repo, book, self.settings)
+                status = book_status(self.private_repo, book, self.settings, lexicon=self.lexicon)
             except Exception as error:  # the other books are published all the same
                 log.exception("preparation status of %s failed", book)
                 messages.append(f"The preparation status of {book} cannot be read: {error}.")
                 continue
             statuses[status.book] = statuses[status.reader_book] = status.to_json()
-            messages += _messages(status)
+            messages += [message for message in _messages(status) if message not in messages]
             if status.resume_at is not None:
                 resumes.append(status.resume_at)
         self._resume_at = min(resumes, default=None)
@@ -324,8 +325,8 @@ class Preparer:
 
     def trouble(self) -> list[str]:
         """What the owner should know, as last published: the thread not running, its faults,
-        and of the books prepared now a ceiling reached or money waited for, the network
-        waited for, and each part of which some pieces stopped, with the first reason."""
+        and of the books prepared now a ceiling nearly reached or reached, money waited for, the
+        network waited for, and each part of which some pieces stopped, with the first reason."""
         if self.inputs is None:
             return []
         with self._guard:
@@ -345,7 +346,12 @@ def _messages(status: BookStatus) -> list[str]:
     """What the owner should know of the book of `status` (`Preparer.trouble`)."""
     book, messages = status.book, []
     if status.stop:
-        messages.append(f"Preparing {book} has stopped: {status.stop}.")
+        messages.append(f"{spending_words.REACHED} Preparing {book} has stopped: {status.stop}.")
+    for use in status.near_ceilings:
+        if use.share < 1:
+            messages.append(spending_words.near(use.what, use.spent, use.ceiling))
+        elif not status.stop:
+            messages.append(spending_words.reached(use.what, use.spent, use.ceiling))
     if status.term_list_replacing:
         messages.append(f"Preparing {book} waits: {status.term_list_replacing}.")
     for waiting in status.network:

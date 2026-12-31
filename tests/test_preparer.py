@@ -160,11 +160,12 @@ def test_requests_read_what_the_thread_published_and_compute_nothing(repo, monke
             BOOK, f"{BOOK}-rewrite", "the reader's ceiling is reached", [], {}, [],
         )  # fmt: skip
         resume_at = term_list_replacing = None
+        near_ceilings = []
 
         def to_json(self):
             return {"book": BOOK}
 
-    def status_of(private_repo, book, settings):
+    def status_of(private_repo, book, settings, lexicon):
         statuses.append(book)
         return Status()
 
@@ -174,7 +175,9 @@ def test_requests_read_what_the_thread_published_and_compute_nothing(repo, monke
     assert statuses == [BOOK]
     monkeypatch.setattr(preparer, "running", lambda: True)
     messages = preparer.trouble()
-    assert messages[0] == f"Preparing {BOOK} has stopped: the reader's ceiling is reached."
+    assert messages[0] == (
+        f"SPENDING LIMIT REACHED. Preparing {BOOK} has stopped: the reader's ceiling is reached."
+    )
     assert messages[1].startswith("(The preparation's state at ")
     status, published = preparer.status_of(f"{BOOK}-rewrite")
     assert status == {"book": BOOK} and published.tzinfo is not None
@@ -218,6 +221,7 @@ class _Status:
         self.book, self.reader_book, self.stop, self.network = BOOK, f"{BOOK}-rewrite", None, []
         self.chapter_states, self.sections, self.resume_at = {}, [], resume_at
         self.term_list_replacing = None
+        self.near_ceilings = []
 
     def to_json(self):
         return {"book": BOOK}
@@ -228,7 +232,7 @@ def _thread_with(preparer, monkeypatch, statuses, last_shown=dict):
 
     checks = []
 
-    def status_of(private_repo, book, settings):
+    def status_of(private_repo, book, settings, lexicon):
         return statuses.pop(0) if len(statuses) > 1 else statuses[0]
 
     published = []

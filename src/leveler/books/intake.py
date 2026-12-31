@@ -40,6 +40,7 @@ from leveler.books.chapters import (
     find_chapters,
     paragraph_eojeol,
 )
+from leveler.books.footnote_numbers import without_footnote_numbers
 from leveler.books.glossary.store import code_version, now, sha256_text, write_whole
 from leveler.books.quality_check import (
     PROBLEM_MARKUP,
@@ -128,7 +129,7 @@ class BookRecord:
     source_sha256: str | None
     text_sha256: str  # of the stored text, normalised: what a term list run is made from
     chapters: tuple[ChapterEntry, ...]
-    footnotes: int  # taken out of the text into notes.md
+    footnotes: int  # whose numbers were taken out of the text (the notes: notes.md)
     quality: dict  # `QualityCheck.to_json`
     same_text_as: tuple[str, ...]  # the books that held this text when it was added as a copy
     code: dict  # the code that wrote the record (`code_version`)
@@ -251,6 +252,9 @@ def add_book(
         raise BookRefused(Refusal.SLUG_TAKEN, f"{books_directory / slug} exists")
     title, from_headings, notes, footnotes, kept_name = _read_source(source)
     chapters = find_chapters(from_headings)
+    for chapter in chapters:
+        chapter.paragraphs, removed = without_footnote_numbers(chapter.paragraphs)
+        footnotes += removed
     markdown = chapters_markdown(chapters)
     entries = chapter_entries(markdown, [chapter.found_by for chapter in chapters])
     if sum(entry.eojeol for entry in entries) == 0:
@@ -353,7 +357,7 @@ def _read_source(source: Path) -> tuple[str, list[FoundChapter], str | None, int
         chapters = [
             FoundChapter(chapter.title, list(chapter.paragraphs)) for chapter in book.chapters
         ]
-        footnotes = sum(len(chapter.notes) for chapter in book.chapters)
+        footnotes = sum(chapter.note_references for chapter in book.chapters)
         return book.title, chapters, epub.notes_markdown(book), footnotes, _KEPT_EPUB
     try:
         text = source.read_text(encoding="utf-8")

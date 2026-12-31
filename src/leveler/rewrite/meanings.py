@@ -19,8 +19,9 @@ as written), to know exactly which units to explain. Our analysis numbers the un
 answer lines up with a position of the reader by construction. Units are asked in batches that
 end on a sentence boundary. One more round asks again the units a reply skipped, and the words
 whose distinct word is still open: a word given a new dictionary form that several distinct
-words share, and a word the model found none of the listed words to be while the dictionary
-has more words of that form in other word classes (all of them are then listed). The calls of
+words share, a lettered word answered with no letter or with one it does not have, and a word
+the model found none of the listed words to be while the dictionary has more words of that form
+in other word classes (all of them are then listed). The calls of
 a round do not depend on each other and go out together (so do the words and grammar calls of
 a section); replies are merged in batch order, so the result does not depend on which arrives
 first.
@@ -44,7 +45,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
@@ -69,7 +71,7 @@ from leveler.text import tags
 from leveler.text.analyser import Candidate, Unit
 from leveler.text.lexicon.krdict import dictionary_classes
 from leveler.text.lexicon.table import DICTIONARY, Lexicon, Resolved
-from leveler.text.lexicon.words import DistinctWord
+from leveler.text.lexicon.words import DictionaryEntry, DistinctWord
 
 from .roles import Calls, RoleSettings
 from .together import run_together
@@ -83,8 +85,7 @@ GRAMMAR = "grammar"
 # include one (the 수 of -(으)ㄹ 수 있다).
 KINDS = {WORDS: (tags.KIND_CONTENT,), GRAMMAR: (tags.KIND_CONTENT, tags.KIND_GRAMMAR)}
 DEFAULT_LANGUAGES = Languages(book="Korean", reading="Korean", explaining="English")
-CANDIDATE_EQUIVALENTS = 6  # equivalents shown of a lettered distinct word
-CANDIDATE_DEFINITION_WORDS = 14  # words shown of its first definition
+CANDIDATE_DEFINITION_WORDS = 14  # words shown of the definition of each entry of a lettered word
 
 WORDS_SYSTEM = """\
 You write what a learner of {reading_language} sees when they tap a word while reading: which \
@@ -93,7 +94,7 @@ common words; the meaning must let them understand the word here at a glance.
 
 The words of the passage are numbered. Each is listed with the dictionary form our analysis \
 gave it and, in brackets, the word as written. Where the dictionary has several different \
-words with that dictionary form, they are listed under it with letters, each with its main \
+words with that dictionary form, they are listed under it with letters, each with its \
 meanings and the start of its definition.
 
 For each numbered word give:
@@ -197,7 +198,7 @@ WORDS_SCHEMA = {
                 "properties": {
                     "number": {"type": "integer"},
                     "meaning": {"type": "string"},
-                    "entry": {"type": "string"},
+                    "entry": {"type": "string"},  # closed for each call: `words_schema`
                     "dictionary_form": {"type": "string"},
                     "kind": {"type": "string", "enum": [REPLY_NAME, REPLY_INVENTED, REPLY_PART]},
                 },
@@ -286,10 +287,14 @@ def passage_text(paragraphs: list[str]) -> str:
 
 
 def candidate_description(word: DistinctWord) -> str:
-    """What the prompt says of a lettered distinct word: its first equivalents and the start
-    of its first definition (an equivalent alone can be a bare transliteration)."""
-    described = "; ".join(word.equivalents[:CANDIDATE_EQUIVALENTS])
-    definition = word.definition.split()
+    """What the prompt says of a lettered distinct word: of each of its entries every equivalent
+    and the start of the definition (an equivalent alone can be a bare transliteration)."""
+    return " | ".join(_entry_description(entry) for entry in word.entries)
+
+
+def _entry_description(entry: DictionaryEntry) -> str:
+    described = "; ".join(entry.equivalents)
+    definition = entry.definition.split()
     if definition:
         shortened = " ".join(definition[:CANDIDATE_DEFINITION_WORDS])
         described += f" — {shortened}{'…' if len(definition) > CANDIDATE_DEFINITION_WORDS else ''}"
@@ -334,10 +339,29 @@ def batches(items: list[Item], size: int = BATCH_UNITS) -> list[list[Item]]:
     return result
 
 
+def _letters(item: Item) -> str:
+    """The letters the unit's distinct words have in the prompt; none for a unit with one."""
+    return _LETTERS[: len(item.candidates)] if len(item.candidates) > 1 else ""
+
+
+def words_schema(chunk: list[Item]) -> dict:
+    """The format of the reply to `chunk`: `entry` is a letter used in it or "none", and is not
+    there at all when no unit is lettered. One list for the chunk, not one per word, so `_take`
+    checks each answer against its own word's letters."""
+    schema = deepcopy(WORDS_SCHEMA)
+    properties = schema["properties"]["words"]["items"]["properties"]
+    letters = max((_letters(item) for item in chunk), key=len)
+    if letters:
+        properties["entry"]["enum"] = [*letters, NONE_OF_THESE]
+    else:
+        del properties["entry"]
+    return schema
+
+
 def _replies(
     calls: Calls,
     system: str,
-    schema: dict,
+    schema_of: Callable[[list[Item]], dict],
     paragraphs: list[str],
     chunks: list[list[Item]],
     label: str,
@@ -349,7 +373,8 @@ def _replies(
 
     def ask(chunk: list[Item]) -> dict:
         content = [passage, {"type": "text", "text": units_text(paragraphs, chunk)}]
-        return calls.json(GLOSSER, system, [{"role": "user", "content": content}], label, schema)
+        messages = [{"role": "user", "content": content}]
+        return calls.json(GLOSSER, system, messages, label, schema_of(chunk))
 
     return run_together([lambda chunk=chunk: ask(chunk) for chunk in chunks])
 
@@ -400,15 +425,17 @@ def corrected(units: Sequence[Resolved], form: str, lexicon: Lexicon) -> Resolve
 
 def _take(asked: _Asked, entry: dict, lexicon: Lexicon, counts: Counter, final: bool) -> None:
     """Apply one reply entry to its unit (see the module's rules). In the final round only the
-    meaning and the letter count."""
+    meaning and the letter count. An `entry` that was not offered for the word is never taken: it
+    is counted, and the word is asked again, as one without an answer is."""
     item = asked.item
     if asked.meaning is None:
         asked.meaning = entry["meaning"].strip() or None
-    lettered = len(item.candidates) > 1
-    letter = entry.get("entry", "").strip().lower().rstrip(")")
+    letters, letter = _letters(item), entry.get("entry")
     asked.open = False
-    if lettered and len(letter) == 1 and letter in _LETTERS[: len(item.candidates)]:
-        asked.word = item.candidates[_LETTERS.index(letter)].identity
+    if letter in [*letters]:
+        asked.word = item.candidates[letters.index(letter)].identity
+    elif letter not in (None, NONE_OF_THESE):
+        counts["entry_not_offered"] += 1
     if final:
         return
     kind = entry.get("kind")
@@ -434,7 +461,9 @@ def _take(asked: _Asked, entry: dict, lexicon: Lexicon, counts: Counter, final: 
             asked.item = replace(item, lemma=form, candidates=candidates)
             asked.open = len(candidates) > 1
             return
-    if lettered and asked.word is None:
+    if letters and letter != NONE_OF_THESE and asked.word is None:
+        asked.open = True
+    elif letters and asked.word is None:
         every = lexicon.words.words(item.lemma)
         if len(every) > len(item.candidates):
             asked.item = replace(item, candidates=every)
@@ -462,7 +491,7 @@ def write_words(
     pending = list(asked.values())
     for final in (False, True):
         chunks = batches([unit.item for unit in pending])
-        replies = _replies(calls, system, WORDS_SCHEMA, paragraphs, chunks, label)
+        replies = _replies(calls, system, words_schema, paragraphs, chunks, label)
         for chunk, reply in zip(chunks, replies, strict=True):
             numbers = {item.number for item in chunk}
             seen: set[int] = set()
@@ -488,7 +517,9 @@ def write_grammar(calls: Calls, paragraphs: list[str], units: dict, label: str) 
     pending = [item for item in items if item.grammar]
     for _ in range(2):
         chunks = batches(_with_sentences(items, pending))
-        replies = _replies(calls, GRAMMAR_SYSTEM, GRAMMAR_SCHEMA, paragraphs, chunks, label)
+        replies = _replies(
+            calls, GRAMMAR_SYSTEM, lambda _: GRAMMAR_SCHEMA, paragraphs, chunks, label
+        )
         for chunk, reply in zip(chunks, replies, strict=True):
             numbers = {item.number for item in chunk}
             for entry in reply["explanations"]:

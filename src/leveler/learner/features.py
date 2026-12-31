@@ -5,9 +5,9 @@ three-class model and the vocabulary size are per spelling): `WordFeatureSource.
 distinct word, named by its identity (`text/lexicon/words.py`; the strength model, which reading
 evidence and cards feed): `features_of_word`. A distinct word's frequency rank is its spelling's
 (the frequency lists count spellings, so the distinct words of one spelling share the rank). Its
-dictionary facts are its own where the tables say them per word (word class, learner level);
-origin and topic are known per spelling only, of the spelling's first word, so another word of
-the spelling has them "unknown".
+dictionary facts are its own where the tables say them per word (word class and learner level,
+both of its most basic entry); origin and topic are known per spelling only, of the spelling's
+first word, so another word of the spelling has them "unknown".
 
 Features: ln(frequency rank), plus (optionally) one-hot dictionary facts from KRDict: origin kind,
 part of speech, learner level and broad topic (first part of the semantic category). A word with
@@ -147,10 +147,15 @@ class WordFeatureSource:
         index = self.lexicon.words
         headword = index.headword(word)
         found = index.word(word)
-        if found is None or found is index.words(headword)[0]:
-            return word_features(rank, headword, self.facts)
-        own_class = found.entries[0].word_class
-        return WordFeatures(rank, (UNKNOWN, own_class, found.level, UNKNOWN))
+        of_spelling = word_features(rank, headword, self.facts)
+        first_of_spelling = found is not None and found is index.words(headword)[0]
+        if found is None or (first_of_spelling and headword not in self.facts):
+            return of_spelling
+        origin = topic = UNKNOWN
+        if first_of_spelling:
+            origin, _, _, topic = of_spelling.facts
+        entry = found.most_basic_entry
+        return WordFeatures(rank, (origin, entry.word_class, entry.level, topic))
 
 
 CONTINUOUS_COLUMNS = (0,)  # ln(rank); every other column is a 0/1 one-hot indicator

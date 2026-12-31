@@ -8,8 +8,7 @@ sense: lemma, pos, homonym, sense, equivalent, definition, ..., krdict_id) and
 by lemma. An entry is one krdict_id (homonym 0 means the spelling has only one entry); a
 phrase belongs to the sense with its krdict_id and sense number. A phrase whose sense has no
 row in the gloss table (KRDict gave the sense no English equivalent) is shown under a sense of
-its own, with no definition, so that no phrase is lost. Rows without a phrase are
-left out.
+its own, with no definition, so that no phrase is lost. A row with an empty phrase is an error.
 """
 
 from __future__ import annotations
@@ -136,10 +135,14 @@ class Dictionary:
             entry = _entry_of(by_lemma[row["lemma"]], row, homonym)
             entry.senses[number] = DictionarySense(number, row["equivalent"], row["definition"])
         for line, row in _read_rows(self.phrases_path, PHRASE_COLUMNS):
+            if not row["phrase"].strip():
+                raise DictionaryError(
+                    f"dictionary table {self.phrases_path} line {line}: empty phrase "
+                    f"(entry {row['krdict_id']})"
+                )
             homonym = _number(self.phrases_path, line, row, "homonym")
             number = _number(self.phrases_path, line, row, "sense")
             entry = _entry_of(by_lemma[row["lemma"]], row, homonym)
             sense = entry.senses.setdefault(number, DictionarySense(number, row["equivalent"], ""))
-            if row["phrase"].strip():
-                sense.phrases.append(row["phrase"])
+            sense.phrases.append(row["phrase"])
         return dict(by_lemma)

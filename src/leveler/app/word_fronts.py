@@ -15,7 +15,9 @@ of its spelling (`WordIndex.default`) needs a phrase that qualifies, since the b
 about the other word. Cards that exist are always shown.
 
 The back: the meaning of the sense the front uses and, for a phrase of another sense, the word's
-first-listed sense (of those with a meaning) beside it, which the page shows weaker."""
+first-listed sense (of those with a meaning) beside it, which the page shows weaker. The meaning of
+a sense is its English equivalent, followed by its definition when the equivalent is only a
+romanisation."""
 
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from leveler.app.dictionary import DictionarySense
 from leveler.app.reader import Reader, revision
 from leveler.study.fronts import (
     FEWEST_EOJEOL,
@@ -43,7 +46,7 @@ from leveler.study.next_item import FRONT_STREAM, generator
 from leveler.study.settings import StudySettings
 from leveler.study.state import ACTION_TEACH, Block, StudyState
 from leveler.study.word_numbers import WordNumbers
-from leveler.text.lexicon.glosses import parts
+from leveler.text.lexicon.glosses import is_only_romanisation, parts
 from leveler.text.lexicon.krdict import KRDICT_FILE, STANDARD_HEADWORDS_FILE, WORD_CLASSES
 from leveler.text.lexicon.words import WordIndex, is_spelled
 from leveler.text.phrase_target import find_target
@@ -71,8 +74,8 @@ class WordFronts:
         return self.index.word(word).gloss()
 
     def part_of_speech(self, word: str) -> str:
-        """The coarse word class of the word's first entry."""
-        return WORD_CLASSES[self.index.word(word).entries[0].word_class]
+        """The coarse word class of the word's most basic entry."""
+        return WORD_CLASSES[self.index.word(word).most_basic_entry.word_class]
 
     def has_homonyms(self, word: str) -> bool:
         return not is_spelled(word) and len(self.index.words(self.spelling(word))) > 1
@@ -108,9 +111,13 @@ class WordFronts:
     def _senses_with_phrases(self, word: str) -> list[tuple[Sense, tuple[str, ...]]]:
         if is_spelled(word):
             return []
-        listed = self.reader.dictionary.entries(self.spelling(word))
+        spelling = self.spelling(word)
+        listed = self.reader.dictionary.entries(spelling)
         return [
-            (Sense(entry.entry_id, sense.number, sense.equivalent), tuple(sense.phrases))
+            (
+                Sense(entry.entry_id, sense.number, _meaning(spelling, sense)),
+                tuple(sense.phrases),
+            )
             for entry in self.index.word(word).entries
             for sense in listed[entry.entry_id].in_order()
             if parts(sense.equivalent)  # not "(no equivalent expression)"
@@ -129,7 +136,7 @@ class WordFronts:
         for id_, entry in self.reader.dictionary.entries(spelling).items():
             for sense in entry.in_order():
                 for text in sense.phrases:
-                    listed_under[text].add((id_ in own, sense.equivalent))
+                    listed_under[text].add((id_ in own, _meaning(spelling, sense)))
         resolver = self.reader.resolver(lexicon_revision)
         found: dict[str, Phrase] = {}  # under two senses of the same meaning: the first
         for sense, phrases in self._senses_with_phrases(word):
@@ -228,6 +235,14 @@ class WordFronts:
             if not bare[row]:
                 only_in_a_phrase.append(row)
         return bare, tuple(only_in_a_phrase)
+
+
+def _meaning(spelling: str, sense: DictionarySense) -> str:
+    """What a back shows of a sense: its equivalent, with its definition after it when the
+    equivalent is only the word in Latin letters (a loanword keeps its English that way)."""
+    if sense.definition and is_only_romanisation(sense.equivalent, spelling):
+        return f"{sense.equivalent} — {sense.definition}"
+    return sense.equivalent
 
 
 def _chance_known(numbers: WordNumbers):

@@ -95,12 +95,14 @@ class Library:
         return chances
 
     def names(self, glossary_book: Path):
-        """A function giving the names and invented terms of `glossary_book` (the terms the
-        reader treats as names) first listed in a chapter up to the given one (0-based): one
-        list for every section of a chapter, so the rewriter's prompts share it, and nothing
-        from later chapters. A chapter the list is not accepted through fails
-        (`ChapterBeyondList`)."""
-        return names_up_to(self.reader.glossary(glossary_book))
+        """A function giving the names and invented terms of `glossary_book` that the reader
+        reads a given chapter (0-based) with (`glossary.reader.names_up_to`): one list for every
+        section of a chapter, so the rewriter's prompts share it."""
+        reader = self.reader
+        return names_up_to(
+            reader.glossary(glossary_book),
+            lambda: reader.resolver(revision(self.settings.lexicon)),
+        )
 
     def learner_fingerprint(self) -> str:
         learner = self.reader.learner()

@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from dictionary_tables import write_headwords
+from leveler.learner.features import UNKNOWN, WordFeatureSource
 from leveler.text import tags
 from leveler.text.analyser import READER_MODEL, Morph, shared_analyser, units_from_morphs
 from leveler.text.lexicon.krdict import KRDICT_FILE, STANDARD_HEADWORDS_FILE
@@ -111,6 +112,22 @@ def test_the_default_word_is_that_of_the_most_basic_entry_however_entries_are_jo
     assert apart.default("섬", tags.NOUN, ("의존 명사",)) == "krdict:13"
 
 
+def test_a_words_class_and_level_come_from_its_most_basic_entry():
+    # one word whose first entry is not its most basic, as the first and as a later word
+    facts = {"눈": {"pos": "명사", "level": "고급", "origin_kind": "native", "sem": "body > eye"}}
+    advanced = replace(EYE, level="고급", headword_key="key")
+    basic = DictionaryEntry("9", "눈", "부사", 9, "중급", ("by eye",), "", "key")
+    other = replace(MESH, homonym=0)
+    for entries, origin, topic in (
+        ([advanced, basic], "native", "body"),
+        ([other, advanced, basic], UNKNOWN, UNKNOWN),
+    ):
+        index = index_of(*entries)
+        source = WordFeatureSource(Lexicon([], words=index), facts)
+        features = source.features_of_word_at_rank(index.canonical(basic.identity), 5)
+        assert features.facts == (origin, "부사", "중급", topic)
+
+
 def test_a_form_without_an_entry_is_named_by_its_spelling():
     index = index_of(EYE)
     identity = index.default("클록", tags.NOUN)
@@ -174,7 +191,7 @@ def test_the_index_is_loaded_from_the_dictionary_and_its_headwords(dictionary):
     assert eye.equivalents == ("eye", "seeing ability")
     assert snow.identity == "krdict:20198"
     assert index.words("이") == ()
-    assert index.words("새")[0].level == "없음"
+    assert index.words("새")[0].most_basic_entry.level == "없음"
     assert [len(word.entries) for word in index.words("오늘")] == [2]
     write_headwords(dictionary)  # a table changed on disk is read again
     assert [len(word.entries) for word in WordIndex.load(dictionary).words("오늘")] == [1, 1]

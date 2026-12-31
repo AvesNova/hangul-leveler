@@ -64,7 +64,6 @@ def write_dictionary(private: Path) -> None:
         phrase("2", "바나다", "2", "동사", "1", "wade", "강을 바나다."),
         phrase("3", "가라", "0", "명사", "2", "", "높은 가라."),
     ]
-    rows += [phrase("4", "마루", "0", "명사", "1", "ridge", "")]  # the table has empty ones
     rows += [phrase("4", "마루", "0", "명사", "1", "ridge", f"마루 {n}.") for n in range(20)]
     write_table(private / "glosses" / "krdict_phrases.csv", PHRASE_HEADER, rows)
 
@@ -102,7 +101,7 @@ def test_phrases_per_sense_are_capped_in_table_order(private):
     assert sense["phrases"] == [f"마루 {n}." for n in range(MAX_PHRASES_PER_SENSE)]
 
 
-def test_every_phrase_of_an_entry_is_at_hand_but_the_empty_ones(private):
+def test_every_phrase_of_an_entry_is_at_hand(private):
     entries = Dictionary(private).entries("마루")
     assert entries["4"].senses[1].phrases == [f"마루 {n}." for n in range(20)]
 
@@ -146,6 +145,13 @@ def test_a_row_that_cannot_be_read_is_an_error_that_says_where(private):
         Dictionary(private).lookup("마루")
     write_table(path, [c for c in GLOSS_HEADER if c != "krdict_id"], [])
     with pytest.raises(DictionaryError, match="no column krdict_id"):
+        Dictionary(private).lookup("마루")
+
+
+def test_an_empty_phrase_is_an_error_that_says_where(private):
+    rows = [phrase("4", "마루", "0", "명사", "1", "ridge", " ")]
+    write_table(private / "glosses" / "krdict_phrases.csv", PHRASE_HEADER, rows)
+    with pytest.raises(DictionaryError, match=r"line 2: empty phrase \(entry 4\)"):
         Dictionary(private).lookup("마루")
 
 

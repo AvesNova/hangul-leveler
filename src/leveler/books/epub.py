@@ -13,9 +13,11 @@ dropped; fonts and other resources are never read. Assumes the chapters are text
 Scene breaks: an empty paragraph between two text paragraphs becomes `* * *` (the reader and the
 section planner treat a line of separators as a scene break), unless the document puts empty
 paragraphs between more than `_SPACING_SHARE` of its paragraphs (then they are layout spacing).
-Footnotes: a link to an element of the same document that links back is a note reference; the
-reference (its number) is removed from the text and the block holding the note is taken out
-of the chapter into `Chapter.notes` (written beside the book as `notes.md`).
+Footnotes: a note reference is a link to an element of the same document that links back, a link
+marked as one (`epub:type="noteref"`, `role="doc-noteref"`), or a number directly after a word that
+links to a place in another document or is a raised link. The reference (its number) is removed
+from the text, and the block holding the note, when it is in the same document, is taken out of the
+chapter into `Chapter.notes` (written beside the book as `notes.md`).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urldefrag
 
-from bs4 import BeautifulSoup, Tag, XMLParsedAsHTMLWarning
+from bs4 import BeautifulSoup, PageElement, Tag, XMLParsedAsHTMLWarning
 
 from leveler.books.blocks import clean_markdown, image_block, is_image_block
 
@@ -36,9 +38,11 @@ from leveler.books.blocks import clean_markdown, image_block, is_image_block
 _FONT_OBFUSCATION = {"http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"}
 _HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 _BLOCKS = [*_HEADINGS, "p", "div", "li", "blockquote", "tr"]
+_NOTE_HOLDERS = [*_BLOCKS, "aside"]
 _LINE_BREAK = "\ue000"  # private-use marker: only <br> breaks a line, not source formatting
 _MAX_DOCUMENT_BYTES = 20 * 1024 * 1024  # guards against zip bombs; real chapters are far smaller
 SCENE_BREAK = "* * *"
+_NOTE_NUMBER = re.compile(r"[\[(]?[0-9]{1,3}[\])]?")
 _SPACING_SHARE = 1 / 3  # empty paragraphs between more of a document's paragraphs: spacing
 
 
@@ -61,6 +65,7 @@ class Chapter:
     title: str
     paragraphs: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # footnotes taken out of the text
+    note_references: int = 0  # taken out of the text, those of `notes` and of notes elsewhere
 
     @property
     def characters(self) -> int:
@@ -210,15 +215,17 @@ def _add_document(
     body = document.body or document
     for tag in body.find_all(["rt", "rp", "script", "style", "pagebreak"]):
         tag.decompose()
-    notes = _take_notes(body)
+    notes, references = _take_notes(body)
     _mark_images(body)
     for line_break in body.find_all("br"):
         line_break.replace_with(_LINE_BREAK)
     blocks = [b for b in body.find_all(_BLOCKS) if b.find(_BLOCKS) is None] or [body]
     texts = _with_scene_breaks([(block, _block_paragraphs(block) or [None]) for block in blocks])
     added = _add_texts(chapters, texts, toc_title, book_title)
-    if notes:
-        _current(chapters, book_title).notes.extend(notes)
+    if references:
+        chapter = _current(chapters, book_title)
+        chapter.notes.extend(notes)
+        chapter.note_references += references
     return added
 
 
@@ -254,25 +261,56 @@ def _add_texts(
     return True
 
 
-def _take_notes(body: Tag) -> list[str]:
-    """Remove the footnotes of one document: each reference link and the block holding its
-    note (a link back to the reference). Returns the notes' texts, in document order."""
+def _take_notes(body: Tag) -> tuple[list[str], int]:
+    """Remove the footnotes of one document: each reference link and, when it is in this document,
+    the block holding its note. Returns the notes' texts, in document order, and the number of
+    references."""
     by_id = {tag["id"]: tag for tag in body.find_all(id=True)}
-    notes = []
+    notes, references = [], 0
     for reference in body.find_all("a", href=True):
         if reference.decomposed:
             continue  # the link back inside a note already taken out
         target = by_id.get(reference["href"][1:]) if reference["href"].startswith("#") else None
+        if target is not None and target.decomposed:
+            target = None  # a second reference to a note already taken out
         back = target.get("href", "") if target is not None and target.name == "a" else ""
-        if not reference.get("id") or back != f"#{reference['id']}":
+        links_back = bool(reference.get("id")) and back == f"#{reference['id']}"
+        if not links_back and not _is_note_reference(reference):
             continue
-        holder = target.find_parent(_BLOCKS)
-        if holder is None or holder.find(id=reference["id"]) is not None:
+        holder = None
+        if target is not None:
+            holder = target if target.name in _NOTE_HOLDERS else target.find_parent(_BLOCKS)
+        if holder is not None and _is_inside(reference, holder):
+            holder = None
+        if links_back and holder is None:
             continue  # this is the note's own link back: its reference comes first
-        notes.append(_collapse(holder.get_text(" ")))
-        holder.decompose()
+        if holder is not None:
+            notes.append(_collapse(holder.get_text(" ")))
+            holder.decompose()
         reference.decompose()
-    return notes
+        references += 1
+    return notes, references
+
+
+def _is_inside(node: PageElement, holder: Tag) -> bool:
+    return any(parent is holder for parent in node.parents)
+
+
+def _is_note_reference(link: Tag) -> bool:
+    """Whether a link is a note reference by itself, whatever it links to (module docstring)."""
+    if "noteref" in link.get("epub:type", "").split() or link.get("role") == "doc-noteref":
+        return True
+    if not _NOTE_NUMBER.fullmatch(link.get_text(strip=True)):
+        return False
+    before = link.find_previous(string=True)
+    block = link.find_parent(_BLOCKS)
+    if before is None or block is None or not _is_inside(before, block):
+        return False
+    if not before[-1:].strip():
+        return False  # not directly after a word: a numbered list, a contents page
+    document, place = urldefrag(link["href"])
+    raised = link.find_parent("sup") is not None or link.find("sup") is not None
+    return raised or bool(document and place)
 
 
 def _with_scene_breaks(blocks: list[tuple[Tag, list[str | None]]]) -> list[tuple[Tag, str]]:

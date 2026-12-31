@@ -226,18 +226,20 @@ class GlossaryRun:
         return loaded
 
 
-def names_up_to(glossary: GlossaryRun | None) -> Callable[[int], tuple[str, ...]]:
-    """A function giving the names and invented terms of `glossary` (the terms the reader
-    treats as names) first listed in a chapter up to the given one (0-based): one list for every
-    section of a chapter, and nothing from later chapters. A chapter the list is not accepted
-    through fails (`ChapterBeyondList`). No glossary: no names."""
-    terms = glossary.terms if glossary else None
-    named = [t for t in terms if not terms.is_title(t)] if terms else []
+def names_up_to(
+    glossary: GlossaryRun | None, base: Callable[[], Resolver]
+) -> Callable[[int], tuple[str, ...]]:
+    """A function giving the names and invented terms the page of a given chapter (0-based) is
+    read with in the retold book (`GlossaryRun.names` at the chapter's last step): one list for
+    every section of a chapter. A chapter the list is not accepted through fails
+    (`ChapterBeyondList`). No glossary: no names. `base` gives the reader's resolver without
+    names; it is called only when a chapter's names are asked for."""
 
     def up_to(chapter: int) -> tuple[str, ...]:
-        if glossary:
-            glossary.check_chapter(chapter)
-        return tuple(sorted(t.term for t in named if t.chapter <= chapter))
+        if glossary is None:
+            return ()
+        step = glossary.last_step_through_chapter(chapter)
+        return tuple(sorted(glossary.names(base(), step)))
 
     return up_to
 

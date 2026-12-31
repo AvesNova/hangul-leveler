@@ -48,6 +48,11 @@ TODAY_ROWS = """오늘,명사,1,1,today,This day.,초급,201,test
 오늘,명사,1,3,nowadays,The present time.,초급,201,test
 오늘,부사,2,1,today,On this day.,초급,202,test
 """
+# A word whose English equivalents are only its romanisation.
+WITHIN_ROWS = """내,의존 명사,0,1,nae,Within a range.,초급,301,test
+내,의존 명사,0,2,nae,During a time.,초급,301,test
+"""
+WITHIN = "krdict:301"
 TODAY_NOUN, TODAY_ADVERB = "krdict:201", "krdict:202"
 PHRASES = [
     ("101", 1, "눈을 보다."),
@@ -123,9 +128,9 @@ def homonyms(tmp_path, lexicon_path, learner_args):
     private = current_format_repo(tmp_path / "external")
     dictionary = tmp_path / KRDICT_FILE
     dictionary.parent.mkdir(parents=True, exist_ok=True)
-    dictionary.write_text(KRDICT_ROWS + TODAY_ROWS, encoding="utf-8")
+    dictionary.write_text(KRDICT_ROWS + TODAY_ROWS + WITHIN_ROWS, encoding="utf-8")
     write_headwords(tmp_path, {"201": "today", "202": "today"})
-    write_glosses_and_phrases(private, KRDICT_ROWS + TODAY_ROWS, PHRASES)
+    write_glosses_and_phrases(private, KRDICT_ROWS + TODAY_ROWS + WITHIN_ROWS, PHRASES)
     observations = tmp_path / "observations.jsonl"
     shutil.copy(learner_args[1], observations)
     settings = AppSettings(
@@ -170,6 +175,14 @@ def test_two_words_of_a_spelling_are_homonyms_and_two_word_classes_of_a_word_are
     # and the phrase says which word of the spelling is asked
     assert [phrase.text for phrase in fronts.phrases(EYE)] == ["눈을 보다."]
     assert [phrase.text for phrase in fronts.phrases(SNOW)] == ["오는 눈."]
+
+
+def test_a_back_adds_the_definition_when_the_equivalent_is_only_a_romanisation(homonyms):
+    back = homonyms.state.study_blocks.fronts.back(
+        WITHIN, {"sense": {"entry": "301", "number": 2}}, "nae"
+    )
+    assert back["meaning"] == "nae — During a time."
+    assert back["first_sense"] == {"entry": "301", "number": 1, "meaning": "nae — Within a range."}
 
 
 def test_a_word_that_is_not_the_most_basic_of_its_spelling_needs_a_phrase_to_be_asked(homonyms):

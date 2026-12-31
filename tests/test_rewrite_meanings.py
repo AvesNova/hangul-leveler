@@ -45,6 +45,7 @@ from leveler.rewrite.meanings import (
     passage_text,
     recorded_units,
     units_text,
+    words_schema,
     words_system,
     write_grammar,
     write_section_record,
@@ -475,16 +476,23 @@ def test_the_prompt_letters_the_distinct_words_only_under_a_word_with_several():
     assert "a)" not in units_text(SNOWY, numbered_items(SNOWY, snowy_units(), GRAMMAR))
 
 
-def test_a_lettered_word_is_described_by_its_first_equivalents_and_definition():
+def test_a_lettered_word_is_described_by_all_its_entries_and_equivalents():
     equivalents = tuple(f"sense{number}" for number in range(8))
-    (many,) = distinct_words([DictionaryEntry("1", "말", "명사", 1, "초급", equivalents)])
-    assert candidate_description(many) == "sense0; sense1; sense2; sense3; sense4; sense5"
+    entries = [
+        DictionaryEntry("1", "말", "명사", 1, "초급", equivalents, "What is said.", "key"),
+        DictionaryEntry("2", "말", "의존 명사", 2, "초급", ("end",), "The last days.", "key"),
+    ]
+    (many,) = distinct_words(entries)
+    assert candidate_description(many) == (
+        "sense0; sense1; sense2; sense3; sense4; sense5; sense6; sense7 — What is said."
+        " | end — The last days."
+    )
     (child,) = distinct_words([CHILD])
     assert candidate_description(child) == "child; kid"  # no definition: the equivalents alone
 
 
 def test_a_letter_settles_the_distinct_word(tmp_path):
-    choose_mesh = for_written({"눈": {"entry": "A)"}})  # the letter as models write it, too
+    choose_mesh = for_written({"눈": {"entry": "a"}})
     entries, counts = recorded(tmp_path, DICTIONARY, SNOWY, snowy_units(), glosser(choose_mesh))
     mesh = entries["0:4"]
     assert DICTIONARY.words.default("눈", tags.NOUN) == SNOW.identity  # not what code gives
@@ -495,8 +503,18 @@ def test_a_letter_settles_the_distinct_word(tmp_path):
     assert counts["content_positions"] == 3
 
 
-@pytest.mark.parametrize("answer", [{"entry": "none"}, {}, {"entry": "c"}, {"entry": "snow"}])
-def test_without_a_letter_the_word_stays_the_most_basic_one_and_keeps_its_meaning(tmp_path, answer):
+@pytest.mark.parametrize(
+    ("answer", "asked", "not_offered"),
+    [
+        ({"entry": "none"}, 1, 0),  # the dictionary has no other word of that form to offer
+        ({}, 2, 0),
+        ({"entry": "c"}, 2, 2),
+        ({"entry": "A)"}, 2, 2),
+    ],
+)
+def test_without_an_offered_letter_the_word_stays_the_most_basic_one_and_keeps_its_meaning(
+    tmp_path, answer, asked, not_offered
+):
     rounds = []
     model = glosser(for_written({"눈": answer}), rounds)
     entries, counts = recorded(tmp_path, DICTIONARY, SNOWY, snowy_units(), model)
@@ -505,7 +523,30 @@ def test_without_a_letter_the_word_stays_the_most_basic_one_and_keeps_its_meanin
     assert snow.meaning == "눈 here"  # the popup still shows what the model wrote
     assert counts["distinct_word_left_at_default"] == 1
     assert counts["distinct_word_chosen_by_model"] == 0
-    assert len(rounds) == 1  # the dictionary has no other word of that form to offer
+    assert (len(rounds), counts["entry_not_offered"]) == (asked, not_offered)
+
+
+@pytest.mark.parametrize("first_answer", [{}, {"entry": "c"}])
+def test_a_missing_or_not_offered_letter_is_asked_again(tmp_path, first_answer):
+    rounds = []
+
+    def choose(unit):
+        if unit.written != "눈":
+            return {}
+        return first_answer if len(rounds) == 1 else {"entry": letter_of(unit, "mesh")}
+
+    entries, _ = recorded(tmp_path, DICTIONARY, SNOWY, snowy_units(), glosser(choose, rounds))
+    assert [unit.written for unit in rounds[1]] == ["눈"]
+    assert (entries["0:4"].word, entries["0:4"].decided_by) == (MESH.identity, BY_MODEL)
+
+
+def test_the_reply_format_allows_only_the_letters_of_the_call():
+    def entry_format(items):
+        return words_schema(items)["properties"]["words"]["items"]["properties"].get("entry")
+
+    child, snow, see = numbered_items(SNOWY, snowy_units(), WORDS, DICTIONARY)
+    assert entry_format([child, snow, see]) == {"type": "string", "enum": ["a", "b", "none"]}
+    assert entry_format([child, see]) is None
 
 
 def test_a_word_with_one_distinct_word_is_settled_by_the_dictionary(tmp_path):
@@ -603,7 +644,7 @@ def test_a_corrected_form_whose_word_the_second_round_leaves_open_is_the_most_ba
 )
 def test_a_corrected_dictionary_form_the_lexicon_knows_is_taken(tmp_path, given, word_identity):
     rounds = []
-    correct = for_written({"아이": {"dictionary_form": given}})
+    correct = for_written({"아이": {"dictionary_form": given}, "눈": {"entry": "b"}})
     units = snowy_units(child_analysed_as="아")
     entries, counts = recorded(tmp_path, DICTIONARY, SNOWY, units, glosser(correct, rounds))
     taken = entries["0:0"]

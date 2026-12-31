@@ -774,8 +774,8 @@ def test_consumers_read_the_active_run_and_ignore_names_txt(book, tmp_path):
 
 
 def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, base):
-    from leveler.books.glossary.reader import GlossaryRun, shown_units
-    from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, Term, TermList
+    from leveler.books.glossary.reader import GlossaryRun, names_up_to, shown_units
+    from leveler.books.glossary.terms import KIND_INVENTED, KIND_NAME, KIND_TITLE, Term, TermList
 
     path = tmp_path / "books" / "story" / "book.md"
     path.parent.mkdir(parents=True)
@@ -788,6 +788,7 @@ def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, ba
         Term("루미나크", KIND_INVENTED, "a made-up thing", 2, 1, gloss="lumina"),
         Term("벨리니", KIND_NAME, "a made-up name", 2, 1),
         Term("학교", KIND_NAME, "a made-up name that is also a word", 2, 1),
+        Term("모르가의 학교", KIND_TITLE, "a made-up title", 2, 1),
     ]
     store.write_terms(TermList(listed))
     activate_for_whole_book(path, store.run_id)
@@ -797,7 +798,11 @@ def test_a_term_applies_from_its_first_use_unless_it_is_also_a_word(tmp_path, ba
     # 루미나크 is no word: a name from the step that first holds it. 학교 is a word: before the
     # step that listed it, it may be the ordinary word.
     assert glossary.names(base, 1) == {"루미나크"} and glossary.invented(base, 1) == {"루미나크"}
-    assert glossary.names(base, 2) == {"루미나크", "벨리니", "학교"}
+    assert glossary.names(base, 2) == {"루미나크", "벨리니", "학교", "모르가"}
+    # the rewriter and the question filter are told the names the page is read with
+    told = names_up_to(glossary, lambda: base)
+    for chapter, step in ((0, 1), (1, 2)):
+        assert set(told(chapter)) == glossary.names(base, step)
     units = {unit.term: unit for unit in shown_units(first, base, glossary, 1)}
     assert units["루미나크"].gloss == "lumina" and "학교" not in units
 

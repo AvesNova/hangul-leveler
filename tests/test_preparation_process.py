@@ -101,7 +101,9 @@ def test_a_stored_preparation_of_a_section_no_longer_planned_is_not_used(tmp_pat
     assert load_preparation(tmp_path, after, {"roles": "now"}) is None
 
 
-def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(tmp_path, monkeypatch):
+def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(
+    tmp_path, monkeypatch, lexicon_path
+):
     def prepare(directory, crash: bool, questions_ceiling: float | None = None):
         """The book prepared with calls of real (fake) costs; `crash`: the process is stopped
         at the first fact check of a section's questions, after the replies before it were
@@ -122,7 +124,7 @@ def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(tmp_pat
             return Completion(text, "claude-opus-5-5", "end_turn", PRICED_USAGE)
 
         with monkeypatch.context() as patch:
-            pipeline = Pipeline(directory, patch)
+            pipeline = Pipeline(directory, patch, lexicon_path)
             # the book's ceiling out of the way: these calls cost more than real ones
             base = replace(PreparationSettings(), book_base_usd=100.0)
             tight = {**base.ceilings_usd}

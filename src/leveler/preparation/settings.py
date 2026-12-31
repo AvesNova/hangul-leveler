@@ -96,6 +96,8 @@ class PreparationSettings:
     # section (`book_ceiling`), so a runaway on a young book is caught early
     book_base_usd: float = 1.0
     book_usd_per_section: float = 0.20
+    # The home page warns from this share of any ceiling
+    ceiling_warning_share: float = 0.8
     books_at_once: int = 1  # wanted books prepared at the same time
     # Free failures (nothing paid): the probe of the provider is tried again after these many
     # seconds, then every last one, each spread by up to `free_retry_spread` either way; a

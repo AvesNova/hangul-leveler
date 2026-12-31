@@ -18,7 +18,9 @@ list, the retelling) is made afterwards, a chapter at a time (docs/glossary.md).
    The command has no default for them.
 2. **Text.** An epub is converted (`epub.py`: chapters in spine order, images as image blocks,
    scene breaks as `* * *`, footnotes taken out into `notes.md`); a Markdown file is cleaned the
-   same way (`blocks.clean_markdown`). The original is kept beside the text (`book.epub`, or
+   same way (`blocks.clean_markdown`). Footnote numbers left on words without markup are taken
+   out too (`footnote_numbers.py`: a run 1, 2, 3... through a chapter, each on another word); any
+   other word with a number is listed in the quality check. The original is kept beside the text (`book.epub`, or
    `source.md`), because the conversion rules may change.
 3. **Chapters** (`chapters.py`). The chapters the source marks with headings, repaired by two
    rules; each chapter records how it was found.

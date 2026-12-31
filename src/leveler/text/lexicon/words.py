@@ -92,6 +92,11 @@ class DictionaryEntry:
         return f"{DICTIONARY}{_SEPARATOR}{self.entry_id}"
 
 
+def most_basic(entries: Iterable[DictionaryEntry]) -> DictionaryEntry:
+    """The entry with the lowest learner level, then the first in the dictionary."""
+    return min(entries, key=lambda e: (LEVEL_ORDER.index(e.level), e.homonym, e.entry_id))
+
+
 @dataclass(frozen=True)
 class DistinctWord:
     """One distinct word: one or more entries of a headword (see the module docstring)."""
@@ -116,18 +121,13 @@ class DistinctWord:
         return frozenset(entry.word_class for entry in self.entries)
 
     @property
-    def level(self) -> str:
-        """The most basic learner level among its entries."""
-        return min((entry.level for entry in self.entries), key=LEVEL_ORDER.index)
+    def most_basic_entry(self) -> DictionaryEntry:
+        """The entry the word's class and level are both taken from."""
+        return most_basic(self.entries)
 
     @property
     def equivalents(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(e for entry in self.entries for e in entry.equivalents))
-
-    @property
-    def definition(self) -> str:
-        """The definition of the first sense of its first entry."""
-        return self.entries[0].definition
 
     def gloss(self, limit: int = GLOSS_EQUIVALENTS) -> str:
         """A few equivalents, enough to tell the word from the others of its spelling."""
@@ -228,8 +228,7 @@ class WordIndex:
         fitting = self._fitting_entries(headword, word_class, dictionary_classes)
         if not fitting:
             return spelled(headword)
-        entry = min(fitting, key=lambda e: (LEVEL_ORDER.index(e.level), e.homonym, e.entry_id))
-        return self.canonical(entry.identity)
+        return self.canonical(most_basic(fitting).identity)
 
     def canonical(self, identity: str) -> str:
         """The identity of the distinct word a stored identity names today: the word its

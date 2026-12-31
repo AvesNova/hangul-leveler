@@ -70,6 +70,7 @@ from leveler.books.glossary.store import (
 )
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug, run_directory
 from leveler.books.word_record import load_record
+from leveler.paths import DATA_DIR
 from leveler.preparation.books import RETOLD, read_choice
 from leveler.preparation.locks import at_work
 from leveler.preparation.outcomes import (
@@ -164,6 +165,19 @@ class SectionStatus:
         }
 
 
+@dataclass(frozen=True)
+class CeilingUse:
+    """What was spent under one ceiling, in US dollars."""
+
+    what: str  # what the money went to, in words
+    spent: float
+    ceiling: float
+
+    @property
+    def share(self) -> float:
+        return round(self.spent / self.ceiling, 6)  # 80 % of $3 is 0.8, not 0.7999...
+
+
 @dataclass
 class BookStatus:
     book: str  # the source book's slug
@@ -183,6 +197,9 @@ class BookStatus:
     money_left: float = float("inf")
     reader_spending: ReaderSpending | None = None
     stop: str | None = None  # the reader's or the book's ceiling reached: why nothing starts
+    # the ceilings spent to `ceiling_warning_share` or more: the reader's, the book's, and those of
+    # pieces that are not finished
+    near_ceilings: list[CeilingUse] = field(default_factory=list)
     network: list[dict] = field(default_factory=list)  # providers this book's work waits for
     # the first time work that waits for money goes on (the reader's window has room): None
     # when nothing waits for it, or only for the book's ceiling to be raised
@@ -362,11 +379,14 @@ def book_status(
     private_repo: Path,
     book: str,
     settings: PreparationSettings | None = None,
+    *,
+    lexicon: Path = DATA_DIR / "lexicon.csv",
     moment: datetime | None = None,
     holding: str | None = None,
 ) -> BookStatus:
     """The state of every part of `book` (a source book or its rewritten copy) for its reader.
-    `holding`: a part whose lock the caller holds, whose pieces are judged as if not running."""
+    `holding`: a part whose lock the caller holds, whose pieces are judged as if not running.
+    `lexicon`: the writer's, which the names of a chapter depend on."""
     settings = settings or preparation_settings()
     moment = moment or datetime.now(UTC)
     source = source_book_of(private_repo, book)
@@ -413,7 +433,14 @@ def book_status(
         ],
     )
     _retold_sections(
-        status, source_path, reader_path, published, context, private_repo, replacing is None
+        status,
+        source_path,
+        reader_path,
+        published,
+        context,
+        private_repo,
+        replacing is None,
+        lexicon,
     )
     if status.sections:  # the reading began at the chapter of its first section
         began = min(section.source_chapter for section in status.sections)
@@ -421,6 +448,9 @@ def book_status(
             for chapter in range(began):
                 if states[chapter].state not in FINISHED:
                     states[chapter] = PartState(SKIPPED, "before the chapter the reading began at")
+    status.near_ceilings = [
+        use for use in _ceiling_uses(status, context) if use.share >= settings.ceiling_warning_share
+    ]
     _book_remedy(status, settings)
     status.resume_at = min(context.resumes, default=None)
     return status
@@ -536,6 +566,34 @@ def _context(
     )
 
 
+def _ceiling_uses(status: BookStatus, context: _Context) -> list[CeilingUse]:
+    """The spending under the reader's ceiling, the book's, and each unfinished piece's."""
+    settings, spent = context.settings, context.spending
+    window = f"all books in the last {settings.reader_window_hours:g} hours"
+    uses = [
+        CeilingUse(window, context.reader.total, settings.reader_usd_per_window),
+        CeilingUse(f"the book {status.book}", spent.total, context.book_usd),
+    ]
+    pieces = [
+        (part, chapter, f"chapter {chapter}", state)
+        for part, states in status.chapter_states.items()
+        for chapter, state in enumerate(states)
+    ] + [
+        (part, section.section_id, section.section_id, state)
+        for section in status.sections
+        for part, state in section.parts.items()
+        if part not in CHAPTER_PARTS
+    ]
+    listed = False  # every chapter not listed yet counts the money of the list's one next step
+    for part, piece, name, state in pieces:
+        if state.state in FINISHED or (part == TERM_LIST and listed):
+            continue
+        listed = listed or part == TERM_LIST
+        what = f"the {part} of {name} of {status.book}"
+        uses.append(CeilingUse(what, spent.of(part, piece), context.ceilings[part]))
+    return uses
+
+
 def _chapter_states(
     source_path: Path, through: int | None, context: _Context
 ) -> dict[str, list[PartState]]:
@@ -606,6 +664,7 @@ def _retold_sections(
     context: _Context,
     private_repo: Path,
     list_usable: bool,
+    lexicon: Path,
 ) -> None:
     """The rows of the book's sections. `list_usable`: the active list is of the present text;
     when it is not, nothing made with it counts for new work (answers, prepared questions), so
@@ -627,7 +686,7 @@ def _retold_sections(
         section.id for section in planned_sections(source_path, published) if section.id not in ids
     ]
     prepared = (
-        _prepared(source_path, private_repo / "rewrites" / status.book, planned)
+        _prepared(source_path, private_repo / "rewrites" / status.book, planned, lexicon)
         if list_usable
         else set()
     )
@@ -673,13 +732,14 @@ def _retold_sections(
         section.ready = all(section.parts[part].state in FINISHED for part in READER_NEEDS)
 
 
-def _prepared(source_path: Path, rewrites: Path, planned: list[str]) -> set[str]:
+def _prepared(source_path: Path, rewrites: Path, planned: list[str], lexicon: Path) -> set[str]:
     """The planned sections whose stored preparation was made with the fingerprint the writer
     has now (a file of an older one is not used by the writer)."""
     from leveler.books.glossary.reader import ChapterBeyondList, GlossaryRun, names_up_to
     from leveler.rewrite.prepared import current_fingerprint
 
-    names = names_up_to(GlossaryRun.load(source_path))  # as the writer's (`Library.names`)
+    # as the writer's (`Library.names`)
+    names = names_up_to(GlossaryRun.load(source_path), lambda: base_resolver(lexicon))
     current: dict[int, dict | None] = {}
     done = set()
     for section_id in planned:
@@ -696,6 +756,15 @@ def _prepared(source_path: Path, rewrites: Path, planned: list[str]) -> set[str]
         if current[chapter] is not None and record["fingerprint"] == current[chapter]:
             done.add(section_id)
     return done
+
+
+def base_resolver(lexicon: Path):
+    """The reader's analyser and the lexicon, both shared by the whole process, with no names."""
+    from leveler.cli import load_lexicon
+    from leveler.text.analyser import READER_MODEL, shared_analyser
+    from leveler.text.resolver import Resolver
+
+    return Resolver(shared_analyser(READER_MODEL), load_lexicon(lexicon))
 
 
 def _prepared_sections(reading: str, reader_path: Path, published: int) -> int:

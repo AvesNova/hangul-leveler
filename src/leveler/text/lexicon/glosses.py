@@ -118,6 +118,15 @@ def is_romanisation(part: str, lemma: str) -> bool:
     return any(_like(w, r) for w in words for r in runs if r)
 
 
+def is_only_romanisation(equivalent: str, lemma: str) -> bool:
+    """True if every part of `equivalent` is `lemma` in Latin letters, letter for letter ('nae' for
+    내, 'Dong-uibogam' for 동의보감): it tells nothing of the meaning. A romanisation with sound
+    changes is not found, and a loanword spelled as it is romanised ('hotel') is."""
+    romanised = romanise(lemma)
+    letters = [re.sub(r"[^a-z]", "", part.lower()) for part in parts(equivalent)]
+    return bool(letters) and all(part == romanised for part in letters)
+
+
 def _like(a: str, b: str) -> bool:
     return difflib.SequenceMatcher(None, a, b).ratio() >= 0.75
 

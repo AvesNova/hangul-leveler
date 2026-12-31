@@ -219,6 +219,19 @@ def test_gloss_helpers():
     assert glosses.romanise("부대찌개") == "budaejjigae"
     assert glosses.is_romanisation("sausage jjigae", "부대찌개")
     assert not glosses.is_romanisation("school", "학교")
+    for equivalent, lemma in (
+        ("nae", "내"),
+        ("Dong-uibogam", "동의보감"),
+        ("gogeot; Gogeot", "고것"),
+    ):
+        assert glosses.is_only_romanisation(equivalent, lemma)
+    for equivalent, lemma in (
+        ("budaejjigae; sausage stew", "부대찌개"),
+        ("camera", "카메라"),
+        ("(no equivalent expression)", "내"),
+        ("", "내"),
+    ):
+        assert not glosses.is_only_romanisation(equivalent, lemma)
     assert glosses.content_words("to put something in") == {"put"}
     assert glosses.content_words("houses; cooked rice") == {"house", "cook", "rice"}
     assert glosses.display("나라", "country; nation; state") == "country; nation"

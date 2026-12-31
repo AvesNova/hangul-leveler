@@ -42,6 +42,7 @@ from leveler.preparation.states import (
     STOPPED,
     WAITING,
     WAITING_FOR_NETWORK,
+    base_resolver,
     book_status,
     offered_sections,
 )
@@ -157,14 +158,18 @@ def test_a_chapter_whose_breaks_are_rated_has_planned_rows(app):
     assert failed.parts[QUESTIONS].state == STOPPED and "refused" in failed.parts[QUESTIONS].reason
     assert failed.parts[RETELLING].state == WAITING and not failed.ready
     # a preparation stored with the writer's present fingerprint is done
-    names = names_up_to(GlossaryRun.load(private / "books" / "story" / "book.md"))(2)
+    lexicon = app.state.reader.settings.lexicon
+    glossary = GlossaryRun.load(private / "books" / "story" / "book.md")
+    names = names_up_to(glossary, lambda: base_resolver(lexicon))(2)
     prepared = private / "rewrites" / "story" / "reading" / "prepared"
     record = {"section_id": failed.section_id, "fingerprint": current_fingerprint(names)}
     (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
-    assert book_status(private, "story").sections[-1].parts[QUESTIONS].state == DONE
+    after = book_status(private, "story", lexicon=lexicon).sections[-1]
+    assert after.parts[QUESTIONS].state == DONE
     record["fingerprint"] = {"older": True}
     (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
-    assert book_status(private, "story").sections[-1].parts[QUESTIONS].state == STOPPED
+    after = book_status(private, "story", lexicon=lexicon).sections[-1]
+    assert after.parts[QUESTIONS].state == STOPPED
 
 
 def test_when_a_failure_is_tried_again_follows_its_kind(app, monkeypatch, tmp_path):
@@ -229,6 +234,35 @@ def test_a_ceiling_reached_is_a_stop_with_its_reason(app):
     whole = PreparationSettings(book_base_usd=0.01, book_usd_per_section=0.01)  # 3 published
     stop = book_status(private, "story", whole).stop
     assert "the book's ceiling of $0.04 is reached ($0.050, 3 sections prepared)" in stop
+
+
+@pytest.mark.parametrize(("percent", "said"), [(79, None), (80, "near"), (100, "reached")])
+def test_the_owner_is_warned_from_80_percent_of_each_ceiling(app, percent, said):
+    from leveler.app.preparer import _messages
+    from leveler.app.spending_words import REACHED
+
+    private = app.state.reader.settings.private_repo
+    note_failure(private, "story", AMBIGUITY, POSSIBLY_PAID, "lost", charged_usd=percent / 100,
+                 section="ch01-s01-11")  # fmt: skip
+    ample = {part: 100.0 for part in PreparationSettings().ceilings_usd}
+    for tight, what in (
+        ({"reader_usd_per_window": 1.0}, "all books in the last 24 hours"),
+        ({"book_base_usd": 1.0, "book_usd_per_section": 0.0}, "the book story"),
+        (
+            {"ceilings_usd": ample | {AMBIGUITY: 1.0}},
+            f"the {AMBIGUITY} of ch01-s01-11 of story",
+        ),
+    ):
+        settings = PreparationSettings(
+            **{"reader_usd_per_window": 100.0, "book_base_usd": 100.0, "ceilings_usd": ample}
+            | tight
+        )
+        status = book_status(private, "story", settings)
+        assert [use.what for use in status.near_ceilings] == ([what] if said else [])
+        messages = _messages(status)
+        near = f"Spending is close to a limit: {what} cost $0.{percent} of the $1.00 allowed."
+        assert (near in messages) == (said == "near")
+        assert any(m.startswith(REACHED) for m in messages) == (said == "reached")
 
 
 def test_a_piece_whose_ceiling_is_more_than_the_money_left_waits_with_when(app):

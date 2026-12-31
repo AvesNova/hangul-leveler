@@ -118,7 +118,9 @@ def do_work(inputs: Inputs, book: str, work: Work) -> None:
         if not held:
             print(f"{book}: {work.part} is being done by another process", file=sys.stderr)
             return
-        status = book_status(inputs.private_repo, book, settings, holding=work.part)
+        status = book_status(
+            inputs.private_repo, book, settings, lexicon=inputs.lexicon, holding=work.part
+        )
         work = _still_due(status, work)
         if not work.pieces:  # decided before another process did it, or it stopped since
             print(f"{book}: {work.part}: nothing is due any more", file=sys.stderr)
@@ -132,7 +134,7 @@ def do_work(inputs: Inputs, book: str, work: Work) -> None:
 
         with reusing_paid_work():
             _run_part(inputs, settings, status, work, fail)
-        after = book_status(inputs.private_repo, book, settings)
+        after = book_status(inputs.private_repo, book, settings, lexicon=inputs.lexicon)
         missing = [p for p in work.pieces if p not in noted and not _done(after, work.part, p)]
         if missing:
             fail(missing, RuntimeError("the work ended without its artefact"))
@@ -447,7 +449,7 @@ def check(
     _count_calls_left_behind(inputs, settings, book, log)  # its money is counted all the same
     if book not in chosen_books(inputs.private_repo, settings.books_at_once, last_shown):
         return []
-    status = book_status(inputs.private_repo, book, settings)
+    status = book_status(inputs.private_repo, book, settings, lexicon=inputs.lexicon)
     reader = _reader_position(inputs.private_repo, status.reader_book)
     source_path = inputs.private_repo / "books" / book / "book.md"
     held: list[str] = []

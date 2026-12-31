@@ -22,6 +22,7 @@ a list: whether names are explained is judged chapter by chapter once the list i
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -33,6 +34,7 @@ MAX_UNMATCHED_SHARE = 0.25
 MAX_LATIN_SHARE = 0.01
 MIN_TOKENS_FOR_SHARES = 500
 TOP_UNMATCHED = 20
+_NUMBERED_WORD = re.compile(r"[가-힣]+[0-9]+")
 _MARKUP_CHARACTERS = "<>"
 
 PROBLEM_MARKUP = "markup"
@@ -51,6 +53,9 @@ class QualityCheck:
     unmatched: Counter[str]  # unplaced lemma -> tokens
     markup_tags: Counter[str]
     markup_like_tokens: list[str]
+    # words with a number directly after them (코로나19), as written: listed, never judged. A
+    # footnote number the import did not recognise is among them.
+    numbered_words: Counter[str]
     problems: list[tuple[str, str]] = field(default_factory=list)  # (a PROBLEM_ kind, in words)
 
     @property
@@ -79,6 +84,7 @@ class QualityCheck:
             "match_counts": dict(sorted(self.match_counts.items())),
             "markup_tags": dict(self.markup_tags),
             "markup_like_tokens": self.markup_like_tokens[:TOP_UNMATCHED],
+            "numbered_words": [list(item) for item in self.numbered_words.most_common()],
             "limits": {
                 "max_unmatched_share": MAX_UNMATCHED_SHARE,
                 "max_latin_share": MAX_LATIN_SHARE,
@@ -96,6 +102,7 @@ def check_quality(markdown: str, resolver: Resolver) -> QualityCheck:
     matches: Counter[str] = Counter()
     unmatched: Counter[str] = Counter()
     markup_like: list[str] = []
+    numbered: Counter[str] = Counter()
     for title, body in chapters:
         for block in split_blocks(body, title):
             if block.image:
@@ -104,6 +111,7 @@ def check_quality(markdown: str, resolver: Resolver) -> QualityCheck:
                 unscored += 1
                 continue
             scored += 1
+            numbered.update(_NUMBERED_WORD.findall(block.text))
             for r in resolver.resolve(block.text):
                 if r.unit.category != tags.CONTENT:
                     continue
@@ -123,6 +131,7 @@ def check_quality(markdown: str, resolver: Resolver) -> QualityCheck:
         unmatched,
         Counter(markup_tag_names(markdown)),
         markup_like,
+        numbered,
     )
     check.problems = _problems(check)
     return check

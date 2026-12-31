@@ -15,6 +15,7 @@ from leveler.books.chapters import (
     LONGEST_CHAPTER,
     SMALLEST_NUMBERED_PIECE,
 )
+from leveler.books.footnote_numbers import without_footnote_numbers
 from leveler.books.glossary.store import sha256_text
 from leveler.books.intake import (
     BOOK_RECORD_FILE,
@@ -90,6 +91,35 @@ def test_adding_an_epub_stores_the_text_the_original_and_the_record(tmp_path, le
     stored = json.loads((added.path.parent / BOOK_RECORD_FILE).read_text(encoding="utf-8"))
     assert stored["languages"] == {"book": "ko", "reading": "ko", "explaining": "en"}
     assert stored["eojeol"] == 12 and len(stored["chapters"]) == 2
+
+
+def test_footnote_numbers_on_words_of_a_text_without_markup_are_taken_out():
+    text = ["코로나19 때 루서델1에 갔다. 도윤2은 웃었다.", "벨리니3를 본 고2 학생."]
+    assert without_footnote_numbers(text) == (
+        ["코로나19 때 루서델에 갔다. 도윤은 웃었다.", "벨리니를 본 고2 학생."],
+        3,
+    )
+    for ordinary in (
+        ["루서델1에 갔다.", "도윤2은 웃었다."],  # two may be chance
+        ["제1조 가.", "제2조 나.", "제3조 다."],  # one word, counted
+        ["코로나19 때 고3이었다."],
+        ["루서델1에 갔다. 도윤2은 웃었다. 고3 학생이 벨리니3를 보았다."],  # which is the third?
+    ):
+        assert without_footnote_numbers(ordinary) == (ordinary, 0)
+
+
+def test_footnote_numbers_are_counted_and_other_numbers_listed_when_a_book_is_added(
+    tmp_path, lexicon
+):
+    source = tmp_path / "story.md"
+    source.write_text(
+        "# 장\n\n아이1가 학교2에 갔다. 친구3를 보았다.\n\n코로나19였다.\n", encoding="utf-8"
+    )
+    added = add_book(source, tmp_path / "books", KOREAN, lexicon, RETOLD)
+    text = added.path.read_text(encoding="utf-8")
+    assert text == "# 장\n\n아이가 학교에 갔다. 친구를 보았다.\n\n코로나19였다.\n"
+    assert added.record.footnotes == 3
+    assert added.record.quality["numbered_words"] == [["코로나19", 1]]
 
 
 def test_footnotes_go_to_notes_and_are_counted(tmp_path, lexicon):

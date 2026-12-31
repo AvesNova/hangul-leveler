@@ -73,6 +73,43 @@ def test_footnotes_leave_the_text_for_the_notes(tmp_path):
     assert notes_markdown(book) == "# 첫째 장\n\n1 루서델: 수도.\n"
 
 
+@pytest.mark.parametrize(
+    "reference",
+    [
+        '<a epub:type="noteref" href="#f1">*</a>',  # marked, the note without a link back
+        '<a role="doc-noteref" href="notes.xhtml#f1">가</a>',
+        '<a href="notes.xhtml#f1">[1]</a>',  # a number that links into another document
+        '<sup><a href="#f1">1</a></sup>',  # a raised number that is a link
+        '<a href="#f1"><sup>1</sup></a>',
+    ],
+)
+def test_other_forms_of_note_references_leave_the_text_too(tmp_path, reference):
+    documents = {
+        "OEBPS/Text/one.xhtml": PAGE.format(
+            f"<h1>첫째 장</h1><p>루서델{reference}에 갔다.</p><p>코로나19였다.</p>"
+            '<aside id="f1"><p>1 루서델: 수도.</p></aside>'
+        ),
+    }
+    (chapter,) = read_epub(make_epub(tmp_path / "book.epub", documents=documents)).chapters
+    in_this_document = "notes.xhtml" not in reference
+    note = "1 루서델: 수도."
+    left = [] if in_this_document else [note]
+    assert chapter.paragraphs == ["루서델에 갔다.", "코로나19였다.", *left]
+    assert (chapter.notes, chapter.note_references) == ([note] if in_this_document else [], 1)
+
+
+def test_numbered_links_that_are_no_note_references_stay(tmp_path):
+    documents = {
+        "OEBPS/Text/one.xhtml": PAGE.format(
+            '<h1>첫째 장</h1><p>차례</p><p><a href="two.xhtml#a">1</a> 시작</p>'
+            '<p>쪽 <a href="two.xhtml#b">2</a>, 그림<a href="#c">3</a></p>'
+        ),
+    }
+    (chapter,) = read_epub(make_epub(tmp_path / "book.epub", documents=documents)).chapters
+    assert chapter.paragraphs == ["차례", "1 시작", "쪽 2, 그림3"]
+    assert chapter.note_references == 0
+
+
 def test_ruby_annotations_are_dropped_not_repeated(tmp_path):
     book = read_epub(make_epub(tmp_path / "book.epub"))
     assert "學교" in to_markdown(book) and "학교" not in to_markdown(book)

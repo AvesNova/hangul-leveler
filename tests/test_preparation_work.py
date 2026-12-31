@@ -55,6 +55,7 @@ from leveler.preparation.states import (
     SKIPPED,
     STOPPED,
     WAITING_FOR_NETWORK,
+    base_resolver,
     book_status,
 )
 from leveler.rewrite import library as library_module
@@ -101,7 +102,7 @@ class Pipeline:
     """A private repo with a book to retell (wanted, nothing made yet), the steps faked, and
     the work items it starts run in order by `run`."""
 
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, monkeypatch, lexicon_path):
         monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "temporary"))
         (tmp_path / "temporary").mkdir()
         self.repo = current_format_repo(tmp_path / "external")
@@ -117,7 +118,7 @@ class Pipeline:
         self.nothing_to_ask: set[int] = set()  # sections whose ambiguity pass has no batch
         self.settings = AppSettings(
             private_repo=self.repo,
-            lexicon=tmp_path / "lexicon.csv",
+            lexicon=lexicon_path,
             observations=tmp_path / "observations.jsonl",
             facts=tmp_path / "facts.json",
             prepare_books=True,
@@ -136,7 +137,8 @@ class Pipeline:
                 return books_dir / slug / "book.md" if slug != BOOK else source
 
             def names(self, glossary_book):  # the active list's, as the writer's
-                return names_up_to(GlossaryRun.load(source))
+                lexicon = self.settings.lexicon
+                return names_up_to(GlossaryRun.load(source), lambda: base_resolver(lexicon))
 
         def without_model(reader, book, chapter):
             texts = reader_chapters(books_dir / book / "book.md")
@@ -291,8 +293,8 @@ class Pipeline:
 
 
 @pytest.fixture
-def pipeline(tmp_path, monkeypatch):
-    return Pipeline(tmp_path, monkeypatch)
+def pipeline(tmp_path, monkeypatch, lexicon_path):
+    return Pipeline(tmp_path, monkeypatch, lexicon_path)
 
 
 def test_a_wanted_book_is_prepared_from_nothing_to_the_depth_and_follows_the_reader(pipeline):
