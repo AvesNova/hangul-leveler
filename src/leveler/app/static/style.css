@@ -89,10 +89,16 @@ details summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; min-heig
 .word.phrase { font-size: clamp(1.7rem, 8.5vw, 2.6rem);
   color: color-mix(in srgb, var(--ink) 60%, var(--muted)); }
 .word mark { color: var(--asked); background: none; text-decoration: underline; text-underline-offset: 0.2em; }
-.prompt { margin: 0.25rem 0 0.5rem; min-height: 1.5rem; color: var(--muted); }
-.revealed { margin: 0.25rem 0 0.5rem; font-size: 1.3rem; font-weight: 600; }
-.revealed b { display: block; font-weight: 600; }
-.revealed span { display: block; color: var(--muted); font-size: 1rem; font-weight: 400; }
+.prompt { margin: 0.25rem 0 0.5rem; color: var(--muted); }
+/* The back (item_screens.html): three weights, the meaning here strongest, the dictionary form
+   next to it in the marked word's colour, the phrase's English and the first-listed meaning
+   weakest. */
+.revealed { margin: 0.25rem 0 1rem; }
+.revealed p { margin: 0; }
+.phrase-english, .first-meaning { color: var(--muted); }
+.phrase-divider { width: 70%; margin: 1.25rem auto; border: 0; border-top: 1px solid var(--line); }
+.dictionary-form { color: var(--asked); font-size: 1.3rem; word-break: keep-all; }
+.meaning-here { font-size: 1.3rem; font-weight: 600; }
 /* The buttons that answer the current screen stay at the bottom of the viewport, even when what
    is above them (an open dictionary section) makes the page taller than the screen: the block
    sticks within the session, which holds the stage too. */

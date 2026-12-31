@@ -30,5 +30,5 @@ def test_the_page_sends_in_order_waits_when_it_must_and_loses_nothing():
     run_with_node("study_block_flow.test.mjs", 30)
 
 
-def test_the_back_shows_the_dictionary_form_of_an_inflected_word():
+def test_the_back_of_a_card_and_the_number_keys():
     run_with_node("item_screens.test.mjs", 6)

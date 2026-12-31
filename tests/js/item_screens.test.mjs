@@ -14,7 +14,6 @@ class PageElement {
   get textContent() { return this.children.map((child) => child.textContent ?? child).join(""); }
   set textContent(value) { this.children = [value]; }
   append(...nodes) { this.children.push(...nodes); }
-  prepend(...nodes) { this.children.unshift(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
   querySelector() { return new PageElement(); }
 }
@@ -55,9 +54,14 @@ const item = (word, text, marked, firstMeaning = null) => ({
   word, front: { text, marked },
   follow_up: { screens: ["answer", "reveal"], meaning: "laugh", first_meaning: firstMeaning },
 });
-// The parts of the back, in order: [tag, text], or a plain text.
-const back = () => document.getElementById("meaning").children
-  .map((part) => (part instanceof PageElement ? [part.tag, part.textContent] : part));
+// The parts of the back that are on show, in the template's order: [id, text].
+const PARTS = [
+  "phrase-english", "phrase-divider", "dictionary-form", "meaning-here", "first-meaning",
+];
+const back = () => PARTS.map((id) => [id, document.getElementById(id)])
+  .filter(([, part]) => !part.hidden)
+  .map(([id, part]) => [id, part.textContent]);
+const DIVIDER = ["phrase-divider", ""];
 
 function reveal(shownItem) {
   clearItem(shownItem);
@@ -65,24 +69,30 @@ function reveal(shownItem) {
   return back();
 }
 
-test("the dictionary form stands above the meaning when the phrase writes the word otherwise", () => {
-  const inflected = item("웃다", "웃는 아이.", [0, 2], "smile");
-  assert.deepEqual(reveal(inflected), [["b", "웃다"], "laugh", ["span", "(smile)"]]);
-  clearItem(inflected);
-  editPrevious(inflected, { answer: "known", self_grade: "known" }, () => {}, () => {});
-  assert.deepEqual(back()[0], ["b", "웃다"]); // also when the item is shown again
-});
-
-test("no dictionary form when the front already shows it", () => {
-  assert.deepEqual(reveal(item("웃다", "아이가 웃다.", [4, 6])), ["laugh"]);
-  assert.deepEqual(reveal(item("웃다", "웃다", null)), ["laugh"]);
-});
-
-test("the English of the phrase comes first on the back, and nothing in its place without one", () => {
-  const shown = item("웃다", "웃는 아이.", [0, 2]);
-  assert.deepEqual(reveal(shown), [["b", "웃다"], "laugh"]);
+test("the back of a phrase: its English, the divider, then the word and its meanings", () => {
+  const shown = item("웃다", "웃는 아이.", [0, 2], "smile");
   shown.follow_up.phrase_english = "a laughing child";
-  assert.deepEqual(reveal(shown), [["span", "a laughing child"], ["b", "웃다"], "laugh"]);
+  const parts = [
+    ["phrase-english", "a laughing child"], DIVIDER, ["dictionary-form", "웃다"],
+    ["meaning-here", "laugh"], ["first-meaning", "(smile)"],
+  ];
+  assert.deepEqual(reveal(shown), parts);
+  clearItem(shown);
+  editPrevious(shown, { answer: "known", self_grade: "known" }, () => {}, () => {});
+  assert.deepEqual(back(), parts); // also when the item is shown again
+});
+
+test("a phrase without English keeps the divider, and the dictionary form it already shows", () => {
+  reveal(item("웃다", "웃는 아이.", [0, 2], "smile")); // leaves parts behind
+  assert.deepEqual(reveal(item("웃다", "아이가 웃다.", [4, 6])),
+    [DIVIDER, ["dictionary-form", "웃다"], ["meaning-here", "laugh"]]);
+});
+
+test("the back of a bare word is its meanings alone", () => {
+  reveal(item("웃다", "웃는 아이.", [0, 2])); // leaves parts behind
+  assert.deepEqual(reveal(item("웃다", "웃다", null)), [["meaning-here", "laugh"]]);
+  assert.deepEqual(reveal(item("웃다", "웃다", null, "smile")),
+    [["meaning-here", "laugh"], ["first-meaning", "(smile)"]]);
 });
 
 test("keys 1 to 4 are the four answers, once a new item has been on show for a while", () => {

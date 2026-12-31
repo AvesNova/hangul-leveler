@@ -123,21 +123,23 @@ function reveal(item, responses, done) {
   }
 }
 
+// The back: each part has an element of its own, hidden when there is nothing for it. A phrase
+// front has its English, a divider, and then the word: its dictionary form and meanings.
 function showMeaning(item) {
-  element("meaning").textContent = item.follow_up.meaning;
-  // the dictionary form, when the phrase writes the word otherwise
-  const { text: front, marked } = item.front ?? { marked: null };
-  if (marked && front.slice(...marked) !== item.word) {
-    element("meaning").prepend(text("b", item.word));
-  }
-  // the English of the phrase on the front, right under it
-  const english = item.follow_up.phrase_english;
-  if (english) element("meaning").prepend(text("span", english));
-  // the word's first-listed sense, when the front uses another one
-  const first = item.follow_up.first_meaning;
-  if (first) element("meaning").append(text("span", `(${first})`));
+  const { meaning, first_meaning: first, phrase_english: english } = item.follow_up;
+  const phrase = Boolean(item.front?.marked);
+  showPart("phrase-english", english);
+  element("phrase-divider").hidden = !phrase;
+  showPart("dictionary-form", phrase ? item.word : null);
+  showPart("meaning-here", meaning);
+  showPart("first-meaning", first ? `(${first})` : null); // when the front uses another sense
   element("meaning").hidden = false;
   element("dictionary").hidden = false;
+}
+
+function showPart(id, content) {
+  element(id).textContent = content ?? "";
+  element(id).hidden = !content;
 }
 
 // The previous item again, to fix a misclick: both of its taps can be changed, each to any
