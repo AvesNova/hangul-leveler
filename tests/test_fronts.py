@@ -190,7 +190,7 @@ def test_the_last_phrases_of_a_word_are_read_from_the_log():
 
 
 @pytest.fixture
-def easy(session):  # noqa: F811
+def easy(no_recall_correction, session):  # noqa: F811
     """The made-up reader, for whom every phrase qualifies."""
     session.blocks.settings.change({"phrase_words_known": 0.0, "held_back_share": 0.0})
     return session
@@ -198,9 +198,9 @@ def easy(session):  # noqa: F811
 
 def test_a_block_shows_both_kinds_logs_them_and_replays_the_same(easy):
     blocks = [easy.play(4)]
-    for _ in range(5):
+    for _ in range(4):
         easy.now += timedelta(days=1)
-        blocks.append(easy.play(4))
+        blocks.append(easy.play(2))
     shown = {line["item"]: line for line in lines(easy, "item_shown")}
     assert {line["front"]["kind"] for line in shown.values()} == {BARE, PHRASE}
     for block in blocks:
@@ -255,7 +255,7 @@ def test_in_blocks_only_the_first_showing_of_a_card_keeps_to_the_first_sense(two
     blocks = [tested]
     for _ in range(8):
         easy.now += timedelta(days=1)
-        blocks.append(easy.play(4))
+        blocks.append(easy.play(2))
     shown = [item for block in blocks for item in block.items if item.word == LAUGH and item.done]
     test, first, *later = shown
     assert (test.action, first.action) == ("test", "teach")

@@ -37,6 +37,9 @@ don't just report results.
 - Python >= 3.12, managed with **uv** (`uv sync`, `uv run ...`, `uv run --with <package>` for
   one-off tools). No venv/conda instructions.
 - `uv run ruff check . && uv run ruff format --check .` and `uv run pytest -q` must pass.
+- The tests run in parallel by default and runs may overlap. Start every test run in the one slice
+  that limits all of them together, since caps per run do not add up to a safe total:
+  `systemd-run --user --scope -q --slice=leveler-tests.slice uv run --extra anthropic pytest -q` (README).
 - Tests use committed data only; they must pass without `data/external/`.
 - Branch names are short and say what the work is (`m2-learner-model`, `fix-quiz-viewport`),
   not generated names.

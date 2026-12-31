@@ -45,7 +45,7 @@ def settings(lexicon_path, learner_args, tmp_path_factory) -> AppSettings:
 @pytest.fixture(scope="module")
 def client(settings):
     with TestClient(create_app(settings)) as client:
-        client.app.state.results.wait_until_idle(120)
+        assert client.app.state.results.wait_until_idle(120)
         yield client
 
 
@@ -230,7 +230,7 @@ def test_chart_colours_follow_the_requested_scheme(client):
 def test_results_page_keeps_its_content_and_only_polls_a_status_line(settings):
     with TestClient(create_app(settings)) as fresh:
         page = fresh.get("/results").text
-        fresh.app.state.results.wait_until_idle(120)
+        assert fresh.app.state.results.wait_until_idle(120)
         results_container = page[page.index('id="results"') :]
     assert 'hx-get="/results/status"' in page and "Computing the first numbers" in page
     assert 'hx-get="/results/body"' in results_container  # the content is fetched, not polled
@@ -248,7 +248,7 @@ def test_status_asks_for_the_content_once_when_a_new_version_is_ready(client):
 def test_missing_log_is_reported_on_the_page(settings, tmp_path):
     missing = AppSettings(**{**settings.__dict__, "observations": tmp_path / "none.jsonl"})
     with TestClient(create_app(missing)) as fresh:
-        fresh.app.state.results.wait_until_idle(60)
+        assert fresh.app.state.results.wait_until_idle(120)
         assert "could not be computed" in fresh.get("/results/status").text
 
 
@@ -321,7 +321,9 @@ def test_app_version_follows_the_files(tmp_path, monkeypatch):
     assert assets.asset_version() != changed
 
 
-def test_the_server_checks_at_start_then_probes_until_shutdown(settings, monkeypatch):
+def test_the_server_checks_at_start_then_probes_until_shutdown(
+    settings, monkeypatch, no_results_computed
+):
     calls = []
     preparer = main_module.Preparer
 
@@ -347,7 +349,9 @@ def test_the_server_checks_at_start_then_probes_until_shutdown(settings, monkeyp
     assert len(calls) == count
 
 
-def test_a_server_that_does_not_prepare_has_no_preparation_and_shows_nothing(settings, monkeypatch):
+def test_a_server_that_does_not_prepare_has_no_preparation_and_shows_nothing(
+    settings, monkeypatch, no_results_computed
+):
     from leveler.preparation import settings as settings_module
 
     base = settings_module.PreparationSettings()

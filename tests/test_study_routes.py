@@ -17,7 +17,6 @@ from leveler.app.study_replay import replay_block
 from leveler.app.study_routes import END_MESSAGES
 from leveler.learner.quiz_session import QuizBank
 from leveler.stored import read_jsonl
-from leveler.study import review_load
 from leveler.study.next_item import ENDS_BY_RULE
 from leveler.study.state import StudyState
 from study_lines import FAIL, PASS, ZONE
@@ -88,9 +87,7 @@ def stop(item: dict, answered=False) -> dict:
 
 
 @pytest.fixture
-def phone(reader, monkeypatch) -> Phone:  # noqa: F811
-    monkeypatch.setattr(review_load, "_NEW_CARD_PATHS", 40)
-    review_load._new_card_showings.cache_clear()
+def phone(reader, coarse_new_card_forecasts) -> Phone:  # noqa: F811
     return Phone(reader.settings, read_first_section(reader) + timedelta(hours=1))
 
 

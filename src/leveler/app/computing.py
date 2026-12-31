@@ -54,7 +54,9 @@ class ResultsCache:
             if not self._running and signature != self._computed_for:
                 self._running = True
                 self._idle.clear()
-                threading.Thread(target=self._run, args=(signature,), daemon=True).start()
+                threading.Thread(
+                    target=self._run, args=(signature,), name="results", daemon=True
+                ).start()
             return Snapshot(self._results, self._running, self._error, self._version)
 
     def wait_until_idle(self, timeout: float | None = None) -> bool:

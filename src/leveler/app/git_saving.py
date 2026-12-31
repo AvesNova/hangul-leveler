@@ -208,12 +208,14 @@ class Repository:
     @contextmanager
     def index_at(self, commit: str) -> Iterator[Path]:
         """A temporary index holding the files of `commit`. It starts as a copy of the
-        checkout's index, whose file times spare reading every unchanged file again."""
+        checkout's index, whose file times spare reading every unchanged file again. The copy
+        keeps the index's own time: by it git knows which files may have changed in the very
+        second the index was written, and reads those."""
         own = self.root / self.git("rev-parse", "--git-path", "index").stdout.strip()
         with tempfile.TemporaryDirectory(prefix="leveler-index-") as directory:
             index = Path(directory) / "index"
             if own.is_file():
-                shutil.copyfile(own, index)
+                shutil.copy2(own, index)
             self.git("read-tree", "--reset", commit, index=index)
             yield index
 

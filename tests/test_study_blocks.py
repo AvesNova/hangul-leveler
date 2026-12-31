@@ -88,10 +88,7 @@ class Session:
 
 
 @pytest.fixture
-def session(reader, monkeypatch) -> Session:  # noqa: F811
-    # every answer in so short a log moves the correction: a coarse forecast is quick to make again
-    monkeypatch.setattr(review_load, "_NEW_CARD_PATHS", 40)
-    review_load._new_card_showings.cache_clear()
+def session(reader, coarse_new_card_forecasts) -> Session:  # noqa: F811
     session = Session(reader, read_first_section(reader) + timedelta(hours=1))
     session.prepare()
     return session
@@ -342,7 +339,9 @@ def test_a_tap_gives_a_memory_and_no_review(session):
     assert LAUGH in session.blocks.numbers.at(REWRITE, session.now).schedule
 
 
-def test_a_reading_that_reaches_the_server_late_changes_the_memory_as_if_it_had_been_there(session):
+def test_a_reading_that_reaches_the_server_late_changes_the_memory_as_if_it_had_been_there(
+    no_recall_correction, session
+):
     session.blocks.settings.change({"held_back_share": 0.0})
     session.play(4)
     assert LAUGH in session.blocks.state.cards
@@ -375,7 +374,7 @@ def test_a_test_moves_the_chance_known_of_its_word(session):
     assert session.blocks.state.standing(item.word, session.now, settings).kind == "pool"
 
 
-def test_a_card_that_fails_too_often_is_dropped(session):
+def test_a_card_that_fails_too_often_is_dropped(no_recall_correction, session):
     session.blocks.settings.change({"leech_lapses": 2})
     session.play(3)
     word = next(iter(session.blocks.state.cards))
@@ -624,7 +623,7 @@ def test_both_logs_with_the_same_answers_raise(session):
         session.reader.block_answers()
 
 
-def test_a_passed_review_never_drops_a_card(session):
+def test_a_passed_review_never_drops_a_card(no_recall_correction, session):
     session.blocks.settings.change({"leech_lapses": 100, "held_back_share": 0.0})
     session.play(3)
     word, card = next(iter(session.blocks.state.cards.items()))

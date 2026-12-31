@@ -1,7 +1,14 @@
 import math
+import os
 import resource
 import sys
+import threading
 from pathlib import Path
+
+# One thread of linear algebra in each test process (read when numpy is first imported): the
+# matrices of the tests are too small to gain from more, and the workers share the cores.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import pytest
 
@@ -16,11 +23,29 @@ from reading_snapshots import page_snapshot_fields
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "tests" / "data"
 
-# The most resident memory the test process may ever hold, in MiB. A full run peaks near
-# 1500 MiB, most of it the two Kiwi models (the default one and the reader's), which
-# are loaded once each. A run above the budget fails: before the models and lexicons were shared
-# a full run held 6.7 GiB, and several runs at once exhausted the machine's memory.
-PEAK_MEMORY_BUDGET_MEBIBYTES = 2300
+# The most resident memory one test process may ever hold, in MiB. A worker of a parallel run peaks
+# near 1450, the one process of a serial run, which runs every test, near 1750; about 700 of it are
+# the two Kiwi models (the default one and the reader's), loaded once each. A run with a process
+# above the budget fails: before the models and lexicons were shared, a full run held 6.7 GiB.
+PEAK_MEMORY_BUDGET_MEBIBYTES = 2000
+
+# A full run holds about 1.2 GiB a worker. All runs on the laptop share 20 GiB (README:
+# Development): five workers leave room for two full runs and a run of single files at once.
+MOST_WORKERS = 5
+
+peaks_of_workers = pytest.StashKey[dict[str, float]]()
+
+
+def pytest_xdist_auto_num_workers(config) -> int:
+    """How many processes `-n auto`, the default (pyproject.toml), means: `MOST_WORKERS`, or one
+    less than the cores of a small machine; for named files at most one each, and for one file this
+    process alone, which has no workers to start."""
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    workers = min(MOST_WORKERS, cores - 1)
+    named = {argument.split("::")[0] for argument in config.args}
+    if all(name.endswith(".py") for name in named):
+        workers = min(workers, len(named))
+    return workers if workers > 1 else 0
 
 
 def peak_memory_mebibytes() -> float:
@@ -30,16 +55,42 @@ def peak_memory_mebibytes() -> float:
     return peak / 2**20 if sys.platform == "darwin" else peak / 2**10
 
 
+def pytest_configure(config):
+    config.stash[peaks_of_workers] = {}
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """In the process that started the workers: keep the peak a worker reports as it ends."""
+    output = getattr(node, "workeroutput", {})  # a worker that crashed has none
+    if "peak_memory" in output:
+        node.config.stash[peaks_of_workers][node.gateway.id] = output["peak_memory"]
+
+
+def peak_of_each_process(config) -> dict[str, float]:
+    """The peak of every process that ran tests, by its name."""
+    return config.stash[peaks_of_workers] or {"this process": peak_memory_mebibytes()}
+
+
 def pytest_sessionfinish(session):
-    """Fail a run whose process went over the memory budget, even if every test passed."""
-    if peak_memory_mebibytes() > PEAK_MEMORY_BUDGET_MEBIBYTES and session.exitstatus == 0:
+    """Fail a run in which a process went over its memory budget, even if every test passed."""
+    if hasattr(session.config, "workeroutput"):  # a worker: the starting process judges
+        session.config.workeroutput["peak_memory"] = peak_memory_mebibytes()
+        return
+    peak = max(peak_of_each_process(session.config).values())
+    if peak > PEAK_MEMORY_BUDGET_MEBIBYTES and session.exitstatus == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
-def pytest_terminal_summary(terminalreporter):
-    peak = peak_memory_mebibytes()
-    usage = f"peak memory {peak:.0f} MiB (budget {PEAK_MEMORY_BUDGET_MEBIBYTES} MiB)"
-    if peak <= PEAK_MEMORY_BUDGET_MEBIBYTES:
+def pytest_terminal_summary(terminalreporter, config):
+    peaks = peak_of_each_process(config)
+    highest = max(peaks, key=peaks.get)
+    usage = (
+        f"peak memory {peaks[highest]:.0f} MiB in {highest} (budget "
+        f"{PEAK_MEMORY_BUDGET_MEBIBYTES} MiB a process), the peaks of all {len(peaks)} together "
+        f"{sum(peaks.values()):.0f} MiB"
+    )
+    if peaks[highest] <= PEAK_MEMORY_BUDGET_MEBIBYTES:
         terminalreporter.write_line(usage)
         return
     terminalreporter.write_sep("=", "memory budget exceeded", red=True, bold=True)
@@ -208,6 +259,30 @@ def joint_learner_args(learner_args, tmp_path_factory) -> list[str]:
     ]
 
 
+@pytest.fixture
+def coarse_new_card_forecasts(monkeypatch):
+    """The review load of a new card forecast from few courses. In a short log every answer moves
+    the recall correction, so the forecast is made again after each. The process keeps forecasts
+    without their number of courses: the coarse ones are dropped after the test."""
+    from leveler.study import review_load
+
+    monkeypatch.setattr(review_load, "_NEW_CARD_PATHS", 40)
+    review_load._new_card_showings.cache_clear()
+    yield
+    review_load._new_card_showings.cache_clear()
+
+
+@pytest.fixture
+def no_recall_correction(monkeypatch):
+    """Forecasts of the review load that go by FSRS's recall as it is, so that an answer changes
+    the forecast of its own card alone: for tests of many blocks that are not about the load."""
+    from leveler.study.recall_correction import RecallCorrection
+
+    monkeypatch.setattr(
+        RecallCorrection, "from_cards", classmethod(lambda correction, cards, steps: correction())
+    )
+
+
 @pytest.fixture(autouse=True)
 def reader_pages_stay_out_of_the_real_cache(monkeypatch, tmp_path):
     """Apps made with the default cache folder would save their built pages among the owner's."""
@@ -224,17 +299,31 @@ def reader_pages_stay_out_of_the_real_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(Reader, "page_file", test_page_file)
 
 
-@pytest.fixture(autouse=True)
-def no_preparation_thread_outlives_its_test(request):
-    """A test that starts the server's preparation thread (app/preparer.py) stops it: a thread
-    left looking would run the probes of the tests after it (their patched methods)."""
-    import threading
+@pytest.fixture
+def no_results_computed(monkeypatch):
+    """For tests that start the whole app and do not look at the results page. Starting it starts
+    the page's computation, half a minute of model fits in a thread."""
+    monkeypatch.setattr("leveler.app.main.compute_results", lambda settings: None)
 
-    before = {thread for thread in threading.enumerate() if thread.name == "preparation"}
+
+# The server's threads that work for long: the preparation (app/preparer.py) and the computation
+# of the results page (app/computing.py).
+THREADS_THAT_END_WITH_THEIR_TEST = ("preparation", "results")
+
+
+@pytest.fixture(autouse=True)
+def no_server_thread_outlives_its_test(request):
+    """A test that starts one of these threads stops it or waits for it. A preparation left looking
+    would run the probes of the tests after it (their patched methods), and model fits left running
+    make the tests after them many times slower."""
+    before = set(threading.enumerate())
     yield
     left = [
         thread
         for thread in threading.enumerate()
-        if thread.name == "preparation" and thread not in before and thread.is_alive()
-    ]  # `Preparer.stop` joins its thread: one alive now was not stopped
-    assert not left, f"{request.node.nodeid} left the preparation thread running"
+        if thread.name in THREADS_THAT_END_WITH_THEIR_TEST and thread not in before
+    ]
+    for thread in left:
+        thread.join(timeout=1)  # one that has done its work may still be ending
+    alive = sorted(thread.name for thread in left if thread.is_alive())
+    assert not alive, f"{request.node.nodeid} left threads running: {', '.join(alive)}"

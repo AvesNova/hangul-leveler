@@ -303,7 +303,8 @@ def test_cli_add_and_status(tmp_path, lexicon_path, capsys):
         main(["books", "add", str(source), *common, *languages, *lexicon_options])
     with pytest.raises(SystemExit, match=r"not added \(unsupported languages\)"):
         other = ["--book-language", "en", "--reading-language", "en"]
-        main(["books", "add", str(source), *common, *other, "--explaining-language", "ko"])
+        other += ["--explaining-language", "ko"]
+        main(["books", "add", str(source), *common, *other, *lexicon_options])
     main(["books", "add", str(source), "--separate-copy", *common, *languages, *lexicon_options])
     assert "a separate copy of the text of: new-book" in capsys.readouterr().out
 

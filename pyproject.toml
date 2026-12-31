@@ -28,6 +28,7 @@ leveler = "leveler.cli:main"
 dev = [
     "httpx>=0.29.0",
     "pytest>=8.0",
+    "pytest-xdist>=3.6",
     "ruff>=0.6",
 ]
 
@@ -44,6 +45,8 @@ src = ["src", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# in parallel; how many processes: `pytest_xdist_auto_num_workers` in tests/conftest.py
+addopts = "-n auto --dist worksteal"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

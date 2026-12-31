@@ -104,7 +104,7 @@ def test_the_thread_takes_page_views_without_waiting_and_shows_what_failed(repo,
     preparer.start(lambda: {}, look_seconds=0.01)
     began = time.monotonic()
     preparer.page_shown(BOOK)  # what a request does
-    assert time.monotonic() - began < 0.1
+    assert time.monotonic() - began < 2  # far from the 5 seconds of the check
     release.set()
     deadline = time.monotonic() + 5
     while not preparer.faults and time.monotonic() < deadline:
@@ -265,6 +265,7 @@ def test_the_status_is_published_when_something_changed_or_while_the_reader_read
 
     preparer, _ = preparer_of(repo, lambda provider: (True, None), monkeypatch)
     _, published = _thread_with(preparer, monkeypatch, [_Status()])
+    _until(lambda: published)
     time.sleep(0.2)  # nobody reads, nothing changes
     assert len(published) == 1
     log = repo / "rewrites" / BOOK / "preparation.log"

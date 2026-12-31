@@ -2,6 +2,8 @@
 
 import io
 import json
+import shutil
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,8 @@ import pytest
 from conftest import DATA
 from dictionary_tables import write_headwords
 from leveler.cli import main
+from leveler.learner import model, model_checks
+from leveler.learner.strength_selection import choose_strength
 from leveler.text.lexicon.roundtrip import classify
 from leveler.text.lexicon.sources import Record
 from private_repo import current_format_repo
@@ -169,14 +173,23 @@ def test_roundtrip_classify(analyser):
     assert classify(rec("좋아지다", "PRED"), analyser.analyse("좋아지다")) == "fail"
 
 
+@pytest.fixture
+def two_strengths_to_choose_from(monkeypatch):
+    """The cross-validation chooses the L2 strength out of two instead of six: a third of the
+    fits, for tests that are not about the choice."""
+    choose_of_two = partial(choose_strength, strengths=(0.3, 3.0))
+    for module in (model, model_checks):
+        monkeypatch.setattr(module, "choose_strength", choose_of_two)
+
+
 def test_learner_model_is_cached_and_refitted_when_the_log_changes(
-    capsys, lexicon, lexicon_path, learner_args, tmp_path
+    capsys, lexicon, lexicon_path, learner_args, tmp_path, two_strengths_to_choose_from
 ):
     from leveler.learner.current import current_model
     from leveler.learner.observations import FollowUp, Observation, append_records
 
-    log, facts, cache = (Path(learner_args[i]) for i in (1, 3, 5))
-    cache = tmp_path / "cache"
+    log, facts, cache = tmp_path / "observations.jsonl", Path(learner_args[3]), tmp_path / "cache"
+    shutil.copy(learner_args[1], log)  # this test adds an answer; the fixture's log is shared
     first = current_model(lexicon, log, facts, cache)
     assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
     again = current_model(lexicon, log, facts, cache)
@@ -191,7 +204,9 @@ def test_learner_model_is_cached_and_refitted_when_the_log_changes(
     assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
 
 
-def test_learner_check_writes_the_report(capsys, tmp_path, lexicon_path, learner_args):
+def test_learner_check_writes_the_report(
+    capsys, tmp_path, lexicon_path, learner_args, two_strengths_to_choose_from
+):
     report = tmp_path / "check.md"
     main(
         ["learner", "check", "--lexicon", str(lexicon_path), *learner_args]

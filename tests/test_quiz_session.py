@@ -221,8 +221,25 @@ def first_items(purpose, trials, bank, model, seed=0):
     ]
 
 
+@pytest.fixture
+def rank_weights_worked_out_once(monkeypatch):
+    """The draw weights by rank kept for each list of ranks: the same in all of many thousand draws
+    from one bank."""
+    weights_of = design.smooth_rank_weights
+    kept = {}
+
+    def kept_weights(ranks, target=design.SMOOTH_TARGET):
+        key = (np.asarray(ranks).tobytes(), target)
+        if key not in kept:
+            kept[key] = weights_of(ranks, target)
+            kept[key].setflags(write=False)  # a draw that changed them would change the next ones
+        return kept[key]
+
+    monkeypatch.setattr(design, "smooth_rank_weights", kept_weights)
+
+
 @pytest.mark.parametrize("purpose", ["general", "validation"])
-def test_recorded_probabilities_match_empirical_frequencies(purpose):
+def test_recorded_probabilities_match_empirical_frequencies(purpose, rank_weights_worked_out_once):
     bank = make_bank()
     trials = 20_000
     drawn = first_items(purpose, trials, bank, make_model(bank.items))

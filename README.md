@@ -496,17 +496,37 @@ exchange with the server (`static/study_block_flow.js`) is tested in JavaScript
 (`tests/js`, Node's own test runner, no packages), run by `tests/test_study_block_page.py`.
 Without `node` that test fails; it is not skipped.
 
-A test run has a memory budget: `PEAK_MEMORY_BUDGET_MEBIBYTES` in `tests/conftest.py`,
-2300 MiB of resident memory for the pytest process (a full run peaks near 1500 MiB, about
-1100 of it the two Kiwi models). Every run prints its peak, and a run over the budget fails
-even when all tests pass. The process keeps one analyser per Kiwi model
-(`leveler.text.analyser.shared_analyser`), one lexicon table per revision of its file
-(`leveler.cli.load_lexicon`) and one parsed KRDict gloss table per revision; a test or a
-reader that loads its own copy of any of these is what the budget is there to catch. To be
-safe while changing memory behaviour, run the suite under a hard limit:
+The tests run in parallel (`pytest-xdist`; `-n auto` is the default in `pyproject.toml`): five
+processes, fewer on a small machine, and one process for a single test file
+(`pytest_xdist_auto_num_workers` in `tests/conftest.py`). `-n 0` runs everything in one process,
+`-n 8` in eight. Several runs may overlap, in one checkout or in several: a test writes only to
+folders of its own, and a server thread it starts ends with it.
+
+Every run prints the peak memory of its largest process and fails when that is over the budget in
+`tests/conftest.py`, even if all tests pass. The budget is there to catch a leak: a process keeps
+one analyser per Kiwi model (`leveler.text.analyser.shared_analyser`; the two models are about
+700 MiB), one lexicon table per revision of its file (`leveler.cli.load_lexicon`) and one parsed
+KRDict gloss table per revision, and a test or a reader must not load its own copy of any of
+these.
+
+On the laptop every test run goes into one systemd slice, `leveler-tests.slice`, which limits all
+runs together to 20 GiB of memory and 12 cores. A cap on each run does not protect the machine:
+several runs, each under its own, can use up the memory together. A full run needs about 7 GiB, so
+two of them and a run of a single file fit. When the runs together need more, the kernel stops a
+test process inside the slice: run fewer at once or with fewer workers.
 
 ```bash
-systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 uv run pytest -q
+systemd-run --user --scope -q --slice=leveler-tests.slice uv run --extra anthropic pytest -q
+```
+
+The slice is the file `~/.config/systemd/user/leveler-tests.slice` (then `systemctl --user
+daemon-reload`):
+
+```ini
+[Slice]
+MemoryMax=20G
+MemorySwapMax=0
+CPUQuota=1200%
 ```
 
 ---

@@ -13,6 +13,8 @@ from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
 from test_backup import Private, git
 
+pytestmark = pytest.mark.usefixtures("no_results_computed")
+
 ALL_WELL = BackupReport(done=["pushed"])
 
 

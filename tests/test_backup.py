@@ -4,6 +4,7 @@ repository stands for GitHub, and a hook in it refuses what GitHub would."""
 import json
 import os
 import subprocess
+import time
 from datetime import date
 from pathlib import Path
 
@@ -140,6 +141,18 @@ def test_a_backup_without_changes_commits_nothing_and_asks_the_network_nothing(p
     private.remote.rename(private.remote.with_name("gone.git"))
     report = private.save()
     assert report.problems == [] and "unchanged" in report.done[0]
+
+
+def test_a_change_of_the_same_length_in_the_second_of_the_last_commit_is_saved(private):
+    """git compares file times in whole seconds, and reads a file that may have changed in the
+    second its index was written. A backup in a later second must still see such a change."""
+    time.sleep(1 - time.time() % 1)  # a second starts, long enough for the commit and the change
+    private.write("books/story/book.md", "# two\n")
+    git(private.root, "commit", "--quiet", "-m", "by hand", "books")
+    private.write("books/story/book.md", "# six\n")
+    time.sleep(1 - time.time() % 1)
+    assert private.save().problems == []
+    assert private.saved("books/story/book.md") == "# six\n"
 
 
 def test_deleted_and_oddly_named_book_files_are_saved_as_they_are(private):

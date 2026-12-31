@@ -21,6 +21,8 @@ from leveler.learner.quiz_types import QUIZ_TYPES
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
 
+pytestmark = pytest.mark.usefixtures("no_results_computed")
+
 
 def _letters(number: int) -> str:
     return "w" + "".join(chr(97 + int(digit)) for digit in str(number))
