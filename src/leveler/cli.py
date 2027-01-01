@@ -213,8 +213,7 @@ def _learner_model(args: argparse.Namespace, lexicon):
     from leveler.app.reader import Reader
     from leveler.app.settings import AppSettings
     from leveler.books.read_before import NotAnswered
-    from leveler.learner.current import NoObservations
-    from leveler.learner.current_strength import current_strength
+    from leveler.learner.current_strength import NoObservations, current_strength
     from leveler.learner.reading_events import read_reading_events
 
     private_repo = args.private_repo

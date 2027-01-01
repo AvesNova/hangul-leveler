@@ -14,6 +14,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = Path(os.environ.get("LEVELER_DATA_DIR") or REPO_ROOT / "data")
+DEFAULT_CACHE_DIR = DATA_DIR / "user" / "cache"  # gitignored; everything in it can be made again
+DEFAULT_FACTS = DATA_DIR / "external" / "glosses" / "krdict_lemma_facts.json"
 
 FileSignature = tuple[int, int] | None  # modification time (ns) and size; None if no file
 

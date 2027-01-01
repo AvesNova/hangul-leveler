@@ -24,7 +24,6 @@ from pathlib import Path
 
 import numpy as np
 
-from leveler.app.computing import LogSignature, log_signature
 from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
 from leveler.learner.observations import read_observations
@@ -38,6 +37,7 @@ from leveler.learner.quiz_answers import (
 from leveler.learner.quiz_plan import SessionPlan
 from leveler.learner.quiz_session import QuizBank, build_session, load_quiz_bank
 from leveler.learner.quiz_types import QUIZ_TYPES, QuizType
+from leveler.paths import FileSignature, file_signature
 from leveler.stored import write_whole
 
 logger = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class QuizService:
         self._bank: QuizBank | None = None
         self._bank_lock = threading.Lock()
         self._log_lock = threading.Lock()
-        self._prepared: dict[str, tuple[tuple[LogSignature, ...], SessionPlan]] = {}
+        self._prepared: dict[str, tuple[tuple[FileSignature, ...], SessionPlan]] = {}
         self._prepared_lock = threading.Lock()
         self._preparing = False
         self._prepare_again = False
@@ -172,10 +172,10 @@ class QuizService:
                     return
                 self._prepare_again = False
 
-    def _signature(self) -> tuple[LogSignature, ...]:
+    def _signature(self) -> tuple[FileSignature, ...]:
         settings = self._settings
         return tuple(
-            log_signature(path)
+            file_signature(path)
             for path in (
                 settings.observations,
                 self._reader.reading_log.path,

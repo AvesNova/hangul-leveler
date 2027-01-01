@@ -41,7 +41,6 @@ import numpy as np
 from numpy.polynomial.hermite import hermgauss
 
 from leveler.learner.bounded_newton import minimize_bounded
-from leveler.learner.class_model import Readout
 from leveler.learner.event_replay import (
     EMISSION_INDEX,
     EMISSIONS,
@@ -74,6 +73,15 @@ FIRST_OF_FOUR = np.array(
     [EMISSION_INDEX[FOUR_BUTTON_FIRST_GROUP, value] for value in GROUPS[FOUR_BUTTON_FIRST_GROUP]]
 )
 KNOWN_OPTION = GROUPS[FOUR_BUTTON_FIRST_GROUP].index(FOUR_BUTTON_KNOWN)
+
+
+@dataclass(frozen=True)
+class Readout:
+    """Per word: the chance known (`StrengthModel.quiz_readout`) and its variance over what the
+    evidence leaves open about the word."""
+
+    recall: np.ndarray
+    recall_variance: np.ndarray
 
 
 @dataclass(frozen=True)

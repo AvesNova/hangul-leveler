@@ -249,7 +249,7 @@ def test_a_word_with_a_card_has_its_recall_and_a_review(reader):
     assert numbers.review.seconds[row] == pytest.approx(
         recall * seconds.review_passed + (1 - recall) * seconds.review_failed
     )
-    known = study.chance_known([COME, CHILD], now)
+    known = study.chance_known((COME, CHILD), now)
     assert known == pytest.approx(numbers.chance_known[[row, numbers.number(CHILD)]])
 
 

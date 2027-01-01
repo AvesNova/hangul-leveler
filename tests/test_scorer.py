@@ -11,7 +11,7 @@ from leveler.text.lexicon.words import spelled
 from leveler.text.scorer import score, scored_words, unit_reading_probability
 from leveler.text.tags import KIND_NAME
 from names_in_text import resolved_name
-from occasion_simulation import parametric_model
+from occasion_simulation import RankModel
 
 
 def _entry(lemma, pos, rank):
@@ -131,7 +131,7 @@ def test_cutoff_model_is_inclusive_and_unranked_is_unknown():
 
 
 def test_probabilistic_model_gives_expected_coverage():
-    half_known = parametric_model(WordFeatureSource(LEX, {}), 0.0, 0.0)  # P = 0.5
+    half_known = RankModel(WordFeatureSource(LEX, {}).frequency_rank, 0.0, 0.0)  # P = 0.5
     s = score(TEXT, first_appearance(half_known.word_recall))
     assert s.token_coverage == pytest.approx(0.5 * 5 / 6)
     assert s.type_coverage == pytest.approx(0.5 * 4 / 5)

@@ -1,4 +1,4 @@
-"""`leveler learner check`. Registered from leveler.cli via `add_parser`."""
+"""`leveler learner`. Registered from leveler.cli via `add_parser`."""
 
 from __future__ import annotations
 
@@ -6,25 +6,8 @@ import argparse
 import json
 from pathlib import Path
 
-from leveler.learner.current import DEFAULT_CACHE_DIR, DEFAULT_FACTS
 from leveler.learner.observations import observation_log_path
-from leveler.paths import DATA_DIR
-
-
-def _check(args: argparse.Namespace) -> None:
-    from leveler import cli as base
-    from leveler.learner.check_report import format_report, run_checks
-    from leveler.learner.features import WordFeatureSource
-    from leveler.learner.observations import read_observations
-
-    lexicon = base.load_lexicon(args.lexicon)
-    source = WordFeatureSource(lexicon, json.loads(args.facts.read_text(encoding="utf-8")))
-    results = run_checks(
-        read_observations(args.observations), source, args.bootstrap, args.jobs, args.seed
-    )
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(format_report(results), encoding="utf-8")
-    print(f"report written to {args.report}")
+from leveler.paths import DATA_DIR, DEFAULT_CACHE_DIR, DEFAULT_FACTS
 
 
 def _page_forecast(args: argparse.Namespace) -> None:
@@ -119,22 +102,6 @@ def scoring_model_arguments(parser: argparse.ArgumentParser) -> None:
 def add_parser(sub: argparse._SubParsersAction) -> None:
     learner = sub.add_parser("learner", help="The learner model")
     learner_sub = learner.add_subparsers(dest="learner_command", required=True, metavar="<action>")
-    p = learner_sub.add_parser(
-        "check",
-        help="Held-out words, later answers and calibration; writes a markdown report",
-    )
-    model_arguments(p)
-    p.add_argument("--lexicon", type=Path, default=DATA_DIR / "lexicon.csv")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument(
-        "--report", type=Path, required=True, help="markdown report (keep outside the repo)"
-    )
-    p.add_argument(
-        "--bootstrap", type=int, default=30, help="Bootstrap refits for the headline range"
-    )
-    p.add_argument("--jobs", type=int, default=8, help="Parallel worker processes")
-    p.set_defaults(handler=_check)
-
     pages = learner_sub.add_parser(
         "pages",
         help="Forecast each completed page's taps from the evidence before it; writes a report",

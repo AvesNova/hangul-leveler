@@ -92,11 +92,6 @@ def answer_label(scale: str, answer: str) -> str:
     return ANSWER_STYLES[scale, answer][0]
 
 
-def answer_colour(name: str) -> str:
-    """The colour of a palette answer name ("know", "guess", "familiar" or "new")."""
-    return colour(name)
-
-
 def answer_colour_encoding(labels_present: set[str]) -> dict:
     """The colour encoding of a field `answer` holding answer labels: the labels that occur,
     in the fixed order, each in its colour (so a log of one scale shows only that scale)."""

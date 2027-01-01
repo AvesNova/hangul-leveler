@@ -14,12 +14,11 @@ import pytest
 
 import committed_data  # noqa: F401 - sets the data folder, so before anything of leveler
 from leveler.learner.features import WordFeatureSource
-from leveler.learner.model import LearnerModel
 from leveler.learner.own_words import is_own
 from leveler.text.analyser import Analyser, shared_analyser
 from leveler.text.lexicon.table import Lexicon
 from leveler.text.lexicon.words import WordIndex
-from occasion_simulation import parametric_model
+from occasion_simulation import RankModel
 from reading_snapshots import page_snapshot_fields
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,12 +139,11 @@ def first_appearance(probability):
     )
 
 
-def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:
+def cutoff_model(lexicon: Lexicon, rank: int) -> RankModel:
     """A learner model that knows (P about 1) words ranked up to `rank` and not the rest."""
     steepness = 100.0
-    return parametric_model(
-        WordFeatureSource(lexicon, {}), steepness * math.log(rank + 0.5), -steepness
-    )
+    frequency_rank = WordFeatureSource(lexicon, {}).frequency_rank
+    return RankModel(frequency_rank, steepness * math.log(rank + 0.5), -steepness)
 
 
 @pytest.fixture(scope="session")
@@ -291,7 +289,7 @@ def no_recall_correction(monkeypatch):
 def reader_pages_are_built_by_each_test(monkeypatch, tmp_path):
     """Apps made with the default cache folder would find the pages built in the tests before."""
     from leveler.app.reader import Reader
-    from leveler.learner.current import DEFAULT_CACHE_DIR
+    from leveler.paths import DEFAULT_CACHE_DIR
 
     page_file = Reader.page_file
 
@@ -303,29 +301,16 @@ def reader_pages_are_built_by_each_test(monkeypatch, tmp_path):
     monkeypatch.setattr(Reader, "page_file", test_page_file)
 
 
-@pytest.fixture
-def no_results_computed(monkeypatch):
-    """For tests that start the whole app and do not look at the results page. Starting it starts
-    the page's computation, half a minute of model fits in a thread."""
-    monkeypatch.setattr("leveler.app.main.compute_results", lambda settings: None)
-
-
-# The server's threads that work for long: the preparation (app/preparer.py) and the computation
-# of the results page (app/computing.py).
-THREADS_THAT_END_WITH_THEIR_TEST = ("preparation", "results")
-
-
 @pytest.fixture(autouse=True)
-def no_server_thread_outlives_its_test(request):
-    """A test that starts one of these threads stops it or waits for it. A preparation left looking
-    would run the probes of the tests after it (their patched methods), and model fits left running
-    make the tests after them many times slower."""
+def no_preparation_outlives_its_test(request):
+    """A test that starts the server's preparation thread (app/preparer.py) stops it: one left
+    looking would run the probes of the tests after it (their patched methods)."""
     before = set(threading.enumerate())
     yield
     left = [
         thread
         for thread in threading.enumerate()
-        if thread.name in THREADS_THAT_END_WITH_THEIR_TEST and thread not in before
+        if thread.name == "preparation" and thread not in before
     ]
     for thread in left:
         thread.join(timeout=1)  # one that has done its work may still be ending

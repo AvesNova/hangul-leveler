@@ -39,6 +39,11 @@ class ReadingPace:
         return minutes_per_day * self.eojeol_per_minute
 
 
+def counted_seconds(view: PageView) -> float:
+    """The seconds of one page view that count as reading, here and on the results page."""
+    return min(view.seconds_on_screen, LONGEST_VIEW_SECONDS)
+
+
 def reading_pace(views: Sequence[PageView], now: datetime) -> ReadingPace:
     """The pace at `now` (`views`: `reading_evidence.page_views` of the whole log)."""
     read = [view for view in views if view.first_reading and view.completed_at <= now]
@@ -47,7 +52,7 @@ def reading_pace(views: Sequence[PageView], now: datetime) -> ReadingPace:
     if not eojeol:
         return ReadingPace(FIRST_EOJEOL_PER_DAY, FIRST_EOJEOL_PER_MINUTE)
     since_first = (now - min(view.completed_at for view in read)) / timedelta(days=1)
-    seconds = sum(min(view.seconds_on_screen, LONGEST_VIEW_SECONDS) for view in recent)
+    seconds = sum(counted_seconds(view) for view in recent)
     return ReadingPace(
         eojeol / min(max(since_first, LEAST_DAYS), PACE_DAYS),
         60.0 * eojeol / seconds if seconds > 0 else FIRST_EOJEOL_PER_MINUTE,

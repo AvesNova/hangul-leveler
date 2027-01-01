@@ -1,7 +1,8 @@
 """The web app, on synthetic data."""
 
+import json
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from leveler.app import main as main_module
 from leveler.app.chart_theme import ANSWER_LABELS, ANSWER_STYLES, PALETTES, resolve_colours
-from leveler.app.charts import CALIBRATION_COLOURS, band_counts_chart, calibration_chart
+from leveler.app.charts import band_counts_chart
 from leveler.app.cli import tailscale_command
 from leveler.app.main import create_app
 from leveler.app.quiz_summary import SessionLog, summarise_session
@@ -23,19 +24,22 @@ from leveler.learner.observations import (
     FollowUp,
     Observation,
 )
+from leveler.scheduling.knowledge_start import START_FILE
 from private_repo import current_format_repo
+from study_lines import PLAIN_START
 
 
 @pytest.fixture(scope="module")
 def settings(lexicon_path, learner_args, tmp_path_factory) -> AppSettings:
     observations, facts, cache_dir = (learner_args[i] for i in (1, 3, 5))
+    card_start = json.dumps(asdict(PLAIN_START))  # the results page needs the words' memories
+    (Path(observations).parent / START_FILE).write_text(card_start, encoding="utf-8")
     return AppSettings(
         lexicon=lexicon_path,
         observations=Path(observations),
         facts=Path(facts),
         cache_dir=Path(cache_dir),
         private_repo=current_format_repo(tmp_path_factory.mktemp("no_repo")),
-        bootstrap_repetitions=3,
         backup_on_shutdown=False,
         prepare_plans_on_startup=False,
         backup_interval_seconds=None,
@@ -45,7 +49,7 @@ def settings(lexicon_path, learner_args, tmp_path_factory) -> AppSettings:
 @pytest.fixture(scope="module")
 def client(settings):
     with TestClient(create_app(settings)) as client:
-        assert client.app.state.results.wait_until_idle(120)
+        client.app.state.reader.learner()  # nothing is fitted at startup in the tests
         yield client
 
 
@@ -85,38 +89,26 @@ def test_replies_are_compressed_for_a_client_that_accepts_it(client):
     assert compressed.content == plain.content  # the client unpacks it
     assert compressed.num_bytes_downloaded < len(plain.content) / 2  # bytes on the wire
     # a JSON reply too, once it is large enough to be worth it; a small one is left alone
-    chart = client.get("/results/charts/recall.json", headers={"Accept-Encoding": "gzip"})
+    chart = client.get("/results/charts/chance_known.json", headers={"Accept-Encoding": "gzip"})
     assert len(chart.content) >= 1000 and chart.headers["content-encoding"] == "gzip"
     small = client.get("/app-version", headers={"Accept-Encoding": "gzip"})
     assert "content-encoding" not in small.headers
 
 
-def test_results_body_shows_estimate_counts_and_charts(client):
-    body = client.get("/results/body").text
-    assert "words recalled" in body and "90% range" in body
-    assert "hx-trigger" not in body and 'data-version="1"' in body  # no polling in the content
-    for name in ("recall", "bands", "calibration"):
-        assert f"/results/charts/{name}.json" in body
-
-
 def test_chart_specifications(client):
-    prior = client.get("/results/charts/recall.json").json()
-    curve = prior["layer"][0]["data"]["values"]
-    assert {"recall", "unknown", "learning", "known"} <= set(curve[0])
-    answered = prior["datasets"]["answered"]
+    chart = client.get("/results/charts/chance_known.json").json()
+    answered = chart["datasets"]["answered"]
     # the committed answers are on the old three buttons: shown as what they were
-    assert curve and answered and {row["answer"] for row in answered} <= {"old: know", "old: new"}
+    assert answered and {row["answer"] for row in answered} <= {"old: know", "old: new"}
     assert {row["scale"] for row in answered} == {"three buttons (old)"}
-    colours = prior["layer"][-2]["encoding"]["color"]["scale"]
+    colours = chart["layer"][-2]["encoding"]["color"]["scale"]
     assert set(colours["domain"]) == {row["answer"] for row in answered}
     assert len({row["word"] for row in answered}) == len(answered)  # one dot per word
     assert all(0 <= row["height"] <= 1 and row["details"] for row in answered)
-    assert prior["config"]["legend"]["orient"] == "bottom" and prior["width"] == "container"
+    assert chart["config"]["legend"]["orient"] == "bottom" and chart["width"] == "container"
     assert {row["dot_id"] for row in answered} == set(range(len(answered)))
     bands = client.get("/results/charts/bands.json").json()["data"]["values"]
-    assert len(bands) == 15 and sum(row["count"] for row in bands) > 0
-    calibration = client.get("/results/charts/calibration.json").json()
-    assert len(calibration["datasets"]["bands"]) in (10, 20)
+    assert len(bands) == 15 and sum(row["count"] for row in bands) == len(answered)
     assert client.get("/results/charts/nothing.json").status_code == 404
 
 
@@ -126,10 +118,10 @@ def test_answers_of_the_two_scales_are_never_counted_or_drawn_as_one():
     }
     assert len(set(ANSWER_LABELS)) == len(ANSWER_STYLES) == 7  # "familiar" is two answers
     latest = [
-        WordAnswer("가", 120, THREE_BUTTON_SCALE, "familiar"),
-        WordAnswer("나", 150, FOUR_BUTTON_SCALE, "familiar"),
-        WordAnswer("다", 180, FOUR_BUTTON_SCALE, "guess"),
-        WordAnswer("라", 6000, THREE_BUTTON_SCALE, "know"),
+        WordAnswer("가", "가", 120, THREE_BUTTON_SCALE, "familiar"),
+        WordAnswer("나", "나", 150, FOUR_BUTTON_SCALE, "familiar"),
+        WordAnswer("다", "다", 180, FOUR_BUTTON_SCALE, "guess"),
+        WordAnswer("라", "라", 6000, THREE_BUTTON_SCALE, "know"),
     ]
     rows = band_rows(latest)
     assert len(rows) == 5 * 7 and sum(row["count"] for row in rows) == 4
@@ -153,14 +145,6 @@ def test_answers_of_the_two_scales_are_never_counted_or_drawn_as_one():
         "unknown",
     ]
     assert band_rows([]) == []
-    # every calibration reading has a colour of its own, and only those with rows are listed
-    readings = ['second tap "Known"', 'first tap "know"']
-    rows = [
-        {"reading": r, "predicted": 0.5, "observed": 0.5, "n": 3, "details": r} for r in readings
-    ]
-    scale = calibration_chart(rows)["layer"][1]["encoding"]["color"]["scale"]
-    assert scale["domain"] == readings and len(set(scale["range"])) == 2
-    assert len(set(CALIBRATION_COLOURS.values())) == len(CALIBRATION_COLOURS) == 5
 
 
 def session_of(scale: str, answers: list[tuple[str, str | None]]) -> SessionLog:
@@ -216,40 +200,15 @@ def test_a_session_is_summarised_on_the_scale_it_was_answered_on():
 
 
 def test_chart_colours_follow_the_requested_scheme(client):
-    light = client.get("/results/charts/recall.json?scheme=light").text
-    dark = client.get("/results/charts/recall.json?scheme=dark").text
+    light = client.get("/results/charts/chance_known.json?scheme=light").text
+    dark = client.get("/results/charts/chance_known.json?scheme=dark").text
     assert "var(--" not in light and "var(--" not in dark
     assert PALETTES["light"]["ink"] in light and PALETTES["dark"]["ink"] in dark
     assert PALETTES["dark"]["ink"] not in light
-    assert client.get("/results/charts/recall.json?scheme=sepia").status_code == 422
+    assert client.get("/results/charts/chance_known.json?scheme=sepia").status_code == 422
     assert resolve_colours({"a": ["var(--ink)", "plain"]}, "dark") == {
         "a": [PALETTES["dark"]["ink"], "plain"]
     }
-
-
-def test_results_page_keeps_its_content_and_only_polls_a_status_line(settings):
-    with TestClient(create_app(settings)) as fresh:
-        page = fresh.get("/results").text
-        assert fresh.app.state.results.wait_until_idle(120)
-        results_container = page[page.index('id="results"') :]
-    assert 'hx-get="/results/status"' in page and "Computing the first numbers" in page
-    assert 'hx-get="/results/body"' in results_container  # the content is fetched, not polled
-    assert "every" not in results_container.split("</div>")[0]
-
-
-def test_status_asks_for_the_content_once_when_a_new_version_is_ready(client):
-    version = client.app.state.results.snapshot().version
-    stale = client.get("/results/status", params={"shown": str(version - 1)})
-    assert stale.headers["HX-Trigger"] == "resultsChanged" and "hx-trigger" not in stale.text
-    current = client.get("/results/status", params={"shown": str(version)})
-    assert "HX-Trigger" not in current.headers
-
-
-def test_missing_log_is_reported_on_the_page(settings, tmp_path):
-    missing = AppSettings(**{**settings.__dict__, "observations": tmp_path / "none.jsonl"})
-    with TestClient(create_app(missing)) as fresh:
-        assert fresh.app.state.results.wait_until_idle(120)
-        assert "could not be computed" in fresh.get("/results/status").text
 
 
 def test_tailscale_command_and_parser():
@@ -321,9 +280,7 @@ def test_app_version_follows_the_files(tmp_path, monkeypatch):
     assert assets.asset_version() != changed
 
 
-def test_the_server_checks_at_start_then_probes_until_shutdown(
-    settings, monkeypatch, no_results_computed
-):
+def test_the_server_checks_at_start_then_probes_until_shutdown(settings, monkeypatch):
     calls = []
     preparer = main_module.Preparer
 
@@ -349,9 +306,7 @@ def test_the_server_checks_at_start_then_probes_until_shutdown(
     assert len(calls) == count
 
 
-def test_a_server_that_does_not_prepare_has_no_preparation_and_shows_nothing(
-    settings, monkeypatch, no_results_computed
-):
+def test_a_server_that_does_not_prepare_has_no_preparation_and_shows_nothing(settings, monkeypatch):
     from leveler.preparation import settings as settings_module
 
     base = settings_module.PreparationSettings()

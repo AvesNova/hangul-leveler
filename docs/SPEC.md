@@ -21,7 +21,7 @@ The project also provides a portfolio of applied ML and LLM post-training work.
    page of their own (README, "Study blocks").
 4. **After a section.** The reader asks how it felt, then the held-out comprehension questions.
 
-The learner models (§3) are fitted to what the learner did in all of this. The app serves one
+The learner model (§3) is fitted to what the learner did in all of this. The app serves one
 learner over Tailscale, keeps a small library and prepares one wanted book at a time.
 
 ## 2. Architecture
@@ -198,95 +198,66 @@ src/leveler/
 
 ## 3. Learner model
 
-Predicts, for any word, how likely the learner is to recall or understand it. Two models over the
-same word features, fitted to different evidence, are in use:
+Predicts, for any word, how likely the learner is to recall or understand it. There is one model, the
+**shared continuous strength model** (`learner/current_strength.py`, `strength_models.py`), behind
+the reader's forecasts, the text scorer (`score`, `explain`), the rewrite plan and its checks, the
+general quiz's draw, the study blocks and the results page. The terms for a word's earlier uses are
+in `docs/learner_model_design.md` §3.
 
-- the **shared continuous strength model** (`learner/current_strength.py`, `strength_models.py`),
-  used by the reader's forecasts, the text scorer (`score`, `explain`), the rewrite plan and its
-  checks, and the general quiz's draw. Each word has a Gaussian strength, with its prior from the
-  word features; quiz answers (each scale its own readouts) and reading outcomes (tap, check or no
-  tap, at the word's counts of earlier uses, with a tap-rate offset per book) are read off it. Its
-  words are the distinct words of the dictionary and each book's **own words** (its names and
+- **A Gaussian strength per word.** Its prior comes from the word features: ln(frequency rank)
+  plus one-hot KRDict facts (origin, part of speech, learner level, broad topic; "no dictionary
+  entry" is its own category, and derived 하다/되다/시키다 verbs borrow their noun stem's facts).
+  Only ln(rank) is standardised; one-hot columns stay 0/1 so rare categories are shrunk as much
+  as common ones. The model is static (no forgetting).
+- **Its words** are the distinct words of the dictionary and each book's **own words** (its names and
   invented words as its term list gives them, `learner/own_words.py`), whose only word feature is
-  whether the reader had read the book before. It is
-  static (no forgetting) and fitted to all real-word quiz answers, the tests and first
-  cards of the study log (`study/evidence.py`) and reading outcomes
-  (`docs/learner_model_design.md` §4);
-- the **three-class quiz model** (`learner/current.py`, `class_model.py`), fitted to quiz answers
-  only (made-up words included; a real word's answers after the first one that showed its meaning
-  are left out), behind the results page, the total estimate on it and `leveler learner check`.
-
-The design of the quiz model, the evidence behind it and the comparison that chose it are in
-`docs/learner_model_design.md`. The three-class model:
-
-- **Three classes per word: unknown, learning, known.** A hidden state of the word for this
-  learner, not the click. Unknown: no idea, answers are guesses. Known: the learner recalls the
-  word reliably. Learning: in between, sometimes recalled, sometimes not. Repeats showed that one
-  fixed known/unknown state cannot explain the answers; a middle class can.
-- **Class prior from word features.** An ordered logit on ln(frequency rank) plus one-hot KRDict
-  facts (origin, part of speech, learner level, broad topic; "no dictionary entry" is its own
-  category, and derived 하다/되다/시키다 verbs borrow their noun stem's facts):
-  P(class ≥ learning) = sigmoid(η − c₁), P(class = known) = sigmoid(η − c₂), η = β·x. L2
-  shrinkage on β, its strength chosen by word-level cross-validation. Only ln(rank) is
-  standardised; one-hot columns stay 0/1 so rare categories are shrunk as much as common ones.
-- **Every user action is evidence.** Each class has a distribution for the first tap
-  (Know / Familiar / New) and separate binary distributions for Match and Recognized; the first
-  tap determined the reveal question. Answers given on four buttons have distributions of their own in each
-  class: one for the first tap (Unknown / Familiar / Guess / Known) and one binary
-  distribution for the second tap (Unknown / Known) after each first tap, with pseudo-counts
-  in the same style. The two scales share only the word's class; θ stays P(Know, then Match),
-  the three-button readout, whichever buttons a word was answered on. The strength
-  model likewise keeps the two scales apart, with emission groups (`first_of_four`, `second_after_<first tap>`) next
-  to the three-button ones on the one strength scale. Old self-grades that followed a multiple choice (no longer asked) remain in
-  the log but are not fitted, as the options had aided them. Made-up words are in class
-  unknown by construction, which anchors what guessing looks like. All free probabilities are
-  fitted by EM with weak pseudo-counts that fix the ordering of the classes.
-- **Fitted on the answers the static model can use** (`occasions.fittable_observations`). The
-  model assumes a word's class does not change and that occasions are independent given the
-  class. Once the meaning has been shown, the learner may have learned it, so for each real word
-  the fit uses its occasions up to and including its first occasion that showed the meaning
-  (the self-test, or in old records the multiple choice): that occasion's first tap came before the
-  reveal and its self-grade right after, so it stays whole. Later occasions of the word are left
-  out of the fit, the checks and the bootstrap, but stay untouched in the log.
-  `OccasionData.excluded_count` and the check report say how many answers it leaves out.
-- **Fitted on all (usable) vocabulary answers,** general and validation alike: which word a quiz asked
-  depended only on its features and on the model, not on the outcome, so the selection can be
-  ignored in the likelihood, and most self-grades come from the validation quiz. Validation
-  answers are therefore evaluated by word-level cross-validation like the rest (below), not by
-  being held out of the fit.
-- **θ_w, the quiz model's recall estimate.** θ_w = P(Know then Match on a self-test) =
-  Σ_class P(class) · P(Know | class) · P(Match | Know, class). For an answered word P(class) is the posterior given its
-  answers; for any other word it comes from its features alone. The results page shows it.
-- **The strength model's quiz forecast is the chance known:** the chance that the word shown
+  whether the reader had read the book before.
+- **The evidence** is all real-word quiz answers, general and validation alike, the tests and
+  first cards of the study log (`study/evidence.py`) and the reading outcomes (tap, check or no
+  tap, at the word's counts of earlier uses, with a tap-rate offset per book). Which word a quiz
+  asked depended only on its features and on the model, not on the outcome, so the selection can
+  be ignored in the likelihood. A card's later answers are the scheduler's and no evidence here.
+  Answers on made-up words are logged and not fitted.
+- **Two scales of buttons.** Answers on four buttons (Unknown / Familiar / Guess / Known, then
+  Unknown / Known) and the older ones on three (Know / Familiar / New, then the reveal question)
+  have emission groups of their own on the one strength scale.
+- **The quiz forecast is the chance known:** the chance that the word shown
   alone gets the top one of the four buttons ("known") as its first tap, with its variance (the
-  general draw uses its square root). Three-button answers are evidence for it and no longer
+  general draw uses its square root). Three-button answers are evidence for it and not
   forecast. Scorer coverage, `explain` and the rewrite plan use the model's reading forecast
   instead (the chance the word's gloss stays closed).
-- **Total.** The headline is Σθ_w over the KRDict nouns, verbs, adjectives and adverbs among the
-  100,000 most frequent lemmas, with a 90% range from refitting to bootstrap samples of the
-  words. `level_size` is the frequency rank where θ, averaged over words of similar rank,
-  first drops below 0.5.
-- **Checks** (`leveler learner check --report PATH`, report kept outside the repository):
-  1. *Held-out words:* 5-fold cross-validation over words (a word's answers stay together; made-up
-     words are split over folds too), the L2 strength re-chosen inside each training fold; the
-     log-likelihood per answer on held-out words, per channel (first tap, self-grade), for all answers and for the validation answers among them.
-  2. *Later-answer test:* fit on each word's first answer only, then predict the first tap of
-     its later (unrevealed) answers from the first one; transition table and chi-square.
-  3. *Calibration:* compare out-of-fold predictions with what was tapped, in bins of predicted
-     probability: the top first tap and the second question's outcomes, each answer on the
-     buttons it was given on.
-  The results page shows out-of-fold calibration too.
+- **The results page** (`/results`, `app/results.py`) never waits for a fit and starts none. *Words
+  known* is the sum of the chance known now, one chance a word, the study blocks' own
+  (`StudyNumbers.chance_known`): FSRS's recall for a word that the reader has a memory of, the
+  model's chance for any other, never both. Words are counted by meaning: the list is every distinct
+  word of KRDict whose spelling is among the 100,000 most frequent, of every class that stands as a
+  word of its own in writing (nouns and dependent nouns, pronouns, numerals, action and descriptive
+  verbs with the auxiliary ones, adverbs, determiners, interjections), not particles, endings,
+  affixes and entries without a class. So words that share a spelling each count, all at the
+  spelling's rank (the frequency list counts spellings). Every word outside that list that has a
+  memory counts too. A book's own words have no memory and are in neither. Recall fades, so the sum
+  is worked out at every request; an answer, a card review or a page read counts at the next one,
+  and the next fit moves the words like it. It has no range: the variance of each word leaves out
+  the uncertainty of the fitted parameters, which all words share. *Frequency rank* is where the
+  chance known, averaged over the list's words of similar rank, first drops below 0.5, in steps of a
+  third.
+- **The page's counts** come from the logs as they are: eojeol read for the first time, and the
+  days with any; reading time, the time of every page view with the page visible, at most 600 s a view
+  (`study/reading_pace.py`); words with a card, card answers, tests, the days with any, and their
+  time, the time their screens were visible, at most 60 s an item (`study/state.py`); answers of
+  the vocabulary quiz. A page or a card left open looks like a long one, which is what the two limits
+  are for. Days are study days, from 4 in the morning.
+- **Checks:** `leveler learner pages` forecasts each page read from the evidence before it;
+  `leveler study checks` sets the tests of the study blocks against their forecasts.
 - **Fitting and use:** each fitted model is cached and refitted automatically when its evidence,
-  the word facts or the lexicon change (`MODEL_VERSION` in each module for code changes).
-  In the app the strength model is refitted in the background whenever a study block ends or a
+  the word facts or the lexicon change (`MODEL_VERSION` for code changes).
+  In the app the model is refitted in the background whenever a study block ends or a
   page is opened after new evidence, and neither waits for the fit. A block chooses with one fit
   from its first item to its last.
 - **Words without a KRDict entry** get an explicit "no dictionary entry" category whose weight is
   learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000);
   the general quiz includes some no-entry words so their weight is learned from more than a
   handful of answers; intake records the share of a book's tokens that match no entry.
-- **Choosing between quiz model versions:** held-out log-likelihood of answers first, then
-  calibration (0.9 must mean about 90%), then stability of the total estimate, then simplicity.
 
 ### Reading target
 
@@ -369,7 +340,7 @@ reading log, each fit using only what was known before the page.
   frequency bands, so very common and very rare words keep being tested, not only uncertain ones.
   The developer's `validation` quiz draws words by a four-part mixture (`docs/validation_plan.md`),
   not by uncertainty, which would skew the set towards hard cases, and every real word has the
-  second screen. Its answers are marked and reported apart; they are fitted like the rest (§3).
+  second screen. Its answers are marked; they are fitted like the rest (§3).
 - **Quiz types are settings** (`learner/quiz_types.py`, one `QuizType` per purpose): how words
   are drawn (a design from `quiz_design.py` with parameters), the follow-up paths with their
   probabilities (which may depend on the word's chance known), whether the learn-later star is offered
@@ -529,7 +500,7 @@ section's length (750 eojeol, `SECTION_LENGTH_EOJEOL`) of text before it, read o
 and chapter breaks ignored; its lasting count is its earlier meetings passed without an opening, in
 any book, the uses still to be read before it among them. A section is scored after the sections
 before it, written or planned (`learner/lasting_count.py`, `learner/repeat_curve.py`,
-docs/learner_model_design.md section 4). The plan, the plan's check, each attempt and its level, and
+docs/learner_model_design.md section 3). The plan, the plan's check, each attempt and its level, and
 the reader's forecast and logged baselines all use it. Context given with it: the previous section's
 final rewrite, the first two paragraphs of the next section's source, the book's names and
 invented terms first listed up to this chapter (from the glossary), the whole chapter's source,
@@ -804,9 +775,8 @@ one is read; how far ahead a book is prepared is in `docs/preparation.md`.
   "familiar" costly and biased answers.
 - Dictionary-feature model over embeddings: large, consistent gain vs none detectable.
 - Kimchi Reader data stays private until its author agrees otherwise (permission requested).
-- The model targets a hidden class of the word, not the click; made-up words and meaning checks
-  are what make that estimable. In the quiz model three classes (unknown, learning, known) replaced
-  the yes/no state after the comparison of 2026-12-03 (`docs/learner_model_design.md`, Outcome).
+- One continuous strength model for quiz answers and reading. A three-class model of the quiz answers
+  alone (unknown, learning, known) was used beside it until 2027-01 (`docs/learner_model_design.md` §2).
 - Observations as an append-only JSONL log, not SQLite: a binary database committed after every
   session stores a new copy each time and can't be diffed; the log is small, readable and pushes
   as tiny changes.

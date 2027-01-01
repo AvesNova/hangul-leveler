@@ -21,8 +21,6 @@ from leveler.learner.quiz_types import QUIZ_TYPES
 from private_repo import current_format_repo
 from reading_snapshots import page_snapshot_fields
 
-pytestmark = pytest.mark.usefixtures("no_results_computed")
-
 
 def _letters(number: int) -> str:
     return "w" + "".join(chr(97 + int(digit)) for digit in str(number))
@@ -64,7 +62,6 @@ def settings(lexicon_path, learner_args, tmp_path, shared_cache) -> AppSettings:
         facts=Path(learner_args[3]),
         cache_dir=shared_cache,
         private_repo=current_format_repo(tmp_path / "no_repo"),
-        bootstrap_repetitions=3,
         backup_on_shutdown=False,
         prepare_plans_on_startup=False,
         backup_interval_seconds=None,

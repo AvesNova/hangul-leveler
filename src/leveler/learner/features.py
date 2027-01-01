@@ -1,15 +1,13 @@
 """Word -> feature vector for the dictionary-feature model.
 
-Two kinds of word are given features. A spelling (the bare quiz shows a spelling; the
-three-class model and the vocabulary size are per spelling): `WordFeatureSource.features`. A
-distinct word, named by its identity (`text/lexicon/words.py`; the strength model, which reading
-evidence and cards feed): `features_of_word`. A distinct word's frequency rank is its spelling's
-(the frequency lists count spellings, so the distinct words of one spelling share the rank). Its
-dictionary facts are its own where the tables say them per word (word class and learner level,
-both of its most basic entry); origin and topic are known per spelling only, of the spelling's
-first word, so another word of the spelling has them "unknown".
+A word is a distinct word, named by its identity (`text/lexicon/words.py`):
+`WordFeatureSource.features_of_word`. Its frequency rank is its spelling's (the frequency lists
+count spellings, so the distinct words of one spelling share the rank). Its dictionary facts are its
+own where the tables say them per word (word class and learner level, both of its most basic entry);
+origin and topic are known per spelling only, of the spelling's first word, so another word of the
+spelling has them "unknown".
 
-Features: ln(frequency rank), plus (optionally) one-hot dictionary facts from KRDict: origin kind,
+Features: ln(frequency rank), plus one-hot dictionary facts from KRDict: origin kind,
 part of speech, learner level and broad topic (first part of the semantic category). A word with
 no dictionary entry gets the explicit category "no entry" in all four facts (a derived word
 with a noun stem entry borrows the stem's facts instead).
@@ -89,15 +87,13 @@ def noun_stem_entry(word: str, facts: Mapping[str, dict]) -> dict | None:
 class FeatureEncoder:
     """WordFeatures -> matrix. `fit` learns the one-hot columns from training rows only."""
 
-    def __init__(self, with_facts: bool) -> None:
-        self.with_facts = with_facts
+    def __init__(self) -> None:
         self.columns: list[tuple[int, str]] = []  # (fact index, category)
 
     def fit(self, rows: Sequence[WordFeatures]) -> FeatureEncoder:
-        self.columns = []
-        if self.with_facts:
-            for fact_index in range(len(FACT_NAMES)):
-                self.columns += sorted({(fact_index, row.facts[fact_index]) for row in rows})
+        self.columns = sorted(
+            {(number, fact) for row in rows for number, fact in enumerate(row.facts)}
+        )
         return self
 
     @property
@@ -143,11 +139,6 @@ class WordFeatureSource:
         used)."""
         ranks = [e.rank for e in self.lexicon.by_lemma.get(word, ()) if e.rank is not None]
         return min(ranks) if ranks else None
-
-    def features(self, word: str) -> WordFeatures | None:
-        """The spelling's features, or None if the lexicon gives it no frequency rank."""
-        rank = self.frequency_rank(word)
-        return None if rank is None else word_features(rank, word, self.facts)
 
     def rank_of_word(self, word: str) -> int | None:
         """The rank of the distinct word's spelling: shared by every word of the spelling."""
@@ -214,7 +205,7 @@ class LexicalDesign:
         known = [row for word in words if (row := source.features_of_word(word)) is not None]
         self.default_rank = int(np.median([row.frequency_rank for row in known])) if known else 1
         features, _ = self._features(words)
-        self.encoder = FeatureEncoder(with_facts=True).fit(features)
+        self.encoder = FeatureEncoder().fit(features)
         self.scaler = ContinuousScaler().fit(self.encoder.transform(features))
 
     def _features(

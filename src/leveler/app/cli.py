@@ -38,7 +38,6 @@ def _run(args: argparse.Namespace) -> None:
         facts=args.facts,
         cache_dir=args.cache_dir,
         private_repo=args.private_repo,
-        bootstrap_repetitions=args.bootstrap,
         backup_on_shutdown=not args.no_backup_on_shutdown,
         prepare_books=args.prepare,
     )
@@ -171,7 +170,6 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
         default=DATA_DIR / "external",
         help="git checkout of the private data repository (backup target)",
     )
-    p.add_argument("--bootstrap", type=int, default=50, help="Bootstrap repetitions for the range")
     p.add_argument(
         "--no-backup-on-shutdown",
         action="store_true",

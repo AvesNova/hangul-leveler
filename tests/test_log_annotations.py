@@ -6,7 +6,6 @@ from dataclasses import replace
 
 import pytest
 
-from leveler.learner.current import cache_key
 from leveler.learner.log_annotations import CorrectionRecord, FlagRecord, LearnLaterRecord
 from leveler.learner.observations import (
     FollowUp,
@@ -140,18 +139,13 @@ def test_a_correction_to_the_other_scale_makes_the_log_unreadable(log, bad):
         read_log(log)
 
 
-def test_the_fit_sees_the_corrected_answer_and_never_the_flags_or_stars(log, tmp_path, lexicon):
-    facts = tmp_path / "facts.json"
-    facts.write_text("{}", encoding="utf-8")
-    before = cache_key(read_observations(log), facts, lexicon)
+def test_the_fit_sees_the_corrected_answer_and_never_the_flags_or_stars(log):
+    before = read_observations(log)
     append_records(log, [flag("f-1", "a-1"), flag("f-2", "a-2", flagged=False)])
     append_records(log, [star("l-1", "a-1")])
-    flagged_only = cache_key(read_observations(log), facts, lexicon)
-    assert flagged_only == before  # flags and stars do not enter the fit
-    assert len(read_observations(log)) == 2
+    assert read_observations(log) == before and len(before) == 2
     append_records(log, [correction("c-1", "a-1", "answer", "new", "know")])
-    corrected = cache_key(read_observations(log), facts, lexicon)
-    assert corrected != before  # a correction does
+    assert [answer.answer for answer in read_observations(log)] != [a.answer for a in before]
 
 
 def test_latest_flag_line_decides(log):

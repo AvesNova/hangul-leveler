@@ -8,7 +8,7 @@
 {% endblock %}
 {% block content %}
 <h1>Results</h1>
-{% include "results_status.html" %}
-<div id="results" hx-get="/results/body" hx-trigger="load, resultsChanged from:body"
-  hx-swap="innerHTML"></div>
+<div id="results" hx-get="/results/body" hx-trigger="load" hx-swap="innerHTML"
+  hx-vals='js:{time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone}'
+  hx-on:htmx:response-error="this.textContent = 'The results could not be computed. The server log says why.'"></div>
 {% endblock %}

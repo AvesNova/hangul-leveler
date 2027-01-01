@@ -62,8 +62,12 @@ from leveler.books.word_record import (
     load_record,
     record_revision,
 )
-from leveler.learner.current import NoObservations
-from leveler.learner.current_strength import FORECAST_MODEL, StrengthLearner, current_strength
+from leveler.learner.current_strength import (
+    FORECAST_MODEL,
+    NoObservations,
+    StrengthLearner,
+    current_strength,
+)
 from leveler.learner.observations import Observation
 from leveler.learner.own_words import FORECAST_KINDS, as_read, is_own
 from leveler.learner.reading_events import (

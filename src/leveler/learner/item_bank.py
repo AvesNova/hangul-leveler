@@ -42,7 +42,7 @@ from leveler.text.lexicon.sources import (
 from leveler.text.lexicon.table import Lexicon
 
 BANK_VERSION = 6
-MAX_RANK = 100_000  # the quiz pool is the top 100,000 lemmas (learner.model.TOP_WORDS)
+MAX_RANK = 100_000  # the quiz pool is the top 100,000 lemmas, as is the results page's list
 MAX_PSEUDO_BASE_RANK = 30_000  # made-up words are made from words the learner could plausibly know
 TEST_POS = (tags.NOUN, tags.PRED, tags.ADV)
 _ALLOWED_TAGS = {"XPN", "NNG", "XR", "MAG", "MAJ", "VV", "VA", "XSV", "XSA"}

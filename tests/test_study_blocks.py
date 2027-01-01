@@ -860,7 +860,8 @@ def test_the_numbers_with_the_new_fit_are_made_before_the_next_block_opens(sessi
     session.fits.run()
     numbers = session.blocks.numbers
     made_once = (  # everything that depends on the fit, and the words it is for
-        numbers._vocabulary, numbers._learner_with, numbers._fitted_forecasts, numbers._forecasts,
+        numbers._vocabulary, numbers._learner_with, numbers._fitted_recall, numbers._recall,
+        numbers._fitted_read, numbers._read_without_lookup,
     )  # fmt: skip
     made = [part.cache_info().misses for part in made_once]
     session.now += timedelta(minutes=10)
@@ -875,9 +876,10 @@ def test_a_refit_during_the_next_block_leaves_it_its_numbers(session):
     step = session.blocks.start(15, ZONE)  # ends the first, whose fit is made during this one
     block = session.blocks.state.open_block()
     session.fits.run()
-    forecasts = session.blocks.numbers._fitted_forecasts
-    made = forecasts.cache_info().misses
+    numbers = session.blocks.numbers
+    of_the_fit = (numbers._fitted_recall, numbers._fitted_read)
+    made = [part.cache_info().misses for part in of_the_fit]
     for _ in range(3):
         step = session.answer(step, FAIL)
-    assert forecasts.cache_info().misses == made
+    assert [part.cache_info().misses for part in of_the_fit] == made
     assert len(set(fits_named(session, block.id))) == 1

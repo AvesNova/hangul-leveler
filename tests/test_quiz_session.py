@@ -12,12 +12,9 @@ from scipy.interpolate import PchipInterpolator
 from dictionary_tables import write_headwords
 from leveler.learner import quiz_design as design
 from leveler.learner import validation_draw
-from leveler.learner.current import NoObservations, cache_key, current_model
-from leveler.learner.features import NO_ENTRY, WordFeatures
 from leveler.learner.item_bank import Bank, Item
 from leveler.learner.observations import (
     FOUR_BUTTON_SCALE,
-    PURPOSE_VALIDATION,
     FollowUp,
     Observation,
     quiz_window,
@@ -34,7 +31,7 @@ from leveler.learner.quiz_types import QUIZ_TYPES, PathChance, QuizType
 from leveler.learner.screen_times import ScreenAction, ScreenTime, ScreenTimes
 from leveler.text.lexicon.krdict import KRDICT_FILE
 from leveler.text.lexicon.words import WordIndex
-from occasion_simulation import parametric_model
+from occasion_simulation import RankModel
 from test_distinct_words import EYE, SNOW, TODAY_ADVERB, TODAY_NOUN, WEAR, WRITE, index_of
 
 BAND_RANKS = (500, 3000, 12000, 35000, 80000)
@@ -75,19 +72,9 @@ def make_items() -> list[Item]:
     return items
 
 
-class StubSource:
-    """Gives every word its frequency rank as the only feature."""
-
-    def __init__(self, items):
-        self.rank = {i.word: i.rank for i in items}
-
-    def features(self, word):
-        return WordFeatures(self.rank[word], (NO_ENTRY,) * 4)
-
-
 def make_model(items):
-    # theta = sigmoid(8 - ln rank): about 0.5 near rank 3000, falling with rank
-    return parametric_model(StubSource(items), 8.0, -1.0)
+    # sigmoid(8 - ln rank): about 0.5 near rank 3000, falling with rank
+    return RankModel({i.word: i.rank for i in items}.get, 8.0, -1.0)
 
 
 def make_bank(made_up_count=10) -> QuizBank:
@@ -100,9 +87,7 @@ def make_bank(made_up_count=10) -> QuizBank:
 
 
 def pool_probabilities(items, model):
-    return model.recall(
-        [i.word for i in items], [StubSource(items).features(i.word) for i in items]
-    )
+    return model.spelling_readout([(i.word, i.pos) for i in items]).recall
 
 
 def test_uncertainty_floor_weights_are_the_75_25_mixture_over_the_available_words():
@@ -382,9 +367,7 @@ def expected_probabilities(plan, bank, model):
     """The recorded probability of each real item, recomputed from the definition: every draw is
     0.94 * (0.75 sd / sum sd + 0.25 floor / sum floor) over the words not yet drawn."""
     items = bank.items
-    readout = model.readout(
-        [i.word for i in items], [StubSource(items).features(i.word) for i in items]
-    )
+    readout = model.spelling_readout([(i.word, i.pos) for i in items])
     sd = np.sqrt(readout.recall_variance)
     floor = design.smooth_rank_weights(np.array([i.rank for i in items]), design.FLAT_RANK_TARGET)
     position = {i.word: n for n, i in enumerate(items)}
@@ -688,20 +671,6 @@ def synthetic_observation(identifier, **changes) -> Observation:
         "screen_times": None,
     }
     return Observation(**{**fields, **changes})
-
-
-def test_every_answer_enters_the_fit_and_its_cache_key(tmp_path, lexicon):
-    general = [synthetic_observation("a"), synthetic_observation("b", answer="new")]
-    validation = synthetic_observation("c", purpose=PURPOSE_VALIDATION)
-    facts = tmp_path / "facts.json"
-    facts.write_text("{}", encoding="utf-8")
-    key = cache_key(general, facts, lexicon)
-    assert key != cache_key([*general, validation], facts, lexicon)
-    assert key != cache_key(general[:1], facts, lexicon)
-    log = tmp_path / "observations.jsonl"  # no answers at all: nothing to fit
-    log.write_text("", encoding="utf-8")
-    with pytest.raises(NoObservations):
-        current_model(lexicon, log, facts, tmp_path / "cache")
 
 
 def test_validation_mixes_retests_reading_probes_focus_bands_and_the_broad_draw():

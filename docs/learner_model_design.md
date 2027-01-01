@@ -1,11 +1,9 @@
-# Learner models: evidence, the choice for the quiz answers, the terms for earlier uses
+# The learner model: evidence, earlier choices, the terms for earlier uses
 
-Two learner models are in use ([SPEC §3](SPEC.md#3-learner-model) describes both). The
-three-class model reads the quiz answers alone and serves the results page and
-`leveler learner check`. The continuous strength model reads the quiz answers and the reading
-together and serves the reader, the scorer, the retelling, the general quiz's draw and the study
-blocks. This document lists the evidence, says why the quiz answers are read with three classes, and
-explains the terms of the strength model for a word's earlier uses.
+One learner model is in use, the continuous strength model ([SPEC §3](SPEC.md#3-learner-model)
+describes it). It reads the quiz answers, the tests and first cards of the study blocks and the
+reading together and serves the whole app. This document lists the evidence, says which models came
+before, and explains the terms for a word's earlier uses.
 
 ## 1. Evidence
 
@@ -23,33 +21,17 @@ explains the terms of the strength model for a word's earlier uses.
 | Star (learn later), flags | intent, data quality | not knowledge | collected |
 | Listening, conversation | unobserved | exposures | not observable |
 
-## 2. Outcome of the quiz-model comparison (2026-12-03)
+## 2. Earlier models of the quiz answers
 
-**Adopted for the quiz answers: the three-class model** (unknown, learning, known). It was compared
-with one fixed known/unknown state per word and with a continuous strength per word, both since
-deleted in that form, by 5-fold cross-validation over words and by predicting repeated answers. The
-strength model in use now is a later one that also reads the reading evidence. Why, from the
-comparison on the owner's answers (three buttons at the time):
+A model with three classes per word (unknown, learning, known) read the quiz answers alone from
+2026-12-03 and was deleted in 2027-01. On the answers of that time (three buttons, no reading) it had
+beaten a fixed known/unknown state per word and an earlier continuous strength: by about 0.03
+log-likelihood per self-grade on held-out words, with no difference on the first tap, and on
+repeated answers (chi-square 13 on 6 degrees of freedom, against 47 and 48). It was given up because
+it could not read the reading outcomes and was not given the study blocks' answers, and because two models gave two answers about one word. The comparison has not been repeated
+with the present strength model.
 
-- Held-out words: three classes were best or tied on every channel and every subset. On the
-  self-grade they beat the continuous strength by about 0.03 log-likelihood per answer; on the first
-  tap the three models were within noise.
-- Repeats (fit without any repeat answer, predict each repeat's first tap): chi-square 13 on 6
-  degrees of freedom (p about 0.04), against 48 for the continuous strength and 47 for the
-  yes/no state.
-- Calibration: out of fold, the three-class probabilities were calibrated in every bin tested.
-- The continuous strength was far slower to fit (about 25 times for one fit) for no gain there.
-
-## 3. Fit rule of the three-class model
-
-The three-class model assumes a word's class never changes and that occasions are independent
-given the class. A reveal can teach the word, so answers after it come from a possibly different
-class. Every fit, check and bootstrap therefore uses each real word's occasions up to and including
-its first occasion that showed the meaning (its first tap came before the reveal, its second tap
-right after); later occasions stay in the log untouched (`occasions.fittable_observations`,
-SPEC §3).
-
-## 4. Earlier uses: the repeat count and the lasting count (joint fit)
+## 3. Earlier uses: the repeat count and the lasting count (joint fit)
 
 For an occurrence m, k is the number of uses of the same word within one section's length of
 text before m (`REPEAT_WINDOW_EOJEOL` = 750 eojeol, the retelling's configured section size, the

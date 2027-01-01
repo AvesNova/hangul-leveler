@@ -82,8 +82,11 @@ class StudyNumbers:
         self._meetings = lru_cache(maxsize=1)(self._make_meetings)  # some 60 MB a book
         self._counted_readings = lru_cache(maxsize=2)(self._count_readings)
         self._learner_with = lru_cache(maxsize=4)(self._make_learner_with)
-        self._fitted_forecasts = lru_cache(maxsize=2)(self._make_fitted_forecasts)
-        self._forecasts = lru_cache(maxsize=2)(self._make_forecasts)
+        # of two books and the results page, and of two fits while the model is refitted
+        self._fitted_recall = lru_cache(maxsize=4)(self._make_fitted_recall)
+        self._recall = lru_cache(maxsize=4)(self._make_recall)
+        self._fitted_read = lru_cache(maxsize=2)(self._make_fitted_read)
+        self._read_without_lookup = lru_cache(maxsize=2)(self._make_read_without_lookup)
 
     def at(
         self,
@@ -122,8 +125,8 @@ class StudyNumbers:
         outside, lookups = self._meetings(vocabulary, pace, settings.outside_minutes_per_day, curve)
         teaching_gain = gain(lookups, course.rise, half_life)
         learner = self.learner_at(now, fitted)
-        without_memories, read_without_lookup = self._forecasts(fitted, learner, vocabulary)
-        chances = with_memories(without_memories, words, memories, now)
+        read_without_lookup = self._read_without_lookup(fitted, learner, words)
+        chances = self.chance_known(words, now, fitted)
         new_card = NewCardForecast.of(
             KnowledgeStart.load(self.reader.card_start),
             seconds,
@@ -193,13 +196,16 @@ class StudyNumbers:
             texts=vocabulary.digest,
         )
 
-    def chance_known(self, words: Sequence[str], now: datetime) -> np.ndarray:
+    def chance_known(
+        self, words: tuple[str, ...], now: datetime, fitted: StrengthLearner | None = None
+    ) -> np.ndarray:
         """(words,): the chance known at `now` of any distinct words: the recall of a word that has
-        a memory, else the learner model's. Raises ValueError without a learner model."""
-        fitted = self.reader.learner_at_hand()
+        a memory, else the learner model's, with the parameters of `fitted` (default: the model at
+        hand). Raises ValueError without a learner model."""
+        fitted = fitted or self.reader.learner_at_hand()
         if fitted is None:
             raise ValueError("no chance known before the first evidence")
-        without_memory = self.learner_at(now, fitted).recall(words, _features(fitted, words))
+        without_memory = self._recall(fitted, self.learner_at(now, fitted), words)
         return with_memories(without_memory, words, self.logs.memories(now).memories, now)
 
     def learner_at(self, now: datetime, fitted: StrengthLearner) -> StrengthLearner:
@@ -233,30 +239,36 @@ class StudyNumbers:
         return _read_only(outside, expected_lookups(meetings, curve.cumulative()))
 
     @staticmethod
-    def _make_fitted_forecasts(
-        fitted: StrengthLearner, words: tuple[str, ...]
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """The learner model's chance known of each of `words`, and the chance that it is read
-        without a lookup, on the evidence of the fit."""
-        return _read_only(
-            fitted.recall(words, _features(fitted, words)),
-            1.0 - fitted.reading_outcomes(words, fitted.passed_meetings(words))[:, TAP_INDEX],
-        )
+    def _make_fitted_recall(fitted: StrengthLearner, words: tuple[str, ...]) -> np.ndarray:
+        """The learner model's chance known of each of `words`, on the evidence of the fit."""
+        return _read_only(fitted.recall(words, _features(fitted, words)))[0]
 
-    def _make_forecasts(
-        self, fitted: StrengthLearner, learner: StrengthLearner, vocabulary: _Vocabulary
-    ) -> tuple[np.ndarray, np.ndarray]:
+    def _make_recall(
+        self, fitted: StrengthLearner, learner: StrengthLearner, words: tuple[str, ...]
+    ) -> np.ndarray:
+        """The same on the evidence of `learner`: worked out again for the words whose evidence is
+        not the fit's."""
+        known = self._fitted_recall(fitted, words).copy()
+        rows, changed = _believed_otherwise(fitted, learner, words)
+        if changed:
+            known[rows] = learner.recall(changed, _features(learner, changed))
+        return _read_only(known)[0]
+
+    @staticmethod
+    def _make_fitted_read(fitted: StrengthLearner, words: tuple[str, ...]) -> np.ndarray:
+        """The chance that each of `words` is read without a lookup, on the evidence of the fit."""
+        return _read_only(_chance_read(fitted, words))[0]
+
+    def _make_read_without_lookup(
+        self, fitted: StrengthLearner, learner: StrengthLearner, words: tuple[str, ...]
+    ) -> np.ndarray:
         """The same on the evidence of `learner`: worked out again for the words whose evidence or
         meetings passed are not the fit's."""
-        known, read = (values.copy() for values in self._fitted_forecasts(fitted, vocabulary.words))
-        numbers = vocabulary.numbers
-        changed = [w for w in fitted.words_believed_otherwise(learner) if w in numbers]
+        read = self._fitted_read(fitted, words).copy()
+        rows, changed = _believed_otherwise(fitted, learner, words)
         if changed:
-            rows = [numbers[word] for word in changed]
-            known[rows] = learner.recall(changed, _features(learner, changed))
-            outcomes = learner.reading_outcomes(changed, learner.passed_meetings(changed))
-            read[rows] = 1.0 - outcomes[:, TAP_INDEX]
-        return _read_only(known, read)
+            read[rows] = _chance_read(learner, changed)
+        return _read_only(read)[0]
 
     @staticmethod
     def _count_readings(fitted: StrengthLearner, reading: ReadingSoFar) -> CountedReadings:
@@ -311,3 +323,17 @@ def _read_only(*arrays: np.ndarray) -> tuple[np.ndarray, ...]:
 
 def _features(learner: StrengthLearner, words: Sequence[str]) -> list:
     return [learner.source.features_of_word(word) for word in words]
+
+
+def _chance_read(learner: StrengthLearner, words: Sequence[str]) -> np.ndarray:
+    return 1.0 - learner.reading_outcomes(words, learner.passed_meetings(words))[:, TAP_INDEX]
+
+
+def _believed_otherwise(
+    fitted: StrengthLearner, learner: StrengthLearner, words: tuple[str, ...]
+) -> tuple[list[int], list[str]]:
+    """The words, and their places in `words`, whose evidence or meetings passed differ between
+    the two."""
+    otherwise = set(fitted.words_believed_otherwise(learner))
+    rows = [row for row, word in enumerate(words) if word in otherwise]
+    return rows, [words[row] for row in rows]

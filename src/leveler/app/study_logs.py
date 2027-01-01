@@ -126,11 +126,18 @@ class StudyLogs:
         self._reading_events = lru_cache(maxsize=1)(self._load_reading_events)
         self.study = FoldedLog(reader.study_log, StudyHistory, StudyHistory.take)
         self._quiz_records = lru_cache(maxsize=1)(self._load_quiz_records)
+        self._views = lru_cache(maxsize=4)(self._read_views)
         self._reading = lru_cache(maxsize=4)(self._read_reading)
         self._cards = lru_cache(maxsize=4)(self._read_cards)
         self._quiz = lru_cache(maxsize=4)(self._read_quiz)
         self._memories = lru_cache(maxsize=4)(self._work_out_memories)
         self._courses = lru_cache(maxsize=4)(self._work_out_courses)
+
+    def page_views(self, now: datetime) -> Sequence[PageView]:
+        """The views of `reading` alone, which need no page analysed."""
+        path = self.reader.reading_log.path
+        _, times = self._reading_events(path, revision(path))
+        return self._views(path, revision(path), bisect_right(times, now))
 
     def reading(self, now: datetime) -> ReadingSoFar:
         path = self.reader.reading_log.path
@@ -170,12 +177,15 @@ class StudyLogs:
 
     # Each of these takes the log's first `count` entries in order of time.
 
+    def _read_views(self, path: Path, log_revision: int | None, count: int) -> list[PageView]:
+        return page_views(self._reading_events(path, log_revision)[0][:count])
+
     def _read_reading(
         self, path: Path, log_revision: int | None, count: int, _lexicon: int | None
     ) -> ReadingSoFar:
         events = self._reading_events(path, log_revision)[0][:count]
         resolve_page = self.reader.units_of_shown_page
-        texts, views = book_texts(events, resolve_page), page_views(events)
+        texts, views = book_texts(events, resolve_page), self._views(path, log_revision, count)
         return ReadingSoFar(
             views,
             tuple(reading_occasions(texts)),

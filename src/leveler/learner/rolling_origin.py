@@ -37,8 +37,7 @@ from itertools import groupby, takewhile
 import numpy as np
 
 from leveler.books.blocks import PAGE_GROUP
-from leveler.learner.current import NoObservations
-from leveler.learner.current_strength import StrengthLearner
+from leveler.learner.current_strength import NoObservations, StrengthLearner
 from leveler.learner.event_replay import GLOSSED_USE, READING, READING_GROUP, Occasion
 from leveler.learner.lasting_count import MeetingsRead, passed_counts
 from leveler.learner.ordered_readout import CHECK_INDEX, TAP_INDEX

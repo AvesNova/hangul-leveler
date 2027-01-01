@@ -1,139 +1,249 @@
-"""The numbers and charts of the results page, computed from the one shared learner model."""
+"""The numbers and charts of the results page.
+
+Two parts, both as of the moment of the request. `Activity` counts what the reader did.
+`Vocabulary` adds up the chance known of words, which is the study blocks' own
+(`StudyNumbers.chance_known`): the recall now of a word that has a memory, the learner model's
+chance of any other, with the parameters fitted last (`Reader.last_learner`). The page never fits
+and never waits for a fit.
+
+Words are counted by meaning: each distinct word (`text/lexicon/words.py`) once, with its one
+chance, also when several share a spelling. The words are those of the dictionary list and every
+word outside it that has a memory (one without an entry, or of a rarer spelling). The list is every
+word of KRDict whose spelling is among the `MAX_RANK` most frequent, of every class that stands as a
+word of its own in writing (`krdict.WORD_CLASSES`, which the word index is made of). Particles,
+endings and affixes, which are written attached to a word and learned as grammar, and the entries
+that have no word class are no words of the index. The curve by frequency rank and the level are
+over the list alone. The frequency list counts spellings, so the words of one spelling sit at one
+rank, a rare one at that of a frequent one.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import lru_cache
+from threading import Lock
 
 import numpy as np
 
 from leveler.app import charts
 from leveler.app.chart_theme import ANSWER_STYLES, SCALE_LABELS, answer_label, short_number
-from leveler.app.settings import AppSettings
-from leveler.learner.channel_predictions import self_grade_readings
-from leveler.learner.class_model import CLASS_NAMES
-from leveler.learner.current import current_model
-from leveler.learner.model import (
-    KnownWordsEstimate,
-    LearnerModel,
-    Population,
-    estimate_known_words,
-    level_size,
-    top_population,
-)
-from leveler.learner.model_checks import held_out_predictions, top_tap_readings
-from leveler.learner.observations import (
-    PURPOSE_GENERAL,
-    PURPOSE_VALIDATION,
-    Observation,
-    read_observations,
-)
-from leveler.learner.occasions import NOT_A_WORD
+from leveler.app.reader import Reader, revision
+from leveler.app.study_numbers import StudyNumbers
+from leveler.learner.event_replay import observed_word
+from leveler.learner.features import WordFeatureSource
+from leveler.learner.item_bank import MAX_RANK
+from leveler.learner.observations import Observation, read_observations
 from leveler.learner.quiz_design import RANK_BANDS, band_of
+from leveler.learner.reading_evidence import PageView
+from leveler.study.reading_pace import counted_seconds
+from leveler.study.state import ACTION_TEST, StudyState
+from leveler.study.study_day import study_day
 
 CURVE_BINS = 40  # equal-width bins of ln rank
-CALIBRATION_BANDS = 10  # equal-count bands of predicted probability
+LEAST_WORDS_OF_LEVEL = 5  # a bin with fewer words does not decide the level
 JITTER = 0.015  # vertical, only to separate dots that would overlap
 
 
 @dataclass(frozen=True)
-class Results:
-    estimate: KnownWordsEstimate
-    level: int
-    answers_general: int
-    answers_validation: int
-    made_up_answers: int
-    chart_specs: dict[str, dict]
+class Activity:
+    """Plain counts over the whole logs. Days are study days (`study_day.py`)."""
+
+    eojeol_read: int  # eojeol of text read for the first time
+    reading_days: int  # days on which some were
+    reading_seconds: float  # every page view, each up to a longest time (`counted_seconds`)
+    cards: int  # words that have a card now
+    card_answers: int  # a word's first card and every later showing of it
+    tests: int  # words shown in the blocks without their meaning
+    card_days: int  # days with an answer in a block
+    card_seconds: float  # of those card answers and tests, each up to a longest time
+    quiz_answers: int  # of the vocabulary quiz; an answer that the study log also holds is not here
+    made_up_answers: int  # those of them on made-up words
 
 
-def compute_results(settings: AppSettings) -> Results:
-    """Fit (or load) the learner model and compute everything the results page shows.
-
-    Slow: the bootstrap refits the model `settings.bootstrap_repetitions` times.
-    """
-    from leveler.cli import load_lexicon
-
-    lexicon = load_lexicon(settings.lexicon)
-    model = current_model(lexicon, settings.observations, settings.facts, settings.cache_dir)
-    population = top_population(model.source)
-    estimate = estimate_known_words(model, population, settings.bootstrap_repetitions)
-    observations = read_observations(settings.observations)
-    real_answers = _real_word_answers(observations, model)
-    return Results(
-        estimate=estimate,
-        level=level_size(model, population),
-        answers_general=sum(o.purpose == PURPOSE_GENERAL for o in observations),
-        answers_validation=sum(o.purpose == PURPOSE_VALIDATION for o in observations),
-        made_up_answers=sum(not o.is_real_word for o in observations),
-        chart_specs={
-            "recall": charts.recall_curve_chart(
-                prior_curve_rows(model, population), answered_rows(real_answers, model)
-            ),
-            "bands": charts.band_counts_chart(band_rows(real_answers)),
-            "calibration": charts.calibration_chart(calibration_rows(model)),
-        },
+def activity(
+    views: Sequence[PageView], state: StudyState, quiz: Sequence[Observation], time_zone: str
+) -> Activity:
+    """`views`: `page_views` of the reading log; `quiz`: the answers in the quiz log."""
+    read = [view for view in views if view.first_reading]
+    answers = state.answered()
+    in_blocks = state.answer_ids()
+    quiz = [answer for answer in quiz if answer.id not in in_blocks]
+    return Activity(
+        eojeol_read=sum(view.counted_groups for view in read),
+        reading_days=len({study_day(view.completed_at, time_zone) for view in read}),
+        reading_seconds=sum(map(counted_seconds, views)),
+        cards=len(state.cards),
+        card_answers=sum(item.action != ACTION_TEST for item in answers),
+        tests=sum(item.action == ACTION_TEST for item in answers),
+        card_days=len({item.study_day for item in answers}),
+        card_seconds=sum(item.counted_seconds for item in answers),
+        quiz_answers=len(quiz),
+        made_up_answers=sum(not answer.is_real_word for answer in quiz),
     )
 
 
 @dataclass(frozen=True)
-class WordAnswer:
-    """A real word's latest effective answer, on the scale it was given on."""
+class Vocabulary:
+    words_known: float  # the sum of the chance known over the words counted
+    words_counted: int  # the dictionary list and the remembered words outside it
+    level: int
+    chart_specs: dict[str, dict]
 
-    word: str
+
+def dictionary_words(source: WordFeatureSource) -> dict[str, int]:
+    """The page's list (module docstring) in order of frequency rank: each distinct word with the
+    rank of its spelling, which every word of a spelling shares."""
+    words = {}
+    for spelling, of_spelling in source.lexicon.words.by_headword.items():
+        rank = source.frequency_rank(spelling)
+        if rank is not None and rank <= MAX_RANK:
+            words.update(dict.fromkeys((word.identity for word in of_spelling), rank))
+    return dict(sorted(words.items(), key=lambda item: (item[1], item[0])))
+
+
+def words_counted(dictionary: Mapping[str, int], remembered: Iterable[str]) -> tuple[str, ...]:
+    """The list's words, then the words with a memory that are not among them; each once."""
+    return (*dictionary, *sorted(set(remembered) - dictionary.keys()))
+
+
+def vocabulary(
+    dictionary: Mapping[str, int],
+    counted: Sequence[str],
+    chances: Mapping[str, float],
+    latest: Sequence[WordAnswer],
+) -> Vocabulary:
+    """`counted`: `words_counted`; `chances`: the chance known of each of them and of each word with
+    a `latest` answer."""
+    ranks = np.array(list(dictionary.values()), dtype=int)
+    curve = chance_by_rank(ranks, np.array([chances[word] for word in dictionary]))
+    return Vocabulary(
+        words_known=float(sum(chances[word] for word in counted)),
+        words_counted=len(counted),
+        level=level_rank(curve),
+        chart_specs={
+            "chance_known": charts.chance_known_chart(curve, answered_rows(latest, chances)),
+            "bands": charts.band_counts_chart(band_rows(latest)),
+        },
+    )
+
+
+class ResultsPage:
+    """The page's two parts from one reader's logs and learner model. Recall fades, so the
+    chances are added up at every request; what does not depend on the moment is kept until
+    something it is made from changes."""
+
+    def __init__(self, reader: Reader, numbers: StudyNumbers) -> None:
+        self.reader = reader
+        self.numbers = numbers
+        self._lock = Lock()  # the charts ask for the same vocabulary at once: one works it out
+        self._quiz_answers = lru_cache(maxsize=1)(self._read_quiz_answers)
+        self._dictionary = lru_cache(maxsize=1)(dictionary_words)
+        self._latest = lru_cache(maxsize=1)(self._latest_answers)
+
+    def activity(self, time_zone: str) -> Activity:
+        now, logs = datetime.now(UTC), self.numbers.logs
+        quiz = self._quiz_answers(revision(self.reader.settings.observations))
+        return activity(logs.page_views(now), logs.cards(now).state, quiz, time_zone)
+
+    def vocabulary(self, now: datetime | None = None) -> Vocabulary | None:
+        """As of `now` (default: this moment). None without a learner model: none fitted yet, or no
+        evidence to fit one on."""
+        learner = self.reader.last_learner
+        if learner is None:
+            return None
+        now = now or datetime.now(UTC)
+        quiz_revision = revision(self.reader.settings.observations)
+        with self._lock:
+            dictionary = self._dictionary(learner.source)
+            latest = self._latest(learner.source, quiz_revision, self.reader.block_answers())
+            counted = words_counted(dictionary, self.numbers.logs.memories(now).memories)
+            words = tuple(dict.fromkeys([*counted, *(answer.word for answer in latest)]))
+            chances = self.numbers.chance_known(words, now, learner)
+        return vocabulary(dictionary, counted, dict(zip(words, chances, strict=True)), latest)
+
+    def _read_quiz_answers(self, _revision: int | None) -> list[Observation]:
+        path = self.reader.settings.observations
+        return read_observations(path) if path.is_file() else []
+
+    def _latest_answers(
+        self,
+        source: WordFeatureSource,
+        quiz_revision: int | None,
+        block_answers: tuple[Observation, ...],
+    ) -> list[WordAnswer]:
+        return latest_answers([*self._quiz_answers(quiz_revision), *block_answers], source)
+
+
+def chance_by_rank(ranks: np.ndarray, chances: np.ndarray) -> list[dict]:
+    """The mean chance known in equal-width bins of ln rank, with the bin's middle rank and its
+    number of words."""
+    edges = np.exp(np.linspace(0, np.log(MAX_RANK + 1), CURVE_BINS + 1))
+    rows = []
+    for low, high in zip(edges[:-1], edges[1:], strict=True):
+        in_bin = (ranks >= low) & (ranks < high)
+        if in_bin.any():
+            rows.append(
+                {
+                    "rank": round(float(np.sqrt(low * high)), 1),
+                    "chance": round(float(chances[in_bin].mean()), 4),
+                    "words": int(in_bin.sum()),
+                }
+            )
+    return rows
+
+
+def level_rank(curve: list[dict]) -> int:
+    """The frequency rank where the chance known passes one half: the middle of the first bin of
+    `chance_by_rank` below it, so it moves in steps of a third; `MAX_RANK` if there is none."""
+    for row in curve:
+        if row["words"] >= LEAST_WORDS_OF_LEVEL and row["chance"] < 0.5:
+            return round(row["rank"])
+    return MAX_RANK
+
+
+@dataclass(frozen=True)
+class WordAnswer:
+    """A word's latest answer, on the scale it was given on."""
+
+    word: str  # the distinct word
+    spelling: str
     frequency_rank: int
     scale: str
     answer: str
 
 
-def _real_word_answers(observations: list[Observation], model: LearnerModel) -> list[WordAnswer]:
-    """The latest effective answer of each real word that has a rank, once per word."""
-    latest: dict[str, WordAnswer] = {}
-    for observation in observations:
-        rank = model.source.frequency_rank(observation.word) if observation.is_real_word else None
+def latest_answers(answers: Sequence[Observation], source: WordFeatureSource) -> list[WordAnswer]:
+    """The latest answer to each distinct word that has a rank."""
+    latest = {}
+    for answer in sorted(answers, key=lambda answer: datetime.fromisoformat(answer.time)):
+        if not answer.is_real_word:
+            continue
+        word = observed_word(answer, source.lexicon.words)
+        rank = source.rank_of_word(word)
         if rank is not None:
-            latest[observation.word] = WordAnswer(
-                observation.word, rank, observation.answer_scale, observation.answer
-            )
+            latest[word] = WordAnswer(word, answer.word, rank, answer.answer_scale, answer.answer)
     return list(latest.values())
 
 
-def prior_curve_rows(model: LearnerModel, population: Population) -> list[dict]:
-    """theta and the three class probabilities, averaged in equal-width bins of ln rank over the
-    population (answered words use their posterior, the rest their features)."""
-    ranks = np.array([features.frequency_rank for features in population.features])
-    classes = model.class_probabilities(population.lemmas, population.features)
-    recall = model.recall(population.lemmas, population.features)
-    edges = np.exp(np.linspace(0, np.log(ranks.max() + 1), CURVE_BINS + 1))
-    rows = []
-    for low, high in zip(edges[:-1], edges[1:], strict=True):
-        in_bin = (ranks >= low) & (ranks < high)
-        if in_bin.any():
-            row = {"rank": round(float(np.sqrt(low * high)), 1)}
-            row["recall"] = round(float(recall[in_bin].mean()), 4)
-            for name, share in zip(CLASS_NAMES, classes[in_bin].mean(axis=0), strict=True):
-                row[name] = round(float(share), 4)
-            rows.append(row)
-    return rows
-
-
-def answered_rows(real_answers: list[WordAnswer], model: LearnerModel) -> list[dict]:
-    """One dot per answered word at its theta, with a small seeded vertical jitter, labelled
+def answered_rows(latest: Sequence[WordAnswer], chances: Mapping[str, float]) -> list[dict]:
+    """One dot per answered word at its chance known, with a small seeded vertical jitter, labelled
     with its latest answer on that answer's own scale."""
-    generator = np.random.default_rng(0)
+    jitter = np.random.default_rng(0).uniform(-JITTER, JITTER, len(latest))
     rows = []
-    for latest in real_answers:
-        word, rank = latest.word, latest.frequency_rank
-        probability = model.word_recall(word)
-        height = probability + float(generator.uniform(-JITTER, JITTER))
-        label = answer_label(latest.scale, latest.answer)
+    for answer, shift in zip(latest, jitter, strict=True):
+        chance = chances[answer.word]
+        label, rank = answer_label(answer.scale, answer.answer), answer.frequency_rank
+        details = (answer.spelling, f"rank {rank:,}", label, f"chance known {chance:.2f}")
         rows.append(
             {
-                "word": word,
+                "word": answer.word,
                 "rank": rank,
-                "scale": SCALE_LABELS[latest.scale],
+                "scale": SCALE_LABELS[answer.scale],
                 "answer": label,
-                "probability": round(probability, 3),
-                "height": round(min(1.0, max(0.0, height)), 3),
-                "details": f"{word} · rank {rank:,} · {label} · θ {probability:.2f}",
+                "height": round(float(np.clip(chance + shift, 0, 1)), 3),
+                "details": " · ".join(details),
             }
         )
     return rows
@@ -145,16 +255,16 @@ def band_label(band: int) -> str:
     return f"{short_number(low - 1) if low > 1 else 1}\u2013{short_number(high)}"
 
 
-def band_rows(real_answers: list[WordAnswer]) -> list[dict]:
+def band_rows(latest: Sequence[WordAnswer]) -> list[dict]:
     """Per rank band, how many words have each answer as their latest: one count per answer
     of each scale that has answers (an answer on three buttons is never counted with one on
     four)."""
     counts = {key: np.zeros(len(RANK_BANDS), dtype=int) for key in ANSWER_STYLES}
-    for latest in real_answers:
-        band = band_of(latest.frequency_rank)
+    for answer in latest:
+        band = band_of(answer.frequency_rank)
         if band >= 0:
-            counts[latest.scale, latest.answer][band] += 1
-    scales_present = {latest.scale for latest in real_answers}
+            counts[answer.scale, answer.answer][band] += 1
+    scales_present = {answer.scale for answer in latest}
     return [
         {
             "band": band_label(band),
@@ -167,37 +277,3 @@ def band_rows(real_answers: list[WordAnswer]) -> list[dict]:
         for order, (scale, answer) in enumerate(ANSWER_STYLES)
         if scale in scales_present
     ]
-
-
-def calibration_rows(model: LearnerModel) -> list[dict]:
-    """Predicted against observed outcomes in equal-count bands of the predicted share.
-
-    Out of fold: each answer is predicted by a model fitted without its word (5 folds, the
-    strength of the full fit), so this checks generalisation. Empty if there are too few answers.
-    """
-    data = model.data
-    _, predicted = held_out_predictions(data, strength=model.fit.strength)
-    real = data.word_index != NOT_A_WORD
-    readings = {
-        **top_tap_readings(predicted, data, real),
-        **self_grade_readings(predicted, data, real),
-    }
-    rows = []
-    for reading, (expected, observed) in readings.items():
-        if len(expected) < CALIBRATION_BANDS:
-            continue
-        for band in np.array_split(np.argsort(expected), CALIBRATION_BANDS):
-            mean_predicted, rate = float(expected[band].mean()), float(observed[band].mean())
-            rows.append(
-                {
-                    "reading": reading,
-                    "n": len(band),
-                    "predicted": round(mean_predicted, 4),
-                    "observed": round(rate, 4),
-                    "details": (
-                        f"{reading} · {len(band)} answers · predicted {mean_predicted:.2f}"
-                        f" · observed {rate:.2f}"
-                    ),
-                }
-            )
-    return rows

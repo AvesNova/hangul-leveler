@@ -17,10 +17,8 @@ import numpy as np
 
 from leveler.learner import quiz_design as design
 from leveler.learner import validation_draw
-from leveler.learner.class_model import Readout
 from leveler.learner.current_strength import StrengthLearner
 from leveler.learner.item_bank import Bank, Item
-from leveler.learner.model import LearnerModel
 from leveler.learner.observations import (
     PATH_NONE,
     PATH_SELF_TEST,
@@ -68,7 +66,7 @@ def build_session(
     quiz_type: QuizType,
     quiz_bank: QuizBank,
     history: Sequence[Observation],
-    model: LearnerModel | StrengthLearner | None,
+    model: StrengthLearner | None,
     generator: np.random.Generator,
     length: int | None = None,
     now: datetime | None = None,
@@ -128,7 +126,7 @@ def build_session(
     )
     recall = recall_sd = None
     if model is not None:
-        readout = _readout(model, items)
+        readout = model.spelling_readout([(item.word, item.pos) for item in items])
         recall, recall_sd = readout.recall, np.sqrt(readout.recall_variance)
     planned: list[PlannedItem] = []
     for _ in range(length):
@@ -161,7 +159,7 @@ def build_session(
             word_recall,
             None if recall_sd is None else float(recall_sd[index]),
         )
-        if isinstance(model, StrengthLearner):
+        if model is not None:
             parameters["prediction_model"] = PREDICTION_MODEL
         selection = Selection(
             validation_draw.DESIGN if validation else draw_setting.design,
@@ -206,10 +204,6 @@ def _made_up_item(
     )
     follow_up = PlannedFollowUp(path, probability, quiz_type.screens(path, False), None)
     return PlannedItem(chosen["word"], False, None, chosen["base"], selection, follow_up)
-
-
-def _readout(model: LearnerModel | StrengthLearner, items: list[Item]) -> Readout:
-    return model.spelling_readout([(item.word, item.pos) for item in items])
 
 
 def _drawn_parameters(

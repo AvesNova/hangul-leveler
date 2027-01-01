@@ -53,14 +53,12 @@ leveler books status SLUG                # what intake recorded, and how far the
 leveler prepare status SLUG              # the state of every part of every section; no model call (docs/preparation.md)
 leveler books glossary run SLUG --through-chapter 2   # make or extend the term list by chapters (docs/glossary.md)
 leveler explain "그는 아침 일찍 일어나서 서울역으로 걸어갔다." --names names.txt
-leveler learner check --report PATH      # the model's checks: held-out words, later answers, calibration
 leveler app                              # the web app on http://127.0.0.1:8765
 ```
 
-`score`, `explain`, `rewrite` and `learner check` need a learner model, fitted to the observation
-log `data/external/learner/observations.jsonl` (private data repository) and the KRDict facts in
-`data/external/glosses/`; the model behind `score`, `explain` and `rewrite` also uses the reading
-log. A fit takes at most a few seconds and is cached in `data/user/cache/`; it is refitted automatically
+`score`, `explain` and `rewrite` need a learner model, fitted to the observation log
+`data/external/learner/observations.jsonl`, the study log and the reading log (private data
+repository) with the KRDict facts in `data/external/glosses/`. A fit takes at most a few seconds and is cached in `data/user/cache/`; it is refitted automatically
 when its evidence changes.
 
 ### The app
@@ -73,9 +71,8 @@ the app with `leveler app --tailscale`, which runs it) and open the HTTPS addres
 prints. To have the server started at login and started again whenever it ends, install the
 systemd user unit `tools/hangul-leveler.service` (its first lines say how). Pages: home, the
 quiz (a `general` and a developer `validation` quiz type, each with 20 / 40 / 80 words or a
-number of your choice), the reader, the study blocks and results (estimate with its 90% range, answer
-counts, θ by rank, answers by rank band, out-of-fold calibration; tap near a dot to see its word). Pages
-and charts follow the phone's light or dark setting. The installed app stays
+number of your choice), the reader, the study blocks and results (words known, what was read and studied and for how long,
+the chance known by rank, answers by rank band; tap near a dot to see its word). Pages and charts follow the phone's light or dark setting. The installed app stays
 upright when the phone is turned (the manifest's `orientation`); a page in a browser tab turns
 with the phone. In the reader, pressing and holding a word and then dragging highlights a
 passage to flag as odd or wrong; after the finger is lifted, a tap on another word moves the end
@@ -96,9 +93,11 @@ the logs back (`src/leveler/app/backup.py`). When the logs cannot go with the br
 or a rebase or checkout there is unfinished), they go to the branch `learner-logs` on GitHub. A file over 90 MB is left out, one over 50 MB gives a
 warning; the home page says so, as it does when a commit or a push fails, with the time of the
 last save of each kind. `GET /backup/status` reports the last backup. Colours (both palettes), fonts and the chart
-theme live in `src/leveler/app/chart_theme.py`. The results are computed in a background thread and
-recomputed when the observation log changes; the page keeps showing the previous numbers and swaps
-in the new ones once.
+theme live in `src/leveler/app/chart_theme.py`. The results page
+(`src/leveler/app/results.py`) counts from the logs as they are and adds up the chance known now of
+every distinct word of the dictionary, of every word class (words that share a spelling each count;
+particles, endings and affixes are no words), the study blocks' own, with the learner model fitted
+last; it starts no fit and waits for none.
 
 Between two sections of a book the reader asks "How was it?" (ease and enjoyment) and then the
 comprehension quiz. Flashcards have a page of their own (`/study`, "Study blocks" below).
@@ -258,9 +257,7 @@ Everything is logged to `reader/study_blocks.jsonl` in the private repo (the kin
 `study/state.py`), with the seed and all that each choice was made from; the state is rebuilt from it,
 and a changed answer is a new line, never an edit. An item's line is written when it is decided, one
 item before it is on screen; the phone's screen times say when it was. Tests and first cards are
-evidence for the learner model, read from this log (`study/evidence.py`); the results page
-(`/results`) fits an older model on the vocabulary quiz alone and does not count them. The vocabulary quiz leaves
-out the words the blocks have in hand (a card, waiting to be taught, held back), and every spelling
+evidence for the learner model, read from this log (`study/evidence.py`). The vocabulary quiz leaves out the words the blocks have in hand (a card, waiting to be taught, held back), and every spelling
 that several words share: it shows a spelling alone, so nobody could say which word an answer is
 about. `/study/settings` sets the minutes a day and the minutes of Korean outside the app; they and the other settings
 (`study/settings.py`) are in `reader/study_settings.json`. `/study/checks` shows what the first of
@@ -369,13 +366,12 @@ it in `SOURCES`. The data files and their provenance are listed in
 
 ## The learner model
 
-`leveler.learner` estimates θ, the chance the learner recalls word w, for any word. Text scoring,
-the reader and rewriting use the shared continuous strength model
-(`learner/current_strength.py`); the three-class quiz model described below serves the results page
-and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3). How a word's earlier uses change
-the strength model's reading forecast, those within the last section's length and all those passed
+`leveler.learner` estimates, for any word, the chance that the learner knows it. Text scoring, the
+reader, rewriting, the quiz, the study blocks and the results page use one model, the shared
+continuous strength model (`learner/current_strength.py`; [docs/SPEC.md](docs/SPEC.md), section 3).
+How a word's earlier uses change the model's reading forecast, those within the last section's length and all those passed
 without a lookup or a check, is in
-[docs/learner_model_design.md](docs/learner_model_design.md), section 4.
+[docs/learner_model_design.md](docs/learner_model_design.md), section 3.
 
 - **Observations** (`learner/observations.py`): an append-only JSONL log, one line per question
   asked (the word, what was pressed, the follow-up that was asked and how it was drawn, any manual
@@ -384,14 +380,9 @@ without a lookup or a check, is in
 - **Features** (`learner/features.py`): ln(frequency rank) plus one-hot KRDict facts (origin, part
   of speech, level, topic; "no entry" is its own category, and a 하다/되다/시키다 word with a noun
   stem borrows the stem's facts).
-- **Three classes** (`learner/class_model.py`): each word is unknown, learning or known. The
-  features give the class probabilities (an ordered logit); every answer (first tap, self-grade)
-  is evidence with its own probabilities per class, estimated by EM, and
-  made-up words (always unknown) anchor the guessing rates. θ is the chance of the
-  answer Know and then Match (the older three buttons), averaged over the word's class
-  probabilities. The model is fitted to the quiz
-  answers (a real word's answers after the first one that showed its meaning are left out), and
-  `leveler learner check` scores it on held-out words (`learner/model_checks.py`).
+- **The strength model** (`learner/strength_models.py`): each word has a strength, with its prior
+  from the features; quiz answers, tests, first cards and reading outcomes are read off it, and all
+  parameters are fitted together. `leveler learner pages` checks its reading forecasts.
 - **Item generation** for the quiz: made-up words (`learner/made_up_words.py`, one jamo
   or syllable of a real word changed, in no word list, not readable by Kiwi, and not one jamo away
   from another top-10,000 word) and the item bank (`learner/item_bank.py`: testable words and

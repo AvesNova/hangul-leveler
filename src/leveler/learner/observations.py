@@ -234,7 +234,7 @@ class Observation:
     screen_times               when each screen was shown and answered (screen_times.py); None
                                only for lines converted from before it was recorded
     purpose                    "general" or "validation" (the developer validation quiz); both are
-                               fitted, validation is reported apart (SPEC §3)
+                               fitted (SPEC §3)
     selection                  how the item was chosen (see Selection); None when unknown (an old
                                design that never recorded it)
     """

@@ -1,47 +1,56 @@
-{# The finished numbers and charts; the page swaps this in once per finished computation. #}
-{% set results = snapshot.results %}
-<div id="results-content" data-version="{{ snapshot.version }}">
-  {% if results %}
-    <p class="note">Baseline diagnostics from the quiz-only three-class model.</p>
-    <section class="figures">
-      <div class="figure">
-        <span class="value">{{ "{:,.0f}".format(results.estimate.estimate) }}</span>
-        <span class="label">words recalled (sum of θ)</span>
-        <span class="range">90% range {{ "{:,.0f}".format(results.estimate.low) }} to
-          {{ "{:,.0f}".format(results.estimate.high) }}
-          ({{ results.estimate.bootstrap_repetitions }} bootstrap fits)</span>
-      </div>
-      <div class="figure">
-        <span class="value">{{ "{:,}".format(results.level) }}</span>
-        <span class="label">level: rank where θ drops below 0.5</span>
-      </div>
-      <div class="figure">
-        <span class="value">{{ results.answers_general + results.answers_validation }}</span>
-        <span class="label">answers in the log</span>
-        <span class="range">{{ results.answers_general }} general,
-          {{ results.answers_validation }} validation;
-          {{ results.made_up_answers }} on made-up words</span>
-      </div>
-    </section>
-    <h2>θ by frequency rank</h2>
-    <p class="note">θ is the chance you recall a word on a random occasion. Solid line: θ
-    averaged over the top 100,000 words. Dashed lines: the chance a word is
-    <span style="color:var(--know)">known</span>,
-    <span style="color:var(--familiar)">learning</span> or
-    <span style="color:var(--new)">unknown</span>. Dots: your answered words, each at its
-    θ and coloured by your latest answer (a little vertical jitter separates overlapping
-    dots); squares and "old:" are answers on the earlier three buttons (know / familiar /
-    new), kept as what they were. Tap near a dot to see which word it is.</p>
-    <div class="chart" data-spec-url="/results/charts/recall.json"></div>
-    <h2>Answers by rank band</h2>
-    <p class="note">Each word once, by its latest answer. Where a band has two bars, the left
-    one is the answers on four buttons and the right one those on the earlier three.</p>
-    <div class="chart" data-spec-url="/results/charts/bands.json"></div>
-    <h2>Calibration</h2>
-    <p class="note">Bands of equal numbers of answers: the share the model predicts you tap
-    "known" first, and "known" after the meaning, against the share you did; the answers on
-    the earlier three buttons have readings of their own. On the dashed line is perfect. Out
-    of fold: every answer is predicted by a model that never saw its word.</p>
-    <div class="chart" data-spec-url="/results/charts/calibration.json"></div>
+{# The numbers and charts of the results page (app/results.py). One element holds them all:
+   static/charts.js draws the charts inside an element that was swapped in. #}
+{%- macro figure(value, label, detail="") %}
+    <div class="figure">
+      <span class="value">{{ value }}</span>
+      <span class="label">{{ label }}</span>
+      {%- if detail %}
+      <span class="range">{{ detail }}</span>
+      {%- endif %}
+    </div>
+{%- endmacro %}
+{%- macro duration(seconds) %}
+  {%- set minutes = (seconds / 60) | round | int %}
+  {%- if minutes >= 60 %}{{ minutes // 60 }} h {% endif %}{{ minutes % 60 }} min
+{%- endmacro %}
+<div>
+  <h2>Words</h2>
+  {% if vocabulary %}
+  <section class="figures">
+    {{- figure("{:,.0f}".format(vocabulary.words_known), "words known",
+               "expected now, of {:,} words".format(vocabulary.words_counted)) }}
+    {{- figure("{:,}".format(vocabulary.level), "frequency rank",
+               "where the chance known falls below half") }}
+  </section>
+  {% elif fit_awaited %}
+  <p class="note" hx-get="/results/body" hx-trigger="load delay:3s" hx-target="#results">The
+    learner model is not ready yet.</p>
+  {% else %}
+  <p class="note">Nothing is known about your words yet.</p>
+  {% endif %}
+  <h2>Reading</h2>
+  <section class="figures">
+    {{- figure("{:,}".format(activity.eojeol_read), "eojeol read",
+               "on {:,} days".format(activity.reading_days)) }}
+    {{- figure(duration(activity.reading_seconds), "reading") }}
+  </section>
+  <h2>Cards</h2>
+  <section class="figures">
+    {{- figure("{:,}".format(activity.cards), "words with a card") }}
+    {{- figure("{:,}".format(activity.card_answers), "card answers") }}
+    {{- figure("{:,}".format(activity.tests), "tests") }}
+    {{- figure(duration(activity.card_seconds), "on cards and tests",
+               "on {:,} days".format(activity.card_days)) }}
+  </section>
+  <h2>Quiz</h2>
+  <section class="figures">
+    {{- figure("{:,}".format(activity.quiz_answers), "answers",
+               "{:,} on made-up words".format(activity.made_up_answers)) }}
+  </section>
+  {% if vocabulary %}
+  <h2>Chance known by frequency rank</h2>
+  <div class="chart" data-spec-url="/results/charts/chance_known.json"></div>
+  <h2>Latest answers by frequency rank</h2>
+  <div class="chart" data-spec-url="/results/charts/bands.json"></div>
   {% endif %}
 </div>

@@ -175,7 +175,7 @@ def test_features_one_hot_from_training_rows_only():
     }
     train = [word_features(10, "w1", facts), word_features(100, "w2", facts)]
     train.append(word_features(1000, "w3", facts))
-    encoder = FeatureEncoder(with_facts=True).fit(train)
+    encoder = FeatureEncoder().fit(train)
     assert "origin=loanword" in encoder.names
     assert "topic=A" in encoder.names
     assert "level=unknown" in encoder.names  # entry present, fact missing
@@ -186,11 +186,6 @@ def test_features_one_hot_from_training_rows_only():
     assert row[encoder.names.index("level=L1")] == 1
     assert row[encoder.names.index("origin=loanword")] == 0  # unseen origin: all zeros
     assert row[1:].sum() == 3  # level, POS and topic only
-
-
-def test_frequency_only_encoder_has_one_column():
-    encoder = FeatureEncoder(with_facts=False).fit([word_features(3, "w", {})])
-    assert encoder.transform([word_features(3, "w", {})]).shape == (1, 1)
 
 
 def test_base_noun_fallback():

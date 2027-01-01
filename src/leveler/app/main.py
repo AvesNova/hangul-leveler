@@ -20,14 +20,13 @@ from leveler.app.assets import asset_version
 from leveler.app.backup_scheduler import BackgroundBackup
 from leveler.app.comparisons import Comparisons
 from leveler.app.comparisons import router as comparisons_router
-from leveler.app.computing import ResultsCache
 from leveler.app.preparation_routes import router as preparation_router
 from leveler.app.preparer import PROBE_LOOK_SECONDS, Preparer
 from leveler.app.quiz import PLANS_FOLDER, QuizService, default_bank_loader
 from leveler.app.quiz_routes import router as quiz_router
 from leveler.app.reader import Reader, last_shown
 from leveler.app.reader import router as reader_router
-from leveler.app.results import compute_results
+from leveler.app.results import ResultsPage
 from leveler.app.routes import router
 from leveler.app.settings import AppSettings
 from leveler.app.study_blocks import REFUSED_FILE, StudyBlocks
@@ -54,18 +53,17 @@ def create_app(
     load_quiz_bank: Callable[[], QuizBank] | None = None,
     probe_look_seconds: float = PROBE_LOOK_SECONDS,
 ) -> FastAPI:
-    """The app. Results, the quiz bank and the next quiz plans are prepared in the background
-    from startup (`load_quiz_bank` replaces the default bank loader, for tests); the learner
-    logs and the books are backed up in the background too, and the wanted books are prepared
-    for reading (app/preparer.py; `probe_look_seconds`: how often a provider waited for may be
-    probed).
+    """The app. The learner model, the quiz bank and the next quiz plans are prepared in the
+    background from startup (`load_quiz_bank` replaces the default bank loader, for tests); the
+    learner logs and the books are backed up in the background too, and the wanted books are
+    prepared for reading (app/preparer.py; `probe_look_seconds`: how often a provider waited for
+    may be probed).
     Raises `DataFormatMismatch` before reading any data unless the private repository is in the
     format this code expects."""
     check_data_format(settings.private_repo)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.results.snapshot()  # start computing now, so the page is ready sooner
         if settings.prepare_plans_on_startup:
             app.state.quiz.warm_up()  # bank and plans are ready before the first tap
             app.state.reader.warm_up()  # model fitted, current section built, before a page opens
@@ -83,9 +81,9 @@ def create_app(
     # Starlette's middleware leaves event streams and small replies (under a kilobyte) alone.
     app.add_middleware(GZipMiddleware, minimum_size=1000)
     app.state.settings = settings
-    app.state.results = ResultsCache(settings.observations, lambda: compute_results(settings))
     app.state.reader = Reader(settings)
     app.state.study_blocks = StudyBlocks(app.state.reader)
+    app.state.results = ResultsPage(app.state.reader, app.state.study_blocks.numbers)
     app.state.comparisons = Comparisons(settings.private_repo / "reader")
     app.state.preparer = Preparer(settings)
     app.state.backup = BackgroundBackup(

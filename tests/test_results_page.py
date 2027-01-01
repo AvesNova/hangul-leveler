@@ -1,0 +1,295 @@
+"""The results page: the strength model's words known, and the counts from the logs."""
+
+import csv
+import io
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import numpy as np
+import pytest
+
+from dictionary_tables import write_headwords
+from glossary_runs import write_active_run
+from leveler.app.reader import Reader, revision
+from leveler.app.results import (
+    Activity,
+    activity,
+    chance_by_rank,
+    dictionary_words,
+    level_rank,
+    vocabulary,
+    words_counted,
+)
+from leveler.learner.item_bank import MAX_RANK
+from leveler.learner.own_words import is_own, own_word
+from leveler.scheduling.fsrs7 import retrievability
+from leveler.stored import append_jsonl
+from leveler.study.chance_known import days_since_review
+from leveler.study.state import LONGEST_ANSWER_SECONDS
+from leveler.text.lexicon.krdict import KRDICT_FILE
+from occasion_simulation import observation
+from private_repo import answer_read_before
+from study_lines import FAIL, NOW, PASS, ZONE, StudyLog
+from test_study_numbers import View, add_reading, read_first_section, reader  # noqa: F401
+from test_study_routes import Phone
+from test_word_record import KRDICT_ROWS
+
+SHARED = "가게"
+UNRANKED = "아무도모르는말"
+# two nouns, one word used as a pronoun (5) and as an adverb (6), and a word of each other class
+HOMONYMS = {
+    3: "명사", 4: "명사", 5: "대명사", 6: "부사", 7: "수사", 8: "관형사", 9: "감탄사",
+    10: "의존 명사", 11: "보조 동사", 12: "보조 형용사", 13: "동사", 14: "형용사",
+}  # fmt: skip
+NO_WORDS = {20: "조사", 21: "어미", 22: "접사", 23: "품사 없음"}  # what the dictionary has besides
+
+
+@pytest.fixture
+def phone(reader, tmp_path, coarse_new_card_forecasts) -> Phone:  # noqa: F811
+    """The reader of a made-up book, whose dictionary has an entry for every second ranked spelling
+    of the lexicon too, `SHARED` in every word class, and one for a spelling it does not rank."""
+    lexicon = reader.lexicon(revision(reader.settings.lexicon))
+    ranked = [word for word, entries in lexicon.by_lemma.items() if any(e.rank for e in entries)]
+    there = {row["lemma"] for row in csv.DictReader(io.StringIO(KRDICT_ROWS))}
+    entries = [
+        (lemma, "명사", 0, 1000 + number)
+        for number, lemma in enumerate([*ranked[::2], UNRANKED])
+        if lemma not in there | {SHARED}
+    ]
+    every_class = (HOMONYMS | NO_WORDS).items()
+    entries += [(SHARED, word_class, n, id_) for n, (id_, word_class) in enumerate(every_class, 1)]
+    rows = [f"{e[0]},{e[1]},{e[2]},1,meaning {e[3]},,없음,{e[3]},test\n" for e in entries]
+    (tmp_path / KRDICT_FILE).write_text(KRDICT_ROWS + "".join(rows), encoding="utf-8")
+    write_headwords(tmp_path, {"5": "one word", "6": "one word"})
+    return Phone(reader.settings, read_first_section(reader) + timedelta(hours=1))
+
+
+def body(phone: Phone) -> str:
+    reply = phone.client.get("/results/body", params={"time_zone": ZONE})
+    assert reply.status_code == 200, reply.text
+    return " ".join(reply.text.split())
+
+
+def add_first_cards(phone: Phone, words: list[str], at: datetime) -> None:
+    """A passed first card of each word, in a block of their own."""
+    log = StudyLog()
+    log.start(at=at)
+    for word in words:
+        log.answer(log.show(word, "teach", at), PASS, at)
+    for sight in log.state.answers_seen():
+        log.write("first_sight", at, word=sight.word, event=sight.id, read_without_lookup=0.4)
+    append_lines(phone, log)
+
+
+def append_lines(phone: Phone, log: StudyLog) -> None:
+    path = phone.app.state.reader.study_log
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for line in log.lines:
+        append_jsonl(path, line)
+
+
+def test_every_word_counts_once_with_its_one_chance():
+    dictionary = {"half": 10, "never seen": 20, "fading": 30}
+    remembered = {"half": 0.98, "fading": 0.3, "elsewhere": 0.9}
+    model = {"half": 0.5, "never seen": 0.4, "fading": 0.7, "elsewhere": 0.6}
+    counted = words_counted(dictionary, remembered)
+    assert counted == ("half", "never seen", "fading", "elsewhere")
+    found = vocabulary(dictionary, counted, {**model, **remembered}, [])
+    # the word at one half counts its recall, not one and a half; the one without a memory counts
+    # the model's chance; the one outside the list counts its recall
+    assert found.words_known == pytest.approx(0.98 + 0.4 + 0.3 + 0.9)
+    assert found.words_counted == 4
+
+
+def test_the_list_is_the_distinct_words_of_the_ranked_spellings(phone):
+    phone.prepare()
+    source = phone.app.state.reader.last_learner.source
+    found = dictionary_words(source)
+    rank = source.frequency_rank(SHARED)
+    # the word of every class that stands by itself, all at the rank of the spelling; the pronoun
+    # and the adverb are one word, and a particle, an ending, an affix or an expression is none
+    ids = [*HOMONYMS, *NO_WORDS]
+    at_rank = {id_ for id_ in ids if found.get(f"krdict:{id_}") == rank}
+    assert at_rank == HOMONYMS.keys() - {6}
+    assert not [id_ for id_ in ids if f"krdict:{id_}" in found and id_ not in at_rank]
+    assert {"krdict:101", "krdict:102"} <= found.keys()  # eye and snow
+    spellings = source.lexicon.words.by_headword
+    assert source.frequency_rank(UNRANKED) is None  # so its word is not in the list
+    ranked = [s for s in spellings if (source.frequency_rank(s) or MAX_RANK + 1) <= MAX_RANK]
+    assert len(found) == sum(len(spellings[s]) for s in ranked)
+    assert list(found.values()) == sorted(found.values())
+
+
+def test_the_total_is_the_study_blocks_chance_of_every_word(phone):
+    phone.prepare()
+    model, results = phone.app.state.reader, phone.app.state.results
+    learner, now = model.last_learner, phone.now
+    source = learner.source
+    listed = set(dictionary_words(source))
+    memories = results.numbers.logs.memories(now).memories
+    # a further noun of a spelling, and the word of a spelling without a rank
+    taught, outside = "krdict:4", source.lexicon.words.default(UNRANKED, "")
+    assert taught in listed and outside not in listed and not {taught, outside} & memories.keys()
+    before = results.vocabulary(now)
+    add_first_cards(phone, [taught, outside], now - timedelta(days=1))
+
+    def models_chance(word):
+        return learner.recall([word], [source.features_of_word(word)])[0]
+
+    memories = results.numbers.logs.memories(now).memories
+    recalls = {
+        word: retrievability(memory.state, days_since_review(memory, now))
+        for word, memory in memories.items()
+    }
+    found = results.vocabulary(now)
+    assert found.words_counted == len(listed | memories.keys()) == before.words_counted + 1
+    expected = [recalls[w] if w in recalls else models_chance(w) for w in listed | memories.keys()]
+    assert found.words_known == pytest.approx(sum(expected), rel=1e-6)
+    # a first card moves the total by what it changes of its word's chance; the model's fit is as
+    # it was, and the chances of the words like it do not move before the next
+    assert found.words_known - before.words_known == pytest.approx(
+        recalls[taught] - models_chance(taught) + recalls[outside], abs=1e-4
+    )
+    assert model.last_learner is learner
+    # the recall fades
+    later = results.vocabulary(now + timedelta(days=100))
+    assert later.words_known < found.words_known
+
+    answered = found.chart_specs["chance_known"]["datasets"]["answered"]
+    (dot,) = [row for row in answered if row["word"] == taught]
+    assert f"chance known {recalls[taught]:.2f}" in dot["details"]
+
+
+def test_the_page_starts_no_fit_and_moves_with_an_answer_and_the_next_fit(phone):
+    page = body(phone)
+    assert "not ready yet" in page and 'hx-trigger="load delay:3s"' in page
+    assert "eojeol read" in page and "data-spec-url" not in page  # the counts need no model
+    assert phone.app.state.reader.last_learner is None  # the page started no fit
+    assert phone.client.get("/results/charts/bands.json").status_code == 404
+
+    phone.prepare()
+    results, model = phone.app.state.results, phone.app.state.reader
+    fitted = model.last_learner
+    assert "not ready yet" not in body(phone)
+    # static/charts.js draws what lies inside an element that was swapped in
+    assert body(phone).startswith("<div>") and body(phone).count("data-spec-url") == 2
+
+    shown = results.vocabulary()
+    assert f'<span class="value">{shown.words_known:,.0f}</span>' in body(phone)
+    assert f"of {shown.words_counted:,} words" in body(phone)
+    now = phone.now + timedelta(minutes=5)
+    first = results.vocabulary(now)
+    assert results.vocabulary(now) == first
+    listed = tuple(dictionary_words(fitted.source))
+    chances = results.numbers.chance_known(listed, now, fitted)
+    log, word = StudyLog(), listed[np.abs(chances - 0.5).argmin()]  # one the model is unsure of
+    log.start(at=phone.now)
+    log.test(word, FAIL, phone.now)
+    append_lines(phone, log)
+    page = body(phone)
+    assert '<span class="value">1</span> <span class="label">tests</span>' in page
+    tested = results.vocabulary(now)
+    assert tested.words_known != first.words_known
+    assert model.last_learner is fitted  # asking for the page did not fit either
+    model.learner()
+    assert model.last_learner is not fitted
+    assert results.vocabulary(now).words_known != tested.words_known
+
+
+def test_a_page_read_moves_the_words_known(reader, phone):  # noqa: F811
+    phone.prepare()
+    results, model = phone.app.state.results, phone.app.state.reader
+    now = phone.now + timedelta(hours=1)
+    first, read = results.vocabulary(now), results.activity(ZONE)
+    assert read.eojeol_read > 0 and read.reading_days == 1 and read.reading_seconds > 0
+    add_reading(Reader(phone.settings), 1, phone.now)
+    later = results.activity(ZONE)
+    assert later.eojeol_read > read.eojeol_read and later.reading_seconds > read.reading_seconds
+    after_reading = results.vocabulary(now)
+    assert after_reading.words_known != first.words_known
+    model.learner()
+    assert results.vocabulary(now).words_known != after_reading.words_known
+
+
+def test_a_books_own_words_are_nowhere_on_the_page(reader, request):  # noqa: F811
+    """The book's name is spelled as a word of the dictionary, which the page does count."""
+    source = reader.books()["story"]
+    write_active_run(source, ["아이"])
+    answer_read_before(reader.settings.private_repo, "story", "other")
+    phone = request.getfixturevalue("phone")
+    phone.prepare()
+    results, learner = phone.app.state.results, phone.app.state.reader.last_learner
+    name, now = own_word("story", "아이"), phone.now + timedelta(hours=1)
+    assert name in learner.rows  # the page read is evidence about it
+    first = results.vocabulary(now)
+    assert first.words_counted == len(dictionary_words(learner.source))
+    assert "krdict:103" in dictionary_words(learner.source)
+    assert not [word for word in results.numbers.logs.memories(now).memories if is_own(word)]
+    answered = first.chart_specs["chance_known"]["datasets"]["answered"]
+    assert answered and not [row for row in answered if is_own(row["word"])]
+
+    # nor does evidence about it that came after the fit add anything
+    add_reading(Reader(phone.settings), 1, phone.now)
+    later = results.numbers.learner_at(now, learner)
+    assert name in learner.words_believed_otherwise(later)
+    words = tuple(dictionary_words(learner.source))
+    assert len(results.numbers.chance_known(words, now, learner)) == len(words)
+    assert results.vocabulary(now).words_counted == first.words_counted
+    assert "words known" in body(phone)
+
+
+def test_without_any_evidence_the_page_says_so_and_does_not_ask_again(phone, monkeypatch):
+    model = phone.app.state.reader
+    monkeypatch.setattr(model, "load_model", lambda *key: None)
+    model.learner()
+    page = body(phone)
+    assert "Nothing is known about your words yet" in page and "hx-trigger" not in page
+
+
+def test_an_unknown_time_zone_is_refused_and_the_page_sends_its_own(phone):
+    assert phone.client.get("/results/body", params={"time_zone": "Nowhere"}).status_code == 422
+    page = phone.client.get("/results").text
+    assert 'hx-get="/results/body"' in page and "resolvedOptions().timeZone" in page
+
+
+def test_the_counts_by_hand():
+    at = datetime(2026, 12, 1, 18, 30, tzinfo=UTC)  # 03:30 in Seoul: still the day before
+    views = [
+        View(at, 100, 120.0),
+        View(at + timedelta(hours=1), 50, 5000.0),  # left open, and after 4 in the morning
+        View(at + timedelta(hours=2), 0, 30.0),  # nothing new read, but time on a page
+    ]
+    log = StudyLog()
+    log.start()
+    log.test("가")
+    left_open = log.show("나", "teach")
+    log.answer(left_open, seconds=4000.0)
+    log.answer(log.show("나", "review", NOW + timedelta(days=1)), at=NOW + timedelta(days=1))
+    log.show("다")  # never answered
+    copied = log.lines[-2]["id"]
+    quiz = [
+        observation(1, "라", "know", True),
+        observation(2, "라라라", "new", False),
+        replace(observation(3, "나", "know", True), id=copied),  # the study log holds it too
+    ]
+    assert activity(views, log.state, quiz, ZONE) == Activity(
+        eojeol_read=150,
+        reading_days=2,
+        reading_seconds=120.0 + 600.0 + 30.0,
+        cards=1,
+        card_answers=2,
+        tests=1,
+        card_days=2,
+        card_seconds=6.0 + LONGEST_ANSWER_SECONDS + 6.0,
+        quiz_answers=2,
+        made_up_answers=1,
+    )
+
+
+def test_the_level_is_the_first_rank_where_the_chance_is_below_half():
+    ranks = np.arange(1, MAX_RANK + 1)
+    curve = chance_by_rank(ranks, np.where(ranks < 1000, 0.9, 0.1))
+    assert 750 < level_rank(curve) < 1400 and sum(row["words"] for row in curve) == MAX_RANK
+    assert level_rank(chance_by_rank(ranks, np.full(MAX_RANK, 0.9))) == MAX_RANK
+    # a bin of a few words does not decide it
+    assert level_rank(chance_by_rank(ranks, np.where(ranks < 4, 0.1, 0.9))) == MAX_RANK

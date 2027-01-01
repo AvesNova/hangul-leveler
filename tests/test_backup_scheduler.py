@@ -13,8 +13,6 @@ from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
 from test_backup import Private, git
 
-pytestmark = pytest.mark.usefixtures("no_results_computed")
-
 ALL_WELL = BackupReport(done=["pushed"])
 
 
@@ -123,7 +121,6 @@ def app_settings(lexicon_path, learner_args, tmp_path, private) -> AppSettings:
         facts=Path(learner_args[3]),
         cache_dir=tmp_path / "cache",
         private_repo=private.root,
-        bootstrap_repetitions=3,
         backup_on_shutdown=True,
         prepare_plans_on_startup=False,
         backup_interval_seconds=None,

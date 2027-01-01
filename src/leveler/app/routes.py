@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from leveler.app.chart_theme import PALETTES, SCHEMES, resolve_colours
+from leveler.app.study_routes import check_time_zone
 from leveler.app.templating import templates
 
 router = APIRouter()
@@ -65,37 +66,32 @@ def home(request: Request):
 
 @router.get("/results", response_class=HTMLResponse)
 def results_page(request: Request):
-    snapshot = request.app.state.results.snapshot()
-    return templates.TemplateResponse(request, "results.html", {"snapshot": snapshot})
+    return templates.TemplateResponse(request, "results.html")
 
 
 @router.get("/results/body", response_class=HTMLResponse)
-def results_body(request: Request):
-    """The numbers and charts of the latest finished computation (empty before the first)."""
-    snapshot = request.app.state.results.snapshot()
-    return templates.TemplateResponse(request, "results_body.html", {"snapshot": snapshot})
-
-
-@router.get("/results/status", response_class=HTMLResponse)
-def results_status(request: Request, shown: str = ""):
-    """The one line that polls while results are computing. `shown` is the version the page
-    displays; when a newer one is ready the response tells the page to fetch it once."""
-    snapshot = request.app.state.results.snapshot()
-    response = templates.TemplateResponse(request, "results_status.html", {"snapshot": snapshot})
-    if not snapshot.computing and snapshot.results and str(snapshot.version) != shown:
-        response.headers["HX-Trigger"] = "resultsChanged"
-    return response
+def results_body(request: Request, time_zone: str):
+    """The numbers and charts as the logs and the learner model at hand have them now. Before the
+    server's first fit is done there are the counts only, and the page asks again."""
+    check_time_zone(time_zone)
+    page = request.app.state.results
+    context = {
+        "activity": page.activity(time_zone),
+        "vocabulary": page.vocabulary(),
+        "fit_awaited": not page.reader.fitted,
+    }
+    return templates.TemplateResponse(request, "results_body.html", context)
 
 
 @router.get("/results/charts/{name}.json")
 def chart_specification(request: Request, name: str, scheme: str = SCHEMES[0]):
     """A chart specification with the colours of `scheme` ("light" or "dark")."""
-    results = request.app.state.results.snapshot().results
-    if results is None or name not in results.chart_specs:
+    vocabulary = request.app.state.results.vocabulary()
+    if vocabulary is None or name not in vocabulary.chart_specs:
         raise HTTPException(status_code=404, detail=f"no chart {name!r} (yet)")
     if scheme not in SCHEMES:
         raise HTTPException(status_code=422, detail=f"unknown colour scheme {scheme!r}")
-    return JSONResponse(resolve_colours(results.chart_specs[name], scheme))
+    return JSONResponse(resolve_colours(vocabulary.chart_specs[name], scheme))
 
 
 @router.post("/backup", status_code=202)

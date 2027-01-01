@@ -2,17 +2,12 @@
 
 import io
 import json
-import shutil
-from functools import partial
-from pathlib import Path
 
 import pytest
 
 from conftest import DATA
 from dictionary_tables import write_headwords
 from leveler.cli import main
-from leveler.learner import model, model_checks
-from leveler.learner.strength_selection import choose_strength
 from leveler.text.lexicon.roundtrip import classify
 from leveler.text.lexicon.sources import Record
 from private_repo import current_format_repo
@@ -179,46 +174,3 @@ def test_roundtrip_classify(analyser):
     assert classify(rec("좋다", None), analyser.analyse("좋다")) == "exact"
     # Kiwi splits -어지다 verbs into stem + ending + auxiliary 지다
     assert classify(rec("좋아지다", "PRED"), analyser.analyse("좋아지다")) == "fail"
-
-
-@pytest.fixture
-def two_strengths_to_choose_from(monkeypatch):
-    """The cross-validation chooses the L2 strength out of two instead of six: a third of the
-    fits, for tests that are not about the choice."""
-    choose_of_two = partial(choose_strength, strengths=(0.3, 3.0))
-    for module in (model, model_checks):
-        monkeypatch.setattr(module, "choose_strength", choose_of_two)
-
-
-def test_learner_model_is_cached_and_refitted_when_the_log_changes(
-    capsys, lexicon, lexicon_path, learner_args, tmp_path, two_strengths_to_choose_from
-):
-    from leveler.learner.current import current_model
-    from leveler.learner.observations import FollowUp, Observation, append_records
-
-    log, facts, cache = tmp_path / "observations.jsonl", Path(learner_args[3]), tmp_path / "cache"
-    shutil.copy(learner_args[1], log)  # this test adds an answer; the fixture's log is shared
-    first = current_model(lexicon, log, facts, cache)
-    assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
-    again = current_model(lexicon, log, facts, cache)
-    assert "fitting" not in capsys.readouterr().err
-    assert again.word_recall("먹다") == first.word_recall("먹다")
-    extra = Observation(
-        "extra", "2026-01-02T00:00:00+00:00", "synthetic", "vocabulary_answer",
-        "밥", None, True, "know_familiar_new", "know", None, "general", None, FollowUp.none(), None,
-    )  # fmt: skip
-    append_records(log, [extra])
-    current_model(lexicon, log, facts, cache)
-    assert "fitting" in capsys.readouterr().err and len(list(cache.glob("*.pickle"))) == 1
-
-
-def test_learner_check_writes_the_report(
-    capsys, tmp_path, lexicon_path, learner_args, two_strengths_to_choose_from
-):
-    report = tmp_path / "check.md"
-    main(
-        ["learner", "check", "--lexicon", str(lexicon_path), *learner_args]
-        + ["--report", str(report), "--bootstrap", "3", "--jobs", "1"]
-    )
-    text = report.read_text(encoding="utf-8")
-    assert "Held-out words" in text and "Calibration" in text and "learning" in text

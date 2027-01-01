@@ -25,8 +25,6 @@ from threading import Lock
 
 import numpy as np
 
-from leveler.learner.class_model import Readout
-from leveler.learner.current import NoObservations
 from leveler.learner.event_replay import (
     EMISSIONS,
     QUIZ,
@@ -46,7 +44,7 @@ from leveler.learner.reading_counts import ReadingCounts
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import PageResolver
 from leveler.learner.repeat_curve import PlacedUnit, repeat_counts
-from leveler.learner.strength_models import CONTINUOUS_POINTS, Evidence, StrengthModel
+from leveler.learner.strength_models import CONTINUOUS_POINTS, Evidence, Readout, StrengthModel
 from leveler.text.lexicon.table import Lexicon, Resolved
 from leveler.text.scorer import scored_words, unit_reading_probability
 
@@ -65,6 +63,10 @@ MODEL_VERSION = 12
 FORECAST_MODEL = f"shared_continuous_strength_v{MODEL_VERSION}"
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
+
+
+class NoObservations(Exception):
+    """There is no evidence about any word, so there is nothing to fit."""
 
 
 @dataclass(frozen=True, eq=False)
