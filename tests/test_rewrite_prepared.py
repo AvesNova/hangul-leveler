@@ -17,7 +17,7 @@ from leveler.rewrite.prepared import (
 from leveler.rewrite.roles import DEFAULT_ROLES, RoleSettings
 from leveler.rewrite.run import section_record
 from leveler.rewrite.sections import Section
-from test_rewrite_loop import BUDGET, SOURCE, _arm, _calls, _scorer
+from test_rewrite_loop import BUDGET, MADE_BY, SOURCE, _arm, _calls, _scorer
 
 SECTION = Section(0, "장", 1, 1, SOURCE)
 CONTEXT = Context("책", ("민지",))
@@ -56,9 +56,9 @@ def test_a_section_with_a_stored_preparation_makes_no_preparation_call_and_the_s
     calls_with, with_stored = _retold(tmp_path / "with", stored)
     for role in ("fact_writer", "fact_auditor", "quiz_writer"):
         assert role in calls.providers and role not in calls_with.providers
-    own_record = section_record(own, BUDGET, calls.budget.spent)
+    own_record = section_record(own, MADE_BY, calls.budget.spent)
     cost = calls_with.budget.spent + with_stored.prepared_cost
-    stored_record = section_record(with_stored, BUDGET, cost)
+    stored_record = section_record(with_stored, MADE_BY, cost)
     for record in (own_record, stored_record):
         del record["finished"]
     assert stored_record["cost_usd"] == pytest.approx(own_record["cost_usd"], abs=1e-4)

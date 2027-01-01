@@ -2,11 +2,11 @@
 rewritten book the reader shows.
 
   <private repo>/rewrites/<book>/<run id>/
-      config.json      settings, roles, budget, prompt version, code version
       calls/           every model call (roles.py), a file per section; prompts/ the system prompts
       sections.jsonl   one record per finished section: questions, attempts, the chosen one
                        (`quiz_written`: the quiz the filters saw, after the option repair;
                        `quiz_written_before_option_repair`: as the writer first wrote it)
+                       and what made it (`made_by`, made_by.py)
   <private repo>/books/<book>-rewrite/
       book.md          the run's finished sections in book order, one chapter each
       rewrite.json     source book, run, and each section's id, title, level, lost facts and quiz
@@ -25,30 +25,28 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
 from leveler.books.rewritten import REWRITE_FILE, rewritten_slug
 from leveler.errors import Refusal
-from leveler.paths import git_commit
 from leveler.stored import append_jsonl, read_jsonl, write_whole
 
 from .attempt import AS_WRITTEN_ATTEMPT
-from .difficulty import Budget, SectionScorer
+from .difficulty import SectionScorer
 from .loop import Context, SectionResult, rewrite_section
+from .made_by import MadeBy
 from .mend import mend_quotes
-from .plan import PlanSettings
 from .planned import PlanArm
 from .prepared import fingerprint, load_preparation
-from .prompts import PROMPT_VERSION, SCENE_BREAK_LINE
-from .roles import Calls, RoleSettings
-from .sections import Section, SectionSizes
+from .prompts import SCENE_BREAK_LINE
+from .roles import LOOP_ROLES, Calls
+from .sections import Section
 
 NEXT_SOURCE_PARAGRAPHS = 2
 
 
-def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
+def section_record(result: SectionResult, made_by: MadeBy, cost: float) -> dict:
     section = result.section
     return {
         "id": section.id,
@@ -84,11 +82,12 @@ def section_record(result: SectionResult, budget: Budget, cost: float) -> dict:
         },
         "quiz": [g.question.to_json() for g in result.quiz_answers],
         "quiz_model_answers": [g.answered for g in result.quiz_answers],
-        "attempts": [a.summary(budget, result.source) for a in result.attempts],
+        "attempts": [a.summary(made_by.budget, result.source) for a in result.attempts],
         "chosen": result.chosen,
         "level": result.level,
         "lost_facts": result.final.failed_facts,
         "plan": result.plan,
+        "made_by": made_by.to_json(),
         "paragraphs": published_text(result),
         "cost_usd": round(cost, 4),
         "finished": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -183,66 +182,11 @@ def _with_scene_breaks(record: dict) -> list[str]:
     return shown
 
 
-def start_run(run_dir: Path, config: dict, settings_may_change: bool = False) -> None:
-    """Create the run directory, or check that an existing one ran with the same settings.
-    `settings_may_change`: for a book's reading run, which lasts the whole book while methods
-    change under it: the earlier settings go to `config-history.jsonl` and the run carries on."""
-    path = run_dir / "config.json"
-    config = json.loads(json.dumps(config))  # as it reads back: tuples are lists in the file
-    if path.is_file():
-        old = json.loads(path.read_text(encoding="utf-8"))
-        keys = (
-            "book",
-            "section_sizes",
-            "budget",
-            "roles",
-            "prompt_version",
-            "plan",
-            "retelling",
-        )
-        changed = [key for key in keys if old.get(key) != config.get(key)]
-        if not changed:
-            return
-        if not settings_may_change:
-            raise Refusal(f"{run_dir} ran with different {', '.join(changed)}; use a new run")
-        append_jsonl(run_dir / "config-history.jsonl", old)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    write_whole(path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-
-
-def run_config(
-    book: str,
-    chapters: list[int],
-    section_sizes: SectionSizes,
-    budget: Budget,
-    roles: dict[str, RoleSettings],
-    learner_fingerprint: str,
-    plan_settings: PlanSettings,
-    retelling: dict,
-) -> dict:
-    """`plan_settings`: how the sections' vocabulary plans are made. `retelling`: how the
-    rewriter works (passes, the reader's level, brief), as the command
-    line set it."""
-    return {
-        "created": datetime.now(UTC).isoformat(timespec="seconds"),
-        "git_commit": git_commit(),
-        "prompt_version": PROMPT_VERSION,
-        "book": book,
-        "chapters": chapters,
-        "section_sizes": asdict(section_sizes),
-        "budget": asdict(budget),
-        "roles": {role: asdict(settings) for role, settings in roles.items()},
-        "plan": asdict(plan_settings),
-        "retelling": retelling,
-        "learner_fingerprint": learner_fingerprint,
-    }
-
-
 def rewrite_sections(
     sections: list[Section],
     scorer: SectionScorer,
     calls: Calls,
-    budget: Budget,
+    made_by: MadeBy,
     book_title: str,
     names: Callable[[int], tuple[str, ...]],
     plan_arms: dict[str, PlanArm],
@@ -252,11 +196,15 @@ def rewrite_sections(
     prepared_dir: Path | None = None,
 ) -> list[dict]:
     """Rewrite the sections not yet in the run, in order; returns every finished record.
+    `made_by`: what makes them, stored with each; its budget is the one they are written to, and
+    its roles must be those of `calls`.
     `plan_arms`: each section's plan and retelling recipe by section id.
     A section is scored after one section's length of the sections before it
     (`SectionScorer.units_before`): they are finished by then, as written, because sections
     run in order. `prepared_dir`: where stored preparations are looked for (prepared.py; the
     reading run's); a section without a current one prepares itself."""
+    if made_by.roles != {role: calls.roles[role] for role in LOOP_ROLES}:
+        raise ValueError("the roles to record are not the roles that make the calls")
     path = calls.directory / SECTIONS_FILE
     done = read_records(path)
     previous: tuple[str, ...] = ()
@@ -297,7 +245,7 @@ def rewrite_sections(
         result = rewrite_section(
             calls,
             section_scorer,
-            budget,
+            made_by.budget,
             section,
             context,
             plan_arms[section.id],
@@ -305,7 +253,7 @@ def rewrite_sections(
             preparation,
         )
         cost = calls.budget.spent - spent_before + result.prepared_cost
-        record = mend_quotes(calls, section_record(result, budget, cost), progress)
+        record = mend_quotes(calls, section_record(result, made_by, cost), progress)
         cost = calls.budget.spent - spent_before + result.prepared_cost
         record["cost_usd"] = round(cost, 4)
         append_jsonl(path, record)

@@ -19,6 +19,7 @@ from leveler.app.settings import AppSettings
 from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
 from leveler.books.word_record import SectionRecord, record_file, save_record
+from leveler.learner.current_strength import MODEL_VERSION
 from leveler.learner.reading_events import BOOK
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.text import tags
@@ -271,7 +272,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
     reader.background.wait()
     new = reader.chapter_data(book, 0, title, body)
     assert new["version"] == old["version"]
-    assert new["baseline_model"] == "shared_continuous_strength"
+    assert new["baseline_model"] == f"shared_continuous_strength_v{MODEL_VERSION}"
     assert new["difficulty"]["expected_lookups"] == pytest.approx(
         sum(1 - row["baseline"] for row in new["words"].values() if row["kind"] == "content")
     )

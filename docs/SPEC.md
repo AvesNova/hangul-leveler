@@ -621,7 +621,10 @@ its breaks are rated. A failed preparation is noted with its kind and tried agai
    A model answers the quiz from the final text; the owner answers it after reading.
 
 Everything is logged per run in `rewrites/<book>/<run>/` in the private repo: every call with
-its full messages, reply, usage and cost, and one record per section.
+its full messages, reply, usage and cost, and one record per section. The record says what made
+the section (`made_by`, `rewrite/made_by.py`): the learner model's version and fit, the code
+commit, the models of every role, the prompt version and the settings in force. Nothing else says
+it, and nothing is retold because one of them changed.
 
 Style rules for the rewriter: natural modern Korean, as a Korean author would write for this
 reader, not a translation (no 번역투). One paragraph for each paragraph of the source, in the same

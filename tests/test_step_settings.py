@@ -21,6 +21,8 @@ from leveler.books.glossary.store import active_list, glossary_dir
 from leveler.books.word_record import stored_record
 from leveler.cli import main
 from leveler.errors import Refusal
+from leveler.learner.current_strength import MODEL_VERSION
+from leveler.paths import git_commit
 from leveler.preparation import work
 from leveler.preparation.decide import Work
 from leveler.preparation.depth import route
@@ -36,9 +38,12 @@ from leveler.preparation.parts import (
 )
 from leveler.preparation.settings import ALWAYS, BATCH, DIRECT, NEVER, PreparationSettings
 from leveler.preparation.states import DONE, STOPPED
-from leveler.rewrite import library, roles
+from leveler.rewrite import library, plan, roles
 from leveler.rewrite.breaks import save_ratings
+from leveler.rewrite.difficulty import Budget as RetellingBudget
 from leveler.rewrite.paid import CallLog
+from leveler.rewrite.plan import SectionPlan
+from leveler.rewrite.prompts import PROMPT_VERSION
 from leveler.rewrite.providers import (
     PERMANENT,
     Completion,
@@ -47,8 +52,9 @@ from leveler.rewrite.providers import (
     NoListedPrice,
     ProviderError,
 )
-from leveler.rewrite.roles import DEFAULT_ROLES, Calls, RoleSettings
-from leveler.rewrite.sections import book_chapters
+from leveler.rewrite.roles import DEFAULT_ROLES, LOOP_ROLES, Calls, RoleSettings
+from leveler.rewrite.run import SECTIONS_FILE
+from leveler.rewrite.sections import SectionSizes, book_chapters
 from leveler.rewrite.step_settings import (
     EFFORTS,
     PART_ROLES,
@@ -57,6 +63,7 @@ from leveler.rewrite.step_settings import (
     step_settings,
     step_settings_path,
 )
+from leveler.stored import read_jsonl
 from test_preparation_work import BOOK, Pipeline
 from test_rewrite_loop import _model, _scorer
 
@@ -195,7 +202,7 @@ def models_of(pipeline, monkeypatch, part: str) -> list[str]:
         patch.setattr(roles, "make_provider", make)
         patch.setattr(roles, "Calls", StoppedCalls)
         patch.setattr(library.Library, "scorer", lambda *_: _scorer(), raising=False)
-        patch.setattr(library.Library, "learner_fingerprint", lambda _: {}, raising=False)
+        patch.setattr(library.Library, "learner_fingerprint", lambda _: "a fit", raising=False)
         item = Work(part, (piece,), (DIRECT,))
         settings = pipeline.inputs.settings()
         work._run_part(pipeline.inputs, settings, status, item, lambda pieces, error: None)
@@ -252,25 +259,62 @@ def rewrite_run(pipeline, monkeypatch, run_dir, *extra: str) -> None:
     paragraphs = book_chapters(pipeline.source)[0].paragraphs
     save_ratings(pipeline.source.parent, 0, paragraphs, "fake", {})
     monkeypatch.setattr(library.Library, "scorer", lambda *_: _scorer(), raising=False)
-    monkeypatch.setattr(library.Library, "learner_fingerprint", lambda _: {}, raising=False)
+    monkeypatch.setattr(library.Library, "learner_fingerprint", lambda _: "a fit", raising=False)
     REAL_STEP(pipeline.inputs, "rewrite", "run", BOOK, "--chapter", "0", "--max-cost", "1",
               "--run-dir", str(run_dir), *extra)  # fmt: skip
 
 
-def test_a_runs_config_names_the_roles_of_the_loop_and_no_others(pipeline, monkeypatch, tmp_path):
-    def stop(*arguments, **options):
-        raise Stopped
+def written_sections(run_dir) -> list[dict]:
+    return read_jsonl(run_dir / SECTIONS_FILE)
 
-    monkeypatch.setattr(roles, "Calls", stop)
+
+def retell_with_fakes(pipeline, monkeypatch, run_dir, *extra: str) -> None:
+    """`rewrite_run` to its end, with a fake plan; the pipeline's models are fakes too."""
+
+    def plan_sections(scorer, book_words, sections, *arguments):
+        return [SectionPlan(section, 0.0, 0.0, ()) for section in sections]
+
+    monkeypatch.setattr(plan, "plan_sections", plan_sections)
+    monkeypatch.setattr(library.Library, "reader_level", lambda *_: "the reader", raising=False)
+    rewrite_run(pipeline, monkeypatch, run_dir, *extra)
+
+
+def test_a_section_the_command_writes_says_what_made_it(pipeline, monkeypatch, tmp_path):
     set_steps(pipeline.repo, editor__model=OTHER_MODEL)
-    with pytest.raises(Stopped):
-        rewrite_run(pipeline, monkeypatch, tmp_path / "run")
-    stored = json.loads((tmp_path / "run" / "config.json").read_text())["roles"]
-    assert set(stored) == {
-        "rewriter", "editor", "fact_writer", "fact_auditor", "quiz_writer", "quiz_filter",
-        "checker", "answerer",
+    retell_with_fakes(pipeline, monkeypatch, tmp_path / "run", "--passes", "draft,fix",
+                      "--free-tap", "0.25")  # fmt: skip
+    (record,) = written_sections(tmp_path / "run")
+    made_by = record["made_by"]
+    assert set(made_by) == {
+        "book", "learner_model", "code_commit", "prompt_version", "roles", "section_sizes",
+        "budget", "plan", "retelling",
     }  # fmt: skip
-    assert stored["editor"]["model"] == OTHER_MODEL
+    assert made_by["book"] == BOOK
+    assert made_by["learner_model"] == {"version": MODEL_VERSION, "fingerprint": "a fit"}
+    assert made_by["code_commit"] == git_commit()
+    assert made_by["prompt_version"] == PROMPT_VERSION
+    assert set(made_by["roles"]) == set(LOOP_ROLES)
+    assert made_by["roles"]["editor"]["model"] == OTHER_MODEL
+    assert made_by["section_sizes"]["target"] == SectionSizes().target
+    assert made_by["budget"]["target"]["high"] == RetellingBudget().target.high
+    assert made_by["plan"]["free_tap"] == 0.25
+    assert made_by["retelling"]["passes"] == ["draft", "fix"] == record["plan"]["passes"]
+    # the record is the one place that says it
+    assert not list((tmp_path / "run").glob("config*"))
+
+
+def test_an_experiments_run_refuses_other_settings_and_a_reading_run_carries_on(
+    pipeline, monkeypatch, tmp_path
+):
+    run_dir = tmp_path / "run"
+    retell_with_fakes(pipeline, monkeypatch, run_dir, "--passes", "draft")
+    retell_with_fakes(pipeline, monkeypatch, run_dir, "--passes", "draft")  # the same: resumes
+    with pytest.raises(SystemExit, match="different retelling; use a new run"):
+        retell_with_fakes(pipeline, monkeypatch, run_dir, "--passes", "draft,fix")
+    retell_with_fakes(
+        pipeline, monkeypatch, run_dir, "--passes", "draft,fix", "--settings-may-change"
+    )
+    assert len(written_sections(run_dir)) == 1  # a finished section is not written again
 
 
 @pytest.mark.parametrize("role", ["editor", "rewriter", "fact_writer"])

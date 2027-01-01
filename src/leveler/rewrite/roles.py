@@ -54,9 +54,9 @@ class RoleSettings:
     max_tokens: int = 16000
 
 
-# The roles of the rewrite loop. A run's config.json stores the settings of these and no others: a
-# new entry would make every earlier experiment run refuse to continue (a book's reading run
-# records the change in config-history.jsonl and carries on).
+# The roles of the rewrite loop. A section's record stores the settings of these and no others
+# (made_by.py): a new entry makes every earlier experiment run refuse to continue (a book's reading
+# run carries on).
 LOOP_ROLES = (
     REWRITER,
     EDITOR,

@@ -59,7 +59,7 @@ from leveler.books.word_record import (
     record_revision,
 )
 from leveler.learner.current import NoObservations
-from leveler.learner.current_strength import StrengthLearner, current_strength
+from leveler.learner.current_strength import FORECAST_MODEL, StrengthLearner, current_strength
 from leveler.learner.observations import Observation
 from leveler.learner.reading_events import (
     BookId,
@@ -809,7 +809,7 @@ class Reader:
             "layout": layout,
             "analysis_version": self.analysis_version,
             "difficulty": difficulty,
-            "baseline_model": "shared_continuous_strength" if learner else None,
+            "baseline_model": FORECAST_MODEL if learner else None,
         }
 
     def placed_content(

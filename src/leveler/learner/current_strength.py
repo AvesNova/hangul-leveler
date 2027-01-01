@@ -54,6 +54,8 @@ from leveler.text.scorer import scored_words, unit_reading_probability
 # 9: a word is a distinct word of the dictionary (homonyms apart), no longer a spelling.
 # 10: the fit is Newton's method, which ends closer to the optimum than the search before it.
 MODEL_VERSION = 10
+# The name a logged forecast of a page view carries (`ReadingEvent.baseline_model`).
+FORECAST_MODEL = f"shared_continuous_strength_v{MODEL_VERSION}"
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 

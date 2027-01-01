@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from leveler.app.main import create_app
 from leveler.app.settings import AppSettings
+from leveler.learner.current_strength import FORECAST_MODEL, MODEL_VERSION
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import ResolvedSpan, align_occurrences, reading_evidence
 from leveler.learner.reading_pages import page_snapshot
@@ -33,6 +34,16 @@ def shown_event(**changes) -> ReadingEvent:
         **page_snapshot_fields({"0:0": "학교", "0:3": "친구"}),
     )
     return ReadingEvent(**{**fields, **changes})
+
+
+def test_a_page_views_forecasts_name_the_version_of_their_model():
+    assert shown_event(baseline_model=FORECAST_MODEL).baseline_model.endswith(f"_v{MODEL_VERSION}")
+    # logged before the version was part of the name: kept as it is
+    old = shown_event(baseline_model="shared_continuous_strength")
+    assert old.baseline_model == "shared_continuous_strength"
+    for unknown in ("shared_continuous_strength_v", "another_model_v10"):
+        with pytest.raises(ValidationError):
+            shown_event(baseline_model=unknown)
 
 
 def test_shown_event_must_describe_the_page_consistently():

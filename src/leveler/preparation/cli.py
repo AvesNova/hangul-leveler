@@ -134,9 +134,11 @@ def _check(args: argparse.Namespace) -> None:
 
 
 def _work(args: argparse.Namespace) -> None:
+    from leveler.paths import git_commit
     from leveler.preparation.decide import Work
     from leveler.preparation.work import LOG_FILE, append_log, check, do_work
 
+    git_commit()  # the commit this process runs, before the hours it may take
     inputs = _inputs(args)
     pieces = tuple(int(p) if args.part in CHAPTER_PARTS else p for p in args.piece)
     if len(args.route) != len(pieces):

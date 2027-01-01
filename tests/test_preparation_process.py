@@ -14,7 +14,6 @@ from dataclasses import replace
 import pytest
 
 from leveler.cli import main
-from leveler.errors import Refusal
 from leveler.preparation import work
 from leveler.preparation.ledger import ledger_path, read_ledger
 from leveler.preparation.parts import QUESTIONS
@@ -24,27 +23,9 @@ from leveler.rewrite import roles
 from leveler.rewrite.prepared import PREPARED_DIR, load_preparation, store_preparation
 from leveler.rewrite.prompts import ANSWER_FROM_TEXT_SYSTEM, PLAN_REWRITER_SYSTEM
 from leveler.rewrite.providers import Completion, FakeProvider
-from leveler.rewrite.run import start_run
 from leveler.rewrite.sections import Section
 from test_preparation_work import BOOK, Pipeline
 from test_rewrite_loop import _model
-
-
-def test_a_reading_run_keeps_going_when_its_settings_change(tmp_path):
-    start_run(tmp_path, {"book": "story", "prompt_version": "a", "budget": {"caps": (1, 2)}})
-    start_run(tmp_path, {"book": "story", "prompt_version": "a", "budget": {"caps": (1, 2)}})
-    with pytest.raises(Refusal, match="different prompt_version"):
-        start_run(tmp_path, {"book": "story", "prompt_version": "b", "budget": {"caps": (1, 2)}})
-    changed = {"book": "story", "prompt_version": "b", "budget": {"caps": (1, 2)}}
-    start_run(tmp_path, changed, settings_may_change=True)  # as the preparation's retelling
-    assert json.loads((tmp_path / "config.json").read_text())["prompt_version"] == "b"
-    assert json.loads((tmp_path / "config-history.jsonl").read_text())["prompt_version"] == "a"
-
-
-def test_a_run_resumes_when_its_config_has_a_setting_that_no_longer_exists(tmp_path):
-    start_run(tmp_path, {"book": "story", "rounds": 3})
-    start_run(tmp_path, {"book": "story"})  # no SystemExit: `rounds` is not compared
-    assert not (tmp_path / "config-history.jsonl").exists()
 
 
 def test_a_detached_work_process_is_not_our_child_and_gets_the_log_and_the_environment(

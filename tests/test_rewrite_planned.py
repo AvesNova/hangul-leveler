@@ -2,6 +2,7 @@
 
 import json
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,7 @@ from leveler.rewrite.run import rewrite_sections
 from leveler.rewrite.sections import Chapter, Section
 from leveler.rewrite.style import pronoun_counts, pronoun_rate
 from leveler.text import tags
+from test_rewrite_loop import MADE_BY
 
 QUOTES = '\u201c\u201d"'
 
@@ -508,8 +510,8 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
     )
     arms = {plan.section.id: PlanArm(plan, "the reader", ("draft", "ease")) for plan in plans}
     first, second = rewrite_sections(
-        sections, scorer, calls, budget, "책", lambda chapter: (), arms, None,
-        lambda records: None, lambda message: None,
+        sections, scorer, calls, replace(MADE_BY, budget=budget), "책", lambda chapter: (), arms,
+        None, lambda records: None, lambda message: None,
     )  # fmt: skip
     assert second["paragraphs"] == [EASED]
     units_before = scorer.units_before([first["paragraphs"]])

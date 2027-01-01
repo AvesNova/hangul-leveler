@@ -94,7 +94,7 @@ from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
 from leveler.stored import read_jsonl
 from private_repo import current_format_repo
 from test_reading_log import shown_event
-from test_rewrite_loop import BUDGET, _model, _scorer
+from test_rewrite_loop import MADE_BY, _model, _scorer
 
 BOOK = "story"
 READER_BOOK = f"{BOOK}-rewrite"
@@ -291,7 +291,7 @@ class Pipeline:
             sections,
             _scorer(),
             calls,
-            BUDGET,
+            MADE_BY,
             BOOK,
             lambda chapter: NAMES,
             {s.id: PlanArm(SectionPlan(s, 0.0, 0.0, ()), "the reader", passes) for s in sections},

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from functools import cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -26,8 +27,11 @@ def file_signature(path: Path) -> FileSignature:
     return status.st_mtime_ns, status.st_size
 
 
+@cache
 def git_commit() -> str | None:
-    """The checked-out commit of this code, with "+dirty" when it has uncommitted changes."""
+    """The checked-out commit of this code, with "+dirty" when it has uncommitted changes, as it
+    was at the first call in this process. A process that works for long calls it as it starts:
+    the checkout may move on while the process runs the code it has loaded."""
     try:
         head = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True

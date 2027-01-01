@@ -497,9 +497,10 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   (`rewrite meanings`; the passage carries no cache marker there, as no call could read another's
   cache), and the fact check of each attempt, which runs while the next `ease` is written.
 - **Output:** a run is a directory `rewrites/<book>/<timestamp>/` in the private repository, with
-  every call (messages, reply, usage, cost) and one record per finished section. `run --run-dir`
-  resumes a run, `--continue-from` starts a new one from another run's finished sections, and
-  `--publish` writes the finished sections as the book the reader shows.
+  every call (messages, reply, usage, cost) and one record per finished section, which says what
+  made it (learner model, code, models, prompts, settings). `run --run-dir` resumes a run,
+  `--continue-from` starts a new one from another run's finished sections, and `--publish` writes
+  the finished sections as the book the reader shows.
 
 ## Changing a stored format
 

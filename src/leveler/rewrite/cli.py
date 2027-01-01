@@ -307,14 +307,18 @@ def _run(args: argparse.Namespace) -> None:
     from leveler.books.glossary.calls import Budget as SpendCeiling
     from leveler.books.glossary.calls import CostCeilingReached, SpendingStopped
     from leveler.books.rewritten import rewritten_slug
+    from leveler.learner.current_strength import MODEL_VERSION
+    from leveler.paths import git_commit
     from leveler.preparation.books import AS_WRITTEN, read_choice
 
     from .difficulty import ABOVE_LEVEL, AT_LEVEL, BELOW_LEVEL, FAR_ABOVE_LEVEL, Budget
     from .library import Library
+    from .made_by import MadeBy, check_same_settings
     from .mend import note_lost_quotes
     from .plan import BookWords, plan_sections
     from .planned import SECTION_COST_LIMIT, PlanArm
     from .prepared import PREPARED_DIR
+    from .prompts import PROMPT_VERSION
     from .retelling import AS_WRITTEN_PASSES
     from .roles import Calls
     from .run import (
@@ -322,11 +326,10 @@ def _run(args: argparse.Namespace) -> None:
         continue_run,
         read_records,
         rewrite_sections,
-        run_config,
-        start_run,
         write_book,
     )
 
+    code_commit = git_commit()  # before the fit, which may take long
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     sizes = _section_sizes(args)
@@ -344,22 +347,26 @@ def _run(args: argparse.Namespace) -> None:
     if args.publish and read_choice(path.parent).reading == AS_WRITTEN:
         passes = AS_WRITTEN_PASSES  # the reader reads this book as it is written
     cost_limit = SECTION_COST_LIMIT if args.section_cost is None else args.section_cost
-    config = run_config(
-        args.book,
-        chosen,
-        sizes,
-        budget,
-        roles,
-        library.learner_fingerprint(),
-        plan_settings,
-        {
+    made_by = MadeBy(
+        book=args.book,
+        learner_version=MODEL_VERSION,
+        learner_fingerprint=library.learner_fingerprint(),
+        code_commit=code_commit,
+        prompt_version=PROMPT_VERSION,
+        roles=roles,
+        section_sizes=sizes,
+        budget=budget,
+        plan=plan_settings,
+        retelling={
             "passes": passes,
             "reader": reader_parts,
             "brief": brief,
             "section_cost_limit": cost_limit,
         },
     )
-    start_run(run_dir, config, args.settings_may_change)
+    if not args.settings_may_change:
+        check_same_settings(run_dir, read_records(run_dir / SECTIONS_FILE).values(), made_by)
+    run_dir.mkdir(parents=True, exist_ok=True)
     print(f"run directory: {run_dir}", file=sys.stderr)
     if args.continue_from:
         copied = continue_run(run_dir, args.continue_from)
@@ -402,7 +409,7 @@ def _run(args: argparse.Namespace) -> None:
             sections,
             scorer,
             calls,
-            budget,
+            made_by,
             path.parent.name,
             library.names(path),
             plan_arms,

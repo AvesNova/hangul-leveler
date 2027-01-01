@@ -12,20 +12,22 @@ from leveler.books.rewritten import rewrite_source
 from leveler.rewrite.attempt import apply_changes, paragraphs_of
 from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
 from leveler.rewrite.loop import Context, rewrite_section
-from leveler.rewrite.plan import SectionPlan
+from leveler.rewrite.made_by import MadeBy
+from leveler.rewrite.plan import PlanSettings, SectionPlan
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prompts import (
     ANSWER_BLIND_SYSTEM,
     FACTS_AUDIT_SYSTEM,
     FACTS_SYSTEM,
     PLAN_DRAFT_FORMAT,
+    PROMPT_VERSION,
     QUIZ_OPTIONS_SYSTEM,
     QUIZ_SYSTEM,
 )
 from leveler.rewrite.providers import PERMANENT, FakeProvider, ProviderError, content_text
-from leveler.rewrite.roles import DEFAULT_ROLES, Calls
+from leveler.rewrite.roles import DEFAULT_ROLES, LOOP_ROLES, Calls
 from leveler.rewrite.run import continue_run, rewrite_sections, section_record, write_book
-from leveler.rewrite.sections import Section
+from leveler.rewrite.sections import Section, SectionSizes
 from leveler.text import tags
 
 SOURCE = ("민지는 시장에 갔다 그리고 어려운 사과를 샀다", "민지는 집에 돌아왔다")
@@ -102,6 +104,18 @@ def _calls(tmp_path, model=_model) -> Calls:
 
 BAND = Band(0.0, 10.0, (WindowCap(50, 2.5), WindowCap(4, 0.5)))
 BUDGET = Budget(target=BAND, accept=BAND, rewriter_aim=1.0)
+MADE_BY = MadeBy(
+    book="story",
+    learner_version=3,
+    learner_fingerprint="a fit",
+    code_commit="a commit",
+    prompt_version=PROMPT_VERSION,
+    roles={role: DEFAULT_ROLES[role] for role in LOOP_ROLES},
+    section_sizes=SectionSizes(),
+    budget=BUDGET,
+    plan=PlanSettings(),
+    retelling={"passes": ("draft", "fix")},
+)
 
 
 def _arm(section: Section) -> PlanArm:
@@ -151,7 +165,7 @@ def test_two_sections_of_a_chapter_share_the_cached_book_prefix(tmp_path):
     calls = _calls(tmp_path)
     arms = {section.id: _arm(section) for section in sections}
     rewrite_sections(
-        sections, _scorer(), calls, BUDGET, "책", lambda chapter: ("민지",), arms, None,
+        sections, _scorer(), calls, MADE_BY, "책", lambda chapter: ("민지",), arms, None,
         lambda records: None, lambda message: None,
     )  # fmt: skip
     requests = _rewriter_requests(calls)
@@ -199,7 +213,7 @@ def test_run_resumes_and_writes_the_rewritten_book(tmp_path):
             sections,
             _scorer(),
             _calls(run_dir),
-            BUDGET,
+            MADE_BY,
             "책",
             lambda chapter: (),
             {section.id: _arm(section) for section in sections},
@@ -436,7 +450,7 @@ def test_flagged_questions_are_repaired_once_before_the_filters(tmp_path):
     # the reader's quiz is the repaired one
     assert result.quiz_answers[1].question.options == tuple(EVEN_OPTIONS)
 
-    record = json.loads(json.dumps(section_record(result, BUDGET, 0.0)))  # as it reads back
+    record = json.loads(json.dumps(section_record(result, MADE_BY, 0.0)))  # as it reads back
     assert record["level"] == result.level and record["lost_facts"] == result.final.failed_facts
     assert "accepted" not in record
     assert record["attempts"][result.chosen]["level"] == result.level
@@ -460,7 +474,7 @@ def test_an_unusable_repair_keeps_the_question_and_is_not_tried_again(tmp_path):
     )
     assert [role for role, kind in _quiz_calls(calls)].count("quiz_writer") == 2
     assert result.quiz_written.questions[1].question.options == tuple(LONG_ANSWER_QUIZ["options"])
-    statistics = section_record(result, BUDGET, 0.0)["quiz_filter"]
+    statistics = section_record(result, MADE_BY, 0.0)["quiz_filter"]
     assert statistics["answer_stands_out_before_repair"] == 1
     assert statistics["option_repairs_replaced"] == 0
     assert statistics["answer_stands_out"] == 1 and statistics["answer_stands_out_kept"] == 1
@@ -488,7 +502,7 @@ def test_no_repair_call_is_made_when_no_question_is_flagged(tmp_path):
     quiz_calls = _quiz_calls(calls)
     assert quiz_calls[0] == ("quiz_writer", "other")
     assert sorted(quiz_calls[1:]) == [("quiz_filter", "closed book"), ("quiz_filter", "other")]
-    record = json.loads(json.dumps(section_record(result, BUDGET, 0.0)))  # as it reads back
+    record = json.loads(json.dumps(section_record(result, MADE_BY, 0.0)))  # as it reads back
     assert record["quiz_option_repair"] == {"flagged": [], "replaced": []}
     assert record["quiz_written_before_option_repair"] == [{**QUIZ, "paragraphs": [1]}]
     assert record["quiz_filter"]["answer_stands_out_before_repair"] == 0
@@ -525,7 +539,7 @@ def test_a_record_written_before_the_option_repair_is_still_read(tmp_path):
         sections,
         _scorer(),
         _calls(run_dir),
-        BUDGET,
+        MADE_BY,
         "책",
         lambda chapter: (),
         {section.id: _arm(section) for section in sections},
@@ -579,7 +593,7 @@ def test_a_fact_the_audit_faults_is_not_checked_against_the_retelling_and_is_rec
     verdict = {"fact": 1, "verdict": "false_premise", "why": "wrong name"}
     calls, result = _rewrite_audited(tmp_path, _audited([verdict]))
     assert result.final.facts == []
-    audit = section_record(result, BUDGET, 0.0)["facts"][0]["audit"]
+    audit = section_record(result, MADE_BY, 0.0)["facts"][0]["audit"]
     assert audit == {"verdict": "false_premise", "why": "wrong name"}
     (sent,) = (content_text(m[0]["content"]) for _, m in calls.providers["fact_auditor"].calls)
     assert "1. Did 민지 buy apples?" in sent and "marked answer: yes" in sent
@@ -589,14 +603,14 @@ def test_a_fact_the_audit_faults_is_not_checked_against_the_retelling_and_is_rec
 def test_a_fact_with_no_verdict_in_the_reply_is_kept_as_not_judged(tmp_path):
     _, result = _rewrite_audited(tmp_path, _audited([]))
     assert len(result.final.facts) == 1
-    audit = section_record(result, BUDGET, 0.0)["facts"][0]["audit"]
+    audit = section_record(result, MADE_BY, 0.0)["facts"][0]["audit"]
     assert audit == {"verdict": "not_judged", "why": ""}
 
 
 def test_no_audit_is_made_when_the_checker_dropped_every_fact(tmp_path):
     calls, result = _rewrite_audited(tmp_path, _audited([], checker_answer="no"))
     assert "fact_auditor" not in calls.providers and result.final.facts == []
-    assert "audit" not in section_record(result, BUDGET, 0.0)["facts"][0]
+    assert "audit" not in section_record(result, MADE_BY, 0.0)["facts"][0]
 
 
 # --- the fact chain and the quiz chain are prepared at the same time ----------------------------
@@ -650,7 +664,7 @@ def _prepared(tmp_path, model):
     result = rewrite_section(
         calls, _scorer(), BUDGET, section, Context("책", ("민지",)), _arm(section), ()
     )
-    return result, json.loads(json.dumps(section_record(result, BUDGET, 0.0)))
+    return result, json.loads(json.dumps(section_record(result, MADE_BY, 0.0)))
 
 
 def test_the_fact_writer_and_the_quiz_writer_are_asked_at_the_same_time(tmp_path):

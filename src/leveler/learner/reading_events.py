@@ -14,6 +14,7 @@ BOOK = "dallergut-dream-department-store"
 BookId = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
 WordId = Annotated[str, Field(pattern=r"^\d+:\d+$")]
 Probability = Annotated[float, Field(ge=0, le=1)]
+ForecastModel = Annotated[str, Field(pattern=r"^shared_continuous_strength(_v[0-9]+)?$")]
 Kind = Literal[*TAPPABLE_KINDS]  # what an occurrence is: content, grammar, title or name
 
 
@@ -52,7 +53,10 @@ class ReadingEvent(BaseModel):
     description_shown: bool | None = None
     # A snapshot of the available quiz-based baseline, in reading order.
     baseline: dict[WordId, Probability | None] | None = None
-    baseline_model: Literal["shared_continuous_strength"] | None = None
+    # The model of the snapshot, with its version (`current_strength.FORECAST_MODEL`). The name
+    # without one: logged before versions were (data format 15 and earlier), or by a page built
+    # then; which version it was is not known.
+    baseline_model: ForecastModel | None = None
     # What a page view showed, so later changes to the analysis cannot orphan its evidence.
     # The context is every paragraph the page touches, in full, joined with "\n"; the window is
     # the visible page within it. Analysis works on whole paragraphs, so the context is stored.
