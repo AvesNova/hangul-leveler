@@ -32,6 +32,7 @@
   <section class="figures">
     {{- figure("{:,}".format(activity.eojeol_read), "eojeol read",
                "on {:,} days".format(activity.reading_days)) }}
+    {{- figure("{:,}".format(activity.pages_read), "pages") }}
     {{- figure(duration(activity.reading_seconds), "reading") }}
   </section>
   <h2>Cards</h2>

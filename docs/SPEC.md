@@ -242,11 +242,15 @@ in `docs/learner_model_design.md` §3.
   chance known, averaged over the list's words of similar rank, first drops below 0.5, in steps of a
   third.
 - **The page's counts** come from the logs as they are: eojeol read for the first time, and the
-  days with any; reading time, the time of every page view with the page visible, at most 600 s a view
+  days with any; the same in pages, a rough measure; reading time, the time of every page view with
+  the page visible, at most 600 s a view
   (`study/reading_pace.py`); words with a card, card answers, tests, the days with any, and their
   time, the time their screens were visible, at most 60 s an item (`study/state.py`); answers of
   the vocabulary quiz. A page or a card left open looks like a long one, which is what the two limits
-  are for. Days are study days, from 4 in the morning.
+  are for. Days are study days, from 4 in the morning. A page is one of a novel in the reader's own
+  language, English for now: 300 English words, a common rule of thumb, which at about 1.3 English
+  words to an eojeol of the same content is about 230 eojeol (`EOJEOL_PER_PAGE`). Every book has the
+  same page size.
 - **Checks:** `leveler learner pages` forecasts each page read from the evidence before it;
   `leveler study checks` sets the tests of the study blocks against their forecasts.
 - **Fitting and use:** each fitted model is cached and refitted automatically when its evidence,

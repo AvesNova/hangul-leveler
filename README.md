@@ -94,7 +94,8 @@ or a rebase or checkout there is unfinished), they go to the branch `learner-log
 warning; the home page says so, as it does when a commit or a push fails, with the time of the
 last save of each kind. `GET /backup/status` reports the last backup. Colours (both palettes), fonts and the chart
 theme live in `src/leveler/app/chart_theme.py`. The results page
-(`src/leveler/app/results.py`) counts from the logs as they are and adds up the chance known now of
+(`src/leveler/app/results.py`) counts from the logs as they are (text read also in pages of an
+English novel, 230 eojeol each) and adds up the chance known now of
 every distinct word of the dictionary, of every word class (words that share a spelling each count;
 particles, endings and affixes are no words), the study blocks' own, with the learner model fitted
 last; it starts no fit and waits for none.

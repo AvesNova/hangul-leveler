@@ -286,6 +286,18 @@ def test_the_counts_by_hand():
     )
 
 
+def test_eojeol_read_are_also_shown_in_pages(phone, monkeypatch):
+    results = phone.app.state.results
+    counts = results.activity(ZONE)
+    pages = {0: 0, 100: 0, 230: 1, 2_400: 10, 2_500: 11, 276_000: 1_200}
+    assert {n: replace(counts, eojeol_read=n).pages_read for n in pages} == pages
+    read = replace(counts, eojeol_read=276_000)
+    monkeypatch.setattr(results, "activity", lambda time_zone: read)
+    page = body(phone)
+    assert '<span class="value">276,000</span> <span class="label">eojeol read</span>' in page
+    assert '<span class="value">1,200</span> <span class="label">pages</span>' in page
+
+
 def test_the_level_is_the_first_rank_where_the_chance_is_below_half():
     ranks = np.arange(1, MAX_RANK + 1)
     curve = chance_by_rank(ranks, np.where(ranks < 1000, 0.9, 0.1))

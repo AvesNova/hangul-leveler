@@ -43,6 +43,12 @@ from leveler.study.study_day import study_day
 
 CURVE_BINS = 40  # equal-width bins of ln rank
 LEAST_WORDS_OF_LEVEL = 5  # a bin with fewer words does not decide the level
+# The eojeol of one page of `Activity.pages_read`, a rough measure. The page is that of a novel in
+# the reader's own language, which is what they are used to; that is English for now: 300 English
+# words, a common rule of thumb for a novel's page, at about 1.3 English words to an eojeol of
+# Korean text with the same content. It is not a page of a Korean novel, and not a page of the
+# phone reader.
+EOJEOL_PER_PAGE = 230
 JITTER = 0.015  # vertical, only to separate dots that would overlap
 
 
@@ -60,6 +66,11 @@ class Activity:
     card_seconds: float  # of those card answers and tests, each up to a longest time
     quiz_answers: int  # of the vocabulary quiz; an answer that the study log also holds is not here
     made_up_answers: int  # those of them on made-up words
+
+    @property
+    def pages_read(self) -> int:
+        """`eojeol_read` in pages of an English novel (`EOJEOL_PER_PAGE`), to the nearest page."""
+        return round(self.eojeol_read / EOJEOL_PER_PAGE)
 
 
 def activity(
