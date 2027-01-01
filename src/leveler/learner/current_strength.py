@@ -52,7 +52,8 @@ from leveler.text.scorer import scored_words, unit_reading_probability
 # 7: four-button quiz answers have emission groups of their own.
 # 8: every reading outcome enters at its own repeat count; shift and decay are fitted with it.
 # 9: a word is a distinct word of the dictionary (homonyms apart), no longer a spelling.
-MODEL_VERSION = 9
+# 10: the fit is Newton's method, which ends closer to the optimum than the search before it.
+MODEL_VERSION = 10
 BATCH_WORDS = 2048
 _FIT_LOCK = Lock()
 
@@ -255,7 +256,7 @@ class StrengthLearner:
     ) -> StrengthLearner:
         """What is believed of each word on the quiz answers among `events` and on `readings`
         (`count_readings`) alone, with the fitted parameters left as they are: right after new
-        answers, or as of an earlier moment, without the seconds of a fit. They are all the
+        answers, or as of an earlier moment, without a fit. They are all the
         evidence, not an addition, so nothing counts twice; this learner itself when it was fitted
         on the same."""
         answers = [event for event in events if event.channel == QUIZ]

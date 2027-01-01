@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from scipy.optimize import approx_fprime
 
 from leveler.learner.ordered_readout import (
     CHECK_INDEX,
@@ -10,7 +9,6 @@ from leveler.learner.ordered_readout import (
     READING_OUTCOMES,
     TAP_INDEX,
     ordered_log_probabilities,
-    ordered_logit_gradients,
     ordered_probabilities,
 )
 
@@ -52,14 +50,3 @@ def test_a_wider_gap_between_the_thresholds_moves_taps_to_checks_only():
     assert wide[NO_TAP_INDEX] == pytest.approx(narrow[NO_TAP_INDEX])
     assert wide[CHECK_INDEX] > narrow[CHECK_INDEX]
     assert wide[TAP_INDEX] < narrow[TAP_INDEX]
-
-
-@pytest.mark.parametrize("outcome", range(3))
-def test_the_gradients_match_finite_differences(outcome):
-    point = np.array([0.3, 0.8])  # no-tap logit, check width
-    by_logit, by_width = ordered_logit_gradients(point[:1], point[1:])
-    numeric = approx_fprime(
-        point, lambda x: ordered_log_probabilities(x[:1], x[1:])[0, outcome], 1e-7
-    )
-    assert by_logit[0, outcome] == pytest.approx(numeric[0], abs=1e-5)
-    assert by_width[0, outcome] == pytest.approx(numeric[1], abs=1e-5)

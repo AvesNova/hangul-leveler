@@ -17,7 +17,6 @@ or a check: P(gloss opened) = 1 - P(no tap).
 from __future__ import annotations
 
 import numpy as np
-from scipy.special import expit
 
 from leveler.learner.reading_evidence import CHECK, NO_TAP, TAP
 
@@ -44,19 +43,3 @@ def ordered_log_probabilities(no_tap_logit: np.ndarray, check_width: np.ndarray)
 def ordered_probabilities(no_tap_logit: np.ndarray, check_width: np.ndarray) -> np.ndarray:
     """P of each outcome in `READING_OUTCOMES` order on a new last axis (they sum to 1)."""
     return np.exp(ordered_log_probabilities(no_tap_logit, check_width))
-
-
-def ordered_logit_gradients(
-    no_tap_logit: np.ndarray, check_width: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """d log P(outcome) / d no-tap logit and / d check width, each with the outcomes on a new
-    last axis in `READING_OUTCOMES` order."""
-    no_tap_logit, check_width = np.broadcast_arrays(no_tap_logit, check_width)
-    not_looked_up = expit(no_tap_logit + check_width)
-    no_tap = expit(no_tap_logit)
-    by_logit = np.stack((-not_looked_up, 1 - not_looked_up - no_tap, 1 - no_tap), axis=-1)
-    by_width = np.stack(
-        (-not_looked_up, 1 - not_looked_up + 1 / np.expm1(check_width), np.zeros_like(no_tap)),
-        axis=-1,
-    )
-    return by_logit, by_width

@@ -77,6 +77,11 @@ is fitted only on evidence known before it (each fit warm-started from the previ
 cached on disk by their design), and each later occurrence up to `SECTIONS_AHEAD` sections
 ahead is forecast at its k by the fit made before the present.
 
+The search is Newton's method within the slope bounds (`learner/bounded_newton.py`): with under a
+hundred parameters the exact Hessian (`learner/strength_likelihood.py`, which has the maths) is
+affordable, and a warm start is done in about four evaluations. It ends within about 1e-5
+posterior standard deviations of the optimum.
+
 Assumptions that could be wrong: k knows distance only through the window's hard edge and does
 not know time; the reader's text in the replay is the pages read (a chapter as long as the
 furthest page group read in it), so text skipped is not counted; repeats of one word in one

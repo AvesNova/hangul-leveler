@@ -59,7 +59,7 @@ leveler app                              # the web app on http://127.0.0.1:8765
 `score`, `explain`, `rewrite` and `learner check` need a learner model, fitted to the observation
 log `data/external/learner/observations.jsonl` (private data repository) and the KRDict facts in
 `data/external/glosses/`; the model behind `score`, `explain` and `rewrite` also uses the reading
-log. A fit takes a few seconds and is cached in `data/user/cache/`; it is refitted automatically
+log. A fit takes at most a few seconds and is cached in `data/user/cache/`; it is refitted automatically
 when its evidence changes.
 
 ### The app
