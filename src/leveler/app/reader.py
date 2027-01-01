@@ -313,16 +313,17 @@ class Reader:
         blocks only tests and first cards are evidence, so a new line about a card fits nothing
         again."""
         settings = self.settings
-        model_key = tuple(
-            revision(path)
-            for path in (
-                settings.lexicon,
-                settings.observations,
-                settings.facts,
-                self.reading_log.path,
-            )
-        )
+        # The evidence is read under the lock too: of two calls the later never has the older.
         with self.model_lock:
+            model_key = tuple(
+                revision(path)
+                for path in (
+                    settings.lexicon,
+                    settings.observations,
+                    settings.facts,
+                    self.reading_log.path,
+                )
+            )
             self.last_learner = self.load_model(model_key, self.block_answers())
             self.fitted = True
             return self.last_learner

@@ -11,6 +11,7 @@ from html import unescape
 import pytest
 from fastapi.testclient import TestClient
 
+from held_executor import HeldExecutor
 from leveler.app.main import create_app
 from leveler.app.study_blocks import END_LEFT, END_REPLACED, REFUSED_FILE
 from leveler.app.study_replay import replay_block
@@ -37,6 +38,7 @@ class Phone:
         self.blocks.now = lambda: self.now
         self.blocks.new_seed = lambda: 7
         self.blocks.in_background = self.work.append
+        self.fits = self.app.state.reader.background.executor = HeldExecutor()
         # an error of the server is a reply (500), as the page gets it
         self.client = TestClient(self.app, raise_server_exceptions=False)
 
@@ -518,3 +520,27 @@ def test_the_page_gives_the_exchange_everything_it_asks_of_the_browser(phone):
     assert {"post", "current", "sendReading", "storage"} <= asked
     for name in asked:
         assert re.search(rf"^    {name}\b[,:]", given, re.MULTILINE), name
+
+
+def test_a_fit_that_fails_after_a_block_is_reported_and_the_app_goes_on(ready, monkeypatch, capsys):
+    reader = ready.app.state.reader  # noqa: F811
+    at_hand = reader.learner_at_hand()
+
+    def failing(*_):
+        raise RuntimeError("the fit failed")
+
+    step = ready.answer(ready.open().json())
+    with monkeypatch.context() as broken:
+        broken.setattr("leveler.app.reader.current_strength", failing)
+        assert ready.post("later", stop(step["item"])).status_code == 200
+        ready.fits.run()
+    printed = capsys.readouterr().err
+    assert "Traceback" in printed and "RuntimeError: the fit failed" in printed
+    assert reader.learner_at_hand() is at_hand
+    assert ready.overview()["readiness"] == "ready"
+    step = ready.open().json()
+    assert step["item"] and ready.lines("item_shown")[-1]["model"]["fit"] == at_hand.fingerprint
+    # the next end tries again
+    assert ready.post("later", stop(step["item"])).status_code == 200
+    ready.fits.run()
+    assert reader.learner_at_hand().fingerprint != at_hand.fingerprint

@@ -7,6 +7,7 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
+from held_executor import HeldExecutor
 from leveler.app.study_blocks import (
     PREPARING,
     READY,
@@ -37,6 +38,7 @@ class Session:
     def __init__(self, reader, now):  # noqa: F811
         self.reader, self.now = reader, now
         self.work = []  # what was started in the background and not done yet
+        self.fits = reader.background.executor = HeldExecutor()  # and the reader's own
         self.blocks = self.server()
 
     def server(self) -> StudyBlocks:
@@ -571,7 +573,9 @@ def test_a_first_sight_taken_in_while_the_numbers_are_made_is_logged_once(sessio
     assert not requests and blocks.failure is None
     assert [x["word"] for x in lines(session, "first_sight")].count(LAUGH) == 1
     # nor is it logged again when the server's clock is set back to before the line
-    blocks.take_in_first_sights(session.now - timedelta(seconds=30))
+    blocks.take_in_first_sights(
+        session.now - timedelta(seconds=30), session.reader.learner_at_hand()
+    )
     assert [x["word"] for x in lines(session, "first_sight")].count(LAUGH) == 1
     assert LAUGH in {word for word, _ in session.server().state.first_sights}
 
@@ -720,3 +724,129 @@ def test_a_passed_review_never_drops_a_card(no_recall_correction, session):
     answers = len(card.answers)
     session.play(3, answers=lambda item: PASS)
     assert len(card.answers) > answers and word in session.blocks.state.cards
+
+
+# ---- the fit of the learner model ---------------------------------------------------------------
+
+
+def fits_named(session, block_id: str) -> list[str]:
+    """The fit each item of the block was chosen with."""
+    shown = lines(session, "item_shown")
+    return [line["model"]["fit"] for line in shown if line["block"] == block_id]
+
+
+@pytest.mark.parametrize("way", ["by a rule", "left", "replaced"])
+def test_the_end_of_a_block_starts_a_fit_that_the_next_block_chooses_with(session, way):
+    before = session.reader.learner_at_hand()
+    if way == "by a rule":
+        session.play(2)
+    else:
+        step = session.answer(session.blocks.start(15, ZONE), FAIL)
+        assert not session.fits.held  # none during a block
+        if way == "left":
+            session.blocks.leave(step.item.id, answered=False)
+        else:
+            session.blocks.start(5, ZONE)
+            # the block that replaces it opens without waiting, and keeps the fit it has
+            replacing = session.blocks.state.open_block()
+            assert set(fits_named(session, replacing.id)) == {before.fingerprint}
+    assert len(session.fits.held) == 1
+    assert session.reader.learner_at_hand() is before  # the reply did not wait for it
+    session.fits.run()
+    after = session.reader.learner_at_hand()
+    evidence = [line for line in lines(session, "answer") if line["action"] != "review"]
+    assert after.quiz_count == before.quiz_count + len(evidence)
+    session.blocks.start(5, ZONE)
+    following = session.blocks.state.open_block()
+    assert fits_named(session, following.id)[0] == after.fingerprint != before.fingerprint
+
+
+def test_blocks_that_end_before_a_fit_has_started_share_one(session):
+    for _ in range(2):
+        step = session.answer(session.blocks.start(15, ZONE), FAIL)
+        session.blocks.leave(step.item.id, answered=False)
+    assert len(session.fits.held) == 1
+    session.fits.run()
+    assert session.reader.learner_at_hand() is session.reader.learner()  # nothing is left to fit
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_block_keeps_its_fit_when_the_model_is_fitted_during_it(session, restarted):
+    step = session.blocks.start(4, ZONE)
+    block = session.blocks.state.open_block()
+    first = session.reader.learner_at_hand()
+    for _ in range(2):
+        step = session.answer(step, FAIL)
+    if restarted:
+        session.blocks = session.server()
+    session.reader.learner()  # as a page that is opened has it fitted
+    assert session.reader.learner_at_hand().fingerprint != first.fingerprint
+    if restarted:
+        session.prepare()
+    shown_before = len(fits_named(session, block.id))
+    while step.item is not None:
+        step = session.answer(step, FAIL)
+    fits = fits_named(session, block.id)
+    assert len(fits) > shown_before and set(fits) == {first.fingerprint}
+    choices = replay_block(session.reader, block.id)
+    assert choices and all(choice.same and choice.fit_kept for choice in choices)
+
+
+def test_a_block_whose_fit_is_lost_goes_on_with_the_one_at_hand(session, caplog):
+    step = session.answer(session.blocks.start(4, ZONE), FAIL)
+    block = session.blocks.state.open_block()
+    first = session.reader.learner_at_hand().fingerprint
+    session.blocks = session.server()
+    session.blocks.fits.path(first).unlink()
+    at_hand = session.reader.learner().fingerprint
+    session.prepare()
+    shown_before = len(fits_named(session, block.id))
+    while step.item is not None:
+        step = session.answer(step, FAIL)
+        assert step.trouble is None
+    fits = fits_named(session, block.id)
+    assert set(fits[:shown_before]) == {first} and set(fits[shown_before:]) == {at_hand}
+    assert "is not kept" in caplog.text
+
+
+def test_a_block_that_adds_no_evidence_fits_nothing(session, monkeypatch):
+    session.play(3)
+    session.fits.run()
+    fitted = session.reader.learner_at_hand()
+    monkeypatch.setattr("leveler.app.reader.current_strength", lambda *_: 1 / 0)
+    session.now += timedelta(days=3)
+    step = session.blocks.start(5, ZONE)
+    assert session.blocks.state.items[step.item.id].action == "review"  # no evidence for the model
+    step = session.answer(step, PASS)
+    session.blocks.leave(step.item.id, answered=False)
+    monkeypatch.setattr("traceback.print_exc", lambda: pytest.fail("a fit was started"))
+    session.fits.run()
+    assert session.reader.learner_at_hand() is fitted
+
+
+def test_the_numbers_with_the_new_fit_are_made_before_the_next_block_opens(session):
+    session.play(3)
+    session.fits.run()
+    numbers = session.blocks.numbers
+    made_once = (  # everything that depends on the fit, and the words it is for
+        numbers._vocabulary, numbers._learner_with, numbers._fitted_forecasts, numbers._forecasts,
+    )  # fmt: skip
+    made = [part.cache_info().misses for part in made_once]
+    session.now += timedelta(minutes=10)
+    step = session.blocks.start(5, ZONE)
+    assert [part.cache_info().misses for part in made_once] == made
+    fit = session.blocks.state.items[step.item.id].shown["model"]["fit"]
+    assert fit == session.reader.learner().fingerprint
+
+
+def test_a_refit_during_the_next_block_leaves_it_its_numbers(session):
+    session.answer(session.blocks.start(15, ZONE), FAIL)
+    step = session.blocks.start(15, ZONE)  # ends the first, whose fit is made during this one
+    block = session.blocks.state.open_block()
+    session.fits.run()
+    forecasts = session.blocks.numbers._fitted_forecasts
+    made = forecasts.cache_info().misses
+    for _ in range(3):
+        step = session.answer(step, FAIL)
+    assert forecasts.cache_info().misses == made
+    assert len(set(fits_named(session, block.id))) == 1

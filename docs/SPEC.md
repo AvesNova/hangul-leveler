@@ -275,6 +275,9 @@ The design of the quiz model, the evidence behind it and the comparison that cho
   The results page shows out-of-fold calibration too.
 - **Fitting and use:** each fitted model is cached and refitted automatically when its evidence,
   the word facts or the lexicon change (`MODEL_VERSION` in each module for code changes).
+  In the app the strength model is refitted in the background whenever a study block ends or a
+  page is opened after new evidence, and neither waits for the fit. A block chooses with one fit
+  from its first item to its last.
 - **Words without a KRDict entry** get an explicit "no dictionary entry" category whose weight is
   learned. They are 60% of the top 100,000 lemmas (8% of the top 1,000, 84% beyond rank 50,000);
   the general quiz includes some no-entry words so their weight is learned from more than a

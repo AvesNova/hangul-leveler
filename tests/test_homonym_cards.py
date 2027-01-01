@@ -293,8 +293,7 @@ def test_a_reading_of_the_other_word_of_the_spelling_is_no_review_of_a_card(homo
     read_second_section(homonyms, page_start, tapped=eye_position)  # the eye is looked up
     blocks, now = homonyms.state.study_blocks, NOW + timedelta(days=1)
     homonyms.state.reader.card_start.write_text(json.dumps(START), encoding="utf-8")
-    homonyms.state.reader.learner()
-    blocks.take_in_first_sights(now)
+    blocks.take_in_first_sights(now, homonyms.state.reader.learner())
     memories = blocks.numbers.logs.memories(now).memories
     (card, of_eye), (_, of_snow) = (memories[word].steps for word in (EYE, SNOW))
     assert card.event.source == FROM_CARD and of_eye.event.source == FROM_READING

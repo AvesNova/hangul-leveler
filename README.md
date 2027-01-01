@@ -250,7 +250,8 @@ A Stop from a page that is behind is refused too, and the block stays open for t
 The numbers a block is chosen with take some minutes the first time, and seconds after a restart.
 They are made in the background, from the start of the server and whenever the home page opens; the
 page says so and asks again, also in the middle of a block. No request waits for them, and a
-decision that fails is told on the page while the answer before it is kept.
+decision that fails is told on the page while the answer before it is kept. When a block ends, the
+learner model is fitted again and the numbers are made with it, in the background too.
 
 Everything is logged to `reader/study_blocks.jsonl` in the private repo (the kinds of lines:
 `study/state.py`), with the seed and all that each choice was made from; the state is rebuilt from it,

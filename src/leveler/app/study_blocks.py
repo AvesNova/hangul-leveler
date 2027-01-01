@@ -27,6 +27,10 @@ read has changed); until then `start` raises `NotReady`. A decision that fails n
 request: what the reader did is in the log by then, and the page is told the trouble instead
 (`Step.trouble`) and asks again.
 
+A block chooses with one fit of the learner model from its first item to its last (`fit_for`),
+whatever is fitted meanwhile. Its end has the model fitted in the background and the numbers made
+with it (`refit`), so that the next block opens with both at once.
+
 Clocks: items are dated by the server, readings by the phone.
 """
 
@@ -45,6 +49,7 @@ from leveler.app.reader import Reader, last_shown
 from leveler.app.study_logs import StudyHistory
 from leveler.app.study_numbers import StudyNumbers
 from leveler.app.word_fronts import WordFronts
+from leveler.learner.current_strength import StrengthLearner
 from leveler.learner.log_annotations import FIELD_ANSWER, FIELD_SELF_GRADE
 from leveler.learner.observations import FOUR_BUTTON_ANSWERS, FOUR_BUTTON_SCALE, SECOND_TAPS
 from leveler.learner.quiz_types import SCREENS_WITH_REVEAL, SCREENS_WITHOUT_REVEAL
@@ -182,6 +187,7 @@ class StudyBlocks:
         self.numbers = StudyNumbers(reader)
         self.fronts = WordFronts(reader)
         self.fits = LearnerFits(reader.settings.cache_dir)
+        self.chosen_with: StrengthLearner | None = None  # the fit of the latest item shown
         self.now = now
         self.new_seed = new_seed
         self.in_background = in_background
@@ -277,17 +283,7 @@ class StudyBlocks:
 
     def _prepare(self, book: str, needed: tuple) -> None:
         try:
-            settings = self.settings.load()
-            if self.reader.learner_at_hand() is not None:
-                self.numbers.logs.memories(self.now())  # the slow part, outside the lock
-                with self.lock:
-                    now = self.now()  # after every line a request wrote in the meantime
-                    self.take_in_first_sights(now)
-                    cards = list(self.state.cards.values())
-                numbers = self.numbers.at(book, now, settings)
-                self.fronts.can_be_asked(numbers, settings)
-                if cards:
-                    coming_days(cards, numbers, now, "UTC", settings)
+            self.make_numbers(book)
         except Exception as error:
             logging.getLogger(__name__).exception("study blocks: no numbers for %s", book)
             with self.ready_lock:
@@ -297,21 +293,72 @@ class StudyBlocks:
             self.ready_for = [*self.ready_for, needed][-BOOKS_KEPT_READY:]
             self.preparing_for = self.failure = None
 
-    def numbers_now(self, book: str, now: datetime, settings: StudySettings) -> WordNumbers:
-        """The numbers to decide with, after taking in what the reader saw since."""
-        self.take_in_first_sights(now)
-        numbers = self.numbers.at(book, now, settings)
+    def make_numbers(self, book: str) -> None:
+        """Work out what a decision for a reader of `book` needs, so that the next one finds it:
+        with the fit of the open block, else with the one at hand."""
+        if self.reader.learner_at_hand() is None:
+            return
+        settings = self.settings.load()
+        self.numbers.logs.memories(self.now())  # the slow part, outside the lock
+        with self.lock:
+            now = self.now()  # after every line a request wrote in the meantime
+            fitted = self.fit_for(self.state.open_block())
+            self.take_in_first_sights(now, fitted)
+            cards = list(self.state.cards.values())
+        numbers = self.numbers.at(book, now, settings, fitted)
+        self.fronts.can_be_asked(numbers, settings)
+        if cards:
+            coming_days(cards, numbers, now, "UTC", settings)
+
+    def refit(self) -> None:
+        """Fit the learner model on the evidence there is now (nothing is fitted when there is none
+        since the last fit) and make the numbers with it. One job, so that the numbers are never
+        made before the fit they are for. When it fails, the model at hand stays."""
+        self.reader.learner()
+        book = self.book_being_read()
+        if book is not None:
+            self.make_numbers(book)
+
+    def fit_for(self, block: Block | None) -> StrengthLearner | None:
+        """The learner model that `block` chooses with: the one its items so far were chosen with,
+        also after a newer fit or a restart; the model at hand before its first item, without a
+        block, and when the block's fit is not kept any more."""
+        at_hand = self.reader.learner_at_hand()
+        if block is None or not block.items or at_hand is None:
+            return at_hand
+        fingerprint = block.items[-1].shown["model"]["fit"]
+        for fitted in (self.chosen_with, at_hand):
+            if fitted is not None and fitted.fingerprint == fingerprint:
+                return fitted
+        try:
+            self.chosen_with = self.fits.load(fingerprint, at_hand.source)
+        except ValueError:  # made by code with other parameters
+            self.chosen_with = None
+        if self.chosen_with is None:
+            logging.getLogger(__name__).warning(
+                "study blocks: the fit of block %s is not kept; it goes on with the one at hand",
+                block.id,
+            )
+        return self.chosen_with or at_hand
+
+    def numbers_now(
+        self, book: str, now: datetime, settings: StudySettings, block: Block | None = None
+    ) -> WordNumbers:
+        """The numbers to decide with (in `block`, when it is open already), after taking in what
+        the reader saw since."""
+        fitted = self.fit_for(block)
+        self.take_in_first_sights(now, fitted)
+        numbers = self.numbers.at(book, now, settings, fitted)
         if numbers is None:
             raise NotReady(NO_LEARNER_MODEL)
         return numbers
 
-    def take_in_first_sights(self, now: datetime) -> None:
+    def take_in_first_sights(self, now: datetime, fitted: StrengthLearner | None) -> None:
         """Log the forecast that the memory of each word starts from whose answer the reader saw for
-        the first time, in whatever log that is: the learner model's, with the model at hand, on the
-        evidence from before that moment. When an earlier sight turns up later, or the first one is
-        undone, the word gets another line for the sight that is its first now. Call it with the
-        lock held and a `now` taken under it."""
-        fitted = self.reader.learner_at_hand()
+        the first time, in whatever log that is: the learner model's, with the parameters of
+        `fitted`, on the evidence from before that moment. When an earlier sight turns up later, or
+        the first one is undone, the word gets another line for the sight that is its first now.
+        Call it with the lock held and a `now` taken under it."""
         if fitted is None:
             return
         for sight, read_without_lookup in self.numbers.first_sights(now, fitted):
@@ -582,7 +629,7 @@ class StudyBlocks:
         if self.readiness_for(block.book) == PREPARING:
             return
         # once for both items: that an item was decided says nothing about any word
-        numbers = numbers or self.numbers_now(block.book, now, settings)
+        numbers = numbers or self.numbers_now(block.book, now, settings, block)
         asked = self.fronts.can_be_asked(numbers, settings)
         # looked up each time: the log may have been read again
         while (block := self.state.blocks[block.id]).ahead() is None:
@@ -599,6 +646,7 @@ class StudyBlocks:
         """Log an item with everything it was chosen from."""
         word, row = decision.word, numbers.rows[decision.word]
         self.fits.keep(numbers.fitted)
+        self.chosen_with = numbers.fitted
         card, memory = self.state.cards.get(word), numbers.memories.get(word)
         value = {
             ACTION_TEST: numbers.test,
@@ -661,7 +709,8 @@ class StudyBlocks:
     ) -> None:
         """End a block. Its items up to `last_on_screen` (default: the one on show, or every item)
         were on screen; one after that was held by the page and never shown. `seen`: what the rule
-        that ended it saw."""
+        that ended it saw. Every end of a block comes here, and has `refit` run in the
+        background."""
         last_on_screen = last_on_screen or block.on_show()
         shown = len(block.items)
         if last_on_screen is not None:
@@ -681,6 +730,7 @@ class StudyBlocks:
             seconds=block.seconds_spent(),
             elapsed_seconds=(now - block.started).total_seconds(),
         )
+        self.reader.background.submit("after a study block", self.refit)
 
     def step(self, block: Block) -> Step:
         block = self.state.blocks[block.id]  # read again if a line could not be written
