@@ -205,8 +205,8 @@ same word features, fitted to different evidence, are in use:
   used by the reader's forecasts, the text scorer (`score`, `explain`), the rewrite plan and its
   checks, and the general quiz's draw. Each word has a Gaussian strength, with its prior from the
   word features; quiz answers (each scale its own readouts) and reading outcomes (tap, check or no
-  tap, at the word's repeat count, with a tap-rate offset per book) are read off it. It is static
-  (no forgetting) and fitted to all real-word quiz answers, the tests and first
+  tap, at the word's counts of earlier uses, with a tap-rate offset per book) are read off it. It is
+  static (no forgetting) and fitted to all real-word quiz answers, the tests and first
   cards of the study log (`study/evidence.py`) and reading outcomes
   (`docs/learner_model_design.md` §4);
 - the **three-class quiz model** (`learner/current.py`, `class_model.py`), fitted to quiz answers
@@ -303,8 +303,8 @@ undone counts, in whichever view of the text and whenever it was made; an undo t
 earlier one on its word, as the page shows it (`reading_evidence.PageView`).
 
 The reading outcome does not specify the model's latent states or require binary quiz inputs.
-The strength model forecasts it for each occurrence from the word's strength, its repeat count
-and the book's tap rate, and `leveler learner pages` checks those forecasts by replaying the
+The strength model forecasts it for each occurrence from the word's strength, its repeat count,
+its earlier meetings passed without an opening and the book's tap rate, and `leveler learner pages` checks those forecasts by replaying the
 reading log, each fit using only what was known before the page.
 
 ## 4. Book intake and quizzes
@@ -437,7 +437,7 @@ Before a section is written, code puts every dictionary word of it into a group
 
 | Group | Meaning | Treatment |
 |---|---|---|
-| free | very likely known (tap chance below 0.30 at first meeting) | never mentioned to the rewriter |
+| free | very likely known (tap chance below 0.30 at its first appearance in the section, after its meetings so far) | never mentioned to the rewriter |
 | kept | introduced by an earlier section's plan and still recurring enough | stays in the text |
 | book | a hard word the whole book uses very often | stays wherever the source uses it |
 | introduced | new in this section and worth meeting | stays in the text |
@@ -509,10 +509,11 @@ book's first sections while its difficulty is unknown. Sections already rewritte
 they are and only the rest of the chapter is planned. Each section becomes one chapter of the
 rewritten book (`books/<slug>-rewrite/`). A word's repeat count is its distinct word's uses within one
 section's length (750 eojeol, `SECTION_LENGTH_EOJEOL`) of text before it, read or not, section
-and chapter breaks ignored: a section is scored after that much of the sections before it,
-written or planned (`learner/repeat_curve.py`, docs/learner_model_design.md section 4). The
-plan, the plan's check, each attempt and its level, and the reader's forecast and logged
-baselines all use it. Context given with it: the previous section's
+and chapter breaks ignored; its lasting count is its earlier meetings passed without an opening, in
+any book, the uses still to be read before it among them. A section is scored after the sections
+before it, written or planned (`learner/lasting_count.py`, `learner/repeat_curve.py`,
+docs/learner_model_design.md section 4). The plan, the plan's check, each attempt and its level, and
+the reader's forecast and logged baselines all use it. Context given with it: the previous section's
 final rewrite, the first two paragraphs of the next section's source, the book's names and
 invented terms first listed up to this chapter (from the glossary), the whole chapter's source,
 and the section's vocabulary plan (`rewrite/plan.py`: the words to keep and the source's other

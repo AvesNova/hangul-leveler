@@ -16,8 +16,8 @@ interrupted run resumes. Every file here is written through `leveler.stored`, so
 stopped at any moment leaves them usable. A new run (new prompts or settings) can continue an
 earlier one: its finished sections, which the owner may already have read, are copied in
 unchanged and marked with the run they came from. Sections run in book order, because each one
-is given the previous section's final rewrite and is scored after one section's length of the
-sections before it, as written (`SectionScorer.units_before`).
+is given the previous section's final rewrite and is scored after the sections before it, as
+written (`SectionScorer.units_before`).
 """
 
 from __future__ import annotations
@@ -199,7 +199,7 @@ def rewrite_sections(
     `made_by`: what makes them, stored with each; its budget is the one they are written to, and
     its roles must be those of `calls`.
     `plan_arms`: each section's plan and retelling recipe by section id.
-    A section is scored after one section's length of the sections before it
+    A section is scored after the sections before it
     (`SectionScorer.units_before`): they are finished by then, as written, because sections
     run in order. `prepared_dir`: where stored preparations are looked for (prepared.py; the
     reading run's); a section without a current one prepares itself."""
@@ -233,7 +233,7 @@ def rewrite_sections(
         )
         section_scorer = scorer.for_chapter(section.chapter)
         units_before = section_scorer.units_before(
-            [done[earlier.id]["paragraphs"] for earlier in sections[:index]]
+            [(earlier.id, done[earlier.id]["paragraphs"]) for earlier in sections[:index]]
         )
         spent_before = calls.budget.spent
         preparation = (

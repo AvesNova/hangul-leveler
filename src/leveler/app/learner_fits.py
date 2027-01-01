@@ -1,6 +1,6 @@
 """The learner fits that study blocks chose with, kept so that a block can be replayed after the
 model was fitted again. A fit is kept once, under its fingerprint, in the cache folder: its
-parameters and the evidence it was fitted on, without the dictionary."""
+parameters, the evidence it was fitted on and the text read, without the dictionary."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ class LearnerFits:
             learner.books,
             learner.reading_count,
             learner.quiz_count,
+            learner.read,
             learner.fingerprint,
         )
         temporary = path.with_suffix(".tmp")
@@ -42,7 +43,8 @@ class LearnerFits:
 
     def load(self, fingerprint: str, source: WordFeatureSource) -> StrengthLearner | None:
         """The fit kept under `fingerprint`, None if there is none. `source`: the word facts and the
-        lexicon, which the fingerprint covers."""
+        lexicon, which the fingerprint covers. Raises ValueError for a fit made when the model had
+        other parameters (`RepeatCurve`)."""
         path = self.path(fingerprint)
         if not path.is_file():
             return None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -44,6 +45,8 @@ CHANNELS = (READING, QUIZ)
 READING_GROUP = "reading"
 FOUR_BUTTON_FIRST_GROUP = "first_of_four"
 FOUR_BUTTON_KNOWN = "known"  # the top button: a claim to know the meaning
+# The one emission of a word read with an inline English gloss: a use in a text, without an outcome
+GLOSSED_USE = ("exposure", "glossed")
 
 
 def second_tap_group(first_tap: str) -> str:
@@ -62,6 +65,9 @@ GROUPS = {
 }
 EMISSIONS = tuple((group, value) for group, values in GROUPS.items() for value in values)
 EMISSION_INDEX = {key: index for index, key in enumerate(EMISSIONS)}
+
+# (word, book slot, repeat count, lasting count, index of the outcome), see `reading_cells`
+type ReadingCell = tuple[str, int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -82,6 +88,9 @@ class Occasion:
     # a reading outcome's repeat count k (repeat_curve.repeat_counts): uses of the lemma within
     # one section's length of text before the occurrence
     repeat_count: int | None = None
+    # its lasting count u (lasting_count.py): the earlier meetings passed without an opening
+    passed_meetings: int | None = None
+    place: tuple[int, int] | None = None  # of a use in a text: reader chapter, page group in it
     observation: str | None = None  # the id of the answer a quiz occasion is
 
 
@@ -158,13 +167,23 @@ def evidence_books(events: Sequence[Occasion]) -> tuple[str, ...]:
     """The books with reading evidence, least recently read first: book slot b is index b - 1."""
     last: dict[str, datetime] = {}
     for event in events:
-        if event.book is not None:
+        if is_reading_outcome(event) and event.book is not None:
             last[event.book] = max(last.get(event.book, event.at), event.at)
     return tuple(sorted(last, key=lambda book: (last[book], book)))
 
 
 def is_reading_outcome(event: Occasion) -> bool:
     return event.channel == READING and event.result is not None
+
+
+def is_opening(event: Occasion) -> bool:
+    """Whether the occasion is a use in a text whose gloss was opened: a tap or a check."""
+    return is_reading_outcome(event) and not event.result
+
+
+def is_use(event: Occasion) -> bool:
+    """Whether the occasion is a use of the word in text that was read."""
+    return is_reading_outcome(event) or GLOSSED_USE in event.emissions
 
 
 def word_emission_counts(
@@ -184,27 +203,24 @@ def word_emission_counts(
     return counts
 
 
-def word_reading_counts(
-    events: Sequence[Occasion], books: Sequence[str] = ()
-) -> dict[str, np.ndarray]:
-    """Each word's reading outcomes as (slots, REPEAT_COUNT_CAP + 1, outcomes) counts: slot b the
-    outcomes in books[b - 1] (slot 0 with no books), at the outcome's repeat count k (counts
-    above the cap at the cap), outcomes in `READING_OUTCOMES` order. Only reading outcomes are
-    counted (`is_reading_outcome`); one without a repeat count is an error."""
+def reading_cells(events: Sequence[Occasion], books: Sequence[str] = ()) -> Counter[ReadingCell]:
+    """How often each (word, slot, k, u, outcome) was read: slot b holds the outcomes in
+    books[b - 1] (slot 0 with no books), k is the outcome's repeat count (above the cap: the cap),
+    u its lasting count, and the outcome an index into `READING_OUTCOMES`. Only reading outcomes are
+    counted (`is_reading_outcome`); one without k or u is an error."""
     slots = {book: number for number, book in enumerate(books, start=1)}
-    counts: dict[str, np.ndarray] = {}
+    counts: Counter[ReadingCell] = Counter()
     for event in events:
         if not is_reading_outcome(event):
             continue
         if event.repeat_count is None:
             raise ValueError(f"reading outcome of {event.word!r} has no repeat count")
-        word = counts.setdefault(
-            event.word, np.zeros((len(books) + 1, REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)))
-        )
+        if event.passed_meetings is None:
+            raise ValueError(f"reading outcome of {event.word!r} has no count of passed meetings")
         slot = slots.get(event.book, 0) if event.book is not None else 0
+        repeats = min(event.repeat_count, REPEAT_COUNT_CAP)
         for group, outcome in event.emissions:
             if group == READING_GROUP:
-                word[slot, min(event.repeat_count, REPEAT_COUNT_CAP)] += np.equal(
-                    READING_OUTCOMES, outcome
-                )
+                index = READING_OUTCOMES.index(outcome)
+                counts[event.word, slot, repeats, event.passed_meetings, index] += 1
     return counts

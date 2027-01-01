@@ -1,8 +1,8 @@
 """Cached shared continuous strength for reader, quiz selection and text scoring.
 
 The learner is the static (constant-learner) model fitted on all quiz and reading evidence (quiz
-answers, front-only tests, a card's first showing, reading), each
-reading outcome at its own repeat count (strength_models.py, repeat_curve.py). A reading forecast
+answers, front-only tests, a card's first showing, reading), each reading outcome at its own repeat
+count and lasting count (strength_models.py, repeat_curve.py, lasting_count.py). A reading forecast
 is three-way and ordered (ordered_readout.py): P(tap), P(check), P(no tap); the gloss is opened
 on a tap or a check, so the expected gloss openings of a text are the sum of 1 - P(no tap) over
 its words. Reading forecasts are for one book: a book with reading evidence uses its own
@@ -15,6 +15,7 @@ import hashlib
 import json
 import pickle
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -30,18 +31,21 @@ from leveler.learner.event_replay import (
     EMISSIONS,
     QUIZ,
     Occasion,
+    ReadingCell,
     evidence_books,
     is_reading_outcome,
     occasions,
+    reading_cells,
     word_emission_counts,
-    word_reading_counts,
 )
 from leveler.learner.features import LexicalDesign, WordFeatures, WordFeatureSource
+from leveler.learner.lasting_count import TextRead, passed_counts
 from leveler.learner.observations import Observation, read_observations
 from leveler.learner.ordered_readout import NO_TAP_INDEX, READING_OUTCOMES, TAP_INDEX
+from leveler.learner.reading_counts import ReadingCounts
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import PageResolver
-from leveler.learner.repeat_curve import REPEAT_COUNT_CAP, PlacedUnit, repeat_counts
+from leveler.learner.repeat_curve import PlacedUnit, repeat_counts
 from leveler.learner.strength_models import CONTINUOUS_POINTS, Evidence, StrengthModel
 from leveler.text.lexicon.table import Lexicon, Resolved
 from leveler.text.scorer import scored_words, unit_reading_probability
@@ -53,7 +57,8 @@ from leveler.text.scorer import scored_words, unit_reading_probability
 # 8: every reading outcome enters at its own repeat count; shift and decay are fitted with it.
 # 9: a word is a distinct word of the dictionary (homonyms apart), no longer a spelling.
 # 10: the fit is Newton's method, which ends closer to the optimum than the search before it.
-MODEL_VERSION = 10
+# 11: a lasting credit for every earlier meeting passed without an opening.
+MODEL_VERSION = 11
 # The name a logged forecast of a page view carries (`ReadingEvent.baseline_model`).
 FORECAST_MODEL = f"shared_continuous_strength_v{MODEL_VERSION}"
 BATCH_WORDS = 2048
@@ -62,16 +67,19 @@ _FIT_LOCK = Lock()
 
 @dataclass(frozen=True, eq=False)
 class CountedReadings:
-    """Reading outcomes counted for one list of books. They are most of the evidence and change
-    only when a page was read, so whoever forecasts often keeps them."""
+    """Reading outcomes counted for one list of books, and the text they were read in. They are most
+    of the evidence and change only when a page was read, so whoever forecasts often keeps them."""
 
-    counts: dict[str, np.ndarray]  # `word_reading_counts`
+    counts: Counter[ReadingCell]
     outcomes: int
+    read: TextRead
 
     @classmethod
     def of(cls, events: Sequence[Occasion], books: tuple[str, ...]) -> CountedReadings:
-        """The reading outcomes among `events`."""
-        return cls(word_reading_counts(events, books), sum(map(is_reading_outcome, events)))
+        """The reading outcomes and the uses in text read among `events`."""
+        return cls(
+            reading_cells(events, books), sum(map(is_reading_outcome, events)), TextRead.of(events)
+        )
 
 
 class StrengthLearner:
@@ -86,6 +94,7 @@ class StrengthLearner:
         books: tuple[str, ...],
         reading_count: int,
         quiz_count: int,
+        read: TextRead,
         fingerprint: str,
     ) -> None:
         self.lexical = lexical
@@ -96,6 +105,7 @@ class StrengthLearner:
         self.books = books
         self.reading_count = reading_count
         self.quiz_count = quiz_count
+        self.read = read  # the text the reading outcomes are from
         self.fingerprint = fingerprint
         self.word_reading = lru_cache(maxsize=16384)(self._word_reading)
 
@@ -112,10 +122,8 @@ class StrengthLearner:
         seen = np.array([row is not None for row in rows], dtype=bool)
         known = [row for row in rows if row is not None]
         quiz = np.zeros((len(words), self.evidence.quiz.shape[1]))
-        reading = np.zeros((len(words), *self.evidence.reading.shape[1:]))
         quiz[seen] = self.evidence.quiz[known]
-        reading[seen] = self.evidence.reading[known]
-        return Evidence(quiz, reading)
+        return Evidence(quiz, self.evidence.reading.of_words(rows))
 
     def book_slot(self, book: str | None) -> int:
         """The evidence slot whose offset forecasts reading in `book`: its own if it has reading
@@ -124,18 +132,29 @@ class StrengthLearner:
             return self.books.index(book) + 1
         return len(self.books)
 
+    def passed_meetings(self, words: Sequence[str]) -> list[int]:
+        """The lasting count u of words asked about on their own, in no text: their meetings so far
+        that were passed without an opening."""
+        return [self.read.passed_so_far(word) for word in words]
+
     def reading_outcomes(
         self,
         words: Sequence[str],
+        passed: Sequence[int],
         repeats: Sequence[int] | None = None,
         book: str | None = None,
     ) -> np.ndarray:
         """(words, 3): averaged-context P(tap), P(check), P(no tap) in `book` (see book_slot).
-        `repeats` is each occurrence's repeat count k (repeat_curve.py; default 0: the static
-        readout)."""
+        `passed` is each occurrence's lasting count u (`passed_meetings` for words on their own),
+        `repeats` its repeat count k (repeat_curve.py; default 0: no recent use)."""
         if not len(words):
             return np.empty((0, 3))
+        passed = np.asarray(passed, dtype=float)
         counts = np.zeros(len(words)) if repeats is None else np.asarray(repeats, dtype=float)
+        if not len(words) == len(passed) == len(counts):
+            raise ValueError(
+                f"{len(words)} words with {len(passed)} lasting and {len(counts)} repeat counts"
+            )
         batches = []
         for start in range(0, len(words), BATCH_WORDS):
             batch = words[start : start + BATCH_WORDS]
@@ -144,6 +163,7 @@ class StrengthLearner:
                 self.fit.reading_outcomes(
                     lexical,
                     evidence,
+                    passed[start : start + BATCH_WORDS],
                     np.full(len(batch), self.book_slot(book)),
                     counts[start : start + BATCH_WORDS],
                 )
@@ -153,40 +173,51 @@ class StrengthLearner:
     def reading(
         self,
         words: Sequence[str],
+        passed: Sequence[int],
         repeats: Sequence[int] | None = None,
         book: str | None = None,
     ) -> np.ndarray:
         """Averaged-context no-tap probabilities (the gloss stays closed: neither a lookup nor
         a check), the no-tap column of `reading_outcomes`."""
-        return self.reading_outcomes(words, repeats, book)[:, NO_TAP_INDEX]
+        return self.reading_outcomes(words, passed, repeats, book)[:, NO_TAP_INDEX]
 
     def unit_outcomes(
-        self, units: Sequence[Resolved | str], repeats: Sequence[int], book: str | None
+        self,
+        units: Sequence[Resolved | str],
+        repeats: Sequence[int],
+        passed: Sequence[int],
+        book: str | None,
     ) -> np.ndarray:
-        """(units, 3): P(tap), P(check), P(no tap) of each content unit at its repeat count, as
-        the level scorer reads it (`unit_reading_probability`; a bare distinct word is read as
-        itself). The scorer's rule is applied to both cumulative probabilities: a compound is
-        read without a tap when every part is, and without a lookup when no part is looked up.
-        One batched model call for every (word, repeat count) needed."""
+        """(units, 3): P(tap), P(check), P(no tap) of each content unit at its repeat count and its
+        lasting count `passed`, as the level scorer reads it (`unit_reading_probability`; a bare
+        distinct word is read as itself). The scorer's rule is applied to both cumulative
+        probabilities: a compound is read without a tap when every part is, and without a lookup
+        when no part is looked up. Its parts are read at the counts of the compound.
+        One batched model call for every (word, repeat count, lasting count) needed."""
+        counts = list(zip(repeats, passed, strict=True))
         needed = sorted(
             {
-                (word, count)
-                for unit, count in zip(units, repeats, strict=True)
+                (word, *count)
+                for unit, count in zip(units, counts, strict=True)
                 for word in _scored_words(unit)
             }
         )
-        values = self.reading_outcomes([word for word, _ in needed], [k for _, k in needed], book)
+        values = self.reading_outcomes(
+            [word for word, _, _ in needed],
+            [u for _, _, u in needed],
+            [k for _, k, _ in needed],
+            book,
+        )
         no_tap = dict(zip(needed, values[:, NO_TAP_INDEX].tolist(), strict=True))
         not_looked_up = dict(zip(needed, (1 - values[:, TAP_INDEX]).tolist(), strict=True))
         outcomes = np.empty((len(units), 3))
-        for row, (unit, count) in enumerate(zip(units, repeats, strict=True)):
+        for row, (unit, count) in enumerate(zip(units, counts, strict=True)):
             closed, clear = (
-                probabilities[unit, count]
+                probabilities[unit, *count]
                 if isinstance(unit, str)
                 else unit_reading_probability(
                     unit,
-                    lambda word, repeats, known=probabilities: known.get((word, repeats)),
-                    count,
+                    lambda word, _unit, _repeats, known=probabilities, at=count: known[word, *at],
                 )
                 for probabilities in (no_tap, not_looked_up)
             )
@@ -194,11 +225,15 @@ class StrengthLearner:
         return outcomes
 
     def unit_no_tap(
-        self, units: Sequence[Resolved | str], repeats: Sequence[int], book: str | None
+        self,
+        units: Sequence[Resolved | str],
+        repeats: Sequence[int],
+        passed: Sequence[int],
+        book: str | None,
     ) -> list[float]:
-        """The no-tap probability of each content unit at its repeat count: the no-tap column
+        """The no-tap probability of each content unit at its two counts: the no-tap column
         of `unit_outcomes`. One minus it is the chance its gloss is opened (lookup or check)."""
-        return self.unit_outcomes(units, repeats, book)[:, NO_TAP_INDEX].tolist()
+        return self.unit_outcomes(units, repeats, passed, book)[:, NO_TAP_INDEX].tolist()
 
     def forecast_reading(
         self, before: Sequence[PlacedUnit], units: Sequence[PlacedUnit], book: str | None
@@ -206,20 +241,25 @@ class StrengthLearner:
         """The no-tap probability (gloss not opened: no lookup, no check) of each content unit
         of a text in `book`, given in reading
         order and placed from the text's start: `before` are the content units of the text
-        before it within one section's length (`repeat_curve.units_before`, placed before 0).
-        Each unit's repeat count is `repeat_counts` of those and of the text's earlier units.
+        before it that its counts reach (`repeat_curve.units_before`, placed before 0).
+        Each unit's repeat count (`repeat_counts`) and lasting count (`passed_counts`) are of those
+        and of the text's earlier units. A unit counts as read only when this learner has the
+        reading among its evidence, so that no use is counted both as read and as still to come.
         The one scorer of the reader, the rewrite plan, its check and each attempt."""
         every = [*before, *units]
-        counts = repeat_counts(
-            [placed.unit.word for placed in every],
-            [placed.eojeol for placed in every],
-            len(before),
+        words = [placed.unit.word for placed in every]
+        repeats = repeat_counts(words, [placed.eojeol for placed in every], len(before))
+        passed = passed_counts(
+            words, [placed.read for placed in every], self.read.passed_so_far, len(before)
         )
-        return self.unit_no_tap([placed.unit for placed in units], counts, book)
+        return self.unit_no_tap([placed.unit for placed in units], repeats, passed, book)
 
-    def _word_reading(self, word: str, repeats: int = 0, book: str | None = None) -> float:
-        """P(no tap) of one word (cached as `word_reading`)."""
-        return float(self.reading([word], [repeats], book)[0])
+    def _word_reading(self, word: str, unit: str, appearance: int) -> float:
+        """P(no tap) of `word` in the unit `unit` of a text of no book that was not read yet, which
+        has the unit `appearance` times before: the `WordProbability` of the text scorer
+        (cached as `word_reading`)."""
+        passed = self.read.passed_so_far(unit) + appearance
+        return float(self.reading([word], [passed], [appearance])[0])
 
     def readout(
         self,
@@ -251,7 +291,8 @@ class StrengthLearner:
             event if event.book is None or event.book in self.books else replace(event, book=latest)
             for event in events
         ]
-        return CountedReadings.of(placed, self.books)
+        # the text read keeps the book each use was in
+        return replace(CountedReadings.of(placed, self.books), read=TextRead.of(events))
 
     def with_evidence(
         self, events: Sequence[Occasion], readings: CountedReadings
@@ -266,24 +307,33 @@ class StrengthLearner:
         if (
             words == list(self.rows)
             and np.array_equal(evidence.quiz, self.evidence.quiz)
-            and np.array_equal(evidence.reading, self.evidence.reading)
+            and evidence.reading.equals(self.evidence.reading)
+            and readings.read == self.read
         ):
             return self
-        digest = hashlib.sha256(self.fingerprint.encode())
-        digest.update(json.dumps(words, ensure_ascii=False).encode())
-        digest.update(evidence.quiz.tobytes() + evidence.reading.tobytes())
         design = _Design(
-            len(answers), readings.outcomes, self.books, words, self.lexical, np.empty(0), evidence
+            len(answers),
+            readings.outcomes,
+            self.books,
+            words,
+            self.lexical,
+            np.empty(0),
+            evidence,
+            readings.read,
         )
+        digest = hashlib.sha256(self.fingerprint.encode())
+        digest.update(design.beliefs())
         return design.learner(self.fit, digest.hexdigest())
 
     def words_believed_otherwise(self, other: StrengthLearner) -> list[str]:
-        """The words whose evidence differs between two learners of the same fit."""
-        both = list({**self.rows, **other.rows})
+        """The words whose evidence or lasting count differs between two learners of the same
+        fit."""
+        both = list({**self.rows, **other.rows, **self.read.passed, **other.read.passed})
         ours, theirs = self._evidence_of(both), other._evidence_of(both)
-        same = (ours.quiz == theirs.quiz).all(axis=1)
-        same &= (ours.reading == theirs.reading).all(axis=(1, 2, 3))
-        return [word for word, equal in zip(both, same, strict=True) if not equal]
+        differ = (ours.quiz != theirs.quiz).any(axis=1)
+        differ |= ours.reading.words_that_differ(theirs.reading)
+        differ |= np.not_equal(self.passed_meetings(both), other.passed_meetings(both))
+        return [word for word, differs in zip(both, differ, strict=True) if differs]
 
     def words_of_spellings(self, spellings: Sequence[tuple[str, str]]) -> list[str]:
         """The distinct word each (spelling, word class) stands for where only a spelling is
@@ -305,7 +355,7 @@ def _scored_words(unit: Resolved | str) -> list[str]:
 @dataclass(frozen=True)
 class _Design:
     """The evidence a fit is made on: each word's quiz answers and reading outcomes at their
-    repeat counts, and the lexical design, words sorted."""
+    counts of earlier uses, and the lexical design, words sorted; and the text read."""
 
     quiz_count: int
     reading_count: int
@@ -314,6 +364,12 @@ class _Design:
     lexical: LexicalDesign
     features: np.ndarray
     evidence: Evidence
+    read: TextRead
+
+    def beliefs(self) -> bytes:
+        """Identifies the evidence and the lasting counts, for a fingerprint."""
+        named = json.dumps([self.words, self.read.passed], ensure_ascii=False).encode()
+        return named + self.evidence.quiz.tobytes() + self.evidence.reading.tobytes()
 
     def learner(self, fit: StrengthModel, fingerprint: str) -> StrengthLearner:
         return StrengthLearner(
@@ -324,6 +380,7 @@ class _Design:
             self.books,
             self.reading_count,
             self.quiz_count,
+            self.read,
             fingerprint,
         )
 
@@ -340,19 +397,19 @@ def _evidence(
     """The words with evidence, sorted, and the evidence of each. `answers`: quiz occasions."""
     quiz, reading = word_emission_counts(answers), readings.counts
     words = sorted(
-        {word for word, values in quiz.items() if values.any()}
-        | {word for word, values in reading.items() if values.any()}
+        {word for word, values in quiz.items() if values.any()} | {word for word, *_ in reading}
     )
     quiz_counts = np.zeros((len(words), len(EMISSIONS)))
-    reading_counts = np.zeros(
-        (len(words), len(books) + 1, REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES))
+    rows = {word: row for row, word in enumerate(words)}
+    for word in quiz.keys() & rows.keys():
+        quiz_counts[rows[word]] = quiz[word][0]
+    cells = [(rows[word], *cell) for word, *cell, _ in reading]
+    outcomes = np.zeros((len(reading), len(READING_OUTCOMES)))
+    for number, (key, count) in enumerate(reading.items()):
+        outcomes[number, key[-1]] = count
+    return words, Evidence(
+        quiz_counts, ReadingCounts.of(len(words), len(books) + 1, cells, outcomes)
     )
-    for row, word in enumerate(words):
-        if word in quiz:
-            quiz_counts[row] = quiz[word][0]
-        if word in reading:
-            reading_counts[row] = reading[word]
-    return words, Evidence(quiz_counts, reading_counts)
 
 
 def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
@@ -364,7 +421,9 @@ def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
         raise NoObservations("need at least one completed reading or real-word quiz observation")
     lexical = LexicalDesign(source, words)
     features = lexical.transform(words)
-    return _Design(len(answers), readings.outcomes, books, words, lexical, features, evidence)
+    return _Design(
+        len(answers), readings.outcomes, books, words, lexical, features, evidence, readings.read
+    )
 
 
 def fit_strength_learner(
@@ -381,9 +440,10 @@ def fit_strength_learner(
 
 
 class CachedStaticFits:
-    """Static fits kept on disk across runs, by a digest of everything a fit depends on: the
-    model version, the word facts, the lexicon and the design (words, books, evidence). Each
-    entry keeps the books it was fitted with, so the newest one can warm-start a new fit."""
+    """Static fits kept on disk across runs, by a digest of everything a fit and its learner depend
+    on: the model version, the word facts, the lexicon and the design (words, books, evidence, the
+    meetings passed). Each entry keeps the books it was fitted with, so the newest one can
+    warm-start a new fit."""
 
     def __init__(self, source: WordFeatureSource, identity: bytes, path: Path):
         self.source = source
@@ -396,10 +456,9 @@ class CachedStaticFits:
 
     def key(self, design: _Design) -> str:
         digest = hashlib.sha256(self.identity)
-        digest.update(json.dumps([design.words, design.books], ensure_ascii=False).encode())
+        digest.update(json.dumps(design.books, ensure_ascii=False).encode())
         digest.update(design.features.tobytes())
-        digest.update(design.evidence.quiz.tobytes())
-        digest.update(design.evidence.reading.tobytes())
+        digest.update(design.beliefs())
         return digest.hexdigest()
 
     def fit(
@@ -461,8 +520,8 @@ def current_strength(
 ) -> StrengthLearner:
     """Fit or reuse the static model on all quiz answers, the `block_answers` of the study
     blocks (`Reader.block_answers`; they are not in the quiz log) and every reading outcome of the
-    reading log `events` at its repeat count (`rolling_origin.reading_occasions`), whose pages
-    `resolve_page` analyses (None only without events)."""
+    reading log `events` at its counts of earlier uses (`rolling_origin.reading_occasions`), whose
+    pages `resolve_page` analyses (None only without events)."""
     from leveler.learner.rolling_origin import book_texts, reading_occasions
 
     quizzes = read_observations(quiz_log) if quiz_log.exists() else []
@@ -474,8 +533,12 @@ def current_strength(
         *reading_occasions(texts),
     ]
     with _FIT_LOCK:
+        # a file per model version: the newest fit in it starts the next one, so all of them must
+        # have the parameters of this version
         fits = CachedStaticFits(
-            source, fit_identity(facts, lexicon, source), cache_dir / "static_fits.pickle"
+            source,
+            fit_identity(facts, lexicon, source),
+            cache_dir / f"static_fits_{MODEL_VERSION}.pickle",
         )
         known = len(fits.fits)
         learner = fits.fit(all_occasions)

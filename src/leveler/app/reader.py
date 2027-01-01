@@ -80,7 +80,6 @@ from leveler.learner.reading_pages import (
     WordPlace,
 )
 from leveler.learner.repeat_curve import (
-    REPEAT_WINDOW_EOJEOL,
     PlacedUnit,
     TextUnits,
     units_before,
@@ -100,6 +99,10 @@ from leveler.text.resolver import Resolver
 
 router = APIRouter(prefix="/reader")
 PRIVATE = {"Cache-Control": "no-store"}
+# How far before a section the text is looked at that its words' earlier uses are counted in: more
+# than the sections written ahead of the reader are long. Unread text from further back was skipped,
+# not read up to (a chapter opened in the middle of a book), and analysing it would take minutes.
+TEXT_BEFORE_EOJEOL = 10_000
 
 
 def revision(path: Path) -> int | None:
@@ -133,7 +136,7 @@ class PageText(NamedTuple):
 
     title: str
     body: str
-    # (index, title, body, record) of the chapters before it its words' repeat counts reach into
+    # (index, title, body, record) of the chapters before it its words' earlier uses may be in
     before: tuple[tuple[int, str, str, RecordKey | None], ...]
     glossary: GlossaryRun | None
     lexicon_revision: int | None
@@ -383,14 +386,14 @@ class Reader:
 
     def page_text(self, path: Path, chapter: int, title: str, body: str) -> PageText:
         """Everything a section's page is built from: its title and body, the (index, title,
-        body) of each chapter before it that lies within one section's length of its start
-        (`REPEAT_WINDOW_EOJEOL`; their words count in its repeat counts), the glossary run (and
-        the stamp it was loaded at) and the lexicon revision."""
+        body) of each chapter before it that lies within `TEXT_BEFORE_EOJEOL` of its start (their
+        words may count as earlier uses), the glossary run (and the stamp it was loaded at) and the
+        lexicon revision."""
         chapters = self.chapters(path)
         before: list[tuple[int, str, str]] = []
         length = 0
         for index in range(min(chapter, len(chapters)) - 1, -1, -1):
-            if length >= REPEAT_WINDOW_EOJEOL:
+            if length >= TEXT_BEFORE_EOJEOL:
                 break
             earlier_title, earlier_body = chapters[index]
             before.insert(0, (index, earlier_title, earlier_body, self.record_key(path, index)))
@@ -685,21 +688,22 @@ class Reader:
         """The no-tap forecast of each content unit of a chapter (word id -> probability): the
         one scoring of the reader page. No tap means the gloss stays closed
         (neither a lookup nor a check), so 1 - forecast is the chance of a gloss opening. A
-        unit's repeat count counts its
-        distinct word's uses within one section's length before it, read or not, in this chapter
-        and the ones before it (`before`, from `page_text`). `record` and the fourth item of
-        each of `before`: the section's stored per-word record (`record_key`)."""
-        earlier = [
-            self.placed_content(
-                index, earlier_title, earlier_body, glossary, lexicon_revision, earlier_record
-            )
-            for index, earlier_title, earlier_body, earlier_record in before
-        ]
+        unit's earlier uses are counted in this chapter, in the ones before it (`before`, from
+        `page_text`) and in what `learner` knows was read (`StrengthLearner.forecast_reading`).
+        `record` and the fourth item of each of `before`: the section's stored per-word record
+        (`record_key`)."""
+
+        def placed(index, *text, stored):
+            units = self.placed_content(index, *text, glossary, lexicon_revision, stored)
+            return units.with_read(learner.read.groups(book, index))
+
+        # nearest first, and analysed only as far back as the counts reach
+        earlier = (placed(*text, stored=stored) for *text, stored in reversed(before))
         chapter = self.analyse_chapter(
             chapter_index, title, body, glossary, lexicon_revision, record
         )
         keys = [key for key, unit in chapter["units"].items() if unit.kind == tags.KIND_CONTENT]
-        own = self.placed_content(chapter_index, title, body, glossary, lexicon_revision, record)
+        own = placed(chapter_index, title, body, stored=record)
         no_tap = learner.forecast_reading(units_before(earlier), own.units, book)
         return dict(zip(keys, no_tap, strict=True))
 
@@ -831,10 +835,11 @@ class Reader:
 
     @staticmethod
     def placed_units(chapter: dict) -> TextUnits:
-        """The content units of an analysed chapter, each on its page group."""
+        """The content units of an analysed chapter, each on its page group, none read."""
         layout = chapter["layout"]
+        group_of = layout.group_of
         units = tuple(
-            PlacedUnit(unit.resolved, layout.group_of[key])
+            PlacedUnit(unit.resolved, group_of[key], read=False)
             for key, unit in chapter["units"].items()
             if unit.kind == tags.KIND_CONTENT
         )

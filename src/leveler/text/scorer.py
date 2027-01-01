@@ -36,9 +36,10 @@ from leveler.text import tags
 from leveler.text.lexicon.table import Resolved
 from leveler.text.validity import Validity, check
 
-# (distinct word, earlier appearances of its unit in the scored text) -> P(no tap), None if
-# unknown. The word is an identity of `lexicon/words.py`.
-type WordProbability = Callable[[str, int], float | None]
+# (distinct word, the word of the unit it is scored in: itself, or the compound it is a part of,
+# earlier appearances of that unit in the scored text) -> P(no tap), None if unknown. The words are
+# identities of `lexicon/words.py`.
+type WordProbability = Callable[[str, str, int], float | None]
 
 
 # A compound is read as the product of its parts' probabilities times this factor. 1.0 is the
@@ -74,7 +75,7 @@ def unit_reading_probability(
         return 0.0
     result = COMPOUND_DISCOUNT if r.parts else 1.0
     for word in words:
-        result *= probability(word, appearance) or 0.0
+        result *= probability(word, r.word, appearance) or 0.0
     return result
 
 

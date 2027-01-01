@@ -90,7 +90,7 @@ def scored_versions(
 ) -> ScoredVersions:
     """Score every version: version k of every paragraph is scored as one text (a paragraph
     with fewer versions lends its last), so each version is costed among neighbours, after
-    `units_before` (the content units within one section's length before the section)."""
+    `units_before` (the content units of the text before the section)."""
     keep = {word.lemma for word in plan.words if word.group in KEEP_GROUPS}
     wanted = keep_words_wanted(plan, source)
     costs: list[list[float]] = [[] for _ in texts]

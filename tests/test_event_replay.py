@@ -16,8 +16,8 @@ from leveler.learner.event_replay import (
     evidence_books,
     observed_word,
     occasions,
+    reading_cells,
     word_emission_counts,
-    word_reading_counts,
 )
 from leveler.learner.observations import FOUR_BUTTON_SCALE
 from leveler.learner.reading_events import ReadingEvent
@@ -133,8 +133,8 @@ def test_reading_evidence_is_counted_per_book_slot_most_recent_book_last():
     assert word_emission_counts(events)["가"][0, EMISSION_INDEX[READING_GROUP, "tap"]] == 2
 
 
-def test_reading_outcomes_are_counted_per_book_slot_and_repeat_count():
-    def read(book, outcome, repeat_count):
+def test_reading_outcomes_are_counted_per_book_slot_repeat_count_and_lasting_count():
+    def read(book, outcome, repeat_count, passed_meetings):
         group = ((READING_GROUP, outcome),)
         return Occasion(
             "가",
@@ -145,20 +145,29 @@ def test_reading_outcomes_are_counted_per_book_slot_and_repeat_count():
             group,
             book=book,
             repeat_count=repeat_count,
+            passed_meetings=passed_meetings,
         )
 
     events = [
         Occasion("가", QUIZ, NOW, NOW, True, (("first", "know"),)),
-        read("old", "tap", 0),
-        read("old", "no_tap", 2),
-        read("new", "check", REPEAT_COUNT_CAP + 5),  # above the cap: read as the cap
+        read("old", "tap", 0, 0),
+        read("old", "no_tap", 2, 7),
+        read("old", "no_tap", 2, 7),
+        read("old", "no_tap", 2, 8),
+        read("new", "check", REPEAT_COUNT_CAP + 5, 40),  # above the cap: read as the cap
     ]
-    counts = word_reading_counts(events, ("old", "new"))["가"]
-    assert counts.shape == (3, REPEAT_COUNT_CAP + 1, 3)
-    assert counts.sum() == 3  # the quiz answer is not a reading outcome
-    assert counts[1, 0, 0] == counts[1, 2, 2] == counts[2, REPEAT_COUNT_CAP, 1] == 1
+    counts = reading_cells(events, ("old", "new"))
+    # (word, book slot, k, u, outcome); the quiz answer is not a reading outcome
+    assert counts == {
+        ("가", 1, 0, 0, 0): 1,
+        ("가", 1, 2, 7, 2): 2,
+        ("가", 1, 2, 8, 2): 1,
+        ("가", 2, REPEAT_COUNT_CAP, 40, 1): 1,
+    }
     with pytest.raises(ValueError, match="no repeat count"):
-        word_reading_counts([read("old", "tap", None)], ("old",))
+        reading_cells([read("old", "tap", None, 0)], ("old",))
+    with pytest.raises(ValueError, match="no count of passed meetings"):
+        reading_cells([read("old", "tap", 0, None)], ("old",))
 
 
 def test_a_check_is_its_own_reading_outcome_between_tap_and_no_tap():

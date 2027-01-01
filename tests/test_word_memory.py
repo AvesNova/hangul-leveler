@@ -121,7 +121,11 @@ def test_a_forecast_is_made_from_the_evidence_of_before_the_sight_alone():
             self.evidence = evidence
             return self
 
-        def reading_outcomes(self, words):
+        def passed_meetings(self, words):
+            return [3 for word in words]
+
+        def reading_outcomes(self, words, passed):
+            assert list(passed) == [3 for word in words]
             return np.zeros((len(words), 3))
 
     learner = Learner()

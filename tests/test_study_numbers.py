@@ -173,7 +173,9 @@ def test_the_numbers_of_every_word_by_the_equations(reader, monkeypatch):
     # the ranking counts the seconds that the rule for the coming days counts, and no others
     assert numbers.teaching.seconds == pytest.approx(unknown * failed + known * passed)
     assert numbers.teaching.seconds == pytest.approx(first_week(numbers.new_card_seconds))
-    outcomes = numbers.learner.reading_outcomes(numbers.words)
+    outcomes = numbers.learner.reading_outcomes(
+        numbers.words, numbers.learner.passed_meetings(numbers.words)
+    )
     assert numbers.read_without_lookup == pytest.approx(1 - outcomes[:, TAP_INDEX])
     # a word that is not in the book any more has only its meetings outside
     assert numbers.teaching_gain[at[SEE]] > 0
@@ -197,6 +199,29 @@ def test_the_numbers_of_every_word_by_the_equations(reader, monkeypatch):
     assert counts == {CHILD: 2, LAUGH: 0}
     with pytest.raises(KeyError):
         study.at("no-such-book", now)
+
+
+def test_a_word_met_and_passed_is_forecast_by_its_meetings(reader):
+    """With a clear lasting credit: for the evidence of the fit and for what came after it."""
+    now = read_first_section(reader) + timedelta(hours=1)
+    fitted = reader.learner()
+    curve = replace(fitted.fit.repeat_curve, lasting=2.0)
+    fitted.fit = replace(fitted.fit, repeat_curve=curve)
+
+    def check(numbers, word, met):
+        learner = numbers.learner
+        assert numbers.fitted is fitted and learner.passed_meetings([word]) == [met]
+        opened = learner.reading_outcomes([word], [met])[0, TAP_INDEX]
+        assert numbers.read_without_lookup[numbers.number(word)] == pytest.approx(1 - opened)
+        assert opened < 0.9 * learner.reading_outcomes([word], [0])[0, TAP_INDEX]
+
+    study = StudyNumbers(reader)
+    check(study.at(REWRITE, now), CHILD, 1)
+    add_reading(reader, 1, now)
+    later = study.at(REWRITE, now + timedelta(hours=1))
+    assert later.learner is not fitted
+    check(later, CHILD, 2)
+    check(later, LAUGH, 1)
 
 
 def test_a_word_with_a_card_has_its_recall_and_a_review(reader):

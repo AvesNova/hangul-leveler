@@ -1,10 +1,11 @@
 """The vocabulary plan: which hard words of a section code keeps, introduces or leaves to the
 rewriter, with a made-up learner model."""
 
+from fractions import Fraction
 from math import exp
 from types import SimpleNamespace
 
-from leveler.rewrite.difficulty import Band, Budget, SectionScorer
+from leveler.rewrite.difficulty import NOT_READ, Band, Budget, SectionScorer
 from leveler.rewrite.plan import (
     BOOK,
     FREE,
@@ -32,7 +33,7 @@ def _settings(**changes) -> PlanSettings:
     return PlanSettings(**{"book_word_rate": float("inf"), "keep_scale_eojeol": 100.0, **changes})
 
 
-def _scorer() -> SectionScorer:
+def _scorer(read_share=lambda section: NOT_READ) -> SectionScorer:
     """Every eojeol is one content unit whose lemma is the eojeol itself."""
 
     def analyse(paragraphs):
@@ -63,7 +64,7 @@ def _scorer() -> SectionScorer:
             seen[lemma] = seen.get(lemma, 0) + 1
         return no_tap
 
-    return SectionScorer(analyse, forecast_reading)
+    return SectionScorer(analyse, forecast_reading, read_share)
 
 
 def _plans(settings: PlanSettings):
@@ -176,6 +177,24 @@ def test_a_section_is_planned_after_the_text_before_it_as_written_or_planned():
     # planned (its kept words, where its source has them)
     assert placed(next_chapter)[:4] == [(lemma, at - 10) for lemma, at in placed(second)]
     assert len(next_chapter.units_before) > 4
+
+
+def test_a_section_read_already_is_planned_on_and_scored_after_as_read():
+    sections = [Section(0, "one", 1, 2, (FIRST,)), Section(0, "one", 2, 2, (SECOND,))]
+    chapters = [Chapter("one", [FIRST, SECOND], ())]
+    shares = {sections[0].id: Fraction(1), sections[1].id: Fraction(1, 2)}
+    scorer, scored = _scorer(shares.__getitem__), []
+    forecast = scorer.forecast_reading
+    scorer.forecast_reading = lambda before, units: scored.append(units) or forecast(before, units)
+    # the first as written, in as many eojeol
+    _, second = plan_sections(
+        scorer, BookWords(scorer, chapters), sections, {sections[0].id: [FIRST]}
+    )
+    assert [[unit.read for unit in units] for units in scored] == [
+        [True] * 10,
+        [True] * 5 + [False] * 5,
+    ]
+    assert second.units_before and all(unit.read for unit in second.units_before)
 
 
 def test_a_word_that_recurs_only_far_ahead_is_not_introduced():

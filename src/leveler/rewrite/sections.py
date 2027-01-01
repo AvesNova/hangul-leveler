@@ -2,7 +2,7 @@
 inside a scene, at the paragraph breaks that are the best places to stop.
 
 A section is the unit the rewriter writes (one reader chapter in the rewritten book); it is
-scored after one section's length of the text before it (`learner/repeat_curve.py`). A
+scored after the text before it (`learner/repeat_curve.py`). A
 scene break (a paragraph of separators only, such as `☆ ☆ ☆` or `*`) always ends a section,
 unless it would leave a stretch shorter than
 `SHORT_SCENE` (an epigraph): that joins its neighbour. The marker itself is left out. Inside

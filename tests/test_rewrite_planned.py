@@ -9,7 +9,7 @@ import pytest
 
 from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget as SpendCeiling
-from leveler.rewrite.difficulty import AT_LEVEL, Band, Budget, SectionScorer
+from leveler.rewrite.difficulty import AT_LEVEL, NOT_READ, Band, Budget, SectionScorer
 from leveler.rewrite.level import reader_level
 from leveler.rewrite.loop import Context, rewrite_section
 from leveler.rewrite.paid import reusing_paid_work
@@ -95,7 +95,7 @@ def _scorer() -> SectionScorer:
             seen[lemma] = seen.get(lemma, 0) + 1
         return no_tap
 
-    return SectionScorer(analyse, forecast_reading)
+    return SectionScorer(analyse, forecast_reading, lambda section: NOT_READ)
 
 
 EASY_FACT = {
@@ -514,7 +514,7 @@ def test_the_check_and_acceptance_score_a_later_section_after_the_earlier_ones_a
         None, lambda records: None, lambda message: None,
     )  # fmt: skip
     assert second["paragraphs"] == [EASED]
-    units_before = scorer.units_before([first["paragraphs"]])
+    units_before = scorer.units_before([(sections[0].id, first["paragraphs"])])
     assert first["plan"]["units_before"] == 0
     assert second["plan"]["units_before"] == len(units_before)
     # the plan's check and the attempt's own difficulty: one number for each attempt

@@ -13,8 +13,8 @@ the section's vocabulary plan (plan.py).
                word left in because the rewriter found no other way is on the page for another
                reason than one the plan introduced
 
-The check, the attempts' own difficulty and the reader all score the section after one
-section's length of the text before it (`units_before`, `SectionScorer.units_before`).
+The check, the attempts' own difficulty and the reader all score the section after the
+text before it (`units_before`, `SectionScorer.units_before`).
 """
 
 from __future__ import annotations
@@ -157,7 +157,7 @@ def check_plan(
     budget: Budget,
 ) -> PlanCheck:
     """The plan's check of `paragraphs`, the retelling of `source_paragraphs`, scored after
-    `units_before` (the content units within one section's length before the section,
+    `units_before` (the content units of the text before the section,
     `SectionScorer.units_before`)."""
     difficulty = scorer.difficulty(paragraphs, units_before)
     keep = {word.lemma for word in plan.words if word.group in KEEP_GROUPS}

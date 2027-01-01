@@ -2,7 +2,7 @@
 three ways (tap, check, no tap); the budget counts gloss openings; cached fits of an older
 model version are refitted."""
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -10,9 +10,16 @@ import numpy as np
 import pytest
 
 from leveler.learner import current_strength
-from leveler.learner.current_strength import CachedStaticFits, fit_identity, fit_strength_learner
+from leveler.learner.current_strength import (
+    FORECAST_MODEL,
+    MODEL_VERSION,
+    CachedStaticFits,
+    fit_identity,
+    fit_strength_learner,
+)
 from leveler.learner.event_replay import (
     EMISSION_INDEX,
+    GLOSSED_USE,
     QUIZ,
     READING,
     READING_GROUP,
@@ -21,8 +28,9 @@ from leveler.learner.event_replay import (
     word_emission_counts,
 )
 from leveler.learner.features import WordFeatureSource
+from leveler.learner.repeat_curve import RepeatCurve
 from leveler.learner.strength_models import StrengthModel
-from leveler.rewrite.difficulty import SectionScorer
+from leveler.rewrite.difficulty import NOT_READ, SectionScorer
 from leveler.text import tags
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.lexicon.words import spelled
@@ -43,13 +51,24 @@ def test_reading_forecasts_use_the_book_offset_and_the_latest_book_for_a_new_one
             group = ((READING_GROUP, outcome),)
             events.append(
                 Occasion(
-                    word, READING, at, at, outcome == "no_tap", group, book=book, repeat_count=0
+                    word,
+                    READING,
+                    at,
+                    at,
+                    outcome == "no_tap",
+                    group,
+                    book=book,
+                    repeat_count=0,
+                    passed_meetings=0,
+                    place=(0, 2 * index),
                 )
             )
     learner = fit_strength_learner(WordFeatureSource(lexicon, {}), events)
     assert learner.books == ("hard", "easy")
     assert [learner.book_slot(b) for b in ("hard", "easy", "unread", None)] == [1, 2, 2, 2]
-    hard, easy, unread = (learner.reading(words, book=b).mean() for b in ("hard", "easy", "new"))
+    hard, easy, unread = (
+        learner.reading(words, [0] * len(words), book=b).mean() for b in ("hard", "easy", "new")
+    )
     assert easy > hard  # more no-tap in the book read with fewer taps
     assert unread == easy
 
@@ -68,7 +87,16 @@ def reading_events(lemmas, book="book"):
             group = ((READING_GROUP, outcome),)
             events.append(
                 Occasion(
-                    word, READING, at, at, outcome == "no_tap", group, book=book, repeat_count=time
+                    word,
+                    READING,
+                    at,
+                    at,
+                    outcome == "no_tap",
+                    group,
+                    book=book,
+                    repeat_count=time,
+                    passed_meetings=time if outcome == "no_tap" else 0,
+                    place=(0, 2 * time),
                 )
             )
     return events
@@ -101,11 +129,17 @@ def test_the_budget_counts_gloss_openings_lookups_plus_checks(lexicon):
         return analysed
 
     scorer = SectionScorer(
-        analyse, lambda before, units: learner.forecast_reading(before, units, "book")
+        analyse,
+        lambda before, units: learner.forecast_reading(before, units, "book"),
+        lambda section: NOT_READ,
     )
     text = [words[0], words[12], words[25], words[0]]  # the last is a repeat (k = 1)
     difficulty = scorer.difficulty([" ".join(text)], ())
-    outcomes = learner.reading_outcomes([spelled(lemma) for lemma in text], [0, 0, 0, 1], "book")
+    distinct = [spelled(lemma) for lemma in text]
+    # met six times already; the repeat comes after one more meeting, which counts as passed
+    passed = learner.passed_meetings(distinct)
+    passed[3] += 1
+    outcomes = learner.reading_outcomes(distinct, passed, [0, 0, 0, 1], "book")
     np.testing.assert_allclose(outcomes.sum(axis=1), 1.0)
     assert (outcomes[:, 1] > 0.02).all()  # checks are a real share of the forecast
     gloss_openings = outcomes[:, 0] + outcomes[:, 1]
@@ -114,7 +148,7 @@ def test_the_budget_counts_gloss_openings_lookups_plus_checks(lexicon):
     assert [word.tap for word in difficulty.words] == pytest.approx(gloss_openings.tolist())
     # the unit forecast splits the same total into lookups and checks
     units = [unit.resolved for unit in analyse([" ".join(text)])[0]]
-    np.testing.assert_allclose(learner.unit_outcomes(units, [0, 0, 0, 1], "book"), outcomes)
+    np.testing.assert_allclose(learner.unit_outcomes(units, [0, 0, 0, 1], passed, "book"), outcomes)
 
 
 def test_a_cached_fit_of_an_older_model_version_is_refitted(lexicon, tmp_path, monkeypatch):
@@ -147,6 +181,42 @@ def test_a_cached_fit_of_an_older_model_version_is_refitted(lexicon, tmp_path, m
     assert (len(fitted), stored) == (2, {new_key})  # refitted; the stale fit is dropped
 
 
+def test_the_version_was_raised_for_the_terms_of_the_model():
+    """A change of the reading scale's terms is a new version: cached fits are made again, and
+    page views and retold sections name what forecast them. Change both here together."""
+    terms = tuple(field.name for field in fields(RepeatCurve))
+    assert (MODEL_VERSION, terms) == (11, ("shift", "lasting", "decay"))
+    assert FORECAST_MODEL == "shared_continuous_strength_v11"
+
+
+def test_a_word_of_a_text_is_scored_after_the_meetings_of_the_log(lexicon):
+    lemmas = sorted(lexicon.by_lemma)[:12]
+    learner = fit_strength_learner(WordFeatureSource(lexicon, {}), reading_events(lemmas))
+    curve = replace(learner.fit.repeat_curve, lasting=1.0)
+    learner.fit = replace(learner.fit, repeat_curve=curve)
+    word = spelled(lemmas[-1])
+    (met,) = learner.passed_meetings([word])
+    assert met >= 5  # mostly left alone
+    for appearance in (0, 2):
+        (expected,) = learner.reading([word], [met + appearance], [appearance])
+        (without,) = learner.reading([word], [appearance], [appearance])
+        assert learner.word_reading(word, word, appearance) == expected > without
+
+
+def test_a_meeting_without_an_outcome_changes_what_is_believed(lexicon):
+    """A use shown with its English is no evidence of strength but is a meeting passed."""
+    lemmas = sorted(lexicon.by_lemma)[:12]
+    events = reading_events(lemmas)
+    learner = fit_strength_learner(WordFeatureSource(lexicon, {}), events)
+    assert learner.with_evidence(events, learner.count_readings(events)) is learner
+    word, at = spelled(lemmas[3]), NOW + timedelta(hours=1)
+    glossed = Occasion(word, READING, at, at, None, (GLOSSED_USE,), book="book", place=(1, 0))
+    after = learner.with_evidence(events, learner.count_readings([*events, glossed]))
+    assert learner.words_believed_otherwise(after) == [word]
+    again = learner.with_evidence(events, learner.count_readings([*events, glossed, glossed]))
+    assert len({learner.fingerprint, after.fingerprint, again.fingerprint}) == 3
+
+
 def test_two_words_of_one_spelling_keep_their_evidence_apart():
     """Homonyms are two words of the model: each has its own evidence row and forecast, while
     the frequency rank, counted per spelling, is shared."""
@@ -162,7 +232,16 @@ def test_two_words_of_one_spelling_keep_their_evidence_apart():
         at = NOW + timedelta(minutes=minutes)
         group = ((READING_GROUP, outcome),)
         return Occasion(
-            word, READING, at, at, outcome == "no_tap", group, book="book", repeat_count=0
+            word,
+            READING,
+            at,
+            at,
+            outcome == "no_tap",
+            group,
+            book="book",
+            repeat_count=0,
+            passed_meetings=0,
+            place=(0, 2 * minutes),
         )
 
     # two answers about the spelling 눈: a card of "snow" missed, and the spelling shown alone
@@ -188,5 +267,5 @@ def test_two_words_of_one_spelling_keep_their_evidence_apart():
     learner = fit_strength_learner(source, events)
     assert set(learner.rows) == set(counts) and learner.rows[eye] != learner.rows[snow]
     assert learner.quiz_count == 2
-    no_tap_eye, no_tap_snow = learner.reading([eye, snow], book="book")
+    no_tap_eye, no_tap_snow = learner.reading([eye, snow], [0, 0], book="book")
     assert no_tap_eye > no_tap_snow  # the same spelling and rank: only the evidence differs

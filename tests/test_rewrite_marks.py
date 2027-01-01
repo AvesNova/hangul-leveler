@@ -33,7 +33,7 @@ def _scorer(analysed_as_two=()):
     words in `analysed_as_two`, which are two units each."""
     from types import SimpleNamespace
 
-    from leveler.rewrite.difficulty import SectionScorer
+    from leveler.rewrite.difficulty import NOT_READ, SectionScorer
     from leveler.text import tags
 
     def unit(start, word):
@@ -57,7 +57,9 @@ def _scorer(analysed_as_two=()):
             result.append(units)
         return result
 
-    return SectionScorer(analyse, lambda before, units: [0.4] * len(units))
+    return SectionScorer(
+        analyse, lambda before, units: [0.4] * len(units), lambda section: NOT_READ
+    )
 
 
 def test_a_glossed_word_counts_its_full_tap_chance_and_the_english_none():

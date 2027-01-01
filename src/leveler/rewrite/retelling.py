@@ -103,7 +103,7 @@ class Workshop:
     facts: list[Question]
     source: Difficulty
     arm: PlanArm
-    # the content units within one section's length before the section:
+    # the content units of the text before the section, as its forecasts count them:
     # every score of the section is taken after them (SectionScorer.text_units)
     units_before: tuple[PlacedUnit, ...]
     # one rewriter call: the request, after the cached book and section; returns the reply

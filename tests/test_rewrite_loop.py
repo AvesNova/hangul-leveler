@@ -10,7 +10,7 @@ from call_logs import logged_calls
 from leveler.books.glossary.calls import Budget as SpendCeiling
 from leveler.books.rewritten import rewrite_source
 from leveler.rewrite.attempt import apply_changes, paragraphs_of
-from leveler.rewrite.difficulty import Band, Budget, SectionScorer, WindowCap
+from leveler.rewrite.difficulty import NOT_READ, Band, Budget, SectionScorer, WindowCap
 from leveler.rewrite.loop import Context, rewrite_section
 from leveler.rewrite.made_by import MadeBy
 from leveler.rewrite.plan import PlanSettings, SectionPlan
@@ -62,6 +62,7 @@ def _scorer() -> SectionScorer:
     return SectionScorer(
         analyse,
         lambda before, units: [0.1 if u.unit.lemma == "어려운" else 1.0 for u in units],
+        lambda section: NOT_READ,
     )
 
 

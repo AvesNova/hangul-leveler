@@ -11,6 +11,7 @@ import pytest
 from leveler import paths
 from leveler.app.settings import AppSettings
 from leveler.errors import Refusal
+from leveler.learner.lasting_count import TextRead
 from leveler.rewrite.library import Library
 from leveler.rewrite.made_by import NOT_RECORDED, check_same_settings
 from leveler.rewrite.plan import PlanSettings
@@ -114,6 +115,7 @@ class Fit:
 
     def __init__(self, number: int):
         self.number, self.fingerprint = number, f"fit {number}"
+        self.read = TextRead({}, {})
 
     def forecast_reading(self, before, units, book):
         return [self.number] * len(units)
@@ -121,7 +123,11 @@ class Fit:
     def words_of_spellings(self, spellings):
         return spellings
 
-    def reading(self, words, before, book):
+    def passed_meetings(self, words):
+        return [self.number + len(word) for word in words]
+
+    def reading(self, words, passed, book):
+        assert passed == self.passed_meetings(words)  # as of now, by this fit
         return np.full(len(words), self.number)
 
 
@@ -137,7 +143,7 @@ def test_a_command_scores_with_one_fit_and_names_that_one(tmp_path):
     library = _library(tmp_path, lambda: Fit(next(numbers)))
     book = tmp_path / "books" / "story" / "book.md"
     for _ in range(2):
-        assert library.scorer(book).forecast_reading((), ["a unit"]) == [5]
+        assert library.scorer(book, []).forecast_reading((), ["a unit"]) == [5]
         assert library.tap_chances(book)(["학교"]) == [1 - 5]
         assert library.learner_fingerprint() == "fit 5"
     with pytest.raises(Refusal):

@@ -1,11 +1,11 @@
-# Learner models: evidence, the choice for the quiz answers, the repeat terms
+# Learner models: evidence, the choice for the quiz answers, the terms for earlier uses
 
 Two learner models are in use ([SPEC §3](SPEC.md#3-learner-model) describes both). The
 three-class model reads the quiz answers alone and serves the results page and
 `leveler learner check`. The continuous strength model reads the quiz answers and the reading
 together and serves the reader, the scorer, the retelling, the general quiz's draw and the study
 blocks. This document lists the evidence, says why the quiz answers are read with three classes, and
-explains the repeat terms of the strength model.
+explains the terms of the strength model for a word's earlier uses.
 
 ## 1. Evidence
 
@@ -49,20 +49,49 @@ its first occasion that showed the meaning (its first tap came before the reveal
 right after); later occasions stay in the log untouched (`occasions.fittable_observations`,
 SPEC §3).
 
-## 4. The repeat count and the repeat terms (joint fit, 2026-12-19)
+## 4. Earlier uses: the repeat count and the lasting count (joint fit)
 
 For an occurrence m, k is the number of uses of the same word within one section's length of
 text before m (`REPEAT_WINDOW_EOJEOL` = 750 eojeol, the retelling's configured section size, the
 same for every book), read or not, section and chapter breaks ignored
 (`repeat_curve.repeat_counts`, the one count of the fit, the rewrite loop and the reader); counts
 above `REPEAT_COUNT_CAP` read as the cap. A use read a page ago still helps, so the window counts
-read uses as well as unread ones. Every reading outcome is read at its own k:
+read uses as well as unread ones.
 
-    logit P(no tap at m | s) = (a + δ_book) + shift · log(1 + k) + b · (1 + k)^decay · s
+u, the lasting count, is the number of earlier meetings of the word, in any book and at any
+distance, that passed without an opening (neither a lookup nor a "just checking"). It has no cap and
+does not fade. Every reading outcome is read at its own k and u:
 
-and shift and decay are parameters of the static model, fitted with the thresholds, offsets,
-slope and lexical coefficients on one likelihood (`learner/strength_models.py`). The penalty
-pulls shift and decay to 0; `(1 + k)^decay` keeps the slope's sign.
+    logit P(no tap at m | s) = (a + δ_book) + shift · log(1 + k) + h · log(1 + u)
+                                            + b · (1 + k)^decay · s
+
+and shift, h (`RepeatCurve.lasting`) and decay are parameters of the static model, fitted with the
+thresholds, offsets, slope and lexical coefficients on one likelihood
+(`learner/strength_models.py`). The penalty pulls all three to 0; `(1 + k)^decay` keeps the slope's
+sign. k says what was used a moment ago, u what was learnt by reading: without u, every new
+section starts a word again as if its meetings in the sections before had left nothing, and the
+forecast of a long book stays too high.
+
+What u counts (`learner/lasting_count.py`, the one count of the fit and of every forecast):
+
+- a meeting counts as opened only once that is known: an outcome of the log is read at the count as
+  of when its page was shown, when the page's own outcomes, and openings that became known only
+  later, were not known. Until then the meeting counts as passed;
+- a use shown with an inline English gloss counts as passed: nothing was opened;
+- text not read yet: u = the meetings passed in all text read so far + the uses in the text
+  between the last place read before m and m, each counted as passed. Unread text that lies before
+  the last place read was skipped and counts for nothing, and a use that was read is in the
+  first number only, so no use counts twice. What was read comes from the same evidence the
+  learner was fitted on (`TextRead`), by book, chapter and page group. The reader and the rewrite loop
+  hand the units before a section, each marked read or not, to one function
+  (`StrengthLearner.forecast_reading`); the retelling knows how much of a section was read by its place
+  in the source, which the writer's records give for each section of the retold book, so the chapters
+  may be cut in any way (`Library.read_shares`);
+- a word asked about on its own, outside any text: u as of now, k = 0;
+- a compound is read from its parts' strengths at the counts of the compound itself.
+
+Both counts are required wherever a reading forecast is computed: leaving u out is an error, not
+"never met".
 
 Why one likelihood: a book is mostly repeats, and repeats are mostly not tapped. Fitting the static
 model as if every reading outcome were a first meeting would move the book offset and the word prior
@@ -70,20 +99,30 @@ toward "easy". In the joint fit a repeat is never read as a first meeting, and a
 (decay < 0) says less about the word's strength than one at a first meeting, so ten untapped repeats
 of a word do not count as ten independent proofs that it is known.
 
+The lasting credit works the same way, and across sections. A word's own untapped meetings do two
+things: as evidence they raise its strength s, and as a count they raise the forecast directly
+through h. These are not the same proof counted twice, because both are in the one likelihood: a
+no-tap at a high u was already likely by h · log(1 + u), whatever s, so it moves s less than a no-tap
+at a first meeting does. What h picks up is the part of "met before, so not opened" that holds for
+all words alike; what is left to s is how a word differs from that.
+
 Fit (`learner/rolling_origin.py`): the reading evidence is the book texts in reading order
-(`reading_occasions`), which give each outcome its k. The app fits once on all evidence; the
+(`reading_occasions`), which give each outcome its k and u. The app fits once on all evidence; the
 check (`leveler learner pages`) replays the log: every page turn is a present, the static model
 is fitted only on evidence known before it (each fit warm-started from the previous one, fits
 cached on disk by their design), and each later occurrence up to `SECTIONS_AHEAD` sections
-ahead is forecast at its k by the fit made before the present.
+ahead is forecast at its k, and at its u as of the present, by the fit made before the present.
 
 The search is Newton's method within the slope bounds (`learner/bounded_newton.py`): with under a
 hundred parameters the exact Hessian (`learner/strength_likelihood.py`, which has the maths) is
 affordable, and a warm start is done in about four evaluations. It ends within about 1e-5
 posterior standard deviations of the optimum.
 
-Assumptions that could be wrong: k knows distance only through the window's hard edge and does
-not know time; the reader's text in the replay is the pages read (a chapter as long as the
-furthest page group read in it), so text skipped is not counted; repeats of one word in one
-book are independent given its strength (no within-book learning or forgetting beyond what k
-carries).
+Assumptions that could be wrong: k knows distance only through the window's hard edge and does not
+know time; u never fades, so a word passed once a year ago counts like one passed last week; a
+meeting without an opening counts as a pass even if the word was not noticed or was guessed wrong; h
+is one number for all words; a use ahead counts as passed although some will be opened, which makes
+forecasts far ahead a little too easy; the reader's text in the replay is the pages read (a chapter
+as long as the furthest page group read in it), so text skipped is not counted; repeats of one word
+in one book are independent given its strength (no within-book learning or forgetting beyond what k
+and u carry).

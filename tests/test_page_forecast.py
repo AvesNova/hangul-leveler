@@ -196,12 +196,15 @@ def test_a_page_is_forecast_from_evidence_known_before_it_was_shown(lexicon):
         ]
     )
     assert by_present[1][0] == (words[2], 1)  # page 0 is read: it counts all the same
+    # no word opened is met again here, so the lasting count is the repeat count
+    assert fits.passed == fits.counts
+    assert all(o.passed_meetings == o.repeat_count for o in all_occasions if o.channel == READING)
     # causal: each present's pairs are forecast by the fit made on the evidence before it
     forecasts = causal_forecasts(fits)
     last = fits.presents[-1]
     known = [o for o in all_occasions if o.available_at < last.at]
     expected = fit_strength_learner(WordFeatureSource(lexicon, {}), known).unit_outcomes(
-        [spelled(words[2])], [2], BOOK
+        [spelled(words[2])], [2], [2], BOOK
     )
     final = next(f for f in forecasts if f.present == last and f.occurrence.unit.lemma == words[2])
     assert final.tap == pytest.approx(expected[0, 0], abs=1e-4)

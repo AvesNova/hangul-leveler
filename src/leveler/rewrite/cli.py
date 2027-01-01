@@ -158,6 +158,8 @@ def _section_sizes(args: argparse.Namespace):
 
 
 def _sections(args: argparse.Namespace) -> None:
+    from leveler.learner.repeat_curve import units_before
+
     from .difficulty import Budget
     from .library import Library
     from .run import SECTIONS_FILE, read_records
@@ -166,7 +168,7 @@ def _sections(args: argparse.Namespace) -> None:
     path, chapters, chosen = _chosen_chapters(args, library)
     finished = read_records(args.continue_from / SECTIONS_FILE) if args.continue_from else {}
     sections = cut_sections(path, chapters, chosen, finished, _section_sizes(args))
-    scorer = library.scorer(path)
+    scorer = library.scorer(path, sections)
     budget = Budget()
     print(
         f"target: {budget.target.low:g}-{budget.target.high:g} expected taps per 100 eojeol; "
@@ -174,7 +176,8 @@ def _sections(args: argparse.Namespace) -> None:
         + " (an expected tap is an expected gloss opening: a lookup or a check)"
     )
     # the source as it is, read from the start of the chosen chapters
-    for index, section in enumerate(sections):
+    as_scored = []
+    for section in sections:
         if section.number == 1:
             total = sum(s.eojeol for s in sections if s.chapter == section.chapter)
             print(
@@ -182,8 +185,10 @@ def _sections(args: argparse.Namespace) -> None:
                 f"{section.count} sections"
             )
         section_scorer = scorer.for_chapter(section.chapter)
-        before = section_scorer.units_before([earlier.paragraphs for earlier in sections[:index]])
-        difficulty = section_scorer.difficulty(section.paragraphs, before)
+        read = scorer.read_share(section.id)
+        before = units_before(reversed(as_scored))
+        difficulty = section_scorer.difficulty(section.paragraphs, before, read)
+        as_scored.append(section_scorer.text_units(section.paragraphs, read))
         windows = ", ".join(
             f"max {difficulty.window_max(c.eojeol):.2f}/{c.eojeol} "
             f"({len(difficulty.dense_spots(c))} over)"
@@ -240,7 +245,7 @@ def _plan(args: argparse.Namespace) -> None:
     library = Library(library_settings(args))
     path, chapters, chosen = _chosen_chapters(args, library)
     sections = cut_sections(path, chapters, chosen, {}, _section_sizes(args))
-    scorer = library.scorer(path)
+    scorer = library.scorer(path, sections)
     settings = _plan_settings(args)
     plans = plan_sections(
         scorer,
@@ -335,7 +340,6 @@ def _run(args: argparse.Namespace) -> None:
     sizes = _section_sizes(args)
     roles = _roles(args, *LOOP_ROLES)
     budget = Budget()
-    scorer = library.scorer(path)
     run_dir = args.run_dir or (
         library.settings.private_repo
         / "rewrites"
@@ -373,6 +377,7 @@ def _run(args: argparse.Namespace) -> None:
         print(f"  continued {copied} finished sections from {args.continue_from}", file=sys.stderr)
     finished = read_records(run_dir / SECTIONS_FILE)
     sections = cut_sections(path, chapters, chosen, finished, sizes)
+    scorer = library.scorer(path, sections)
     part = parts.RETELLING if args.publish else parts.EXPERIMENT  # only the reading run publishes
     calls = Calls(
         roles, run_dir, SpendCeiling(args.max_cost), booking=_booking(args, args.book, part)

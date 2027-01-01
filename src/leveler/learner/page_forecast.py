@@ -2,9 +2,9 @@
 
 Every view that read text for the first time is forecast at the moment it was shown, by the
 rolling-origin replay (`rolling_origin.py`): the static model refitted on the quiz answers and
-reading outcomes known before the page was shown (each reading outcome at its own repeat count),
-and each occurrence's repeat count over one section's length of text before it
-(`repeat_curve.repeat_counts`). The page's stored
+reading outcomes known before the page was shown (each reading outcome at its own counts of earlier
+uses), and each occurrence's repeat count over one section's length of text before it
+(`repeat_curve.repeat_counts`) and lasting count (`lasting_count.passed_counts`). The page's stored
 text is re-resolved with the current analysis and each content occurrence is scored the way the
 reader and the rewriter score it (`StrengthLearner.unit_outcomes`: a compound is the product of
 its parts, an unmatched word counts as unknown). The forecast is three-way: P(tap) (looked up),
@@ -129,6 +129,7 @@ def forecast_pages(
         in_sample_outcomes = in_sample.unit_outcomes(
             [f.occurrence.unit.resolved or f.occurrence.unit.word for f in forecasts],
             [f.repeat_count for f in forecasts],
+            [f.passed_meetings for f in forecasts],
             book,
         )
         occurrences = []

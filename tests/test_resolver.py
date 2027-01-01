@@ -67,11 +67,11 @@ def test_compound_is_the_product_of_its_parts():
     assert (r.word, r.part_words) == (spelled("전학생"), (spelled("전"), spelled("학생")))
     probabilities = {spelled("전"): 0.9, spelled("학생"): 0.5}
     assert (
-        unit_reading_probability(r, lambda word, _: probabilities.get(word))
+        unit_reading_probability(r, lambda word, *_: probabilities.get(word))
         == COMPOUND_DISCOUNT * 0.9 * 0.5
     )
     assert (
-        unit_reading_probability(r, lambda word, _: {spelled("전"): 0.9}.get(word)) == 0.0
+        unit_reading_probability(r, lambda word, *_: {spelled("전"): 0.9}.get(word)) == 0.0
     )  # an unknown part: unknown
 
 

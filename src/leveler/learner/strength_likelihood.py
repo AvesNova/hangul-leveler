@@ -15,7 +15,7 @@ p(w, n) = exp(l(w, n) - L(w)) the word's posterior over the nodes
 (Louis 1982). The lexical coefficients enter l only through mean(w), so everything is summed first
 over the nodes, per word, in the word's mean and the readout parameters, and only then multiplied
 by the lexical design. A word enters the arithmetic only where it has evidence: in the quiz groups
-it was answered in and the (book, k) cells it was read in.
+it was answered in and the (book, k, u) cells it was read in.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from leveler.learner.event_replay import (
     READING_GROUP,
     second_tap_group,
 )
+from leveler.learner.reading_counts import ReadingCounts
 from leveler.learner.repeat_curve import REGULARIZATION
 
 # Each conditional group has a reference slope of zero. For the first response, the
@@ -72,26 +73,35 @@ QUIZ_GROUP_SLICES = tuple(
 
 
 class ReadingCells(NamedTuple):
-    """The (word, slot, k) cells of some evidence that have reading outcomes."""
+    """The cells of some reading outcomes (`ReadingCounts`) as the likelihood uses them."""
 
     word: np.ndarray  # (cells,) row of the word
     slot: np.ndarray  # (cells,)
     log_repeats: np.ndarray  # (cells,) log(1 + k)
+    log_passed: np.ndarray  # (cells,) log(1 + u)
     counts: np.ndarray  # (cells, outcomes)
     to_words: csr_matrix  # (words, cells): sums cell rows into word rows
 
     @classmethod
-    def of(cls, reading: np.ndarray) -> ReadingCells:
-        word, slot, repeats = np.nonzero(reading.sum(axis=-1))
+    def of(cls, reading: ReadingCounts) -> ReadingCells:
+        cells = len(reading)
         to_words = csr_matrix(
-            (np.ones(len(word)), (word, np.arange(len(word)))), shape=(len(reading), len(word))
+            (np.ones(cells), (reading.word, np.arange(cells))), shape=(reading.words, cells)
         )
-        return cls(word, slot, np.log1p(repeats), reading[word, slot, repeats], to_words)
+        return cls(
+            reading.word,
+            reading.slot,
+            np.log1p(reading.repeats),
+            np.log1p(reading.passed),
+            reading.outcomes,
+            to_words,
+        )
 
 
 class ParameterLayout(NamedTuple):
     """Where each parameter of the fit is: the lexical coefficients, then the readout parameters
-    (an intercept per emission, the slopes of `SLOPE_INDEX`, the book offsets, shift, decay)."""
+    (an intercept per emission, the slopes of `SLOPE_INDEX`, the book offsets, shift, lasting,
+    decay)."""
 
     columns: int  # lexical coefficients
     books: int
@@ -113,12 +123,16 @@ class ParameterLayout(NamedTuple):
         return self.offsets.stop
 
     @property
-    def decay(self) -> int:
+    def lasting(self) -> int:
         return self.offsets.stop + 1
 
     @property
-    def size(self) -> int:
+    def decay(self) -> int:
         return self.offsets.stop + 2
+
+    @property
+    def size(self) -> int:
+        return self.offsets.stop + 3
 
 
 class _WordSums:
@@ -230,12 +244,14 @@ class _Reading:
         slopes = len(EMISSIONS)
         offsets = slopes + len(SLOPE_INDEX)
         self.slope = slopes + SLOPE_INDEX.index(READ_NO_TAP)
-        self.decay = offsets + books + 1
+        self.decay = offsets + books + 2
         # The parameters of v's fixed part, and d v / d each: (cells, parameters). Slot 0 has no
         # offset.
-        self.fixed = np.r_[READ_NO_TAP, offsets : offsets + books, offsets + books]
+        self.fixed = np.r_[READ_NO_TAP, offsets : offsets + books + 2]
         in_book = cells.slot[:, None] == np.arange(1, books + 1)
-        self.by_fixed = np.column_stack((np.ones(number), in_book, cells.log_repeats))
+        self.by_fixed = np.column_stack(
+            (np.ones(number), in_book, cells.log_repeats, cells.log_passed)
+        )
 
     @cached_property
     def fixed_to_words(self) -> csr_matrix:
@@ -366,12 +382,12 @@ def _add_both_ways(
 
 
 class EvidenceLikelihood:
-    """The likelihood of one body of evidence. `quiz` and `reading` are those of `Evidence`, as
-    floats, `books` the number of books the model has an offset for, `log_weights` the log prior
+    """The likelihood of one body of evidence. `quiz` and `reading` are those of `Evidence`, `quiz`
+    as floats, `books` the number of books the model has an offset for, `log_weights` the log prior
     weight of each strength node."""
 
     def __init__(
-        self, quiz: np.ndarray, reading: np.ndarray, books: int, log_weights: np.ndarray
+        self, quiz: np.ndarray, reading: ReadingCounts, books: int, log_weights: np.ndarray
     ) -> None:
         self.log_weights = log_weights
         groups = [_QuizGroup(quiz, emissions) for emissions in QUIZ_GROUP_SLICES]
@@ -416,11 +432,11 @@ class StrengthObjective:
         self,
         lexical: np.ndarray,
         quiz: np.ndarray,
-        reading: np.ndarray,
+        reading: ReadingCounts,
         nodes: np.ndarray,
         log_weights: np.ndarray,
     ) -> None:
-        books = reading.shape[1] - 1  # slot 0 has no book
+        books = reading.slots - 1  # slot 0 has no book
         self.layout = ParameterLayout(lexical.shape[1], books)
         self.lexical = lexical
         self.nodes = nodes

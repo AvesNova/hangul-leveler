@@ -59,7 +59,7 @@ TEXT = _text(
 def test_repeats_are_scored_at_their_appearance_but_types_at_the_first():
     # 사료 appears 3 times: P(no tap) 0.2, then 0.6, then 0.8 (a learner who learns from repeats)
     text = _text(*[("사료", "NOUN", "content")] * 3)
-    s = score(text, lambda lemma, appearance: (0.2, 0.6, 0.8)[appearance])
+    s = score(text, lambda word, unit_word, appearance: (0.2, 0.6, 0.8)[appearance])
     assert s.known_tokens == pytest.approx(1.6)
     assert s.expected_lookups == pytest.approx(1.4)
     assert s.known_types == pytest.approx(0.2)
@@ -151,11 +151,11 @@ def test_an_unmatched_hangul_word_is_scored_as_its_own_lemma_and_other_scripts_a
     stay unknown."""
     unmatched = _group(("뷁뷁", "NNG"))
     assert (unmatched.match, scored_words(unmatched)) == ("none", [spelled("뷁뷁")])
-    assert unit_reading_probability(unmatched, lambda lemma, appearance: 0.4) == 0.4
+    assert unit_reading_probability(unmatched, lambda word, unit_word, appearance: 0.4) == 0.4
     partial = _group(("불", "XPN"), ("확정", "NNG"), ("성", "XSN"))
     for unit in (_group(("Kafka", "SL")), _group(("學", "SH")), partial):
         assert scored_words(unit) == []
-        assert unit_reading_probability(unit, lambda lemma, appearance: 0.4) == 0.0
+        assert unit_reading_probability(unit, lambda word, unit_word, appearance: 0.4) == 0.0
 
 
 def test_compound_split_by_kiwi_gets_its_own_rank(analyser):

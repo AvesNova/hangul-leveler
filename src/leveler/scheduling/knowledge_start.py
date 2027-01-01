@@ -76,8 +76,8 @@ class KnowledgeStart:
 
     def first_state(self, grade: Grade, read_without_lookup: float) -> MemoryState:
         """The memory after the first sight of a word's answer. `read_without_lookup`: 1 minus the
-        learner model's forecast of a lookup at a first meeting (`StrengthLearner
-        .reading_outcomes`), made with the evidence from before it."""
+        learner model's forecast of a lookup if the word is met now, with its meetings so far
+        (`StrengthLearner.reading_outcomes`), made with the evidence from before the sight."""
         if not 0.0 <= read_without_lookup <= 1.0:
             raise ValueError(f"not a chance: {read_without_lookup!r}")
         chance = min(max(read_without_lookup, _LEAST_CHANCE), _GREATEST_CHANCE)

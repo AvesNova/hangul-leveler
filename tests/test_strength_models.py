@@ -23,12 +23,13 @@ from leveler.learner.ordered_readout import (
     ordered_log_probabilities,
     ordered_probabilities,
 )
-from leveler.learner.repeat_curve import REGULARIZATION, REPEAT_COUNT_CAP, RepeatCurve
+from leveler.learner.reading_counts import ReadingCounts
+from leveler.learner.repeat_curve import REGULARIZATION, RepeatCurve
 from leveler.learner.strength_likelihood import SLOPE_INDEX
 from leveler.learner.strength_models import Evidence, StrengthModel
 
 THRESHOLDS = (-0.5, 0.7)  # planted c_low, c_high on the reading scale
-as_first_meetings = Evidence.first_meetings  # counts without text order: every outcome at k = 0
+as_first_meetings = Evidence.first_meetings  # counts without text order: every outcome at k = u = 0
 
 
 def evidence(seed: int = 0, words: int = 40, book_shift: float = 0.0, scale: float = 1.0):
@@ -51,29 +52,44 @@ def evidence(seed: int = 0, words: int = 40, book_shift: float = 0.0, scale: flo
     return lexical, counts
 
 
-PLANTED_CURVE = RepeatCurve(shift=1.0, decay=-0.4)
+PLANTED_CURVE = RepeatCurve(shift=1.0, lasting=0.5, decay=-0.4)
+
+
+def no_quiz(words: int) -> np.ndarray:
+    return np.zeros((words, len(EMISSIONS)))
+
+
+def no_reading(words: int, slots: int = 2) -> ReadingCounts:
+    return ReadingCounts.of(words, slots, [], [])
 
 
 def repeat_evidence(words: int = 600, seed: int = 0, curve: RepeatCurve = PLANTED_CURVE):
     """Words with a planted strength s (the feature plus unit noise), each read in one book a
-    few times in a row: the i-th reading has repeat count k = i. Every outcome is drawn from the
-    ordered readout with `THRESHOLDS`, slope 1 and `curve`, at its own k."""
+    few times in a row: the i-th reading has repeat count k = i, and lasting count u = the meetings
+    passed before the first of them (any number, whatever the strength) and among them. Every
+    outcome is drawn from the ordered readout with `THRESHOLDS`, slope 1 and `curve`, at its own
+    k and u."""
     generator = np.random.default_rng(seed)
     lexical = np.column_stack((np.ones(words), generator.normal(size=words)))
     strength = lexical[:, 1] + generator.normal(size=words)
-    reading = np.zeros((words, 2, REPEAT_COUNT_CAP + 1, 3))
+    cells, outcomes = [], []
     for word in range(words):
+        passed = int(generator.exponential(1) ** 2 * 5)
         for repeat in range(1 + generator.poisson(3)):
             log_repeats = np.log1p(repeat)
             scale = (1 + repeat) ** curve.decay * strength[word]
-            no_tap_logit = curve.shift * log_repeats + scale - THRESHOLDS[1]
+            credit = curve.shift * log_repeats + curve.lasting * np.log1p(passed)
+            no_tap_logit = credit + scale - THRESHOLDS[1]
             probabilities = ordered_probabilities(no_tap_logit, THRESHOLDS[1] - THRESHOLDS[0])
-            reading[word, 1, repeat, generator.choice(3, p=probabilities)] += 1
-    return lexical, Evidence(np.zeros((words, len(EMISSIONS))), reading)
+            outcome = generator.choice(3, p=probabilities)
+            cells.append((word, 1, repeat, passed))
+            outcomes.append(np.eye(3)[outcome])
+            passed += READING_OUTCOMES[outcome] == "no_tap"
+    return lexical, Evidence(no_quiz(words), ReadingCounts.of(words, 2, cells, outcomes))
 
 
 def quiz_and_repeat_evidence(words: int = 40) -> tuple[np.ndarray, Evidence]:
-    """Answers in every quiz group, and outcomes of every kind at several repeat counts."""
+    """Answers in every quiz group, and outcomes of every kind at several counts."""
     lexical, repeats = repeat_evidence(words=words)
     _, counts = evidence(words=words)
     return lexical, Evidence(as_first_meetings(counts).quiz, repeats.reading)
@@ -124,7 +140,7 @@ EVIDENCE_OF_EACH_KIND = {
     "reading only": lambda: repeat_evidence(words=40),
     "quiz answers only": lambda: (
         (made := quiz_and_repeat_evidence())[0],
-        Evidence(made[1].quiz, np.zeros_like(made[1].reading)),
+        Evidence(made[1].quiz, no_reading(len(made[1].quiz))),
     ),
 }
 
@@ -156,17 +172,22 @@ def log_likelihood_by_hand(model: StrengthModel, lexical, seen: Evidence) -> np.
                 rows = [EMISSION_INDEX[group, value] for value in values]
                 logits = model.intercepts[rows, None] + model.slopes[rows, None] * strength
                 scores[word] += seen.quiz[word, rows] @ log_softmax(logits, axis=0)
-        for slot, repeats in np.argwhere(seen.reading[word].any(axis=-1)):
+        reading = seen.reading
+        for cell in np.flatnonzero(reading.word == word):
+            slot, repeats, passed = (
+                int(counts[cell]) for counts in (reading.slot, reading.repeats, reading.passed)
+            )
             no_tap_logit = (
                 model.intercepts[strength_models.READ_NO_TAP]
                 + (model.offsets[slot - 1] if slot else 0.0)
                 + model.repeat_curve.shift * np.log1p(repeats)
+                + model.repeat_curve.lasting * np.log1p(passed)
                 + model.slopes[strength_models.READ_NO_TAP]
                 * (1 + repeats) ** model.repeat_curve.decay
                 * strength
             )
             outcomes = ordered_log_probabilities(no_tap_logit, model.check_width)
-            scores[word] += outcomes @ seen.reading[word, slot, repeats]
+            scores[word] += outcomes @ reading.outcomes[cell]
     return scores
 
 
@@ -213,11 +234,17 @@ def test_a_warm_start_reaches_the_same_fit():
     )  # only book "a" so far
     cold = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     start = earlier.parameters(("a", "b"), ("a",), lexical.shape[1])
-    assert start[-4:-2].tolist() == [earlier.offsets[0], 0.0]  # then shift and decay
+    assert start[-5:-3].tolist() == [earlier.offsets[0], 0.0]  # then the three of the curve
     warm = StrengthModel.fit(lexical, as_first_meetings(counts), points=9, initial=start)
     rows = len(lexical)
     warm_forecast, cold_forecast = (
-        model.predict(lexical, as_first_meetings(counts), np.zeros(rows, int), np.full(rows, 2))
+        model.predict(
+            lexical,
+            as_first_meetings(counts),
+            np.zeros(rows, int),
+            np.zeros(rows),
+            np.full(rows, 2),
+        )
         for model in (warm, cold)
     )
     np.testing.assert_allclose(warm_forecast, cold_forecast, atol=1e-6)
@@ -308,10 +335,10 @@ def new_reader_evidence(seed: int, outcomes: int) -> tuple[np.ndarray, Evidence]
     generator = np.random.default_rng(seed)
     features = generator.normal(size=(outcomes, 5))
     lexical = np.column_stack((np.ones(outcomes), features))
-    reading = np.zeros((outcomes, 2, REPEAT_COUNT_CAP + 1, 3))
     drawn = generator.choice(3, size=outcomes, p=(0.2, 0.05, 0.75))
-    reading[np.arange(outcomes), 1, 0, drawn] = 1
-    return lexical, Evidence(np.zeros((outcomes, len(EMISSIONS))), reading)
+    cells = [(word, 1, 0, 0) for word in range(outcomes)]
+    reading = ReadingCounts.of(outcomes, 2, cells, np.eye(3)[drawn])
+    return lexical, Evidence(no_quiz(outcomes), reading)
 
 
 def test_a_new_reader_is_fitted_after_every_outcome(monkeypatch):
@@ -323,7 +350,7 @@ def test_a_new_reader_is_fitted_after_every_outcome(monkeypatch):
             lexical, seen = new_reader_evidence(seed, 40)
             lexical, seen = (
                 lexical[:outcomes],
-                Evidence(seen.quiz[:outcomes], seen.reading[:outcomes]),
+                Evidence(seen.quiz[:outcomes], seen.reading.of_words(range(outcomes))),
             )
             model, evaluations = evaluations_of_fit(
                 monkeypatch, lexical, seen, points=9, initial=start
@@ -345,7 +372,13 @@ def test_book_offsets_recover_a_difference_in_tap_rate():
     assert model.offsets[1] - model.offsets[0] == pytest.approx(1.0, abs=0.35)
     rows = len(lexical)
     forecast = [
-        model.predict(lexical, as_first_meetings(counts), np.zeros(rows, int), np.full(rows, s))
+        model.predict(
+            lexical,
+            as_first_meetings(counts),
+            np.zeros(rows, int),
+            np.zeros(rows),
+            np.full(rows, s),
+        )
         for s in (1, 2)
     ]
     assert forecast[1].mean() > forecast[0].mean()
@@ -365,7 +398,7 @@ def test_reading_in_a_book_the_model_does_not_know_is_refused():
     model = StrengthModel.fit(lexical, as_first_meetings(counts), points=9)
     third_book = np.concatenate((counts, counts[:, 2:]), axis=1)
     with pytest.raises(ValueError, match="reading outcomes in book slot 3 of 2"):
-        model.reading_outcomes(lexical, as_first_meetings(third_book))
+        model.reading_outcomes(lexical, as_first_meetings(third_book), np.zeros(len(lexical)))
 
 
 def test_the_fitted_reading_readout_is_ordered_and_its_outcomes_sum_to_one():
@@ -376,12 +409,13 @@ def test_the_fitted_reading_readout_is_ordered_and_its_outcomes_sum_to_one():
     assert model.check_width == pytest.approx(high - low)
     # the planted thresholds are 1.2 apart on a scale the fit may stretch: the width is clear
     assert model.check_width > 0.3
-    outcomes = model.reading_outcomes(lexical, as_first_meetings(counts), np.full(len(lexical), 1))
+    unmet, slot = np.zeros(len(lexical)), np.full(len(lexical), 1)
+    outcomes = model.reading_outcomes(lexical, as_first_meetings(counts), unmet, slot)
     np.testing.assert_allclose(outcomes.sum(axis=1), 1.0)
     assert (outcomes > 0).all()
     # the yes/no reading forecast is the no-tap column: the gloss stays closed
     no_tap = model.predict(
-        lexical, as_first_meetings(counts), np.zeros(len(lexical), int), np.full(len(lexical), 1)
+        lexical, as_first_meetings(counts), np.zeros(len(lexical), int), unmet, slot
     )
     np.testing.assert_allclose(no_tap, outcomes[:, 2])
     # the fit reproduces the share of each outcome in the evidence
@@ -400,7 +434,9 @@ def test_a_check_is_evidence_between_a_tap_and_no_tap():
     seen = np.zeros((3, 3, len(EMISSIONS)))
     for row, outcome in enumerate(READING_OUTCOMES):
         seen[row, 1, EMISSION_INDEX[READING_GROUP, outcome]] = 1
-    tap, check, no_tap = model.reading_outcomes(word, as_first_meetings(seen), np.full(3, 1))
+    tap, check, no_tap = model.reading_outcomes(
+        word, as_first_meetings(seen), np.zeros(3), np.full(3, 1)
+    )
     assert tap[2] < check[2] < no_tap[2]  # P(no tap) next time
     assert tap[0] > check[0] > no_tap[0]  # P(tap) next time
     means = (model.reading_terms(word, as_first_meetings(seen)).posterior * model.nodes).sum(axis=1)
@@ -479,7 +515,11 @@ def test_four_button_answers_are_read_on_the_shared_strength():
     def no_tap(*emissions):
         return float(
             model.predict(
-                lexical[:1], as_first_meetings(seen(*emissions)), np.zeros(1, int), np.ones(1, int)
+                lexical[:1],
+                as_first_meetings(seen(*emissions)),
+                np.zeros(1, int),
+                np.zeros(1),
+                np.ones(1, int),
             )[0]
         )
 
@@ -509,21 +549,23 @@ def test_four_button_answers_are_read_on_the_shared_strength():
 
 
 def test_at_a_first_meeting_the_reading_readout_is_the_static_one():
-    """At k = 0 neither shift nor decay enters: the forecast and the likelihood of a reading
+    """At k = 0 and u = 0 no term of the curve enters: the forecast and the likelihood of a reading
     outcome are those of the scale -c_high + offset + slope * s alone."""
     lexical, evidence_with_repeats = repeat_evidence(words=300)
     model = StrengthModel.fit(lexical, evidence_with_repeats, points=9)
-    assert model.repeat_curve != RepeatCurve()
-    flat = StrengthModel(**{**model.__dict__, "repeat_curve": RepeatCurve()})
+    no_curve = RepeatCurve(shift=0.0, lasting=0.0, decay=0.0)
+    assert model.repeat_curve != no_curve
+    flat = replace(model, repeat_curve=no_curve)
     word = lexical[:5]
-    unseen = Evidence(np.zeros((5, len(EMISSIONS))), np.zeros((5, 2, REPEAT_COUNT_CAP + 1, 3)))
-    slot = np.ones(5, int)
+    unseen = Evidence(no_quiz(5), no_reading(5))
+    slot, unmet = np.ones(5, int), np.zeros(5)
     np.testing.assert_allclose(
-        model.reading_outcomes(word, unseen, slot), flat.reading_outcomes(word, unseen, slot)
+        model.reading_outcomes(word, unseen, unmet, slot),
+        flat.reading_outcomes(word, unseen, unmet, slot),
     )
-    # one tap at k = 0: the posterior is the prior times the static readout's P(tap)
-    tapped = Evidence(unseen.quiz, unseen.reading.copy())
-    tapped.reading[:, 1, 0, 0] = 1
+    # one tap at k = 0 and u = 0: the posterior is the prior times the static readout's P(tap)
+    tap = ReadingCounts.of(5, 2, [(row, 1, 0, 0) for row in range(5)], [(1, 0, 0)] * 5)
+    tapped = Evidence(unseen.quiz, tap)
     terms = model.reading_terms(word, tapped, slot)
     strengths = word @ model.coefficients + model.nodes[None, :]
     static_logit = model.intercepts[strength_models.READ_NO_TAP] + model.offsets[0]
@@ -535,27 +577,62 @@ def test_at_a_first_meeting_the_reading_readout_is_the_static_one():
 
 
 def test_the_fit_recovers_planted_repeat_terms():
-    """Outcomes drawn at their own repeat counts from a planted shift and decay: the joint fit
-    finds both, and the reading thresholds and slope with them."""
+    """Outcomes drawn at their own counts from a planted shift, lasting credit and decay: the
+    joint fit finds all three, and the reading thresholds and slope with them."""
     lexical, evidence_with_repeats = repeat_evidence(words=1500, seed=4)
     model = StrengthModel.fit(lexical, evidence_with_repeats, points=9)
     slope = model.slopes[strength_models.READ_NO_TAP] * model.coefficients[1, 0]
     assert slope == pytest.approx(1.0, abs=0.25)
     assert model.repeat_curve.shift == pytest.approx(PLANTED_CURVE.shift, abs=0.25)
+    assert model.repeat_curve.lasting == pytest.approx(PLANTED_CURVE.lasting, abs=0.15)
     assert model.repeat_curve.decay == pytest.approx(PLANTED_CURVE.decay, abs=0.25)
     assert model.reading_thresholds[1] - model.offsets[0] == pytest.approx(THRESHOLDS[1], abs=0.3)
 
 
+def test_a_lasting_credit_that_is_not_there_is_not_found():
+    """The same counts u, but outcomes that do not depend on them."""
+    planted = replace(PLANTED_CURVE, lasting=0.0)
+    lexical, seen = repeat_evidence(words=1500, seed=4, curve=planted)
+    model = StrengthModel.fit(lexical, seen, points=9)
+    assert model.repeat_curve.lasting == pytest.approx(0.0, abs=0.1)
+
+
 def test_untapped_repeats_say_less_than_untapped_first_meetings():
-    """Ten readings without a tap move a word's strength posterior up; when they are repeats
-    (k = 1 to 10, where a no-tap is likely whatever the strength) they move it less than ten
-    first meetings (k = 0) do."""
-    lexical, evidence_with_repeats = repeat_evidence(words=600, seed=2)
-    model = StrengthModel.fit(lexical, evidence_with_repeats, points=9)
-    word = np.tile(lexical[:1], (3, 1))
-    reading = np.zeros((3, 2, REPEAT_COUNT_CAP + 1, 3))
-    reading[1, 1, 0, 2] = 10  # ten no-taps as first meetings
-    reading[2, 1, 1:11, 2] = 1  # ten no-taps at k = 1, ..., 10
-    seen = Evidence(np.zeros((3, len(EMISSIONS))), reading)
-    means = (model.reading_terms(word, seen).posterior * model.nodes).sum(axis=1)
-    assert means[0] < means[2] < means[1]
+    """Ten readings without a tap move a word's strength posterior up. They move it less where a
+    no-tap is likely whatever the strength: when they are repeats (k = 1 to 10), when the word was
+    passed before (u = 0 to 9), and least when both."""
+    lexical, seen = repeat_evidence(words=600, seed=2)
+    model = StrengthModel.fit(lexical, seen, points=9)
+    word = np.tile(lexical[:1], (5, 1))
+    cells = [
+        *((1, 1, 0, 0) for _ in range(10)),  # ten first meetings
+        *((2, 1, 0, passed) for passed in range(10)),
+        *((3, 1, repeat, 0) for repeat in range(1, 11)),
+        *((4, 1, repeat, repeat - 1) for repeat in range(1, 11)),
+    ]
+    reading = ReadingCounts.of(5, 2, cells, [(0, 0, 1)] * len(cells))
+    terms = model.reading_terms(word, Evidence(no_quiz(5), reading))
+    nothing, first, passed, repeats, both = (terms.posterior * model.nodes).sum(axis=1)
+    assert nothing < both < repeats < first
+    assert both < passed < first
+
+
+def test_a_reading_forecast_without_the_lasting_count_fails():
+    lexical, seen = repeat_evidence(words=40)
+    model = StrengthModel.fit(lexical, seen, points=9)
+    with pytest.raises(TypeError, match="passed"):
+        model.reading_outcomes(lexical, seen)
+    with pytest.raises(TypeError, match="passed"):
+        model.predict(lexical, seen, np.zeros(len(lexical), int))
+    with pytest.raises(ValueError, match="40 rows need as many repeat counts and lasting counts"):
+        model.reading_outcomes(lexical, seen, np.zeros(39))
+
+
+def test_each_meeting_passed_raises_the_forecast_and_an_unbounded_count_has_no_cap():
+    lexical, seen = repeat_evidence(words=300)
+    model = StrengthModel.fit(lexical, seen, points=9)
+    word = np.tile(lexical[:1], (4, 1))
+    forecast = model.reading_outcomes(
+        word, Evidence(no_quiz(4), no_reading(4)), np.array([0, 1, 30, 300])
+    )
+    assert (np.diff(forecast[:, 2]) > 0).all()

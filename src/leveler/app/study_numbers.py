@@ -240,21 +240,22 @@ class StudyNumbers:
         without a lookup, on the evidence of the fit."""
         return _read_only(
             fitted.recall(words, _features(fitted, words)),
-            1.0 - fitted.reading_outcomes(words)[:, TAP_INDEX],
+            1.0 - fitted.reading_outcomes(words, fitted.passed_meetings(words))[:, TAP_INDEX],
         )
 
     def _make_forecasts(
         self, fitted: StrengthLearner, learner: StrengthLearner, vocabulary: _Vocabulary
     ) -> tuple[np.ndarray, np.ndarray]:
-        """The same on the evidence of `learner`: worked out again for the words whose evidence is
-        not the fit's."""
+        """The same on the evidence of `learner`: worked out again for the words whose evidence or
+        meetings passed are not the fit's."""
         known, read = (values.copy() for values in self._fitted_forecasts(fitted, vocabulary.words))
         numbers = vocabulary.numbers
         changed = [w for w in fitted.words_believed_otherwise(learner) if w in numbers]
         if changed:
             rows = [numbers[word] for word in changed]
             known[rows] = learner.recall(changed, _features(learner, changed))
-            read[rows] = 1.0 - learner.reading_outcomes(changed)[:, TAP_INDEX]
+            outcomes = learner.reading_outcomes(changed, learner.passed_meetings(changed))
+            read[rows] = 1.0 - outcomes[:, TAP_INDEX]
         return _read_only(known, read)
 
     @staticmethod

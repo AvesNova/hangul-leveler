@@ -1,21 +1,23 @@
 """Gaussian word strengths and categorical readouts, integrated by quadrature.
 
 A word's evidence (`Evidence`) is its quiz answers and its reading outcomes. Reading outcomes are
-counted per book slot (slot 0 has no book, slot b >= 1 is book b) and per repeat count k (the
-uses of the lemma within one section's length of text before the occurrence,
-repeat_curve.py). A reading outcome is ordered (ordered_readout.py): a tap, a check or no tap,
+counted per book slot (slot 0 has no book, slot b >= 1 is book b), per repeat count k (the
+uses of the lemma within one section's length of text before the occurrence, repeat_curve.py) and
+per lasting count u (the earlier meetings of the word, in any book, that passed without an opening,
+lasting_count.py). A reading outcome is ordered (ordered_readout.py): a tap, a check or no tap,
 read off one scale with two thresholds c_low < c_high. A book has its own tap-rate offset
-delta_b, and a repeat moves the scale and flattens its slope:
+delta_b, a repeat moves the scale and flattens its slope, and a passed meeting moves it for good:
 
-    v(s, b, k) = -c_high + delta_b + shift * log(1 + k) + slope * (1 + k) ** decay * s
-    logit P(no tap | s, b, k)          = v
-    logit P(check or no tap | s, b, k) = v + (c_high - c_low)
+    v(s, b, k, u) = -c_high + delta_b + shift * log(1 + k) + lasting * log(1 + u)
+                    + slope * (1 + k) ** decay * s
+    logit P(no tap | s, b, k, u)          = v
+    logit P(check or no tap | s, b, k, u) = v + (c_high - c_low)
 
-Every reading outcome enters the likelihood at its own k, so shift and decay are fitted with
-everything else: a repeat is never read as a first meeting (k = 0), and a no-tap at a high k says
-less about s than one at a first meeting when decay < 0. Word strengths are learned from every
-book while each book keeps its own readiness to tap. Every parameter, the offsets, shift and
-decay included, has the ridge penalty: a N(0, 1 / REGULARIZATION) prior.
+Every reading outcome enters the likelihood at its own k and u, so shift, lasting and decay are
+fitted with everything else: a repeat is never read as a first meeting (k = 0), and a no-tap at a
+high k says less about s than one at a first meeting when decay < 0. Word strengths are learned from
+every book while each book keeps its own readiness to tap. Every parameter, the offsets, shift,
+lasting and decay included, has the ridge penalty: a N(0, 1 / REGULARIZATION) prior.
 
 The reading group's three intercept slots hold the thresholds: the no-tap slot is -c_high, the
 check slot a raw width r with c_high - c_low = log(1 + exp(r)) > 0, the tap slot is unused (0).
@@ -25,9 +27,6 @@ category of one scale to a category of the other, and a scale with no answers ye
 parameters at the ridge prior's zero and moves nothing else. The chance known (`predict`'s quiz
 channel, `quiz_readout`) is the chance that the word, shown alone, gets the top one of the four
 buttons as its first tap. The second tap is evidence about the word, not part of the forecast.
-
-The likelihood of a word's reading outcomes is a sum over its (book, k) cells that have
-outcomes: the evidence arrays are dense per word, the fit reads only the cells with counts.
 
 The fit is Newton's method (bounded_newton.py) on the objective with its gradient and Hessian
 (strength_likelihood.py), which also gives the forecasts here each word's posterior.
@@ -50,10 +49,8 @@ from leveler.learner.event_replay import (
     FOUR_BUTTON_KNOWN,
     GROUPS,
 )
-from leveler.learner.ordered_readout import (
-    NO_TAP_INDEX,
-    READING_OUTCOMES,
-)
+from leveler.learner.ordered_readout import NO_TAP_INDEX
+from leveler.learner.reading_counts import ReadingCounts
 from leveler.learner.repeat_curve import (
     REPEAT_COUNT_CAP,
     ReadingTerms,
@@ -82,40 +79,37 @@ KNOWN_OPTION = GROUPS[FOUR_BUTTON_FIRST_GROUP].index(FOUR_BUTTON_KNOWN)
 @dataclass(frozen=True)
 class Evidence:
     """The evidence of some words. `quiz` is (words, emissions): quiz answer counts, nothing in
-    the reading group's columns. `reading` is (words, slots, REPEAT_COUNT_CAP + 1, outcomes):
-    reading outcomes by book slot (0: no book) and repeat count k, outcomes in
-    `READING_OUTCOMES` order."""
+    the reading group's columns. `reading`: the reading outcomes of the same words by book slot
+    (0: no book), repeat count k and lasting count u."""
 
     quiz: np.ndarray
-    reading: np.ndarray
+    reading: ReadingCounts
 
     def __post_init__(self) -> None:
         words, emissions = self.quiz.shape
         if emissions != len(EMISSIONS):
             raise ValueError(f"quiz counts need {len(EMISSIONS)} emissions, got {emissions}")
-        if self.reading.ndim != 4 or self.reading.shape[0] != words:
-            raise ValueError("reading counts must be (words, slots, repeat counts, outcomes)")
-        if self.reading.shape[2:] != (REPEAT_COUNT_CAP + 1, len(READING_OUTCOMES)):
-            raise ValueError(f"reading counts have the wrong last axes: {self.reading.shape}")
+        if self.reading.words != words:
+            raise ValueError(f"reading counts of {self.reading.words} words, answers of {words}")
+        if len(self.reading) and self.reading.repeats.max() > REPEAT_COUNT_CAP:
+            raise ValueError(f"reading outcomes at a repeat count over {REPEAT_COUNT_CAP}")
         if self.quiz[:, READING_SLICE].any():
             raise ValueError("reading outcomes belong in the reading counts, not the quiz counts")
 
     def __len__(self) -> int:
         return len(self.quiz)
 
-    @property
-    def slots(self) -> int:
-        return self.reading.shape[1]
-
     @classmethod
     def first_meetings(cls, counts: np.ndarray) -> Evidence:
         """Evidence from (words, slots, emissions) counts with no text order: the quiz answers of
-        slot 0, and every reading outcome read as a first meeting (k = 0)."""
+        slot 0, and every reading outcome read as a first meeting (k = 0, u = 0)."""
         quiz = counts[:, 0].copy()
         quiz[:, READING_SLICE] = 0
-        reading = np.zeros((len(counts), counts.shape[1], REPEAT_COUNT_CAP + 1, 3))
-        reading[:, :, 0] = counts[:, :, READING_SLICE]
-        return cls(quiz, reading)
+        words, slots = counts.shape[:2]
+        word, slot = np.indices((words, slots)).reshape(2, -1)
+        cells = np.column_stack((word, slot, np.zeros((words * slots, 2), dtype=int)))
+        outcomes = counts[:, :, READING_SLICE].reshape(words * slots, -1)
+        return cls(quiz, ReadingCounts.of(words, slots, cells, outcomes))
 
 
 @dataclass(frozen=True)
@@ -158,7 +152,7 @@ class StrengthModel:
         every later slot is one book. `initial` (see `parameters`) warm-starts the search; the
         optimum does not depend on it."""
         quiz = np.asarray(evidence.quiz, dtype=float)
-        reading = np.asarray(evidence.reading, dtype=float)
+        reading = evidence.reading
         nodes, weights = hermgauss(points)
         nodes = np.sqrt(2) * nodes
         log_weights = np.log(weights / np.sqrt(np.pi))
@@ -169,7 +163,7 @@ class StrengthModel:
             # has no likelihood term, only the ridge penalty: it starts at that penalty's optimum,
             # 0, stays there, and so leaves the search over every other parameter as it was.
             answered = quiz.sum(axis=0) > 0
-            answered[READING_SLICE] = reading.any()
+            answered[READING_SLICE] = len(reading) > 0
             initial = np.zeros(layout.size)
             initial[layout.slopes] = [
                 0.0
@@ -192,7 +186,11 @@ class StrengthModel:
             fitted[layout.intercepts].copy(),
             slopes,
             fitted[layout.offsets].copy(),
-            RepeatCurve(float(fitted[layout.shift]), float(fitted[layout.decay])),
+            RepeatCurve(
+                shift=float(fitted[layout.shift]),
+                lasting=float(fitted[layout.lasting]),
+                decay=float(fitted[layout.decay]),
+            ),
             nodes,
             log_weights,
         )
@@ -208,8 +206,8 @@ class StrengthModel:
 
     @property
     def reading_thresholds(self) -> tuple[float, float]:
-        """(c_low, c_high) on the reading scale eta = book offset + slope * strength (at k = 0):
-        a tap below c_low, no tap above c_high, a check between."""
+        """(c_low, c_high) on the reading scale eta = book offset + slope * strength (at k = 0 and
+        u = 0): a tap below c_low, no tap above c_high, a check between."""
         high = -float(self.intercepts[READ_NO_TAP])
         return high - self.check_width, high
 
@@ -218,7 +216,7 @@ class StrengthModel:
         strengths = self._strengths(lexical)
         likelihood = EvidenceLikelihood(
             np.asarray(evidence.quiz, dtype=float),
-            np.asarray(evidence.reading, dtype=float),
+            evidence.reading,
             len(self.offsets),
             self.log_weights,
         )
@@ -232,6 +230,7 @@ class StrengthModel:
             self.slopes[SLOPE_INDEX],
             offsets,
             self.repeat_curve.shift,
+            self.repeat_curve.lasting,
             self.repeat_curve.decay,
         ]
 
@@ -239,8 +238,8 @@ class StrengthModel:
         self, lexical: np.ndarray, evidence: Evidence, slot: np.ndarray | None = None
     ) -> ReadingTerms:
         """The ordered reading readout of each row in its book slot (default 0: no offset)
-        before its repeat count: P(no tap) = sigmoid(base + slope * s) and P(check or no tap) =
-        sigmoid(base + check_width + slope * s) at k = 0, with the posterior of s."""
+        before its earlier uses: P(no tap) = sigmoid(base + slope * s) and P(check or no tap) =
+        sigmoid(base + check_width + slope * s) at k = 0 and u = 0, with the posterior of s."""
         strengths, posterior = self._posterior(lexical, evidence)
         slot = np.zeros(len(lexical), dtype=int) if slot is None else np.asarray(slot)
         offsets = np.r_[0.0, self.offsets][slot]
@@ -257,15 +256,17 @@ class StrengthModel:
         self,
         lexical: np.ndarray,
         evidence: Evidence,
+        passed: np.ndarray,
         slot: np.ndarray | None = None,
         repeats: np.ndarray | None = None,
     ) -> np.ndarray:
-        """(rows, 3): P(tap), P(check), P(no tap) of each row in book slot `slot` (default 0:
-        no offset) at repeat count `repeats` (default 0: a first meeting), averaged over the
-        word's strength posterior."""
+        """(rows, 3): P(tap), P(check), P(no tap) of each row at its lasting count `passed`, in book
+        slot `slot` (default 0: no offset) at repeat count `repeats` (default 0: no recent use),
+        averaged over the word's strength posterior."""
         return outcome_probabilities(
             self.reading_terms(lexical, evidence, slot),
             np.zeros(len(lexical)) if repeats is None else repeats,
+            passed,
             self.repeat_curve,
         )
 
@@ -274,6 +275,7 @@ class StrengthModel:
         lexical: np.ndarray,
         evidence: Evidence,
         channel: np.ndarray,
+        passed: np.ndarray,
         slot: np.ndarray | None = None,
         repeats: np.ndarray | None = None,
     ) -> np.ndarray:
@@ -281,7 +283,7 @@ class StrengthModel:
         reading rows (channel 0): no tap (the gloss stays closed; see `reading_outcomes`);
         quiz rows: recall."""
         recall = self.quiz_readout(lexical, evidence).recall
-        read = self.reading_outcomes(lexical, evidence, slot, repeats)[:, NO_TAP_INDEX]
+        read = self.reading_outcomes(lexical, evidence, passed, slot, repeats)[:, NO_TAP_INDEX]
         return np.where(np.asarray(channel) == 0, read, recall)
 
     def quiz_readout(self, lexical: np.ndarray, evidence: Evidence) -> Readout:

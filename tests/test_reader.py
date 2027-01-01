@@ -282,7 +282,7 @@ def test_chapter_difficulty_and_quiz_readout_use_the_same_reading_log(
     assert school in learner.rows  # the page's evidence is booked under the distinct word
     features = [learner.source.features_of_word(school)]
     assert reader.learner() is learner
-    assert learner.word_reading(school) > learner.readout([school], features).recall[0]
+    assert learner.word_reading(school, school, 0) > learner.readout([school], features).recall[0]
 
 
 def test_reader_removes_markup_and_does_not_score_headings_or_contents(tmp_path, lexicon_path):

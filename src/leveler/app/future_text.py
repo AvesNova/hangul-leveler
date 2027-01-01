@@ -19,8 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
@@ -84,6 +85,46 @@ def eojeol_read(body: str, title: str, prose_eojeol: int) -> int:
             position += eojeol(block.text)
             prose += 0 if not block.scored or is_scene_break(block.text) else eojeol(block.text)
     return position
+
+
+def share_read(body: str, title: str, end: int) -> Fraction:
+    """The share of a chapter's prose eojeol that lie before its eojeol `end`, counted as in
+    `eojeol_read`."""
+    position = prose = before = 0
+    for block in split_blocks(body, title):
+        if block.image:
+            continue
+        length = eojeol(block.text)
+        if block.scored and not is_scene_break(block.text):
+            prose += length
+            before += min(max(end - position, 0), length)
+        position += length
+    return Fraction(before, prose)
+
+
+def source_spans(
+    book_path: Path, source: Path, sections: Collection[int]
+) -> dict[int, tuple[int, int, int]]:
+    """Section number -> (source chapter, start, end) of each of `sections` of a retold book: the
+    prose eojeol of that chapter it was told from, past-the-end. Raises ValueError when the
+    writer's record of a section of those chapters, up to the last of `sections`, is missing."""
+    published = json.loads((book_path.parent / REWRITE_FILE).read_text(encoding="utf-8"))
+    records = finished_records(source, published)
+    chapters = {section_source_chapter(book_path, number) for number in sections}
+    spans = {}
+    lengths: Counter[int] = Counter()
+    for number in range(max(sections, default=-1) + 1):
+        chapter = section_source_chapter(book_path, number)
+        if chapter not in chapters:
+            continue
+        section = published["sections"][number]["id"]
+        if section not in records:
+            raise ValueError(f"no writer's record of section {section} of {book_path}")
+        start = lengths[chapter]
+        lengths[chapter] += sum(eojeol(paragraph) for paragraph in records[section]["source"])
+        if number in sections:
+            spans[number] = (chapter, start, lengths[chapter])
+    return spans
 
 
 class FutureText:
@@ -176,17 +217,7 @@ class FutureText:
         when the writer's record of a section of that chapter is missing."""
         if not written:
             return 0, 0
-        published = json.loads((book_path.parent / REWRITE_FILE).read_text(encoding="utf-8"))
-        records = finished_records(source, published)
-        last = section_source_chapter(book_path, written - 1)
-        length = 0
-        for number in range(written):
-            if section_source_chapter(book_path, number) != last:
-                continue
-            section = published["sections"][number]["id"]
-            if section not in records:
-                raise ValueError(f"no writer's record of section {section} of {book_path}")
-            length += sum(eojeol(paragraph) for paragraph in records[section]["source"])
+        last, _, length = source_spans(book_path, source, [written - 1])[written - 1]
         title, body = self.reader.chapters(source)[last]
         return last, eojeol_read(body, title, length)
 

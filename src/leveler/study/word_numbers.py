@@ -51,8 +51,8 @@ class WordNumbers:
     lookup_curve: LookupCurve
     fitted: StrengthLearner  # the fit whose parameters were used
     learner: StrengthLearner  # the same, believing the evidence up to `at`
-    # The chance that each word is read without being looked up at a first meeting: what the memory
-    # of a word without one would start from (`KnowledgeStart.first_state`).
+    # The chance that each word is read without being looked up if met now, with its meetings so
+    # far: what the memory of a word without one would start from (`KnowledgeStart.first_state`).
     read_without_lookup: np.ndarray
     new_card_seconds: np.ndarray  # (words, days + 1): of a word chosen now, today and later
     typical_new_card_seconds: np.ndarray  # (days + 1,): not known, even chances of being read

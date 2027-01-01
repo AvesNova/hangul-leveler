@@ -5,16 +5,18 @@ Every view of the reading log that read text for the first time (`reading_eviden
 is a present, at the moment it was shown. At each present the static model is fitted on the
 evidence of every source known before it (quiz answers, reading outcomes of any book, ordered by
 when they became known, never by book position); evidence from before a book was opened is
-there from that book's first page. Each reading outcome is evidence at its own repeat count
-(`reading_occasions`), so the fit carries the repeat terms of the reading scale itself
+there from that book's first page. Each reading outcome is evidence at its own counts of earlier
+uses (`reading_occasions`), so the fit carries the repeat terms of the reading scale itself
 (strength_models.py).
 
 For a present n, each later occurrence m of the book's text, from the page shown at n to the end
 of the section `SECTIONS_AHEAD` sections past n's (as far ahead as the rewriter writes), is a
 pair: m's lemma, its repeat count k (`repeat_curve.repeat_counts`: the uses of the lemma within
-one section's length of text before m, read or not, section and chapter breaks ignored) and m's
-outcome: tap, check or no tap. The book's text here is what the log shows of it: the pages read,
-in book order (reader chapter, first page group), each occurrence placed on the page group it
+one section's length of text before m, read or not, section and chapter breaks ignored), its
+lasting count u (`lasting_count.passed_counts`: the meetings passed in what was read before n, in
+any book, with the openings known at n, and the uses from n's page up to m that were not read yet)
+and m's outcome: tap, check or no tap. The book's text here is what the log shows of it: the pages
+read, in book order (reader chapter, first page group), each occurrence placed on the page group it
 starts in, counted through the chapters read (a chapter's length is the furthest page group read
 in it). An occurrence on a page first shown before n was read before n and is not ahead of it.
 `causal_forecasts` forecasts each present's pairs with the fit at that present, so nothing after
@@ -26,17 +28,19 @@ from __future__ import annotations
 import math
 import time
 from bisect import bisect_left
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from itertools import groupby
+from functools import partial
+from itertools import groupby, takewhile
 
 import numpy as np
 
 from leveler.books.blocks import PAGE_GROUP
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import StrengthLearner
-from leveler.learner.event_replay import READING, READING_GROUP, Occasion
+from leveler.learner.event_replay import GLOSSED_USE, READING, READING_GROUP, Occasion
+from leveler.learner.lasting_count import MeetingsRead, passed_counts
 from leveler.learner.ordered_readout import CHECK_INDEX, TAP_INDEX
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import (
@@ -78,7 +82,8 @@ class BookOccurrence:
     surface: str
     logged_tap: float | None  # 1 - the baseline logged when the page was shown, if any
     groups: tuple[int, int]  # the page's first and past-the-end page group
-    eojeol: int  # the page group it starts in, counted through the chapters read
+    group: int  # the page group of its chapter it starts in
+    eojeol: int  # the same, counted through the chapters read
 
     @property
     def tapped(self) -> bool:
@@ -126,7 +131,8 @@ def book_texts(
                 logged = [shown.baseline.get(word_id) for word_id in outcome.word_ids]
                 # the groups starting up to the unit's first character, the unit's own included
                 within = len(PAGE_GROUP.findall(shown.context_text[window_start : unit.start + 1]))
-                start = chapter_starts[shown.chapter] + shown.start + max(within - 1, 0)
+                group = shown.start + max(within - 1, 0)
+                start = chapter_starts[shown.chapter] + group
                 last_eojeol = max(last_eojeol, start)  # pages may overlap: keep book order
                 text.append(
                     BookOccurrence(
@@ -143,6 +149,7 @@ def book_texts(
                         # several stored occurrences: P(any of them tapped), as if independent
                         None if None in logged else 1 - math.prod(logged),
                         (shown.start, shown.end),
+                        group,
                         last_eojeol,
                     )
                 )
@@ -193,6 +200,37 @@ def presents(texts: dict[str, list[BookOccurrence]]) -> list[Present]:
     return sorted(found, key=lambda present: (present.at, present.book, present.page))
 
 
+def passed_before_pages(
+    texts: dict[str, list[BookOccurrence]],
+) -> Iterator[tuple[Present, Callable[[str], int]]]:
+    """Every page turn in time order, with the function that gives the meetings of a word in the
+    pages shown before it, of any book, but those known by then to have been opened. The function
+    is of that page turn until the next one is taken."""
+    meetings = MeetingsRead()
+    for present in presents(texts):
+        yield present, partial(meetings.passed, at=present.at)
+        for occurrence in _page(texts[present.book], present):
+            opened = occurrence.tapped or occurrence.checked
+            meetings.add(occurrence.unit.word, occurrence.available_at if opened else None)
+
+
+def _page(text: Sequence[BookOccurrence], present: Present) -> list[BookOccurrence]:
+    """The occurrences of the page shown at the present."""
+    ahead = (text[index] for index in range(present.position, len(text)))
+    return list(takewhile(lambda occurrence: occurrence.page == present.page, ahead))
+
+
+def lasting_counts(texts: dict[str, list[BookOccurrence]]) -> dict[str, list[int]]:
+    """The lasting count u of every occurrence of the books' texts as of when its page was shown
+    (lasting_count.py): an earlier use on the same page counts as passed."""
+    counts = {book: [0] * len(text) for book, text in texts.items()}
+    for present, passed_so_far in passed_before_pages(texts):
+        words = [o.unit.word for o in _page(texts[present.book], present)]
+        place = slice(present.position, present.position + len(words))
+        counts[present.book][place] = passed_counts(words, [False] * len(words), passed_so_far)
+    return counts
+
+
 def pairs_ahead(text: Sequence[BookOccurrence], present: Present) -> list[int]:
     """The index in the text of each occurrence ahead of the present with an outcome: up to
     the end of the section `SECTIONS_AHEAD` past the present's, on pages first shown at the
@@ -208,23 +246,26 @@ def pairs_ahead(text: Sequence[BookOccurrence], present: Present) -> list[int]:
 
 
 def reading_occasions(texts: dict[str, list[BookOccurrence]]) -> list[Occasion]:
-    """Every reading outcome of the books' texts as evidence at its repeat count (`window_counts`);
-    an occurrence shown with an inline gloss is no evidence."""
+    """Every use in the books' texts as evidence at its repeat count (`window_counts`) and its
+    lasting count (`lasting_counts`). One shown with an inline gloss has no outcome: it is evidence
+    of a meeting alone."""
     found = []
+    passed = lasting_counts(texts)
     for book, text in texts.items():
-        for occurrence, count in zip(text, window_counts(text), strict=True):
-            if occurrence.outcome == GLOSSED:
-                continue
+        for occurrence, count, u in zip(text, window_counts(text), passed[book], strict=True):
+            glossed = occurrence.outcome == GLOSSED
             found.append(
                 Occasion(
                     occurrence.unit.word,
                     READING,
                     occurrence.outcome_at,
                     occurrence.available_at,
-                    occurrence.outcome == NO_TAP,
-                    ((READING_GROUP, occurrence.outcome),),
+                    None if glossed else occurrence.outcome == NO_TAP,
+                    (GLOSSED_USE if glossed else (READING_GROUP, occurrence.outcome),),
                     book=book,
                     repeat_count=count,
+                    passed_meetings=u,
+                    place=(occurrence.section, occurrence.group),
                 )
             )
     return sorted(found, key=lambda occasion: occasion.at)
@@ -242,7 +283,8 @@ class PresentFits:
     # one row per pair
     present_index: list[int] = field(default_factory=list)
     occurrence_index: list[int] = field(default_factory=list)
-    counts: list[int] = field(default_factory=list)
+    counts: list[int] = field(default_factory=list)  # repeat counts
+    passed: list[int] = field(default_factory=list)  # lasting counts
 
     @property
     def last_fit(self) -> StrengthLearner | None:
@@ -266,7 +308,7 @@ def fits_at_presents(
     result = PresentFits(texts)
     learner: StrengthLearner | None = None
     known = -1
-    for present in presents(texts):
+    for present, passed_so_far in passed_before_pages(texts):
         training = bisect_left(available, present.at)  # evidence known strictly before
         if training != known:
             started = time.perf_counter()
@@ -281,10 +323,19 @@ def fits_at_presents(
         result.presents.append(present)
         result.learners.append(learner)
         number = len(result.presents) - 1
-        for index in pairs_ahead(texts[present.book], present):
+        text = texts[present.book]
+        pairs = pairs_ahead(text, present)
+        ahead = text[present.position : max(pairs, default=present.position) + 1]
+        passed = passed_counts(
+            [occurrence.unit.word for occurrence in ahead],
+            [occurrence.shown_at < present.at for occurrence in ahead],
+            passed_so_far,
+        )
+        for index in pairs:
             result.present_index.append(number)
             result.occurrence_index.append(index)
             result.counts.append(counts[present.book][index])
+            result.passed.append(passed[index - present.position])
     return result
 
 
@@ -295,6 +346,7 @@ class PairForecast:
     present: Present
     occurrence: BookOccurrence
     repeat_count: int
+    passed_meetings: int  # the lasting count
     pages_ahead: int  # pages read between the present's page and the occurrence's
     sections_ahead: int
     tap: float  # forecast P(tap): looked up
@@ -316,7 +368,8 @@ class PairForecast:
 
 def causal_forecasts(fits: PresentFits) -> list[PairForecast]:
     """Forecast each present's pairs with the static fit at that present, each occurrence at
-    its repeat count, the way the level scorer does (`StrengthLearner.unit_outcomes`)."""
+    its two counts of earlier uses, the way the level scorer does
+    (`StrengthLearner.unit_outcomes`)."""
     rows_of = np.asarray(fits.present_index)
     forecasts = []
     for number, present in enumerate(fits.presents):
@@ -327,6 +380,7 @@ def causal_forecasts(fits: PresentFits) -> list[PairForecast]:
         forecast = fits.learners[number].unit_outcomes(
             [o.unit.resolved or o.unit.word for o in occurrences],
             [fits.counts[row] for row in rows],
+            [fits.passed[row] for row in rows],
             present.book,
         )
         for row, occurrence, probabilities in zip(rows, occurrences, forecast, strict=True):
@@ -335,6 +389,7 @@ def causal_forecasts(fits: PresentFits) -> list[PairForecast]:
                     present,
                     occurrence,
                     fits.counts[row],
+                    fits.passed[row],
                     occurrence.page - present.page,
                     occurrence.section - present.section,
                     float(probabilities[TAP_INDEX]),

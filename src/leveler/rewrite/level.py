@@ -20,7 +20,8 @@ from .prompts import KNOWN_WORDS, READER, READER_LEVEL
 RANK_BANDS = ((1, 1000), (1001, 2000), (2001, 3000), (3001, 5000), (5001, 10_000), (10_001, 20_000))
 EXAMPLE_RANKS = 10_000  # examples come from the words at least this common
 EXAMPLES_PER_GROUP = 30
-# first-meeting tap chance: the chance the gloss is opened, by a lookup or a check
+# tap chance: the chance the gloss is opened, by a lookup or a check, if the word is met now and has
+# not been used shortly before
 KNOWN_BELOW, EDGE, UNKNOWN_ABOVE = 0.05, (0.35, 0.65), 0.90
 EXAMPLE_SEED = 20261213
 # What a rewriter can be told of the reader's level, by name (`--reader`):
@@ -29,7 +30,7 @@ EXAMPLE_SEED = 20261213
 READER_PARTS = ("level", "known-list")
 DEFAULT_PARTS = ("level", "known-list")
 # The known-words list: every word at least as common as the last rank band whose
-# first-meeting tap chance is below the last bound, in these bands of tap chance.
+# tap chance is below the last bound, in these bands of tap chance.
 KNOWN_WORD_BANDS = ((0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.30))
 
 TapChances = Callable[[Sequence[str]], Sequence[float]]
@@ -42,8 +43,7 @@ def reader_level(
     parts: Sequence[str] = DEFAULT_PARTS,
 ) -> str:
     """The reader's description followed by the named `parts` of the level (`READER_PARTS`).
-    `tap_chances` gives the learner model's first-meeting tap
-    chance of each lemma."""
+    `tap_chances` gives the learner model's tap chance of each lemma (`Library.tap_chances`)."""
     best_rank: dict[str, int] = {}
     for entry in lexicon.entries.values():
         if entry.rank is not None and entry.rank < best_rank.get(entry.lemma, 10**9):

@@ -78,8 +78,8 @@ def checked_attempt(
     kind: str,
     note: str = "",
 ) -> Attempt:
-    """Score `paragraphs` against `budget`, after `units_before` (the content units within
-    one section's length before the section, `SectionScorer.units_before`), and have the
+    """Score `paragraphs` against `budget`, after `units_before` (the content units of the
+    text before the section, `SectionScorer.units_before`), and have the
     checker answer the facts from them. The checker's call starts now and is not waited for:
     see the module docstring."""
     difficulty = scorer.difficulty(paragraphs, units_before)

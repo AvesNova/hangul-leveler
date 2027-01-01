@@ -4,8 +4,8 @@ model writes.
 The rewriter cannot see the learner model, so the decision that needs it is made here. Every
 dictionary word (lemma) of a section falls into one group:
 
-  free        the reader very likely knows it (first-meeting tap chance below `free_tap`);
-              never mentioned to the rewriter
+  free        the reader very likely knows it (tap chance below `free_tap`); never
+              mentioned to the rewriter
   kept        introduced by the plan of an earlier section and still recurring enough to
               be introduced (`least_keep_value`); it stays in the text
   book        a word the whole book uses very often (`book_word_rate`): mostly the
@@ -31,11 +31,12 @@ Budget of a section: its target tap rate times its length. The free words' own e
 and the kept and book words' cost come off first; `introduction_share` of what is left pays for new
 words, the rest is slack for replace words the rewriter has to keep.
 
-Text before: a section is scored after one section's length of the planned sections before
-it (`SectionScorer.units_before`), as the rewrite loop and the reader score it. Of those, one
+Text before: a section is scored after the planned sections before it
+(`repeat_curve.units_before`), as the rewrite loop and the reader score it. Of those, one
 already written counts as written; one not written yet counts as planned (assumption, plans
 are made ahead of writing): the kept words' appearances in its source, so a kept word's tap
-chance falls along the model's repeat curve. All thresholds are starting values, to be tuned
+chance falls along the model's repeat curve. What was read of them already counts as read, not as
+text still to come (`SectionScorer.read_share`). All thresholds are starting values, to be tuned
 on the owner's reading.
 """
 
@@ -61,7 +62,7 @@ KEEP_GROUPS = (KEPT, INTRODUCED, BOOK)  # their words are the rewriter's words t
 
 @dataclass(frozen=True)
 class PlanSettings:
-    free_tap: float = 0.30  # below this first-meeting tap chance a word is free
+    free_tap: float = 0.30  # a word with a lower tap chance is free
     introduction_share: float = 0.6  # of the budget left after free and kept words
     # The keep value is a discounted count (the return of reinforcement learning): an
     # appearance counts exp(-distance / keep_scale_eojeol), about 1 in the section, 0.37 one
@@ -111,8 +112,8 @@ class SectionPlan:
     # plus checks) the section may cost
     budget_taps: float
     source_taps: float  # expected taps of the source as it is, after the text before it
-    # what the plan scored the section after: the text before it within one section's length,
-    # as written or as planned (see the module docstring)
+    # what the plan scored the section after: the text before it that its counts of earlier uses
+    # reach, as written or as planned (see the module docstring)
     units_before: tuple[PlacedUnit, ...]
     words: list[PlannedWord] = field(default_factory=list)
 
@@ -191,10 +192,11 @@ def plan_sections(
         start = book.chapter_starts[section.chapter] + within_chapter.get(section.chapter, 0)
         within_chapter[section.chapter] = within_chapter.get(section.chapter, 0) + section.eojeol
         section_scorer = scorer.for_chapter(section.chapter)
-        source = section_scorer.text_units(section.paragraphs)
+        read = scorer.read_share(section.id)
+        source = section_scorer.text_units(section.paragraphs, read)
         ranks = {placed.unit.lemma: placed.unit.rank for placed in source.units}
-        before = units_before(as_scored)
-        difficulty = section_scorer.difficulty(section.paragraphs, before)
+        before = units_before(reversed(as_scored))
+        difficulty = section_scorer.difficulty(section.paragraphs, before, read)
         plan = SectionPlan(
             section, target_rate * section.eojeol / 100, difficulty.expected_taps, before
         )
@@ -246,7 +248,7 @@ def plan_sections(
             else:
                 plan.words.append(word)
         if section.id in written:
-            as_scored.append(section_scorer.text_units(written[section.id]))
+            as_scored.append(section_scorer.text_units(written[section.id], read))
         else:
             as_scored.append(source.only(kept | book_words))
         plans.append(plan)

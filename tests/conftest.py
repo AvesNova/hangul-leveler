@@ -133,7 +133,7 @@ def first_appearance(probability):
     as its spelling (the test lexicons have no dictionary, so every word is a spelled one; a
     dictionary word raises)."""
     no_dictionary = WordIndex()
-    return lambda word, appearance: probability(no_dictionary.headword(word))
+    return lambda word, unit_word, appearance: probability(no_dictionary.headword(word))
 
 
 def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:

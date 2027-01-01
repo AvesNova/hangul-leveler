@@ -4,10 +4,11 @@ Every content unit gets its expected tap, 1 - P(no tap), from the learner model 
 count. A tap here is a gloss opening: the learner model's reading outcome is three-way (lookup,
 check, no tap; learner/ordered_readout.py), and the gloss is opened on a lookup or on a check
 ("just checking": not totally sure), so an expected tap is P(lookup) + P(check) and every
-budget below counts lookups plus checks. The repeat count is its lemma's uses within one
-section's length of text before it, the text before the
-section included (`SectionScorer.units_before`, `learner/repeat_curve.py`), as the reader
-scores it. Each unit is placed on the eojeol it starts in, so expected taps become a sequence
+budget below counts lookups plus checks. Its earlier uses are counted as the reader counts them, the
+text before the section included (`SectionScorer.units_before`): those within one section's length
+(the repeat count, `learner/repeat_curve.py`), and all meetings that were passed without an opening
+or will have been when the reader gets there (the lasting count, `learner/lasting_count.py`).
+Each unit is placed on the eojeol it starts in, so expected taps become a sequence
 over the section's eojeol.
 
 The budget (docs/SPEC.md, Rewriter, Budgets) has three levels:
@@ -34,12 +35,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
+from math import ceil
 from typing import Protocol
 
 import numpy as np
 
 from leveler.learner.repeat_curve import (
-    REPEAT_WINDOW_EOJEOL,
     PlacedUnit,
     TextUnits,
     units_before,
@@ -61,6 +63,9 @@ AnalyseParagraphs = Callable[[list[str]], list[list[AnalysedUnit]]]
 # check) of each of `units`, placed from the text's start, read after the units before it
 # (StrengthLearner.forecast_reading)
 ForecastReading = Callable[[Sequence[PlacedUnit], Sequence[PlacedUnit]], list[float]]
+# a section's id -> the share of it, from its start, that the learner model knows was read
+ReadShare = Callable[[str], Fraction]
+NOT_READ = Fraction(0)
 
 
 @dataclass(frozen=True)
@@ -282,15 +287,20 @@ class SectionScorer:
         self,
         analyse: AnalyseParagraphs,
         forecast_reading: ForecastReading,
+        read_share: ReadShare,
         chapter_analysis: Callable[[int], AnalyseParagraphs] | None = None,
         counting_analysis: Callable[[int], AnalyseParagraphs] | None = None,
     ):
-        """`chapter_analysis`: the analysis of a source chapter's text (its names and invented
-        terms as listed by the end of that chapter, as the reader shows its rewrite); None: one
-        analysis for every chapter. `counting_analysis`: the analysis of a source chapter for
-        counting where words stand in the whole book (`for_counting`); None: `chapter_analysis`."""
+        """`read_share`: of a section by its id (`sections.Section.id`), as read in the book the
+        reader reads; it must know every section scored (`Library.read_shares`).
+        `chapter_analysis`: the analysis of a source chapter's text (its names and invented terms
+        as listed by the end of that chapter, as the reader shows its rewrite); None: one analysis
+        for every chapter.
+        `counting_analysis`: the analysis of a source chapter for counting where words stand in
+        the whole book (`for_counting`); None: `chapter_analysis`."""
         self.analyse = analyse
         self.forecast_reading = forecast_reading
+        self.read_share = read_share
         self.chapter_analysis = chapter_analysis
         self.counting_analysis = counting_analysis
 
@@ -301,6 +311,7 @@ class SectionScorer:
         return SectionScorer(
             self.chapter_analysis(chapter),
             self.forecast_reading,
+            self.read_share,
             self.chapter_analysis,
             self.counting_analysis,
         )
@@ -316,6 +327,7 @@ class SectionScorer:
         return SectionScorer(
             self.counting_analysis(chapter),
             self.forecast_reading,
+            self.read_share,
             self.chapter_analysis,
             self.counting_analysis,
         )
@@ -327,9 +339,11 @@ class SectionScorer:
             for units in self.analyse(list(paragraphs))
         ]
 
-    def text_units(self, paragraphs: Sequence[str]) -> TextUnits:
+    def text_units(self, paragraphs: Sequence[str], read: Fraction) -> TextUnits:
         """The content units of a text (its paragraphs), placed on the eojeol each starts
-        in, as the reader analyses it."""
+        in, as the reader analyses it; `read`: the share of the text that was read. For a section
+        read in another wording than `paragraphs` (the source of a retelling) the place is where
+        that share of them ends."""
         paragraphs = list(paragraphs)
         starts, group_starts, count = _eojeol_starts(paragraphs)
         placed = []
@@ -337,26 +351,28 @@ class SectionScorer:
             for unit in units:
                 if unit.kind == tags.KIND_CONTENT:
                     local = _eojeol_of(group_starts[number], unit.start)
-                    placed.append(PlacedUnit(unit.resolved, starts[number] + local))
-        return TextUnits(tuple(placed), count)
+                    placed.append(PlacedUnit(unit.resolved, starts[number] + local, read=False))
+        return TextUnits(tuple(placed), count).with_read(range(ceil(read * count)))
 
-    def units_before(self, texts: Sequence[Sequence[str]]) -> tuple[PlacedUnit, ...]:
-        """What a text is scored after: the content units within one section's length before
-        it in `texts` (the texts before it, in reading order, each its paragraphs). Only the
-        texts that reach into that length are analysed."""
-        needed: list[TextUnits] = []
-        length = 0
-        for paragraphs in reversed(texts):
-            if length >= REPEAT_WINDOW_EOJEOL:
-                break
-            needed.insert(0, self.text_units(paragraphs))
-            length += needed[0].eojeol
-        return units_before(needed)
+    def units_before(self, sections: Sequence[tuple[str, Sequence[str]]]) -> tuple[PlacedUnit, ...]:
+        """What a text is scored after: the content units before it that its words' counts of
+        earlier uses reach (`repeat_curve.units_before`). `sections`: the sections before it in
+        reading order, each its id and its paragraphs. Only those needed are analysed."""
+        return units_before(
+            self.text_units(paragraphs, self.read_share(section_id))
+            for section_id, paragraphs in reversed(sections)
+        )
 
-    def difficulty(self, paragraphs: Sequence[str], before: Sequence[PlacedUnit]) -> Difficulty:
+    def difficulty(
+        self,
+        paragraphs: Sequence[str],
+        before: Sequence[PlacedUnit],
+        read: Fraction = NOT_READ,
+    ) -> Difficulty:
         """Difficulty of paragraphs that may hold inline glosses (marks.py). `before` are the
-        content units of the text before this one (`units_before`), so a word here has their
-        uses of its lemma in its repeat count."""
+        content units of the text before this one (`units_before`), so their uses of a word here
+        are among its earlier uses. `read`: the share of these paragraphs that was read already
+        (nothing of a text that is being written)."""
         paragraphs = list(paragraphs)
         marks = [read_marks(paragraph) for paragraph in paragraphs]
         analysed = self.analyse(paragraphs)
@@ -378,9 +394,11 @@ class SectionScorer:
                 placed.append(
                     (number, starts[number] + local, unit, support.kind if support else "")
                 )
-        no_tap = self.forecast_reading(
-            before, [PlacedUnit(unit.resolved, position) for _, position, unit, _ in placed]
+        units = tuple(
+            PlacedUnit(unit.resolved, position, read=False) for _, position, unit, _ in placed
         )
+        own = TextUnits(units, count).with_read(range(ceil(read * count)))
+        no_tap = self.forecast_reading(before, own.units)
         taps = np.zeros(count)
         words = []
         for (number, position, unit, support), probability in zip(placed, no_tap, strict=True):

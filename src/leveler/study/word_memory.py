@@ -142,9 +142,10 @@ def forecasts_before(
     learner: StrengthLearner, sights: Sequence[WordEvent], evidence: Iterable[Occasion]
 ) -> list[float]:
     """The chance that each word would have been read without a lookup, as `learner` forecasts it
-    from the evidence of just before the sight: the word's own occasions of an earlier time, without
-    the one the sight itself is. One sight a word. Readings of one page are dated when the page
-    was turned, so an earlier untapped one on the page of a tap is not among them."""
+    from the evidence of just before the sight: the word's own occasions of an earlier time, its
+    meetings passed until then among them, without the one the sight itself is. One sight a word.
+    Readings of one page are dated when the page was turned, so an earlier untapped one on the page
+    of a tap is not among them."""
     if not sights:
         return []
     of_word = {sight.word: sight for sight in sights}
@@ -158,5 +159,6 @@ def forecasts_before(
         and occasion.observation != sight.id
     ]
     believing = learner.with_evidence(before, learner.count_readings(before))
-    outcomes = believing.reading_outcomes([sight.word for sight in sights])
+    words = [sight.word for sight in sights]
+    outcomes = believing.reading_outcomes(words, believing.passed_meetings(words))
     return (1.0 - outcomes[:, TAP_INDEX]).tolist()

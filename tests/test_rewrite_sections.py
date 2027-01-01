@@ -11,6 +11,7 @@ from leveler.rewrite.difficulty import (
     AT_LEVEL,
     BELOW_LEVEL,
     FAR_ABOVE_LEVEL,
+    NOT_READ,
     Band,
     Budget,
     Difficulty,
@@ -166,7 +167,7 @@ def _scorer(hard: dict[str, float]) -> SectionScorer:
     def forecast_reading(before, units):
         return [1 - hard.get(placed.unit.lemma, 0.0) for placed in units]
 
-    return SectionScorer(analyse, forecast_reading)
+    return SectionScorer(analyse, forecast_reading, lambda section: NOT_READ)
 
 
 def test_rate_band_and_dense_windows():
@@ -206,7 +207,9 @@ def test_non_content_units_are_not_scored():
     def analyse(paragraphs):
         return [[_unit(p, "이름", kind=tags.KIND_NAME), _unit(p, "말")] for p in paragraphs]
 
-    scorer = SectionScorer(analyse, lambda before, units: [0.0] * len(units))
+    scorer = SectionScorer(
+        analyse, lambda before, units: [0.0] * len(units), lambda section: NOT_READ
+    )
     difficulty = scorer.difficulty(["이름 말"], ())
     assert [w.lemma for w in difficulty.words] == ["말"]
     assert difficulty.taps.tolist() == [0.0, 1.0]

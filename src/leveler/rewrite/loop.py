@@ -15,7 +15,7 @@
 The passes work against `budget.for_rewriter()`, a little below the budget, because the later
 passes tend to make the text harder; the section's level uses the full budget. Every score
 of the section (the source's, the plan's check, each attempt's, its level) is taken after
-one section's length of the text before it (`units_before`, `SectionScorer.units_before`),
+the text before it (`units_before`, `SectionScorer.units_before`),
 as the reader scores it.
 
 Caching: every rewriter call is a fresh conversation built from three cached blocks, from the

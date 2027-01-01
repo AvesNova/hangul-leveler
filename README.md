@@ -365,7 +365,10 @@ it in `SOURCES`. The data files and their provenance are listed in
 `leveler.learner` estimates θ, the chance the learner recalls word w, for any word. Text scoring,
 the reader and rewriting use the shared continuous strength model
 (`learner/current_strength.py`); the three-class quiz model described below serves the results page
-and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3).
+and `leveler learner check` ([docs/SPEC.md](docs/SPEC.md), section 3). How a word's earlier uses change
+the strength model's reading forecast, those within the last section's length and all those passed
+without a lookup or a check, is in
+[docs/learner_model_design.md](docs/learner_model_design.md), section 4.
 
 - **Observations** (`learner/observations.py`): an append-only JSONL log, one line per question
   asked (the word, what was pressed, the follow-up that was asked and how it was drawn, any manual
