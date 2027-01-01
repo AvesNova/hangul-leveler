@@ -92,7 +92,7 @@ from leveler.rewrite.run import (
 )
 from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
 from leveler.stored import read_jsonl
-from private_repo import current_format_repo
+from private_repo import answer_read_before, current_format_repo
 from test_reading_log import shown_event
 from test_rewrite_loop import MADE_BY, _model, _scorer
 
@@ -123,6 +123,7 @@ class Pipeline:
         self.source.parent.mkdir(parents=True)
         self.source.write_text(_book_text(), encoding="utf-8")
         write_choice(self.source.parent, BookChoice(RETOLD, wanted=True))
+        answer_read_before(self.repo, BOOK)
         write_active_run(self.source, list(NAMES))
         self.run_dir = self.repo / "rewrites" / BOOK / "reading"
         self.queue: list[list[str]] = []
@@ -294,7 +295,10 @@ class Pipeline:
             MADE_BY,
             BOOK,
             lambda chapter: NAMES,
-            {s.id: PlanArm(SectionPlan(s, 0.0, 0.0, ()), "the reader", passes) for s in sections},
+            {
+                s.id: PlanArm(SectionPlan(s, 0.0, 0.0, (), 0.0), "the reader", passes)
+                for s in sections
+            },
             1,
             publish,
             lambda message: None,

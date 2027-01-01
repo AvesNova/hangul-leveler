@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 
 REWRITE_FILE = "rewrite.json"
+_RETOLD = "-rewrite"  # the end of a retold book's slug
 # An inline English gloss: brackets of Latin letters right after a Hangul syllable, 가운(gown).
 _ENGLISH_GLOSS = re.compile(r"(?<=[\uac00-\ud7a3])\([A-Za-z][A-Za-z '\-]*\)")
 
@@ -40,7 +41,12 @@ def glossed_word_spans(text: str) -> list[tuple[int, int]]:
 
 
 def rewritten_slug(source_slug: str) -> str:
-    return f"{source_slug}-rewrite"
+    return f"{source_slug}{_RETOLD}"
+
+
+def source_book(slug: str) -> str:
+    """The source book of `slug`, a source book itself or its retelling (`rewritten_slug`)."""
+    return slug.removesuffix(_RETOLD)
 
 
 def section_id(chapter: int, number: int, text: str) -> str:

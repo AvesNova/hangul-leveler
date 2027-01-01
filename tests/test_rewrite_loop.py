@@ -52,7 +52,9 @@ def _scorer() -> SectionScorer:
     def unit(paragraph, word):
         start = paragraph.index(word)
         resolved = SimpleNamespace(
-            lemma=word, unit=SimpleNamespace(morphs=(SimpleNamespace(end=start + len(word)),))
+            lemma=word,
+            word=word,
+            unit=SimpleNamespace(morphs=(SimpleNamespace(end=start + len(word)),)),
         )
         return SimpleNamespace(start=start, kind=tags.KIND_CONTENT, resolved=resolved)
 
@@ -60,6 +62,7 @@ def _scorer() -> SectionScorer:
         return [[unit(p, w) for w in dict.fromkeys(p.split())] for p in paragraphs]
 
     return SectionScorer(
+        "book",
         analyse,
         lambda before, units: [0.1 if u.unit.lemma == "어려운" else 1.0 for u in units],
         lambda section: NOT_READ,
@@ -121,7 +124,7 @@ MADE_BY = MadeBy(
 
 def _arm(section: Section) -> PlanArm:
     """A plan with no words to keep or replace, retold by a draft and a fix."""
-    return PlanArm(SectionPlan(section, 0.0, 0.0, ()), "the reader", ("draft", "fix"))
+    return PlanArm(SectionPlan(section, 0.0, 0.0, (), 0.0), "the reader", ("draft", "fix"))
 
 
 def test_paragraph_parsing_and_changes():

@@ -4,7 +4,8 @@
 
 fitted on the reader's own later meetings: a word's first tap in a book says it was not known, and
 each later meeting of the word in that book is a yes/no outcome (looked up again or not) at
-k = 1, 2, ... after that tap. A check ("just checking") is no lookup: the word was known. The
+k = 1, 2, ... after that tap. A book's own words (names) are left out, as none is ever taught. A
+check ("just checking") is no lookup: the word was known. The
 fit is a logistic regression with a small ridge (`RIDGE`) on both numbers, so a reader with no such
 meetings has c = 1/2 at every k.
 
@@ -21,6 +22,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit
 
+from leveler.learner.own_words import is_own
 from leveler.learner.reading_evidence import GLOSSED, TAP
 from leveler.learner.rolling_origin import BookOccurrence
 
@@ -66,7 +68,7 @@ def meetings_after_first_tap(
         since_first_tap: dict[str, int] = {}
         for occurrence in text:
             word = occurrence.unit.word
-            if occurrence.outcome == GLOSSED:
+            if occurrence.outcome == GLOSSED or is_own(word):
                 continue
             tapped = occurrence.outcome == TAP
             if word in since_first_tap:

@@ -28,6 +28,7 @@ from typing import NamedTuple
 import numpy as np
 
 from leveler.learner.ordered_readout import ordered_probabilities
+from leveler.learner.own_words import is_own
 from leveler.rewrite.sections import SECTION_LENGTH_EOJEOL
 from leveler.text.lexicon.table import Resolved
 
@@ -78,8 +79,8 @@ class ReadingTerms:
 
 
 class PlacedUnit(NamedTuple):
-    """A content unit, the eojeol it starts in, counted through its text, and whether that place
-    of the text was read."""
+    """A content unit or an own word of the book (own_words.py), the eojeol it starts in, counted
+    through its text, and whether that place of the text was read."""
 
     unit: Resolved
     eojeol: int
@@ -88,14 +89,18 @@ class PlacedUnit(NamedTuple):
 
 @dataclass(frozen=True)
 class TextUnits:
-    """The content units of a text, placed from its start, and its length in eojeol."""
+    """The units of a text that are forecast, placed from its start, and its length in eojeol."""
 
     units: tuple[PlacedUnit, ...]
     eojeol: int
 
     def only(self, lemmas: Collection[str]) -> TextUnits:
-        """The text with only the units of `lemmas` left (a planned section: its kept words)."""
-        return TextUnits(tuple(u for u in self.units if u.unit.lemma in lemmas), self.eojeol)
+        """The text with only the units of `lemmas` and the book's own words left (a planned
+        section: its kept words, and its names, which stay)."""
+        return TextUnits(
+            tuple(u for u in self.units if is_own(u.unit.word) or u.unit.lemma in lemmas),
+            self.eojeol,
+        )
 
     def with_read(self, eojeol: Container[int]) -> TextUnits:
         """The text with exactly the units that start in one of `eojeol` read."""

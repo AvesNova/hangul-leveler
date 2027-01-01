@@ -9,8 +9,10 @@ Coverage is computed as an expected count:
   token coverage = sum over content tokens of theta(appearance) / content tokens
   type coverage  = sum over distinct content units of theta(first appearance) / distinct units
 
-Only `content` units count (see `tags.py` for what that includes); grammar is
-assumed known, listed names and `other` tokens are excluded. A Hangul unit with no lexical
+Only `content` units count in coverage (see `tags.py` for what that includes); grammar is
+assumed known, listed names and `other` tokens are excluded. The expected lookups count the
+listed names too, each as its book's own word (learner/own_words.py): a reader opens a name as
+they open a word. A Hangul unit with no lexical
 match is scored as its own word (`scored_words`); a partial match, foreign script and hanja
 without a match are scored as theta = 0. Scoring every unmatched unit as 0 made the reading forecast
 certain of a lookup the learner did not make (an interjection such as 윽).
@@ -53,9 +55,12 @@ def scored_words(r: Resolved) -> list[str]:
     word of its usable lexical entry (a compound: of each part); with no lexicon match at all,
     a Hangul unit's own word (the learner model's estimate for a word without a rank); none
     for a partial match (its lemma is only part of the word), foreign script or hanja, and
-    none for a unit that is no distinct word (a name, grammar)."""
+    none for a unit that is no distinct word (grammar; a name, unless it is read as its
+    book's own word, learner/own_words.py)."""
     if not r.word:
         return []
+    if r.unit.category == tags.PROPER:  # a name has a word only as its book's own word
+        return [r.word]
     if r.parts:
         return list(r.part_words)
     if r.scored_entry:
@@ -106,7 +111,7 @@ class Score:
     unknown: list[UnitStat] = field(default_factory=list)  # all, most frequent first
     ranked_unknown: list[UnitStat] = field(default_factory=list)
     out_of_lexicon: list[UnitStat] = field(default_factory=list)
-    proper: list[UnitStat] = field(default_factory=list)
+    names: list[UnitStat] = field(default_factory=list)  # the text's own words
 
     @property
     def token_coverage(self) -> float | None:
@@ -114,12 +119,17 @@ class Score:
 
     @property
     def expected_lookups(self) -> float:
-        return self.content_tokens - self.known_tokens
+        """Of the content words and the names."""
+        return self.content_tokens - self.known_tokens + self.expected_name_lookups
 
     @property
     def expected_first_lookups(self) -> float:
         """Expected lookups if each word is looked up only the first time it appears."""
-        return self.content_types - self.known_types
+        return self.content_types - self.known_types + sum(1 - name.recall for name in self.names)
+
+    @property
+    def expected_name_lookups(self) -> float:
+        return sum(name.count - name.known_occurrences for name in self.names)
 
     @property
     def type_coverage(self) -> float | None:
@@ -157,7 +167,12 @@ def _stats(units: list[Resolved], probability: WordProbability) -> list[UnitStat
 
 
 def score(resolved: Iterable[Resolved], probability: WordProbability) -> Score:
+    """The score of a text's units. Raises ValueError for a name that is not read as an own word of
+    the text (`own_words.as_read`)."""
     resolved = list(resolved)
+    names = [r for r in resolved if r.unit.category == tags.PROPER]
+    if nameless := [r.lemma for r in names if not r.word]:
+        raise ValueError(f"names that are not read as the text's own words: {nameless}")
     cat_tokens = Counter(r.unit.category for r in resolved)
     content = [r for r in resolved if r.unit.category == tags.CONTENT]
     stats = _stats(content, probability)
@@ -172,5 +187,5 @@ def score(resolved: Iterable[Resolved], probability: WordProbability) -> Score:
         unknown=unknown,
         ranked_unknown=[s for s in unknown if s.ranked],
         out_of_lexicon=[s for s in unknown if not s.ranked],
-        proper=_stats([r for r in resolved if r.unit.category == tags.PROPER], probability),
+        names=_stats(names, probability),
     )

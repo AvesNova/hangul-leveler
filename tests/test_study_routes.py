@@ -21,6 +21,7 @@ from leveler.stored import read_jsonl
 from leveler.study.next_item import ENDS_BY_RULE
 from leveler.study.state import StudyState
 from study_lines import FAIL, PASS, ZONE
+from test_study_blocks import as_by_another_model_version
 from test_study_numbers import read_first_section, reader  # noqa: F401
 
 
@@ -154,6 +155,23 @@ def test_a_whole_block_runs_through_the_routes_and_says_why_it_ended(ready):
     assert after["done_today_seconds"] == end["seconds"] and after["open_block"] is None
     choices = replay_block(ready.app.state.reader, end["block"])
     assert len(choices) == len(sent) + 1 and all(choice.same for choice in choices)
+
+
+def test_a_block_opened_before_the_model_got_other_parameters_goes_on(ready):
+    step = ready.answer(ready.open(15).json())
+    opened_with = ready.lines("item_shown")[-1]["model"]["fit"]
+    ready.start_server()
+    as_by_another_model_version(ready.blocks.fits, opened_with)
+    ready.app.state.reader.learner()
+    ready.prepare()
+    assert ready.overview()["readiness"] == "ready"
+    assert ready.client.get("/study/current").json()["item"] == step["item"]
+    for _ in range(3):
+        step = ready.answer(step)
+        assert step["item"] and not step["done"]
+    assert ready.lines("item_shown")[-1]["model"]["fit"] != opened_with
+    assert ready.open().status_code == 200  # and another block can take its place
+    assert ready.overview()["readiness"] == "ready"
 
 
 def test_a_restart_in_the_middle_of_a_block_loses_no_answer(ready):

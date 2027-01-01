@@ -27,17 +27,21 @@ Numbers per lemma:
               from the section's start; ties go to the more common word in general (lower
               frequency rank)
 
-Budget of a section: its target tap rate times its length. The free words' own expected taps
-and the kept and book words' cost come off first; `introduction_share` of what is left pays for new
-words, the rest is slack for replace words the rewriter has to keep.
+The book's own words (its names and invented words, learner/own_words.py) are in no group: they stay
+in the text, and the rewriter is never told of them as words of the plan.
+
+Budget of a section: its target tap rate times its length. The expected taps of the own words of the
+source section, the free words' own expected taps and the kept and book words' cost come off first;
+`introduction_share` of what is left pays for new words, the rest is slack for replace words the
+rewriter has to keep.
 
 Text before: a section is scored after the planned sections before it
 (`repeat_curve.units_before`), as the rewrite loop and the reader score it. Of those, one
 already written counts as written; one not written yet counts as planned (assumption, plans
-are made ahead of writing): the kept words' appearances in its source, so a kept word's tap
-chance falls along the model's repeat curve. What was read of them already counts as read, not as
-text still to come (`SectionScorer.read_share`). All thresholds are starting values, to be tuned
-on the owner's reading.
+are made ahead of writing): the appearances of the kept words and the own words in its source, so
+a kept word's tap chance falls along the model's repeat curve. What was read of them already counts
+as read, not as text still to come (`SectionScorer.read_share`). All thresholds are starting values,
+to be tuned on the owner's reading.
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from math import exp
 
+from leveler.learner.own_words import is_own
 from leveler.learner.repeat_curve import PlacedUnit, TextUnits, units_before
 
 from .difficulty import Budget, SectionScorer
@@ -63,7 +68,7 @@ KEEP_GROUPS = (KEPT, INTRODUCED, BOOK)  # their words are the rewriter's words t
 @dataclass(frozen=True)
 class PlanSettings:
     free_tap: float = 0.30  # a word with a lower tap chance is free
-    introduction_share: float = 0.6  # of the budget left after free and kept words
+    introduction_share: float = 0.6  # of the budget left after own, free and kept words
     # The keep value is a discounted count (the return of reinforcement learning): an
     # appearance counts exp(-distance / keep_scale_eojeol), about 1 in the section, 0.37 one
     # scale ahead, 0.04 at 10,000 eojeol. One value over all time scales replaces the hard
@@ -115,6 +120,7 @@ class SectionPlan:
     # what the plan scored the section after: the text before it that its counts of earlier uses
     # reach, as written or as planned (see the module docstring)
     units_before: tuple[PlacedUnit, ...]
+    own_word_taps: float  # the part of `source_taps` of the book's own words, which all stay
     words: list[PlannedWord] = field(default_factory=list)
 
     def group(self, name: str) -> list[PlannedWord]:
@@ -126,7 +132,7 @@ class SectionPlan:
     @property
     def planned_taps(self) -> float:
         """Expected taps if every replace word is replaced by free words at no cost."""
-        return self.taps(FREE) + sum(self.taps(name) for name in KEEP_GROUPS)
+        return self.own_word_taps + sum(self.taps(name) for name in (FREE, *KEEP_GROUPS))
 
 
 class BookWords:
@@ -184,7 +190,7 @@ def plan_sections(
     target_rate = (budget.target.low + budget.target.high) / 2
     kept: set[str] = set()
     book_words: set[str] = set()  # those met so far
-    # per section: its content units as written, or its kept words' as planned
+    # per section: its units as written, or its kept words and own words as planned
     as_scored: list[TextUnits] = []
     within_chapter: dict[int, int] = {}
     plans = []
@@ -194,11 +200,19 @@ def plan_sections(
         section_scorer = scorer.for_chapter(section.chapter)
         read = scorer.read_share(section.id)
         source = section_scorer.text_units(section.paragraphs, read)
-        ranks = {placed.unit.lemma: placed.unit.rank for placed in source.units}
+        ranks = {
+            placed.unit.lemma: placed.unit.rank
+            for placed in source.units
+            if not is_own(placed.unit.word)
+        }
         before = units_before(reversed(as_scored))
         difficulty = section_scorer.difficulty(section.paragraphs, before, read)
         plan = SectionPlan(
-            section, target_rate * section.eojeol / 100, difficulty.expected_taps, before
+            section,
+            target_rate * section.eojeol / 100,
+            difficulty.expected_taps,
+            before,
+            difficulty.own_word_taps,
         )
         by_lemma: dict[str, list] = {}
         for word in difficulty.words:
@@ -228,7 +242,8 @@ def plan_sections(
                 plan.words.append(word)
             else:
                 candidates.append(word)
-        left = plan.budget_taps - plan.taps(FREE) - plan.taps(KEPT) - plan.taps(BOOK)
+        fixed = plan.own_word_taps + plan.taps(FREE) + plan.taps(KEPT) + plan.taps(BOOK)
+        left = plan.budget_taps - fixed
         to_spend = settings.introduction_share * max(left, 0.0)
         # the words that recur most first; the more common word wins a tie
         candidates.sort(
@@ -280,10 +295,10 @@ def plan_report(plans: Sequence[SectionPlan], shown: int = 40) -> str:
         )
         lines.append(
             f"  if every replace word goes: {plan.planned_taps:.1f} expected taps "
-            f"({100 * plan.planned_taps / section.eojeol:.1f}/100) = free "
-            f"{plan.taps(FREE):.1f} + kept {plan.taps(KEPT):.1f} + book {plan.taps(BOOK):.1f} + "
-            f"introduced {plan.taps(INTRODUCED):.1f}; slack for replace words that stay "
-            f"{plan.budget_taps - plan.planned_taps:.1f}"
+            f"({100 * plan.planned_taps / section.eojeol:.1f}/100) = names "
+            f"{plan.own_word_taps:.1f} + free {plan.taps(FREE):.1f} + kept {plan.taps(KEPT):.1f} "
+            f"+ book {plan.taps(BOOK):.1f} + introduced {plan.taps(INTRODUCED):.1f}; slack for "
+            f"replace words that stay {plan.budget_taps - plan.planned_taps:.1f}"
         )
         for name in (INTRODUCED, KEPT, BOOK, REPLACE):
             words = sorted(plan.group(name), key=lambda w: -w.keep_cost)

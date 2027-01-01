@@ -133,7 +133,9 @@ class Fit:
 
 def _library(tmp_path, learner) -> Library:
     library = Library(AppSettings(data_dir=tmp_path, private_repo=tmp_path))
-    library.reader = SimpleNamespace(learner=learner, glossary=lambda book: None)
+    library.reader = SimpleNamespace(
+        learner=learner, glossary=lambda book: None, read_before=lambda book: False
+    )
     return library
 
 

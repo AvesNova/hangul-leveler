@@ -12,6 +12,7 @@ from leveler.app.settings import AppSettings
 from leveler.books.blocks import reader_chapters, text_version
 from leveler.books.glossary.reader import GlossaryRun, names_up_to
 from leveler.books.glossary.store import glossary_dir, set_active
+from leveler.books.read_before import READ_BEFORE_FILE
 from leveler.cli import main
 from leveler.preparation.books import AS_WRITTEN, RETOLD, BookChoice, write_choice
 from leveler.preparation.locks import mark_starting
@@ -52,7 +53,7 @@ from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID
 from leveler.rewrite.roles import DEFAULT_ROLES
 from leveler.rewrite.run import write_book
 from leveler.rewrite.sections import book_chapters
-from private_repo import current_format_repo
+from private_repo import answer_read_before, current_format_repo
 from records import write_code_records
 
 PUBLISHED_VERSION = "fe6fc32380560d78"  # see test_the_text_a_published_section_has_is_pinned
@@ -80,6 +81,7 @@ def app(tmp_path, lexicon_path):
     source.parent.mkdir(parents=True)
     source.write_text(SOURCE, encoding="utf-8")
     write_choice(source.parent, BookChoice(RETOLD, wanted=False))
+    answer_read_before(private, "story")
     write_active_run(source, ["민지"], through_chapter=1)
     sections = [
         section(0, 1, "민지가 학교에 갔다."),
@@ -171,6 +173,30 @@ def test_a_chapter_whose_breaks_are_rated_has_planned_rows(app):
     (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
     after = book_status(private, "story", lexicon=lexicon).sections[-1]
     assert after.parts[QUESTIONS].state == STOPPED
+
+
+def test_a_failed_retelling_is_not_tried_again_before_the_answer_about_the_book(
+    app, monkeypatch, tmp_path
+):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))  # the network states of this test
+    private = app.state.reader.settings.private_repo
+    rate_breaks(private, 2)
+    set_active(glossary_dir(private / "books" / "story" / "book.md"), "20260101-000000-test", 2)
+    planned = book_status(private, "story").sections[-1]
+    note_failure(private, "story", RETELLING, POSSIBLY_PAID, "lost", section=planned.section_id)
+    glossary = GlossaryRun.load(private / "books" / "story" / "book.md")
+    names = names_up_to(glossary, lambda: base_resolver(app.state.reader.settings.lexicon))(2)
+    record = {"section_id": planned.section_id, "fingerprint": fingerprint(DEFAULT_ROLES, names)}
+    prepared = private / "rewrites" / "story" / "reading" / "prepared"
+    (prepared / f"{planned.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def retelling():
+        status = book_status(private, "story", lexicon=app.state.reader.settings.lexicon)
+        return status.sections[-1].parts[RETELLING]
+
+    assert retelling().state == FAILED_STATE
+    (private / "reader" / READ_BEFORE_FILE).unlink()
+    assert retelling().state == WAITING and "has no answer" in retelling().reason
 
 
 def test_when_a_failure_is_tried_again_follows_its_kind(app, monkeypatch, tmp_path):

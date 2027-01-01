@@ -75,7 +75,10 @@ def _scorer() -> SectionScorer:
                 start = paragraph.index(word, start)
                 morph = SimpleNamespace(end=start + len(word))
                 resolved = SimpleNamespace(
-                    lemma=word.strip(QUOTES), rank=100, unit=SimpleNamespace(morphs=(morph,))
+                    lemma=word.strip(QUOTES),
+                    word=word,
+                    rank=100,
+                    unit=SimpleNamespace(morphs=(morph,)),
                 )
                 units.append(
                     SimpleNamespace(start=start, kind=tags.KIND_CONTENT, resolved=resolved)
@@ -95,7 +98,7 @@ def _scorer() -> SectionScorer:
             seen[lemma] = seen.get(lemma, 0) + 1
         return no_tap
 
-    return SectionScorer(analyse, forecast_reading, lambda section: NOT_READ)
+    return SectionScorer("book", analyse, forecast_reading, lambda section: NOT_READ)
 
 
 EASY_FACT = {

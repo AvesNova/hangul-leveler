@@ -330,14 +330,16 @@ class StudyBlocks:
         for fitted in (self.chosen_with, at_hand):
             if fitted is not None and fitted.fingerprint == fingerprint:
                 return fitted
+        reason = "is not kept"
         try:
             self.chosen_with = self.fits.load(fingerprint, at_hand.source)
-        except ValueError:  # made by code with other parameters
-            self.chosen_with = None
+        except ValueError as error:  # made by code with other parameters
+            self.chosen_with, reason = None, f"cannot be used: {error}"
         if self.chosen_with is None:
             logging.getLogger(__name__).warning(
-                "study blocks: the fit of block %s is not kept; it goes on with the one at hand",
+                "study blocks: the fit of block %s %s; it goes on with the one at hand",
                 block.id,
+                reason,
             )
         return self.chosen_with or at_hand
 

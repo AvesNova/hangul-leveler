@@ -204,10 +204,15 @@ def _lexicon_match(args: argparse.Namespace) -> None:
 # --- score / explain -------------------------------------------------------------
 
 
+# The book that the own words (learner/own_words.py) of a text scored by itself are words of.
+THE_TEXT = "the text"
+
+
 def _learner_model(args: argparse.Namespace, lexicon):
     """Load the joint model from the quiz log and its private book checkout."""
     from leveler.app.reader import Reader
     from leveler.app.settings import AppSettings
+    from leveler.books.read_before import NotAnswered
     from leveler.learner.current import NoObservations
     from leveler.learner.current_strength import current_strength
     from leveler.learner.reading_events import read_reading_events
@@ -215,7 +220,7 @@ def _learner_model(args: argparse.Namespace, lexicon):
     private_repo = args.private_repo
     if private_repo is None and args.observations.parent.name == "learner":
         private_repo = args.observations.parent.parent
-    events, resolve_page, tests = [], None, ()
+    events, resolve_page, tests, books_read = [], None, (), None
     if private_repo is not None:
         reader = Reader(
             AppSettings(
@@ -229,9 +234,30 @@ def _learner_model(args: argparse.Namespace, lexicon):
         events = read_reading_events(reader.reading_log.path)
         resolve_page = reader.units_of_shown_page
         tests = reader.block_answers()
+        books_read = reader.read_before
+
+    def read_before(book: str) -> bool:
+        if book == THE_TEXT:
+            if args.read_before is None:
+                raise SystemExit(
+                    "the text has names: say with --read-before yes|no whether the reader had read "
+                    "it before, in any language"
+                )
+            return args.read_before == "yes"
+        if books_read is None:
+            raise NotAnswered(book)
+        return books_read(book)
+
     try:
         model = current_strength(
-            lexicon, args.observations, args.facts, args.cache_dir, events, resolve_page, tests
+            lexicon,
+            args.observations,
+            args.facts,
+            args.cache_dir,
+            events,
+            resolve_page,
+            tests,
+            read_before,
         )
     except NoObservations as error:
         raise SystemExit(f"the learner model cannot be fitted: {error}") from None
@@ -242,7 +268,10 @@ def _learner_model(args: argparse.Namespace, lexicon):
 
 
 def _score(args: argparse.Namespace) -> None:
+    from leveler.learner.own_words import as_read
+
     lex, resolved = _resolve(_read_text(args.file), args.lexicon, _names(args))
+    resolved = [as_read(r, r.unit.tappable_kind, THE_TEXT) or r for r in resolved]
     model, desc = _learner_model(args, lex)
     s = score(resolved, model.word_reading)
     identity = _identity(lex, args.lexicon)
@@ -324,6 +353,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("score", help="Coverage and unknown words for a text file")
     p.add_argument("file", help="UTF-8 text file, or - for stdin")
     p.add_argument("--top", type=int, default=40, help="Rows per list; 0 = all")
+    p.add_argument(
+        "--read-before",
+        choices=("yes", "no"),
+        help="Needed for a text with names: whether the reader had read it before, in any "
+        "language; the lookups of its names are forecast by it",
+    )
     learner_model(p)
     common(p)
     p.set_defaults(handler=_score)

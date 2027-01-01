@@ -13,9 +13,10 @@
                          shown
     skipped              by design: the ambiguity answers of a book with no term list, the
                          chapters before the one the reading began at
-    waiting              a prerequisite is not done, or the reader's or the book's ceiling is
-                         reached, or what they leave is less than the piece's ceiling (`held`;
-                         the reason says when it goes on)
+    waiting              a prerequisite is not done, or the reader was not asked yet whether they
+                         had read the book before (the retelling), or the reader's or the book's
+                         ceiling is reached, or what they leave is less than the piece's ceiling
+                         (`held`; the reason says when it goes on)
     not_started          none of these
 
 Where each part's "done" comes from:
@@ -68,6 +69,7 @@ from leveler.books.glossary.store import (
     glossary_dir,
     list_of_another_text,
 )
+from leveler.books.read_before import READ_BEFORE_FILE, BooksReadBefore, NotAnswered
 from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug, run_directory
 from leveler.books.word_record import load_record
 from leveler.paths import DATA_DIR
@@ -201,6 +203,9 @@ class BookStatus:
     money_left: float = float("inf")
     reader_spending: ReaderSpending | None = None
     stop: str | None = None  # the reader's or the book's ceiling reached: why nothing starts
+    # set while the retelling waits for the reader's answer about the book (books/read_before.py),
+    # without which the learner model forecasts none of it: what is missing
+    unanswered: str | None = None
     # the ceilings spent to `ceiling_warning_share` or more: the reader's, the book's, and those of
     # pieces that are not finished
     near_ceilings: list[CeilingUse] = field(default_factory=list)
@@ -684,6 +689,8 @@ def _retold_sections(
     when it is not, nothing made with it counts for new work (answers, prepared questions), so
     the pieces that read it wait for the list's replacement."""
     ids = [section["id"] for section in published["sections"]]
+    answers = BooksReadBefore(private_repo / "reader" / READ_BEFORE_FILE)
+    unanswered = str(NotAnswered(status.book)) if answers.answer(status.book) is None else None
     if reader_path.is_file():
         chapters = reader_chapters(reader_path)
         run_id = source_run_id(reader_path)
@@ -715,6 +722,9 @@ def _retold_sections(
         parts[RETELLING] = context.state(
             RETELLING, section_id, is_published, [*parts.values(), before]
         )
+        if unanswered and parts[RETELLING].state in (NOT_STARTED, FAILED_STATE):
+            parts[RETELLING] = PartState(WAITING, unanswered)
+            status.unanswered = unanswered
         recorded = (
             is_published
             and number < len(chapters)

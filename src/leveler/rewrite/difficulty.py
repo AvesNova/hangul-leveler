@@ -1,10 +1,15 @@
 """How hard a section is for the learner, and whether it meets the rewrite budget.
 
-Every content unit gets its expected tap, 1 - P(no tap), from the learner model at its repeat
-count. A tap here is a gloss opening: the learner model's reading outcome is three-way (lookup,
-check, no tap; learner/ordered_readout.py), and the gloss is opened on a lookup or on a check
-("just checking": not totally sure), so an expected tap is P(lookup) + P(check) and every
-budget below counts lookups plus checks. Its earlier uses are counted as the reader counts them, the
+Every content unit and every own word of the book (its names and invented words,
+learner/own_words.py) gets its expected tap, 1 - P(no tap), from the learner model at its repeat
+count. Own words count in every sum below (the section's rate, the windows), but no word-by-word
+list holds them (`Difficulty.words`): a name must stay, so its taps are a fixed cost of the section
+and it is never a word to replace, keep or ease.
+
+A tap here is a gloss opening: the learner model's reading outcome is three-way (lookup, check, no
+tap; learner/ordered_readout.py), and the gloss is opened on a lookup or on a check ("just
+checking": not totally sure), so an expected tap is P(lookup) + P(check) and every budget below
+counts lookups plus checks. Its earlier uses are counted as the reader counts them, the
 text before the section included (`SectionScorer.units_before`): those within one section's length
 (the repeat count, `learner/repeat_curve.py`), and all meetings that were passed without an opening
 or will have been when the reader gets there (the lasting count, `learner/lasting_count.py`).
@@ -13,7 +18,7 @@ over the section's eojeol.
 
 The budget (docs/SPEC.md, Rewriter, Budgets) has three levels:
 
-  section   expected taps per 100 eojeol inside a band [low, high], default 2.5-4.5. There
+  section   expected taps per 100 eojeol inside a band [low, high], default 2.6-4.6. There
             are about 0.95 content words per eojeol, and in English about half of running words
             are function words, so 3.5 per 100 eojeol is roughly 98% coverage of running words
             (the fiction literature: 95% minimum, 98% optimum). The owner's first rewritten
@@ -41,6 +46,7 @@ from typing import Protocol
 
 import numpy as np
 
+from leveler.learner.own_words import as_read, is_own
 from leveler.learner.repeat_curve import (
     PlacedUnit,
     TextUnits,
@@ -96,8 +102,8 @@ class Budget:
     (`Difficulty.level`) is judged against `accept`, and `far_rate` and `far_stretch` mark the
     level far above it."""
 
-    target: Band = Band(2.5, 4.5, (WindowCap(50, 3.5), WindowCap(8, 1.2)))
-    accept: Band = Band(2.0, 5.5, (WindowCap(50, 4.5), WindowCap(8, 3.0)))
+    target: Band = Band(2.6, 4.6, (WindowCap(50, 3.5), WindowCap(8, 1.2)))
+    accept: Band = Band(2.1, 5.6, (WindowCap(50, 4.5), WindowCap(8, 3.0)))
     far_rate: float = 7.0  # a section rate over this is far above level
     far_stretch: WindowCap = WindowCap(50, 9.0)  # any window over its taps is far above level
     # Set for the former editor's pass, which made a section harder (it brought back the
@@ -160,7 +166,8 @@ class Difficulty:
     paragraphs: list[str]
     paragraph_starts: list[int]  # eojeol index where each paragraph starts
     taps: np.ndarray  # expected taps (gloss openings) per eojeol of the section
-    words: list[WordTap] = field(default_factory=list)
+    words: list[WordTap] = field(default_factory=list)  # the content words, without own words
+    own_word_taps: float = 0.0  # the part of `taps` that is of the book's own words
 
     @property
     def eojeol(self) -> int:
@@ -285,19 +292,22 @@ class SectionScorer:
 
     def __init__(
         self,
+        book: str,
         analyse: AnalyseParagraphs,
         forecast_reading: ForecastReading,
         read_share: ReadShare,
         chapter_analysis: Callable[[int], AnalyseParagraphs] | None = None,
         counting_analysis: Callable[[int], AnalyseParagraphs] | None = None,
     ):
-        """`read_share`: of a section by its id (`sections.Section.id`), as read in the book the
+        """`book`: the source book, whose own words the names in the text are.
+        `read_share`: of a section by its id (`sections.Section.id`), as read in the book the
         reader reads; it must know every section scored (`Library.read_shares`).
         `chapter_analysis`: the analysis of a source chapter's text (its names and invented terms
         as listed by the end of that chapter, as the reader shows its rewrite); None: one analysis
         for every chapter.
         `counting_analysis`: the analysis of a source chapter for counting where words stand in
         the whole book (`for_counting`); None: `chapter_analysis`."""
+        self.book = book
         self.analyse = analyse
         self.forecast_reading = forecast_reading
         self.read_share = read_share
@@ -309,6 +319,7 @@ class SectionScorer:
         if self.chapter_analysis is None:
             return self
         return SectionScorer(
+            self.book,
             self.chapter_analysis(chapter),
             self.forecast_reading,
             self.read_share,
@@ -325,6 +336,7 @@ class SectionScorer:
         if self.counting_analysis is None:
             return self.for_chapter(chapter)
         return SectionScorer(
+            self.book,
             self.counting_analysis(chapter),
             self.forecast_reading,
             self.read_share,
@@ -333,29 +345,30 @@ class SectionScorer:
         )
 
     def content_units(self, paragraphs: Sequence[str]) -> list[list[Resolved]]:
-        """The content units of each paragraph, in order."""
+        """The content units of each paragraph, in order, without the book's own words."""
         return [
             [unit.resolved for unit in units if unit.kind == tags.KIND_CONTENT]
             for units in self.analyse(list(paragraphs))
         ]
 
     def text_units(self, paragraphs: Sequence[str], read: Fraction) -> TextUnits:
-        """The content units of a text (its paragraphs), placed on the eojeol each starts
-        in, as the reader analyses it; `read`: the share of the text that was read. For a section
-        read in another wording than `paragraphs` (the source of a retelling) the place is where
-        that share of them ends."""
+        """The content units and own words of a text (its paragraphs), placed on the eojeol each
+        starts in, as the reader analyses it; `read`: the share of the text that was read. For a
+        section read in another wording than `paragraphs` (the source of a retelling) the place is
+        where that share of them ends."""
         paragraphs = list(paragraphs)
         starts, group_starts, count = _eojeol_starts(paragraphs)
         placed = []
         for number, units in enumerate(self.analyse(paragraphs)):
             for unit in units:
-                if unit.kind == tags.KIND_CONTENT:
+                as_forecast = as_read(unit.resolved, unit.kind, self.book)
+                if as_forecast is not None:
                     local = _eojeol_of(group_starts[number], unit.start)
-                    placed.append(PlacedUnit(unit.resolved, starts[number] + local, read=False))
+                    placed.append(PlacedUnit(as_forecast, starts[number] + local, read=False))
         return TextUnits(tuple(placed), count).with_read(range(ceil(read * count)))
 
     def units_before(self, sections: Sequence[tuple[str, Sequence[str]]]) -> tuple[PlacedUnit, ...]:
-        """What a text is scored after: the content units before it that its words' counts of
+        """What a text is scored after: the units before it that its words' counts of
         earlier uses reach (`repeat_curve.units_before`). `sections`: the sections before it in
         reading order, each its id and its paragraphs. Only those needed are analysed."""
         return units_before(
@@ -370,7 +383,7 @@ class SectionScorer:
         read: Fraction = NOT_READ,
     ) -> Difficulty:
         """Difficulty of paragraphs that may hold inline glosses (marks.py). `before` are the
-        content units of the text before this one (`units_before`), so their uses of a word here
+        units of the text before this one (`units_before`), so their uses of a word here
         are among its earlier uses. `read`: the share of these paragraphs that was read already
         (nothing of a text that is being written)."""
         paragraphs = list(paragraphs)
@@ -383,7 +396,8 @@ class SectionScorer:
             offsets = group_starts[number]
             for unit in units:
                 support = support_at(marks[number], unit.start)
-                if unit.kind != tags.KIND_CONTENT or (support and support.kind == GLOSS_TEXT):
+                as_forecast = as_read(unit.resolved, unit.kind, self.book)
+                if as_forecast is None or (support and support.kind == GLOSS_TEXT):
                     continue
                 if support and support.kind == GLOSS:
                     # a glossed word analysed as several units is one glossed word
@@ -392,31 +406,43 @@ class SectionScorer:
                     glossed.add((number, support.start))
                 local = _eojeol_of(offsets, unit.start)
                 placed.append(
-                    (number, starts[number] + local, unit, support.kind if support else "")
+                    (
+                        number,
+                        starts[number] + local,
+                        unit.start,
+                        as_forecast,
+                        support.kind if support else "",
+                    )
                 )
         units = tuple(
-            PlacedUnit(unit.resolved, position, read=False) for _, position, unit, _ in placed
+            PlacedUnit(resolved, position, read=False) for _, position, _, resolved, _ in placed
         )
         own = TextUnits(units, count).with_read(range(ceil(read * count)))
         no_tap = self.forecast_reading(before, own.units)
         taps = np.zeros(count)
         words = []
-        for (number, position, unit, support), probability in zip(placed, no_tap, strict=True):
+        own_word_taps = 0.0
+        for (number, position, start, resolved, support), probability in zip(
+            placed, no_tap, strict=True
+        ):
             tap = 1 - probability
             taps[position] += tap
+            if is_own(resolved.word):
+                own_word_taps += tap
+                continue
             paragraph = paragraphs[number]
-            end = max((m.end for m in unit.resolved.unit.morphs), default=unit.start)
+            end = max((m.end for m in resolved.unit.morphs), default=start)
             words.append(
                 WordTap(
                     number,
                     position,
-                    paragraph[unit.start : end],
-                    unit.resolved.lemma,
+                    paragraph[start:end],
+                    resolved.lemma,
                     tap,
                     support,
                 )
             )
-        return Difficulty(paragraphs, starts, taps, words)
+        return Difficulty(paragraphs, starts, taps, words, own_word_taps)
 
 
 def _eojeol_starts(paragraphs: Sequence[str]) -> tuple[list[int], list[list[int]], int]:

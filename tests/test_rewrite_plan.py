@@ -1,9 +1,12 @@
 """The vocabulary plan: which hard words of a section code keeps, introduces or leaves to the
 rewriter, with a made-up learner model."""
 
+from collections import Counter
 from fractions import Fraction
 from math import exp
 from types import SimpleNamespace
+
+import pytest
 
 from leveler.rewrite.difficulty import NOT_READ, Band, Budget, SectionScorer
 from leveler.rewrite.plan import (
@@ -19,9 +22,11 @@ from leveler.rewrite.plan import (
 )
 from leveler.rewrite.sections import Chapter, Section
 from leveler.text import tags
+from names_in_text import resolved_name
 
 # Tap chance per word at repeat count 0; every use before it halves it.
-TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "흔한": 0.6}
+TAP = {"쉬운": 0.02, "자주": 0.6, "드문": 0.6, "흔한": 0.6, "민지": 0.4}
+NAME_MARK = "님"
 FIRST = "쉬운 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 SECOND = "쉬운 자주 흔한 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
 LATER = " ".join(["자주 흔한 쉬운 쉬운 쉬운"] * 4)
@@ -34,7 +39,8 @@ def _settings(**changes) -> PlanSettings:
 
 
 def _scorer(read_share=lambda section: NOT_READ) -> SectionScorer:
-    """Every eojeol is one content unit whose lemma is the eojeol itself."""
+    """Every eojeol is one unit whose lemma is the eojeol itself: a name of the book if it ends in
+    NAME_MARK (the lemma is without it), else a content unit."""
 
     def analyse(paragraphs):
         analysed = []
@@ -42,29 +48,33 @@ def _scorer(read_share=lambda section: NOT_READ) -> SectionScorer:
             units, start = [], 0
             for word in paragraph.split():
                 start = paragraph.index(word, start)
-                morph = SimpleNamespace(end=start + len(word))
-                resolved = SimpleNamespace(
-                    lemma=word, rank=100, unit=SimpleNamespace(morphs=(morph,))
-                )
-                units.append(
-                    SimpleNamespace(start=start, kind=tags.KIND_CONTENT, resolved=resolved)
-                )
+                if word.endswith(NAME_MARK):
+                    kind, resolved = tags.KIND_NAME, resolved_name(word.removesuffix(NAME_MARK))
+                else:
+                    morph = SimpleNamespace(end=start + len(word))
+                    kind, resolved = (
+                        tags.KIND_CONTENT,
+                        SimpleNamespace(
+                            lemma=word,
+                            word=word,
+                            rank=100,
+                            unit=SimpleNamespace(morphs=(morph,)),
+                        ),
+                    )
+                units.append(SimpleNamespace(start=start, kind=kind, resolved=resolved))
                 start += len(word)
             analysed.append(units)
         return analysed
 
     def forecast_reading(before, units):
-        seen: dict[str, int] = {}
-        for placed in before:
-            seen[placed.unit.lemma] = seen.get(placed.unit.lemma, 0) + 1
+        seen = Counter(placed.unit.word for placed in before)
         no_tap = []
         for placed in units:
-            lemma = placed.unit.lemma
-            no_tap.append(1 - TAP[lemma] / 2 ** seen.get(lemma, 0))
-            seen[lemma] = seen.get(lemma, 0) + 1
+            no_tap.append(1 - TAP[placed.unit.lemma] / 2 ** seen[placed.unit.word])
+            seen[placed.unit.word] += 1
         return no_tap
 
-    return SectionScorer(analyse, forecast_reading, read_share)
+    return SectionScorer("book", analyse, forecast_reading, read_share)
 
 
 def _plans(settings: PlanSettings):
@@ -209,3 +219,36 @@ def test_a_kept_word_is_replaced_where_it_no_longer_recurs_enough():
     # 1 + 4 e^-0.1 = 4.62 in the second
     first, second = _plans(_settings(introduction_share=1.0, least_keep_value=5.0, free_tap=0.2))
     assert _groups(first)["자주"] == INTRODUCED and _groups(second)["자주"] == REPLACE
+
+
+def test_the_books_names_are_paid_first_and_are_no_words_of_the_plan():
+    """A name stays: its expected taps leave the budget before any new word is paid for, and no
+    group, and so no prompt, holds it, also when an ordinary word is spelled like it."""
+    first = "민지님 자주님 자주 드문 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+    second = "민지님 자주 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운 쉬운"
+
+    def plans(*texts, target=20.0):
+        scorer = _scorer()
+        sections = [Section(0, "one", n, len(texts), (text,)) for n, text in enumerate(texts, 1)]
+        return plan_sections(
+            scorer,
+            BookWords(scorer, [Chapter("one", list(texts), ())]),
+            sections,
+            {},
+            Budget(target=Band(target, target, ())),
+            _settings(introduction_share=1.0, least_keep_value=1.5),
+        )
+
+    with_names, later = plans(first, second)
+    assert with_names.own_word_taps == pytest.approx(0.4 + 0.6)
+    assert _groups(with_names) == {"쉬운": FREE, "자주": INTRODUCED, "드문": REPLACE}
+    (introduced,) = with_names.group(INTRODUCED)
+    assert (introduced.in_section, introduced.keep_cost) == (1, 0.6)  # the name is another word
+    assert with_names.planned_taps == pytest.approx(1.0 + 0.6 + with_names.taps(FREE))
+    assert "= names 1.0 + free" in plan_report([with_names])
+    # met in the section before as planned, where names stay: cheaper, as a kept word is
+    assert later.own_word_taps == pytest.approx(0.2)
+    # the budget that pays for 자주 beside the free words does not when the names took their part
+    without = first.replace("민지님 자주님", "쉬운 쉬운")
+    assert _groups(plans(without, second, target=8.0)[0])["자주"] == INTRODUCED
+    assert _groups(plans(first, second, target=8.0)[0])["자주"] == REPLACE

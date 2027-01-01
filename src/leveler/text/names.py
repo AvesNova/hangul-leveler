@@ -25,6 +25,10 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from leveler.text.analyser import Unit
 
 ZERO_WIDTH = re.compile("[​‌‍⁠﻿­]")
 
@@ -33,6 +37,12 @@ def normalise(text: str) -> str:
     """NFC (decomposed Hangul would otherwise not match anything) without
     zero-width characters (which would split words invisibly)."""
     return ZERO_WIDTH.sub("", unicodedata.normalize("NFC", text))
+
+
+def term_of(unit: Unit) -> str:
+    """The name or invented term a unit of the category `proper` is, without what is attached to it:
+    a listed term is one morpheme of the analysis, its first."""
+    return normalise(unit.morphs[0].form)
 
 
 def parse(lines: Iterable[str]) -> frozenset[str]:

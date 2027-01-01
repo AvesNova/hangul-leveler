@@ -8,7 +8,8 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from leveler.text.tags import KIND_CONTENT, TAPPABLE_KINDS
+from leveler.learner.own_words import FORECAST_KINDS
+from leveler.text.tags import TAPPABLE_KINDS
 
 BOOK = "dallergut-dream-department-store"
 BookId = Annotated[str, Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$")]
@@ -121,8 +122,8 @@ class ReadingEvent(BaseModel):
         if not set(self.kinds.values()) <= set(self.tappable_kinds):
             raise ValueError("Every occurrence's kind must be among the page's tappable kinds")
         for word, kind in self.kinds.items():
-            if kind != KIND_CONTENT and self.baseline[word] is not None:
-                raise ValueError(f"{word} is not a content word and has no baseline prediction")
+            if kind not in FORECAST_KINDS and self.baseline[word] is not None:
+                raise ValueError(f"{word} is {kind} and has no baseline prediction")
         for word, (start, end) in self.spans.items():
             if not 0 <= start < end <= len(self.context_text):
                 raise ValueError(f"The span of {word} must lie within the context")

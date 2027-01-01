@@ -15,6 +15,7 @@ import pytest
 import committed_data  # noqa: F401 - sets the data folder, so before anything of leveler
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.model import LearnerModel
+from leveler.learner.own_words import is_own
 from leveler.text.analyser import Analyser, shared_analyser
 from leveler.text.lexicon.table import Lexicon
 from leveler.text.lexicon.words import WordIndex
@@ -132,9 +133,11 @@ def first_appearance(probability):
     """A word probability for the scorer from a per-spelling model without repeat readouts:
     every appearance reads like the first, and the distinct word the scorer asks about is read
     as its spelling (the test lexicons have no dictionary, so every word is a spelled one; a
-    dictionary word raises)."""
+    dictionary word raises). A name has no probability."""
     no_dictionary = WordIndex()
-    return lambda word, unit_word, appearance: probability(no_dictionary.headword(word))
+    return lambda word, unit_word, appearance: (
+        None if is_own(word) else probability(no_dictionary.headword(word))
+    )
 
 
 def cutoff_model(lexicon: Lexicon, rank: int) -> LearnerModel:

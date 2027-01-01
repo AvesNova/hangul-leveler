@@ -182,6 +182,8 @@ def test_the_meetings_after_a_words_first_tap():
         ("b", "no_tap"),
         ("a", "check"),  # k = 2, no lookup
         ("a", "tap"),  # k = 3, looked up again
+        ("own:first:민지", "tap"),  # a name of the book: never taught
+        ("own:first:민지", "no_tap"),
     )
     second = text(("a", "no_tap"), ("a", "tap"), ("a", "tap"))  # each book counts for itself
     found = meetings_after_first_tap({"first": first, "second": second})

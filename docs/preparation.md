@@ -88,6 +88,13 @@ of the pipeline.
 and `wanted` (prepared without being asked). `leveler books add` takes `--reading` with no
 default and marks the book wanted; `leveler books wanted SLUG yes|no` changes the mark.
 
+**Read before.** How often a book's names will be looked up depends on whether the reader had read the
+book before, in any language (SPEC §3), and a section is planned and scored before its first page is
+opened. So the retelling of a book, also of one read as written, waits until the reader has
+answered; the status and the home page say so, and nothing is assumed. The reader lists a wanted
+book without an answer even when it has no section yet, asks there, and the answer starts a check
+of the book. The term list, breaks and questions, which forecast nothing, are made meanwhile.
+
 Both readings go through the same pipeline into the reader's book `books/<book>-rewrite/` (the
 name is kept for both): cut into sections, questions, ambiguity answers, per-word record, the
 ready rule, the status, the decisions and the ceilings. The one difference is the retelling of a
@@ -124,7 +131,7 @@ preparing it: `leveler books wanted SLUG yes`.
 | `waiting_for_network` | a free failure while its provider's requests fail; since when, and the probes tried |
 | `stopped` | the piece's ceiling is reached, or a permanent failure of the code that runs, or the probe of the provider it waits for failed other than as a request; the reason is shown, with what lets it go on |
 | `skipped` | by design (no term list: no ambiguity answers; the chapters before the one the reading began at; a chapter with no text) |
-| `waiting` | a prerequisite is not done (a record also goes on after an ambiguity pass that stopped), or the reader's or the book's ceiling is reached, or what they leave is less than the piece's ceiling (`held`): the reason says when it goes on |
+| `waiting` | a prerequisite is not done (a record also goes on after an ambiguity pass that stopped), or the reader was not asked yet whether they had read the book before (the retelling, below), or the reader's or the book's ceiling is reached, or what they leave is less than the piece's ceiling (`held`): the reason says when it goes on |
 | `not_started` | none of these |
 
 The rows of a retold book are its published sections, then the sections planned in the chapters

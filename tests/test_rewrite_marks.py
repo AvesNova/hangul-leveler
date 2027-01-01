@@ -38,7 +38,9 @@ def _scorer(analysed_as_two=()):
 
     def unit(start, word):
         resolved = SimpleNamespace(
-            lemma=word, unit=SimpleNamespace(morphs=(SimpleNamespace(end=start + len(word)),))
+            lemma=word,
+            word=word,
+            unit=SimpleNamespace(morphs=(SimpleNamespace(end=start + len(word)),)),
         )
         return SimpleNamespace(start=start, kind=tags.KIND_CONTENT, resolved=resolved)
 
@@ -58,7 +60,7 @@ def _scorer(analysed_as_two=()):
         return result
 
     return SectionScorer(
-        analyse, lambda before, units: [0.4] * len(units), lambda section: NOT_READ
+        "book", analyse, lambda before, units: [0.4] * len(units), lambda section: NOT_READ
     )
 
 

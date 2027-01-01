@@ -1,6 +1,9 @@
 """The study blocks of a reader of a small made-up book, from the button to the log and back."""
 
 import json
+import pickle
+import zlib
+from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import uuid4
 
@@ -8,6 +11,7 @@ import numpy as np
 import pytest
 
 from held_executor import HeldExecutor
+from leveler.app.learner_fits import LearnerFits
 from leveler.app.study_blocks import (
     PREPARING,
     READY,
@@ -790,6 +794,33 @@ def test_a_block_keeps_its_fit_when_the_model_is_fitted_during_it(session, resta
     assert len(fits) > shown_before and set(fits) == {first.fingerprint}
     choices = replay_block(session.reader, block.id)
     assert choices and all(choice.same and choice.fit_kept for choice in choices)
+
+
+def as_by_another_model_version(fits: LearnerFits, fingerprint: str) -> None:
+    """Keep the fit as one of a model version with two lexical coefficients fewer."""
+    path = fits.path(fingerprint)
+    fit, *rest = pickle.loads(zlib.decompress(path.read_bytes()))
+    fit = replace(fit, coefficients=fit.coefficients[:-2])
+    path.write_bytes(zlib.compress(pickle.dumps((fit, *rest))))
+
+
+def test_a_block_opened_by_another_model_version_goes_on_with_the_fit_at_hand(session, caplog):
+    step = session.answer(session.blocks.start(4, ZONE), FAIL)
+    block = session.blocks.state.open_block()
+    first = session.reader.learner_at_hand().fingerprint
+    session.blocks = session.server()
+    as_by_another_model_version(session.blocks.fits, first)
+    at_hand = session.reader.learner().fingerprint
+    session.prepare()
+    shown_before = len(fits_named(session, block.id))
+    while step.item is not None:
+        step = session.answer(step, FAIL)
+        assert step.trouble is None
+    fits = fits_named(session, block.id)
+    assert set(fits[:shown_before]) == {first} and set(fits[shown_before:]) == {at_hand}
+    assert "cannot be used: the kept fit" in caplog.text
+    with pytest.raises(ValueError, match=f"the kept fit {first} is of another version"):
+        replay_block(session.reader, block.id)
 
 
 def test_a_block_whose_fit_is_lost_goes_on_with_the_one_at_hand(session, caplog):

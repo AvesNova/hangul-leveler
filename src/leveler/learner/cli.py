@@ -47,7 +47,7 @@ def _page_forecast(args: argparse.Namespace) -> None:
         )
     )
     facts = json.loads(args.facts.read_text(encoding="utf-8")) if args.facts.exists() else {}
-    source = WordFeatureSource(reader.lexicon(revision(args.lexicon)), facts)
+    source = WordFeatureSource(reader.lexicon(revision(args.lexicon)), facts, reader.read_before)
     events = read_reading_events(reader.reading_log.path)
     if not any(event.book == args.book for event in events):
         raise SystemExit(f"no reading events for {args.book}")

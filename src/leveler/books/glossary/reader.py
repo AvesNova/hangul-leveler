@@ -52,7 +52,7 @@ from leveler.books.glossary.terms import (
 from leveler.text import tags
 from leveler.text.analyser import Candidate, Morph, Unit
 from leveler.text.lexicon.table import Resolved
-from leveler.text.names import normalise
+from leveler.text.names import normalise, term_of
 from leveler.text.resolver import Resolver
 
 KIND_CONTENT = "content"
@@ -74,7 +74,7 @@ class ShownUnit:
     def term(self) -> str | None:
         """The name or invented term, as written without particles; None for other units."""
         unit = self.resolved.unit
-        return normalise(unit.morphs[0].form) if unit.category == tags.PROPER else None
+        return term_of(unit) if unit.category == tags.PROPER else None
 
 
 class ChapterBeyondList(LookupError):

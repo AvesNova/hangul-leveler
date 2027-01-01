@@ -327,7 +327,8 @@ def plan_record(
     return {
         "budget_taps": round(plan.budget_taps, 2),
         "taps": {name: round(plan.taps(name), 2) for name in (FREE, *KEEP_GROUPS, REPLACE)},
-        # content units the section was scored after: by the plan (the text before it, written
+        "own_word_taps": round(plan.own_word_taps, 2),
+        # units the section was scored after: by the plan (the text before it, written
         # or planned) and by the checks (as written)
         "plan_units_before": len(plan.units_before),
         "units_before": len(units_before),
@@ -343,6 +344,7 @@ def _check_summary(check: PlanCheck) -> dict:
     return {
         "rate": round(check.difficulty.rate, 3),
         "expected_taps": round(check.difficulty.expected_taps, 2),
+        "own_word_taps": round(check.difficulty.own_word_taps, 2),
         "over": check.over,
         "dropped": [word.lemma for word in check.dropped],
         # from 0; null: the paragraphs do not line up with the source's

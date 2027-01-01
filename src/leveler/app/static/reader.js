@@ -16,6 +16,7 @@ const menu = element("reader-menu");
 const status = element("reader-status");
 const bookSelect = element("reader-book");
 const contents = element("reader-chapters");
+const readBefore = element("read-before"); // "Have you read … before?", asked about a book
 const visit = crypto.randomUUID();
 const cache = new Map(); // section -> the request for it, made during this visit
 const fetched = new Map(); // section -> its content, once a request of this visit has answered
@@ -105,17 +106,17 @@ async function sendQueued() {
 }
 
 // The reading clock that page times are logged in (`elapsed_ms`): the phone's monotonic clock,
-// stopped while the menu or the comprehension quiz is over the page, so that the time
-// from a page's "shown" to its "advance" is reading time only. The panel that flags a passage
-// stops it too.
+// stopped while the menu, the comprehension quiz or the question before a book is over the page,
+// so that the time from a page's "shown" to its "advance" is reading time only. The panel that
+// flags a passage stops it too.
 let pausedMs = 0; // the clock's stopped time so far in this visit
 let pausedSince = null; // when the clock stopped, while it is stopped
 const readingClock = () => (pausedSince ?? performance.now()) - pausedMs;
 
 // Stops or restarts the reading clock to match what is over the page now. Called whenever the
-// menu or the quiz opens or closes.
+// menu, the quiz or the question opens or closes.
 function syncReadingClock() {
-  const covered = menu.open || quizOpen() || flags.open();
+  const covered = menu.open || quizOpen() || flags.open() || !readBefore.hidden;
   if (covered && pausedSince === null) pausedSince = performance.now();
   if (!covered && pausedSince !== null) {
     pausedMs += performance.now() - pausedSince;
@@ -183,7 +184,7 @@ function keepNextReady() {
 
 // The newest copy of the open section arrived after the stored one was shown.
 function useFresh(shown, fresh) {
-  if (data !== shown) return;
+  if (data !== shown || !readBefore.hidden) return;
   if (fresh.version !== shown.version) {
     void openChapter(fresh.book, fresh.chapter); // the section was written again since
   } else {
@@ -305,9 +306,20 @@ function renderContents(book, chapter) {
   contents.replaceChildren(...entries);
 }
 
+// The header, the browser tab and the menu say what the open section is.
+function nameOpenSection() {
+  const { book, chapter } = data;
+  const { title, chapters } = library.books[book];
+  document.title = `${chapters[chapter]} · ${title}`;
+  element("reading-title").textContent = chapters[chapter];
+  bookSelect.value = book;
+  renderContents(book, chapter);
+}
+
 async function openChapter(book, chapter, position = "resume") {
   const request = ++opening;
   loading = true;
+  closeReadBefore();
   if (!visiblePage) status.textContent = "Opening book…";
   const indicator = setTimeout(() => {
     if (request === opening) status.textContent = "Opening chapter…";
@@ -319,11 +331,7 @@ async function openChapter(book, chapter, position = "resume") {
     prepareChapter(content);
     if (position === "end") state.anchor = Number.MAX_SAFE_INTEGER;
     if (position === "start") state.anchor = 0;
-    const { title, chapters } = library.books[book];
-    document.title = `${chapters[chapter]} · ${title}`;
-    element("reading-title").textContent = chapters[chapter];
-    bookSelect.value = book;
-    renderContents(book, chapter);
+    nameOpenSection();
     paginate();
     keepNextReady();
     if (chapter > 0) void loadChapter(book, chapter - 1).catch(() => {});
@@ -350,7 +358,10 @@ function closeGloss(restoreFocus = false) {
   }
 }
 
-const showPageNumber = () => { status.textContent = `${current + 1} / ${pages.length}`; };
+function showPageNumber() {
+  if (!readBefore.hidden) return; // the page under the question is of another book
+  status.textContent = `${current + 1} / ${pages.length}`;
+}
 const MESSAGE_SHOWN_MS = 2500;
 
 // A short message in the status line, in place of the page number for a moment.
@@ -463,7 +474,7 @@ async function showEndOfText() {
   try {
     following = (await fetchChapter(book, chapter)).following;
   } catch { /* out of reach: the message of the copy in hand stands */ }
-  if (data.book !== book || data.chapter !== chapter) return;
+  if (data.book !== book || data.chapter !== chapter || !readBefore.hidden) return;
   if (chapter + 1 < library.books[book].chapters.length) {
     void openChapter(book, chapter + 1, "start");
     return;
@@ -487,6 +498,7 @@ element("end-of-text-menu").addEventListener("click", () => {
 
 function turn(direction) {
   if (!data || menu.open || loading || endingSection || !endOfText.hidden || quizOpen()) return;
+  if (!readBefore.hidden) return;
   if (flags.open()) return;
   const page = pages[current];
   if (page && direction > 0) {
@@ -523,6 +535,7 @@ function turn(direction) {
       endingSection = true;
       void reloadIfOutOfDate().then(() => {
         endingSection = false;
+        if (!readBefore.hidden) return; // another book was chosen meanwhile
         if (quizPending(section.quiz)) {
           openQuiz(section, () => {
             syncReadingClock();
@@ -713,8 +726,10 @@ menu.addEventListener("click", (event) => {
   if (data && data.chapter !== chapter) void openChapter(data.book, chapter, "start");
 });
 bookSelect.addEventListener("change", () => {
+  const chosen = bookSelect.value;
   menu.close();
-  if (bookSelect.value !== data?.book) openBook(bookSelect.value);
+  closeReadBefore();
+  if (chosen !== data?.book) openBook(chosen);
 });
 document.addEventListener("keydown", (event) => {
   if (menu.open) return;
@@ -883,8 +898,63 @@ document.fonts.addEventListener("loadingdone", () => {
 });
 void sendQueued();
 void sendFlags();
+// Asked once, before the first page of a book: the server serves no page of it without an answer.
+let askedAbout; // the book the question is about, while it is shown
+
+function askReadBefore(book) {
+  leaveSectionQuiz();
+  opening += 1; // a section still on its way is not opened under the question
+  loading = false;
+  closeGloss();
+  endOfText.hidden = true;
+  askedAbout = book;
+  const { title } = library.books[book];
+  element("read-before-question").textContent = `Have you read ${title} before?`;
+  // Nothing of the book open until now is shown beside the question.
+  document.title = title;
+  element("reading-title").textContent = "";
+  contents.replaceChildren();
+  bookSelect.value = book;
+  status.textContent = "";
+  readBefore.hidden = false;
+  syncReadingClock();
+}
+
+function closeReadBefore() {
+  if (readBefore.hidden) return;
+  readBefore.hidden = true;
+  if (data) { // the page under the question is on screen again
+    nameOpenSection();
+    if (visiblePage) showPageNumber();
+  }
+  syncReadingClock();
+}
+
+readBefore.addEventListener("click", async (event) => {
+  const answer = event.target.closest("[data-read-before]")?.dataset.readBefore;
+  if (!answer) return;
+  const book = askedAbout;
+  const response = await fetch(`${base}/books/${book}/read-before`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ read_before: answer === "yes" }),
+  }).catch(() => null);
+  if (response?.ok) library.books[book].answered = true;
+  if (readBefore.hidden || askedAbout !== book) return; // another book was chosen meanwhile
+  if (!response?.ok) {
+    status.textContent = "Couldn’t save the answer. Try again.";
+    return;
+  }
+  closeReadBefore();
+  openBook(book);
+});
+
 function openBook(book) {
-  const { chapters, resume, first } = library.books[book];
+  const { answered, chapters, resume, first } = library.books[book];
+  if (!answered) {
+    askReadBefore(book);
+    return;
+  }
   const saved = read(resumeKey(book), resume ?? first);
   if (Number.isInteger(saved) && saved >= chapters.length) {
     // the reader's place is a section not ready yet: wait there rather than go back to the start

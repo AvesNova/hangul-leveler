@@ -18,7 +18,7 @@ explains the terms of the strength model for a word's earlier uses.
 | Repeats | same word on another occasion | variation between occasions | collected |
 | Meaning shown | reveal, gloss | an exposure (learning), not a measurement | recorded |
 | Flashcard reviews | answers over days and weeks | recall against time | collected (the study log) |
-| Reader taps, undo, reading time | tap, "just checking" or no tap for each content word of a page read; seconds per page | understanding in context, and a separate flow measure | collected |
+| Reader taps, undo, reading time | tap, "just checking" or no tap for each content word and each name or invented word of a page read; seconds per page | understanding in context, and a separate flow measure | collected |
 | Comprehension questions | answers about a section | many words at once | collected; no model reads them |
 | Star (learn later), flags | intent, data quality | not knowledge | collected |
 | Listening, conversation | unobserved | exposures | not observable |
@@ -105,6 +105,43 @@ through h. These are not the same proof counted twice, because both are in the o
 no-tap at a high u was already likely by h · log(1 + u), whatever s, so it moves s less than a no-tap
 at a first meeting does. What h picks up is the part of "met before, so not opened" that holds for
 all words alike; what is left to s is how a word differs from that.
+
+### A book's own words
+
+The names and invented words of a book, as its term list gives them, are words of this model like any
+other, in a category of their own (`learner/own_words.py`; owner, 2027-01-01). An own word is a place
+the reader's analysis tags as a name: a listed name, invented word or alias, a name the words call found, or an
+unknown word of a title. It is identified by the source book and the term as listed, so a retold
+book and its source share it, another book's word of the same form is another word, and an alias is
+a word of its own.
+
+Its prior mean has two numbers, one for books the reader had read before, in any language, and one for the
+others: two more columns of the lexical design, 1 for the category and 0 otherwise, under the same
+ridge penalty as every other coefficient (`features.LexicalDesign`). An own word is 0 in every dictionary
+column, the missing-rank column included, and takes no part in the scaling of the rank. Everything
+else is what every word has: one likelihood, its own strength, the book's offset, k and u. Nothing
+treats a first meeting apart from later ones; the repeat terms and the lasting credit carry that,
+and a name passed without an opening is evidence as a word is.
+
+Whether a book was read before is the reader's own answer, asked once per book before its first
+page (`books/read_before.py`, SPEC §6). There is no default: a forecast or a fit that needs the answer
+of a book without one raises and names the book.
+
+Own words are in every reading forecast: the page's and the logged baselines, the text scorer, the
+retelling's plan and checks. They are nowhere else: no card, no study item, no quiz item, no memory,
+and in no count or list of words known.
+
+Assumptions that could be wrong: a name is learnt faster than the shared repeat terms allow (it is
+explained once, and the story keeps saying who it is), so first meetings are forecast too seldom
+opened and the next few too often; the two numbers are of few books each, and the second rests on
+little reading, so it is mostly the penalty's pull towards the other words' level until more books are
+read; one number covers names, invented words and aliases alike, though a transparent invented
+compound is no name; "read before" is one yes or no, whatever the years since or the language. A
+name that the analysis finds and the term list does not hold is identified by its first morpheme, so
+it can be cut short, and becomes another word once it is listed. A changed term list starts a name
+again as never met where it is listed under another form than in the records of what was read.
+
+### The fit
 
 Fit (`learner/rolling_origin.py`): the reading evidence is the book texts in reading order
 (`reading_occasions`), which give each outcome its k and u. The app fits once on all evidence; the

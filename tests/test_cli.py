@@ -28,12 +28,12 @@ def _json(capsys, argv):
 
 def test_score_sample_passage(capsys, lexicon_path, joint_learner_args):
     args = ["score", SAMPLE, "--lexicon", str(lexicon_path), *joint_learner_args]
-    s = _json(capsys, args + ["--names", NAMES])
+    s = _json(capsys, args + ["--names", NAMES, "--read-before", "no"])
     cats = s["category_tokens"]
     assert cats["content"] > 150 and cats["grammar"] > 150
     assert 0.5 < s["token_coverage"] < 1.0
     assert s["known_tokens"] == pytest.approx(s["token_coverage"] * s["content_tokens"])
-    proper = {u["lemma"] for u in s["proper"]}
+    proper = {u["lemma"] for u in s["names"]}
     assert proper == {"민지"}
     unknown = {u["lemma"] for u in s["unknown"]}
     assert "먹다" not in unknown and "고양이" not in unknown
@@ -43,8 +43,16 @@ def test_score_sample_passage(capsys, lexicon_path, joint_learner_args):
     assert s["validity"]["warnings"] == []
     # without the names list, 민지 is just an unknown word
     plain = _json(capsys, args)
-    assert plain["proper"] == [] and "민지" in {u["lemma"] for u in plain["unknown"]}
+    assert plain["names"] == [] and "민지" in {u["lemma"] for u in plain["unknown"]}
     assert plain["token_coverage"] < s["token_coverage"]
+
+
+def test_score_of_a_text_with_names_needs_to_know_if_it_was_read_before(
+    lexicon_path, joint_learner_args
+):
+    args = ["score", SAMPLE, "--lexicon", str(lexicon_path), *joint_learner_args]
+    with pytest.raises(SystemExit, match="say with --read-before yes|no"):
+        main([*args, "--names", NAMES])
 
 
 def test_score_reports_lexicon_identity(capsys, lexicon_path, learner_args):

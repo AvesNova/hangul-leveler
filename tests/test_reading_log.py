@@ -14,7 +14,7 @@ from leveler.learner.reading_evidence import ResolvedSpan, align_occurrences, re
 from leveler.learner.reading_pages import page_snapshot
 from leveler.learner.rolling_origin import book_texts, pairs_ahead, presents, window_counts
 from leveler.text.lexicon.words import spelled
-from private_repo import current_format_repo
+from private_repo import answer_read_before, current_format_repo
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 
 
@@ -46,6 +46,19 @@ def test_a_page_views_forecasts_name_the_version_of_their_model():
             shown_event(baseline_model=unknown)
 
 
+def test_a_page_view_keeps_the_forecast_of_a_name_and_refuses_one_of_grammar():
+    def forecast_of_a(kind):
+        return shown_event(
+            baseline={"0:0": None, "0:3": 0.5},
+            kinds={"0:0": "content", "0:3": kind},
+            tappable_kinds=["content", kind],
+        )
+
+    assert forecast_of_a("name").baseline["0:3"] == 0.5
+    with pytest.raises(ValidationError, match="has no baseline prediction"):
+        forecast_of_a("grammar")
+
+
 def test_shown_event_must_describe_the_page_consistently():
     event = shown_event()
     assert event.spans == {"0:0": (0, 2), "0:3": (3, 5)}
@@ -66,9 +79,9 @@ def test_shown_event_must_describe_the_page_consistently():
             "tappable_kinds": ["content", "verb"],
         },
         "missing tappable kinds": {"tappable_kinds": None},
-        "baseline for a non-content word": {
-            "kinds": {"0:0": "content", "0:3": "name"},
-            "tappable_kinds": ["content", "name"],
+        "baseline for a word that is not forecast": {
+            "kinds": {"0:0": "content", "0:3": "grammar"},
+            "tappable_kinds": ["content", "grammar"],
             "baseline": {"0:0": None, "0:3": 0.5},
         },
         "spans for another occurrence": {"spans": {"0:0": (0, 2), "0:9": (3, 5)}},
@@ -148,7 +161,7 @@ def test_occurrence_without_an_overlapping_unit_keeps_its_logged_lemma_and_is_co
 
 
 def test_occurrence_that_is_not_content_now_is_left_out_and_never_mapped_to_a_content_word():
-    assert aligned((0, 1), [(0, 1, "A", "name"), (1, 3, "양", "title")]) == (None, [])
+    assert aligned((1, 3), [(0, 1, "A", "name"), (1, 3, "양", "title")]) == (None, [])
     # The unit that wins the alignment decides, even if a content word also overlaps.
     assert aligned((0, 2), [(0, 2, "한테", "grammar"), (1, 5, "다른")]) == (None, [])
     assert aligned((1, 3), [(0, 1, "앞"), (1, 3, "에", "grammar")]) == (None, [])
@@ -184,6 +197,7 @@ def make_reader(
     data_dir=None,
 ):
     private = current_format_repo(tmp_path / "private")
+    answer_read_before(private, "book")
     settings = AppSettings(
         lexicon=lexicon_path,
         private_repo=private,

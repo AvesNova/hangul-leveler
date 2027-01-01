@@ -23,7 +23,7 @@ from leveler.learner.current_strength import MODEL_VERSION
 from leveler.learner.reading_events import BOOK
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.text import tags
-from private_repo import current_format_repo
+from private_repo import answer_read_before, current_format_repo
 from reading_snapshots import page_snapshot_fields
 from records import write_code_records
 
@@ -35,6 +35,7 @@ def listed_in_reading_view(book, reader):
     sections = [{"id": f"ch{index:02d}-s01-x"} for index in range(count)]
     info = {"source_book": book.parent.name, "sections": sections}
     (book.parent / REWRITE_FILE).write_text(json.dumps(info), encoding="utf-8")
+    answer_read_before(reader.settings.private_repo, book.parent.name)
     write_code_records(reader, book.parent.name)
 
 
@@ -373,6 +374,7 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
         "paragraphs": ["민지가 가운(gown)을 입고 학교에 갔다."],
     }
     write_book(private / "books", "story", tmp_path / "run", [record])
+    answer_read_before(private, "story")
 
     def listed() -> list[str]:
         page = client.get("/reader").text
@@ -696,6 +698,7 @@ def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
         encoding="utf-8",
     )
     write_active_run(source, ["민지"])
+    answer_read_before(private, "story")
 
     def section(chapter, number):
         return {

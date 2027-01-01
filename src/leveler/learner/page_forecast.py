@@ -5,7 +5,7 @@ rolling-origin replay (`rolling_origin.py`): the static model refitted on the qu
 reading outcomes known before the page was shown (each reading outcome at its own counts of earlier
 uses), and each occurrence's repeat count over one section's length of text before it
 (`repeat_curve.repeat_counts`) and lasting count (`lasting_count.passed_counts`). The page's stored
-text is re-resolved with the current analysis and each content occurrence is scored the way the
+text is re-resolved with the current analysis and each content word and name is scored the way the
 reader and the rewriter score it (`StrengthLearner.unit_outcomes`: a compound is the product of
 its parts, an unmatched word counts as unknown). The forecast is three-way: P(tap) (looked up),
 P(check) (tapped, then marked "just checking") and P(no tap). The gloss is opened on a tap or a
@@ -33,6 +33,7 @@ from leveler.learner.event_replay import READING, occasions
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.observations import Observation
 from leveler.learner.ordered_readout import CHECK_INDEX, TAP_INDEX
+from leveler.learner.own_words import is_own
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import PageResolver
 from leveler.learner.rolling_origin import (
@@ -43,6 +44,7 @@ from leveler.learner.rolling_origin import (
 )
 
 UNALIGNED = "unaligned"  # the current analysis has no unit there: the logged lemma is used
+OWN_WORD = "own word"  # a name or an invented word of the book (own_words.py): no lexicon match
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,7 @@ class OccurrenceForecast:
     word_id: str  # the first stored occurrence in the unit
     surface: str  # the unit's text in the current analysis
     lemma: str
-    match: str  # the resolver's match kind, or UNALIGNED
+    match: str  # the resolver's match kind, UNALIGNED or OWN_WORD
     rank: int | None  # frequency rank of the lemma (None: unranked or not in the lexicon)
     # chronological: fitted on evidence known before the page was shown
     forecast_tap: float
@@ -136,13 +138,20 @@ def forecast_pages(
         for forecast, fitted in zip(forecasts, in_sample_outcomes, strict=True):
             occurrence = forecast.occurrence
             unit = occurrence.unit
+            match, rank = UNALIGNED, None
+            if is_own(unit.word):
+                match = OWN_WORD
+            elif unit.resolved:
+                match, rank = unit.resolved.match, unit.resolved.rank
+            else:
+                rank = source.rank_of_word(unit.word)
             occurrences.append(
                 OccurrenceForecast(
                     occurrence.word_ids[0],
                     occurrence.surface,
                     unit.lemma,
-                    unit.resolved.match if unit.resolved else UNALIGNED,
-                    unit.resolved.rank if unit.resolved else source.rank_of_word(unit.word),
+                    match,
+                    rank,
                     forecast.tap,
                     forecast.check,
                     float(fitted[TAP_INDEX]),

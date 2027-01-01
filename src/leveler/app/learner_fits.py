@@ -43,10 +43,17 @@ class LearnerFits:
 
     def load(self, fingerprint: str, source: WordFeatureSource) -> StrengthLearner | None:
         """The fit kept under `fingerprint`, None if there is none. `source`: the word facts and the
-        lexicon, which the fingerprint covers. Raises ValueError for a fit made when the model had
-        other parameters (`RepeatCurve`)."""
+        lexicon, which the fingerprint covers. Raises ValueError for a fit of a model with other
+        parameters than the one built now (its repeat terms: `RepeatCurve`)."""
         path = self.path(fingerprint)
         if not path.is_file():
             return None
         fit, evidence, words, *rest = pickle.loads(zlib.decompress(path.read_bytes()))
-        return StrengthLearner(LexicalDesign(source, words), fit, evidence, words, *rest)
+        design = LexicalDesign(source, words)
+        kept, built = len(fit.coefficients), design.transform(words[:1]).shape[1]
+        if kept != built:
+            raise ValueError(
+                f"the kept fit {fingerprint} is of another version of the learner model: it has "
+                f"{kept} lexical coefficients, this version's design has {built}"
+            )
+        return StrengthLearner(design, fit, evidence, words, *rest)

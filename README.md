@@ -44,7 +44,8 @@ The data directory defaults to `data/` in the checkout; set `LEVELER_DATA_DIR` t
 leveler lexicon build                    # merge word lists -> data/lexicon.csv
 leveler lexicon match-report             # how many list headwords Kiwi round-trips
 leveler lexicon headwords STANDARD KRDICT   # which Standard dictionary headword each entry is
-leveler score FILE --names names.txt     # coverage, lookups (all, and first-time only), unknowns, validity
+leveler score FILE --names names.txt --read-before no
+                                         # coverage, lookups (all, and first-time only), unknowns, validity
 leveler books add BOOK.epub --book-language ko --reading-language ko --explaining-language en --reading retold
                                          # add a book (epub or Markdown): text, chapters, quality check, record; no model call (docs/intake.md)
 leveler books wanted SLUG yes|no         # whether the server prepares the book without being asked
@@ -280,9 +281,10 @@ documented again where it lives.
 1. **Clean up** (`text/names.py`). The text is NFC-normalised (decomposed Hangul
    would otherwise analyse as unknown proper nouns) and zero-width characters
    are removed.
-2. **Names** (`text/names.py`). Proper nouns are excluded from coverage only if they
-   are on the names list passed with `--names FILE` (one term per line, `#`
-   starts a comment): the names and invented terms of *this* text. Each term is
+2. **Names** (`text/names.py`). Proper nouns are excluded from coverage (not from the
+   expected lookups, step 6) only if they are on the names list passed with
+   `--names FILE` (one term per line, `#` starts a comment): the names and
+   invented terms of *this* text. Each term is
    matched as a whole string at the start of an eojeol before Kiwi runs and
    forced to one token, so Kiwi cannot split an invented word into real ones
    (숨돌 is not 숨 + 돌) and every occurrence is treated alike. Particles and
@@ -313,7 +315,10 @@ documented again where it lives.
    word with no lexicon match gets the estimate for a word without a rank; θ is 0 for a partial
    match, foreign script, hanja and a matched word with no rank. Coverage
    is the expected number of known content tokens divided by the number of
-   content tokens. **With no content tokens coverage is `null`, not 100%.**
+   content tokens. A name on the list counts in the expected lookups, as one of the text's own
+   words, and in no coverage; how often it is opened depends on whether the reader had read the
+   text before, which `--read-before yes|no` says (required when the text has such names).
+   **With no content tokens coverage is `null`, not 100%.**
 7. **Validity** (`text/validity.py`). Every score carries a record a gate can reject
    on: content tokens; counts and shares of names, foreign script, hanja, jamo
    runs, numbers and symbols; partial matches; the share of one-syllable content
@@ -331,7 +336,7 @@ documented again where it lives.
 | Foreign script (SL), hanja (SH) | epistemology, 學校, TV | **counted as unknown**, never looked up | replacing a hard word with English or hanja must not raise coverage |
 | Bound nouns outside the grammatical list | 킬로그램, 발짝, 움큼 | **counted**, looked up | they are vocabulary |
 | Partial matches | 불확정성 → 확정 | **counted as unknown** | the reader does not know the derived word from its root |
-| Names list terms | 민지, 숨돌 (invented) | excluded, listed under "excluded names" | the text's own names and terms are taught by the text |
+| Names list terms | 민지, 숨돌 (invented) | not in coverage, listed apart; **counted** in the expected lookups | the text's own names and terms are taught by the text, but they are looked up |
 | Grammatical bound nouns and common counters | 것, 수, 줄, 때문, 개, 명, 번, 시 | assumed known | part of grammar patterns (`tags.GRAMMATICAL_BOUND_NOUNS`) |
 | Particles, endings, affixes, auxiliary verbs (VX), copula | 을, 었, 주다 in 끓여 주다 | assumed known | grammar is scored separately |
 | Numbers, punctuation, symbols, emoji, URLs | 123, !, 😀 | excluded | not words |
@@ -533,9 +538,10 @@ the checkout: their default data folder holds the committed sources alone (`test
 the scores.
 
 The suite also needs `node` on the path (tested with Node 22.22): the study page's
-exchange with the server (`static/study_block_flow.js`) is tested in JavaScript
-(`tests/js`, Node's own test runner, no packages), run by `tests/test_study_block_page.py`.
-Without `node` that test fails; it is not skipped.
+exchange with the server (`static/study_block_flow.js`) and the reader's question before a book
+(`static/reader.js`) are tested in JavaScript (`tests/js`, Node's own test runner, no packages),
+run by `tests/test_study_block_page.py` and `tests/test_read_before.py`. Without `node` those tests
+fail; they are not skipped.
 
 The tests run in parallel (`pytest-xdist`; `-n auto` is the default in `pyproject.toml`): five
 processes, fewer on a small machine, and one process for a single test file

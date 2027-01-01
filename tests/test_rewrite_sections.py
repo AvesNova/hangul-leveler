@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from leveler.errors import Refusal
+from leveler.learner.own_words import is_own
 from leveler.rewrite.difficulty import (
     ABOVE_LEVEL,
     AT_LEVEL,
@@ -26,6 +27,7 @@ from leveler.rewrite.sections import (
     section_count,
 )
 from leveler.text import tags
+from names_in_text import resolved_name
 
 SIZES = SectionSizes(target=300, low=200, high=400, weight=8.0)
 
@@ -154,7 +156,7 @@ def _unit(paragraph: str, word: str, kind: str = tags.KIND_CONTENT):
     return SimpleNamespace(
         start=start,
         kind=kind,
-        resolved=SimpleNamespace(lemma=word, unit=SimpleNamespace(morphs=(morph,))),
+        resolved=SimpleNamespace(lemma=word, word=word, unit=SimpleNamespace(morphs=(morph,))),
     )
 
 
@@ -167,7 +169,7 @@ def _scorer(hard: dict[str, float]) -> SectionScorer:
     def forecast_reading(before, units):
         return [1 - hard.get(placed.unit.lemma, 0.0) for placed in units]
 
-    return SectionScorer(analyse, forecast_reading, lambda section: NOT_READ)
+    return SectionScorer("book", analyse, forecast_reading, lambda section: NOT_READ)
 
 
 def test_rate_band_and_dense_windows():
@@ -203,16 +205,35 @@ def test_too_easy_and_too_hard():
     assert near.problems(loose) == []
 
 
-def test_non_content_units_are_not_scored():
-    def analyse(paragraphs):
-        return [[_unit(p, "이름", kind=tags.KIND_NAME), _unit(p, "말")] for p in paragraphs]
+def test_grammar_is_not_scored_and_a_name_counts_in_the_taps_but_in_no_word_list():
+    asked = []
 
-    scorer = SectionScorer(
-        analyse, lambda before, units: [0.0] * len(units), lambda section: NOT_READ
-    )
-    difficulty = scorer.difficulty(["이름 말"], ())
+    def analyse(paragraphs):
+        return [
+            [
+                SimpleNamespace(start=0, kind=tags.KIND_NAME, resolved=resolved_name(p.split()[0])),
+                _unit(p, "말"),
+                _unit(p, "은", kind=tags.KIND_GRAMMAR),
+            ]
+            for p in paragraphs
+        ]
+
+    def forecast_reading(before, units):
+        asked.extend(placed.unit.word for placed in units)
+        return [0.25 if is_own(placed.unit.word) else 0.0 for placed in units]
+
+    scorer = SectionScorer("story", analyse, forecast_reading, lambda section: NOT_READ)
+    difficulty = scorer.difficulty(["민지 말 은"], ())
+    assert asked == ["own:story:민지", "말"]
+    assert difficulty.taps.tolist() == [0.75, 1.0, 0.0]
+    assert difficulty.own_word_taps == 0.75 and difficulty.expected_taps == 1.75
+    assert difficulty.rate == pytest.approx(175 / 3)
     assert [w.lemma for w in difficulty.words] == ["말"]
-    assert difficulty.taps.tolist() == [0.0, 1.0]
+    ((content,),) = scorer.content_units(["민지 말 은"])
+    assert content.lemma == "말"
+    # the name stands in the text before a later section, for its repeat count there
+    text = scorer.text_units(["민지 말 은"], NOT_READ)
+    assert [placed.unit.word for placed in text.units] == ["own:story:민지", "말"]
 
 
 def test_a_glossed_word_counts_in_full_and_is_a_problem():
@@ -238,6 +259,12 @@ def test_the_rewriter_aims_below_the_budget_to_leave_room_for_the_edit():
     assert aimed.rewriter_aim == 1.0
 
 
+def test_the_band_a_section_is_written_to():
+    budget = Budget()
+    assert (budget.target.low, budget.target.high) == (2.6, 4.6)
+    assert [cap.taps for cap in budget.target.caps] == [3.5, 1.2]
+
+
 def _level_of(taps: list[float]) -> str:
     """The level of a section of one paragraph with these expected taps per eojeol."""
     difficulty = Difficulty(["글"], [0], np.array(taps), [])
@@ -251,10 +278,10 @@ def _flat(rate: float, eojeol: int = 200) -> list[float]:
 @pytest.mark.parametrize(
     ("rate", "level"),
     [
-        (1.99, BELOW_LEVEL),
-        (2.01, AT_LEVEL),
-        (5.49, AT_LEVEL),
-        (5.51, ABOVE_LEVEL),
+        (2.09, BELOW_LEVEL),
+        (2.11, AT_LEVEL),
+        (5.59, AT_LEVEL),
+        (5.61, ABOVE_LEVEL),
         (6.99, ABOVE_LEVEL),
         (7.01, FAR_ABOVE_LEVEL),
     ],

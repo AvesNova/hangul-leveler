@@ -16,7 +16,7 @@ import json
 import pickle
 import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -58,7 +58,9 @@ from leveler.text.scorer import scored_words, unit_reading_probability
 # 9: a word is a distinct word of the dictionary (homonyms apart), no longer a spelling.
 # 10: the fit is Newton's method, which ends closer to the optimum than the search before it.
 # 11: a lasting credit for every earlier meeting passed without an opening.
-MODEL_VERSION = 11
+# 12: a book's own words (names, invented words) are words of the model, with a number for books
+#     read before and one for the others.
+MODEL_VERSION = 12
 # The name a logged forecast of a page view carries (`ReadingEvent.baseline_model`).
 FORECAST_MODEL = f"shared_continuous_strength_v{MODEL_VERSION}"
 BATCH_WORDS = 2048
@@ -517,16 +519,18 @@ def current_strength(
     events: Sequence[ReadingEvent],
     resolve_page: PageResolver | None,
     block_answers: Sequence[Observation],
+    read_before: Callable[[str], bool],
 ) -> StrengthLearner:
     """Fit or reuse the static model on all quiz answers, the `block_answers` of the study
     blocks (`Reader.block_answers`; they are not in the quiz log) and every reading outcome of the
     reading log `events` at its counts of earlier uses (`rolling_origin.reading_occasions`), whose
-    pages `resolve_page` analyses (None only without events)."""
+    pages `resolve_page` analyses (None only without events). `read_before`: whether the reader had
+    read a book before (`BooksReadBefore`)."""
     from leveler.learner.rolling_origin import book_texts, reading_occasions
 
     quizzes = read_observations(quiz_log) if quiz_log.exists() else []
     facts = facts_path.read_bytes() if facts_path.is_file() else b"{}"
-    source = WordFeatureSource(lexicon, json.loads(facts))
+    source = WordFeatureSource(lexicon, json.loads(facts), read_before)
     texts = book_texts(events, resolve_page) if events else {}
     all_occasions = [
         *occasions([], [*quizzes, *block_answers], lexicon.words),

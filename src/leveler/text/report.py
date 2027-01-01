@@ -152,6 +152,7 @@ def format_score(s: Score, header: list[str], limit: int | None) -> str:
         f"token coverage: {_pct(s.token_coverage)}   type coverage: {_pct(s.type_coverage)}",
         f"expected lookups: {s.expected_lookups:.1f}   "
         f"({_per_hundred(s.expected_lookups, s.content_tokens)} per 100 content tokens)",
+        f"of these, lookups of names: {s.expected_name_lookups:.1f}",
         f"expected first lookups: {s.expected_first_lookups:.1f}   "
         f"({_per_hundred(s.expected_first_lookups, s.content_tokens)} per 100 content tokens)",
         *_validity_lines(s),
@@ -163,8 +164,8 @@ def format_score(s: Score, header: list[str], limit: int | None) -> str:
         " unranked, partial match, foreign script or hanja:",
         *_stat_lines(s.out_of_lexicon, limit),
         "",
-        f"excluded names ({len(s.proper)}), from the names list:",
-        *_stat_lines(s.proper, limit),
+        f"names ({len(s.names)}), from the names list (not in coverage):",
+        *_stat_lines(s.names, limit),
     ]
     return "\n".join(out)
 
@@ -173,6 +174,7 @@ def score_json(s: Score, lexicon: dict | None = None) -> dict:
     d = asdict(s)
     d["expected_lookups"] = s.expected_lookups
     d["expected_first_lookups"] = s.expected_first_lookups
+    d["expected_name_lookups"] = s.expected_name_lookups
     d["token_coverage"] = s.token_coverage
     d["type_coverage"] = s.type_coverage
     if lexicon is not None:

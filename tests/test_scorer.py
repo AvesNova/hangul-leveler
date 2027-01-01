@@ -4,10 +4,13 @@ import pytest
 
 from conftest import cutoff_model, first_appearance
 from leveler.learner.features import WordFeatureSource
+from leveler.learner.own_words import as_read, own_word
 from leveler.text.analyser import Candidate, Morph, Unit, units_from_morphs
 from leveler.text.lexicon.table import Entry, Lexicon
 from leveler.text.lexicon.words import spelled
 from leveler.text.scorer import score, scored_words, unit_reading_probability
+from leveler.text.tags import KIND_NAME
+from names_in_text import resolved_name
 from occasion_simulation import parametric_model
 
 
@@ -38,7 +41,9 @@ def _unit(lemma, pos, category, tag="X"):
 
 
 def _text(*spec):
-    return [LEX.resolve(_unit(*s)) for s in spec]
+    """The units of a text, its names read as the text's own words."""
+    units = [LEX.resolve(_unit(*s)) for s in spec]
+    return [as_read(u, KIND_NAME, "text") if u.unit.category == "proper" else u for u in units]
 
 
 # 6 content tokens / 5 types: 먹다 x2, 밥, 고양이, 사료, 쿠키(out of lexicon)
@@ -74,9 +79,39 @@ def test_counts_and_coverage():
     assert s.type_coverage == pytest.approx(2 / 5)
     assert [u.lemma for u in s.unknown] == ["쿠키", "사료", "고양이"]  # ties: rarest first
     assert [u.lemma for u in s.out_of_lexicon] == ["쿠키"]
-    assert [u.lemma for u in s.proper] == ["서울"]
-    assert s.expected_lookups == pytest.approx(3)  # 고양이, 사료, 쿠키 once each
-    assert s.expected_first_lookups == pytest.approx(3)
+    assert [u.lemma for u in s.names] == ["서울"]
+    # 고양이, 사료, 쿠키 once each, and the name, for which this model has no probability
+    assert s.expected_lookups == pytest.approx(4)
+    assert s.expected_first_lookups == pytest.approx(4)
+
+
+def test_a_name_counts_in_the_lookups_and_in_no_count_of_words_known():
+    name = ("서울", "PROPER", "proper")
+    words = [("밥", "NOUN", "content"), ("고양이", "NOUN", "content")]
+    asked = []
+
+    def probability(word, unit_word, appearance):
+        asked.append((word, appearance))
+        return 0.5 + 0.25 * appearance if word == own_word("text", "서울") else 1.0
+
+    s = score(_text(name, *words, name), probability)
+    assert (own_word("text", "서울"), 1) in asked  # the repeat count of a name is its own
+    assert s.expected_lookups == s.expected_name_lookups == pytest.approx(0.75)
+    assert s.expected_first_lookups == pytest.approx(0.5)
+    without = score(_text(*words), probability)
+    assert (s.content_tokens, s.content_types) == (2, 2)
+    assert (s.token_coverage, s.type_coverage, s.known_types, s.unknown) == (
+        without.token_coverage,
+        without.type_coverage,
+        without.known_types,
+        without.unknown,
+    )
+
+
+def test_a_name_that_is_not_read_as_a_texts_own_word_is_refused():
+    name = LEX.resolve(_unit("서울", "PROPER", "proper"))
+    with pytest.raises(ValueError, match="서울"):
+        score([name], lambda word, unit_word, appearance: 1.0)
 
 
 def test_ranked_and_out_of_lexicon_unknowns_are_disjoint():
@@ -101,8 +136,11 @@ def test_probabilistic_model_gives_expected_coverage():
     assert s.token_coverage == pytest.approx(0.5 * 5 / 6)
     assert s.type_coverage == pytest.approx(0.5 * 4 / 5)
     # a repeated word costs a lookup every time, or only the first time
-    assert s.expected_lookups == pytest.approx(s.content_tokens * (1 - s.token_coverage))
-    assert s.expected_first_lookups == pytest.approx(s.content_types * (1 - s.type_coverage))
+    of_names = s.expected_name_lookups
+    assert s.expected_lookups - of_names == pytest.approx(s.content_tokens * (1 - s.token_coverage))
+    assert s.expected_first_lookups - of_names == pytest.approx(
+        s.content_types * (1 - s.type_coverage)
+    )
     assert s.expected_first_lookups < s.expected_lookups
 
 
@@ -156,6 +194,13 @@ def test_an_unmatched_hangul_word_is_scored_as_its_own_lemma_and_other_scripts_a
     for unit in (_group(("Kafka", "SL")), _group(("學", "SH")), partial):
         assert scored_words(unit) == []
         assert unit_reading_probability(unit, lambda word, unit_word, appearance: 0.4) == 0.0
+
+
+def test_a_name_in_any_script_has_its_books_own_word_and_no_other():
+    for form in ("민지", "Vin"):
+        name = resolved_name(form)
+        assert scored_words(name) == []
+        assert scored_words(as_read(name, KIND_NAME, "text")) == [own_word("text", form)]
 
 
 def test_compound_split_by_kiwi_gets_its_own_rank(analyser):

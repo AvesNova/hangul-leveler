@@ -21,11 +21,12 @@ first seen later (in held-out rows) gets all zeros for that fact, i.e. it is tre
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 
+from leveler.learner.own_words import book_of, is_own
 from leveler.text.lexicon.table import Lexicon
 
 NO_ENTRY = "no entry"
@@ -118,9 +119,24 @@ class WordFeatureSource:
     """Looks distinct words up in the frequency lexicon, the dictionary and its facts to give
     their features."""
 
-    def __init__(self, lexicon: Lexicon, facts: Mapping[str, dict]) -> None:
+    def __init__(
+        self,
+        lexicon: Lexicon,
+        facts: Mapping[str, dict],
+        read_before: Callable[[str], bool] | None = None,
+    ) -> None:
+        """`read_before`: whether the reader had read a book before (`BooksReadBefore`, which raises
+        for a book without an answer); None for a model that is never asked about a book's own
+        words (the quiz answers alone)."""
         self.lexicon = lexicon
         self.facts = facts
+        self._read_before = read_before
+
+    def own_word_category(self, word: str) -> int:
+        """The category of a book's own word, as an index of `OWN_WORD_CATEGORIES`."""
+        if self._read_before is None:
+            raise ValueError(f"{word}: this model was given no answers about books read before")
+        return 0 if self._read_before(book_of(word)) else 1
 
     def frequency_rank(self, word: str) -> int | None:
         """Smallest rank over the lexicon entries of this spelling (the rank the test bank
@@ -181,12 +197,20 @@ class ContinuousScaler:
         return (matrix - self.mean_) / self.scale_
 
 
+# The own words (own_words.py) of books the reader had read before, and of the other books.
+OWN_WORD_CATEGORIES = ("own word, book read before", "own word, book not read before")
+
+
 class LexicalDesign:
-    """Use the existing dictionary encoder and a missing-rank indicator. Its words are distinct
-    words (identities)."""
+    """Use the existing dictionary encoder, a missing-rank indicator and an indicator of each
+    category of a book's own words. Its words are distinct words (identities).
+
+    An own word has its category alone: 0 in every dictionary column, the missing-rank indicator
+    included, and no part in the scaling of the rank."""
 
     def __init__(self, source: WordFeatureSource, words: Sequence[str]) -> None:
         self.source = source
+        words = [word for word in words if not is_own(word)]
         known = [row for word in words if (row := source.features_of_word(word)) is not None]
         self.default_rank = int(np.median([row.frequency_rank for row in known])) if known else 1
         features, _ = self._features(words)
@@ -211,6 +235,18 @@ class LexicalDesign:
         words: Sequence[str],
         supplied: Sequence[WordFeatures | None] | None = None,
     ) -> np.ndarray:
-        """Encode known features and indicate which words have no frequency rank."""
-        features, missing = self._features(words, supplied)
-        return np.column_stack((self.scaler.transform(self.encoder.transform(features)), missing))
+        """Encode known features and indicate which words have no frequency rank, and the category
+        of each own word. `supplied`: the features of each word, where the caller has them."""
+        own = np.array([is_own(word) for word in words], dtype=bool)
+        ordinary = [word for word in words if not is_own(word)]
+        if supplied is not None:
+            supplied = [row for row, skip in zip(supplied, own, strict=True) if not skip]
+        features, missing = self._features(ordinary, supplied)
+        encoded = np.column_stack(
+            (self.scaler.transform(self.encoder.transform(features)), missing)
+        )
+        matrix = np.zeros((len(words), encoded.shape[1] + len(OWN_WORD_CATEGORIES)))
+        matrix[~own, : encoded.shape[1]] = encoded
+        for row in np.flatnonzero(own):
+            matrix[row, encoded.shape[1] + self.source.own_word_category(words[row])] = 1
+        return matrix

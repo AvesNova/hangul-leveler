@@ -22,7 +22,7 @@ from leveler.learner.repeat_curve import REPEAT_WINDOW_EOJEOL
 from leveler.rewrite.library import Library
 from leveler.rewrite.run import SECTIONS_FILE
 from leveler.rewrite.sections import Section
-from private_repo import current_format_repo
+from private_repo import answer_read_before, current_format_repo
 
 NOTHING_READ = TextRead({}, {})
 
@@ -51,9 +51,11 @@ START = datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def _settings(tmp_path, lexicon_path) -> AppSettings:
+    private = current_format_repo(tmp_path / "private")
+    answer_read_before(private, "story")
     return AppSettings(
         lexicon=lexicon_path,
-        private_repo=current_format_repo(tmp_path / "private"),
+        private_repo=private,
         data_dir=tmp_path,
         observations=tmp_path / "no-observations.jsonl",
         facts=tmp_path / "no-facts.json",
@@ -226,7 +228,7 @@ def test_no_use_before_a_section_is_counted_twice_in_the_reader_or_the_rewrite_l
     (school,) = {
         unit.unit.word
         for unit in _reader(settings)
-        .placed_content(2, *_reader(settings).chapters(rewrite)[2], None, None, None)
+        .placed_content_once(2, *_reader(settings).chapters(rewrite)[2], None, None, None)
         .units
         if unit.unit.lemma == "학교"
     }

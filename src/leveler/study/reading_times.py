@@ -26,7 +26,8 @@ a time interpolated between the two anchors around it in proportion to its place
 
 A page is evidence once it counts as read (`reading_evidence.PageView`), for the memories as for
 the learner model. Words shown with an inline English gloss, and content words looked up only as
-part of a grammar point, give no event.
+part of a grammar point, give no event. Nor do a book's own words (its names, learner/own_words.py):
+they are evidence for the learner model but never a card, so they have no memory.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
+from leveler.learner.own_words import is_own
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import (
     GLOSSED,
@@ -85,14 +87,14 @@ def interpolated_time(anchors: Sequence[tuple[float, datetime]], position: float
 
 def page_events(view: PageView, alignment: Alignment) -> list[WordEvent]:
     """The events of the words a view counts (`PageView.counted_words`), one per content unit at
-    most. `alignment`: how the page's stored occurrences map onto its units
+    most, none for a name. `alignment`: how the page's stored occurrences map onto its units
     (`reading_evidence.page_alignment`)."""
     if not view.first_reading:
         return []
     positions, anchors = _positions(view.shown), page_anchors(view)
     events = []
     for meeting in unit_outcomes(view, alignment):
-        if meeting.outcome == GLOSSED:
+        if meeting.outcome == GLOSSED or is_own(meeting.unit.word):
             continue
         first = meeting.word_ids[0]
         if meeting.outcome == NO_TAP:

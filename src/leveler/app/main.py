@@ -96,6 +96,7 @@ def create_app(
             app.state.reader.reading_log.quizzes.log,
             app.state.reader.reading_log.ratings.log,
             app.state.reader.reading_log.flags.log,
+            app.state.reader.read_before.path,
             app.state.reader.dev_log.path,
             app.state.reader.dev_log.quizzes.log,
             app.state.reader.dev_log.ratings.log,

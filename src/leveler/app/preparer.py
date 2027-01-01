@@ -364,6 +364,8 @@ def _messages(status: BookStatus) -> list[str]:
             messages.append(spending_words.reached(use.what, use.spent, use.ceiling))
     if status.term_list_replacing:
         messages.append(f"Preparing {book} waits: {status.term_list_replacing}.")
+    if status.unanswered:
+        messages.append(f"Preparing {book} waits: {status.unanswered}.")
     for waiting in status.network:
         if waiting.get("fault"):
             messages.append(

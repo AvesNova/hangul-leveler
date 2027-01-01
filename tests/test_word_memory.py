@@ -10,6 +10,8 @@ import pytest
 
 from leveler.app.study_logs import StudyLogs
 from leveler.learner.observations import FOUR_BUTTON_SCALE
+from leveler.learner.own_words import own_word
+from leveler.learner.reading_events import BOOK
 from leveler.learner.reading_evidence import page_alignment, page_views, reading_evidence
 from leveler.scheduling.fsrs7 import Grade, next_state, retrievability
 from leveler.scheduling.knowledge_start import KnowledgeStart, after_untapped_reading
@@ -26,6 +28,8 @@ from leveler.study.word_memory import (
     word_memory,
 )
 from leveler.text.lexicon.words import WordIndex, spelled
+from leveler.text.tags import KIND_NAME
+from names_in_text import resolved_name
 from occasion_simulation import observation, old_choice
 from reading_snapshots import word_per_token_resolver
 from study_lines import NOW
@@ -185,6 +189,21 @@ def test_a_lookup_is_again_a_check_is_hard_and_an_undone_tap_is_a_reading():
     # words read before the tap are dated before it, the others after it
     times = [tapped[spelled(word)].at for word in ("이", "병", "물")]
     assert times == sorted(times) and len(set(times)) == 3
+
+
+def test_a_name_has_no_memory():
+    def with_a_name(shown):
+        name, *rest = word_per_token_resolver(shown)
+        return [name._replace(kind=KIND_NAME, resolved=resolved_name(name.lemma), word=""), *rest]
+
+    marks = [("tap", "0:0"), ("tap", "0:2")]
+    log = page_log({"0:0": "이", "0:2": "병", "0:4": "물"}, PAGE_SHOWN, marks)
+    (view,) = page_views(log)
+    found = page_events(view, page_alignment(view.shown, with_a_name))
+    assert {e.word: e.grade for e in found} == {spelled("병"): Grade.AGAIN, spelled("물"): None}
+    # though its opening is evidence of the learner model
+    rows = {row.word: row.outcome for row in reading_evidence(log, with_a_name)}
+    assert rows[own_word(BOOK, "이")] == "tap" and len(rows) == 3
 
 
 def test_an_answer_that_two_logs_hold_is_one_event():

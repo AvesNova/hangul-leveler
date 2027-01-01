@@ -52,8 +52,10 @@ class Library:
         a chapter the list is not accepted through; otherwise every term. Counting the whole
         book's words (`SectionScorer.for_counting`) reads a chapter beyond the list with every
         term listed so far. `sections`: the sections of the book that it scores or is given the
-        text before (whole chapters, cut in any way); it knows how much of each was read."""
+        text before (whole chapters, cut in any way); it knows how much of each was read.
+        Raises `NotAnswered` when the reader was not asked whether they had read the book."""
         reader = self.reader
+        reader.read_before(glossary_book.parent.name)  # raises for a book without an answer
         glossary = reader.glossary(glossary_book)
         lexicon_revision = revision(self.settings.lexicon)
         learner = self.learner
@@ -82,6 +84,7 @@ class Library:
 
         shares = self.read_shares(glossary_book, sections, learner.read)
         return SectionScorer(
+            glossary_book.parent.name,
             analysis(None),
             forecast_reading,
             shares.__getitem__,

@@ -119,7 +119,10 @@ def test_the_budget_counts_gloss_openings_lookups_plus_checks(lexicon):
                     word=spelled(word),
                     parts=(),
                     scored_entry=SimpleNamespace(lemma=word),
-                    unit=SimpleNamespace(morphs=(SimpleNamespace(end=start + len(word)),)),
+                    unit=SimpleNamespace(
+                        category=tags.CONTENT,
+                        morphs=(SimpleNamespace(end=start + len(word)),),
+                    ),
                 )
                 units.append(
                     SimpleNamespace(start=start, kind=tags.KIND_CONTENT, resolved=resolved)
@@ -129,6 +132,7 @@ def test_the_budget_counts_gloss_openings_lookups_plus_checks(lexicon):
         return analysed
 
     scorer = SectionScorer(
+        "book",
         analyse,
         lambda before, units: learner.forecast_reading(before, units, "book"),
         lambda section: NOT_READ,
@@ -185,8 +189,8 @@ def test_the_version_was_raised_for_the_terms_of_the_model():
     """A change of the reading scale's terms is a new version: cached fits are made again, and
     page views and retold sections name what forecast them. Change both here together."""
     terms = tuple(field.name for field in fields(RepeatCurve))
-    assert (MODEL_VERSION, terms) == (11, ("shift", "lasting", "decay"))
-    assert FORECAST_MODEL == "shared_continuous_strength_v11"
+    assert (MODEL_VERSION, terms) == (12, ("shift", "lasting", "decay"))
+    assert FORECAST_MODEL == "shared_continuous_strength_v12"
 
 
 def test_a_word_of_a_text_is_scored_after_the_meetings_of_the_log(lexicon):

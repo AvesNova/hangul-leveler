@@ -111,9 +111,8 @@ src/leveler/
   again for a recorded text. `leveler rewrite meanings --remake` (development) writes a record
   again and prints what changed. A word made up for the book's world keeps the kind `invented`,
   apart from `name`, whether the term list or the model found it, and is named by its dictionary
-  form. It is no distinct word of the learner today (no evidence, no card, no quiz item); the
-  kind is kept apart so that the scorer can later count it in a category of its own (owner,
-  2026-12-25). A name's or an invented word's entry also holds its `description`: what the
+  form. Neither kind is a distinct word of the dictionary (`word` is null): no card, no quiz item.
+  The learner model reads both as the book's **own words** (§3). A name's or an invented word's entry also holds its `description`: what the
   term list said of it when the list had been made through the passage the position lies in
   (`GlossaryRun.description`: the latest description written at or before that step, never a
   later one, which could tell what the reader has not read yet; an alias has its term's from
@@ -206,7 +205,10 @@ same word features, fitted to different evidence, are in use:
   used by the reader's forecasts, the text scorer (`score`, `explain`), the rewrite plan and its
   checks, and the general quiz's draw. Each word has a Gaussian strength, with its prior from the
   word features; quiz answers (each scale its own readouts) and reading outcomes (tap, check or no
-  tap, at the word's counts of earlier uses, with a tap-rate offset per book) are read off it. It is
+  tap, at the word's counts of earlier uses, with a tap-rate offset per book) are read off it. Its
+  words are the distinct words of the dictionary and each book's **own words** (its names and
+  invented words as its term list gives them, `learner/own_words.py`), whose only word feature is
+  whether the reader had read the book before. It is
   static (no forgetting) and fitted to all real-word quiz answers, the tests and first
   cards of the study log (`study/evidence.py`) and reading outcomes
   (`docs/learner_model_design.md` §4);
@@ -320,8 +322,8 @@ reading log, each fit using only what was known before the page.
 - **Intake** (`docs/intake.md`): `leveler books add` takes an EPUB or a Markdown file, keeps the
   original, finds the chapters, checks the text and records the book, without a model call. The
   text is analysed with Kiwi's `cong-global` model and the longest lexicon match. Names and
-  invented terms come from the book's term list; they are matched whole and excluded from
-  difficulty counts.
+  invented terms come from the book's term list; they are matched whole. Their expected
+  lookups count in every difficulty; they are in no count of words known.
 - **Contextual analysis** is the per-word record (§2): when a section's text is ready, the words
   are checked against the dictionary's candidates and given their meaning here, in batches of about
   150 units (`meanings.BATCH_UNITS`) with up to two more rounds for those skipped, unreadable or
@@ -329,8 +331,9 @@ reading log, each fit using only what was known before the page.
   from the model gets one without it (`docs/preparation.md`, "Ready"), and its popups show the
   dictionary meanings.
 - **Page difficulty** uses the predicted understanding probability `p_i` for each occurrence.
-  The expected lookup count is the sum of `1 - p_i`; the reader's section data carries it for the
-  whole section and for each paragraph, with the rate per content word for each paragraph.
+  The expected lookup count is the sum of `1 - p_i` over content words and names; the reader's
+  section data carries it for the whole section and for each paragraph, beside the number of
+  content words.
 
 ### Quiz design
 
@@ -449,7 +452,12 @@ Before a section is written, code puts every dictionary word of it into a group
 | replace | everything else | the rewriter is told the reader does not know it |
 
 Names and invented terms are no words of the plan: they stay as written, with a short
-explanation on tap.
+explanation on tap. Their expected taps in the source section are a fixed cost. They come off the
+section's budget first, with those of the free, kept and book words; 60% of what is left pays for
+introduced words (`PlanSettings.introduction_share`). The rewriter is told nothing of them as
+words to keep or replace, and no count of hard, kept or dropped words holds them; they do count in the
+rate, in the windows and so in the level of what it wrote. In the planned text before a section they
+stand where the source has them, as the kept words do.
 
 ### What the rewriter is told
 
@@ -462,14 +470,14 @@ without the latter, but for a few that nothing else says (a concrete noun whose 
 the image, a mimetic word, a word a line of dialogue turns on), each listed in its reply with the
 reason. It never puts a description in place of a word and never adds English.
 
-### Budgets (agreed 2026-12-10, lowered 2026-12-11)
+### Budgets (agreed 2026-12-10, lowered 2026-12-11, shifted 2027-01-01)
 
-Expected taps (1 − P(no tap) from the learner model, summed over content words, each at its
-appearance in the section) are measured at three levels (`rewrite/difficulty.py`):
+Expected taps (1 − P(no tap) from the learner model, summed over content words and the
+book's names, each at its appearance in the section) are measured at three levels (`rewrite/difficulty.py`):
 
 | Level | Rule (agreed 2026-12-11, after the first two rewritten sections) | Why |
 |---|---|---|
-| Section | 2.5–4.5 expected taps per 100 eojeol (a band, not a cap), centred on 3.5 | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 3.5 per 100 eojeol ≈ 98% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard; the first rewritten Dallergut sections read at 4.6 per 100 ("a touch too hard", moments of flow) and 7.3 ("too hard but passable"). The first band, 3–6 centred on 5, was lowered for that. Below the band the rewrite is easier than it needs to be. |
+| Section | 2.6–4.6 expected taps per 100 eojeol (a band, not a cap), centred on 3.6 (2.5–4.5 centred on 3.5 until 2027-01-01, see below) | There are ≈ 0.95 content words per eojeol, and about half of English running words are function words, so 3.5 per 100 eojeol ≈ 98% coverage of running words; fiction coverage studies give 95% as the minimum and 98% as optimal (Hu & Nation 2000; Laufer & Ravenhorst-Kalovski 2010), and comprehension rises roughly linearly with coverage (Schmitt, Jiang & Grabe 2011). The owner read *The Hand in the Darkness* at ≈ 17 per 100 (≈ 91%) and found it a little too hard; the first rewritten Dallergut sections read at 4.6 per 100 ("a touch too hard", moments of flow) and 7.3 ("too hard but passable"). The first band, 3–6 centred on 5, was lowered for that. Below the band the rewrite is easier than it needs to be. |
 | Paragraph | at most 3.5 in any 50 consecutive eojeol | about 96% locally; windows of fixed size because paragraphs here are short (median 10–16 eojeol) |
 | Clause | at most 1.2 in any 8 consecutive eojeol | no clusters of unknown words |
 | English glosses | none: any inline English gloss is a problem to repair (dropped 2026-12-13) | the first reading of a section with glosses: the eye jumps ahead to the English, the easiest part to read, and several glossed "one-off" words came back later in the text; 4 of the 10 glossed words were tapped anyway. A tap does the same job and is evidence |
@@ -478,15 +486,19 @@ These are the **target**. The rewriter is told it, and the passes work, at 85% o
 (`Budget.for_rewriter`), because later passes tend to make the text harder. An `ease` pass is sent
 hard words when the section's rate is over the top of the target band, and the less-known words of
 each stretch over the accepted 50-eojeol cap (both at 85%). There is also a looser **acceptance**
-band that the rewriter is not told: 2–5.5 per 100, at most 4.5 in any 50 eojeol, at most 3.0 in
+band that the rewriter is not told: 2.1–5.6 per 100, at most 4.5 in any 50 eojeol, at most 3.0 in
 any 8 (a few hard words in a row are fine for the reader; on existing texts nothing failed 3.0
 in 8 eojeol that did not already fail the 50-eojeol cap). There is little evidence for
 the exact numbers, so small misses are not worth paying to repair.
 
+Both section bands were moved up by 0.1 on 2027-01-01 (from 2.5–4.5 and 2–5.5), when the book's own
+words began to count: they add about 0.1 expected taps per 100 eojeol, so the same text scores that
+much higher, and the move keeps the text as hard as it was. The caps of the windows did not move.
+
 A section is published whatever its difficulty. Its record says where the difficulty lies, one
 of four **levels** judged on the full budget: *far above level* (over 7.0 per 100, or any 50
-eojeol over 9.0 expected taps); else *above level* (over 5.5 per 100, or any window over an
-acceptance cap); else *below level* (under 2.0 per 100); else *at level*. Inline glosses are not
+eojeol over 9.0 expected taps); else *above level* (over 5.6 per 100, or any window over an
+acceptance cap); else *below level* (under 2.1 per 100); else *at level*. Inline glosses are not
 part of the level. Each attempt records its level, and the section record and `rewrite.json` carry
 the final text's level and its `lost_facts` (story and character facts still lost at the end).
 Windows slide across paragraph breaks. Unedited
@@ -745,16 +757,17 @@ view (`/dev/reader`) is the same reader with a log of its own that the learner n
   passage (or a grammar piece's job), the popup shows that, with the dictionary's meanings folded
   under it. A single tap marks the occurrence as **not understood** and opens that popup, whatever
   its kind. **Undo** clears the mark after a misclick; **Just checking** (✓) turns it into a
-  check (the reader thought they knew it). Only `content` occurrences are vocabulary evidence and have a
-  baseline prediction; taps on the other kinds stay in the raw log. Advancing completes
+  check (the reader thought they knew it). Only `content` and `name` occurrences are evidence for the
+  learner model and have a baseline prediction, and only `content` ones are vocabulary (cards, quizzes,
+  counts); taps on the other kinds stay in the raw log. Advancing completes
   the page (what counts as read: §3).
 - Log page spans and timestamps for page views, advances, taps, gloss panels, undo and visibility
   changes in the private reader event log (`reader/events.jsonl`). A page view (`shown`) is self-describing: besides the
   context, window, `spans`, `surfaces`, `lemmas` and `baseline` of each occurrence it records
-  `kinds` (`{word_id: kind}`, same keys as `spans`; baseline is null for every kind but content)
+  `kinds` (`{word_id: kind}`, same keys as `spans`; baseline is null for every kind but content and name)
   and `tappable_kinds` (the kinds that were tappable on that page). Evidence takes the
   page's units from the text's per-word record, or analyses the stored text again when it has none,
-  and counts an occurrence only if it is a content word there; one that aligns to a grammar, title or name unit yields no vocabulary evidence. Taps on
+  and counts an occurrence only if it is a content word or a name there (a name as the book's own word, §3); one that aligns to a grammar or title unit yields no evidence. Taps on
   trailing grammar logged on the preceding word before every unit was tappable are marked
   `attachment_tap`, which evidence counts as neither a tap nor a no-tap of that word.
   `leveler learner reading-summary` reports taps, tap rate and undo rate (a mis-tap proxy) per
@@ -763,6 +776,18 @@ view (`/dev/reader`) is the same reader with a log of its own that the learner n
   already-opened occurrence, also per 100 eojeol). A word shown with an inline English gloss
   (rewritten books) is no evidence, tapped or not; it still counts as an appearance. A gloss with a meaning is an exposure even after undo.
   Old ratings stay in the log, and each page view keeps the forecast made before it was read.
+
+### Before a book
+
+The first time a book is opened the reader asks "Have you read <title> before?" (in any language),
+with Yes and No, before any page of it and with nothing of another book on the screen. The answer is
+stored once per source book (`reader/books_read_before.jsonl`, one line per book: `time`, `book`,
+`read_before`) and is a fact the learner model needs for the book's own words (§3). A stored answer
+stands: another one, given on a page opened earlier, changes nothing and the reader goes on to the
+book. Without an answer the server serves no page of the book (409), the retelling commands refuse,
+and the preparation writes no section (`docs/preparation.md`). A book chosen for reading is
+therefore offered in the reader, for the question, before it has a section. The dev view shows the
+question and stores no answer.
 
 ### Between sections
 

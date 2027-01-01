@@ -272,7 +272,7 @@ def retell_with_fakes(pipeline, monkeypatch, run_dir, *extra: str) -> None:
     """`rewrite_run` to its end, with a fake plan; the pipeline's models are fakes too."""
 
     def plan_sections(scorer, book_words, sections, *arguments):
-        return [SectionPlan(section, 0.0, 0.0, ()) for section in sections]
+        return [SectionPlan(section, 0.0, 0.0, (), 0.0) for section in sections]
 
     monkeypatch.setattr(plan, "plan_sections", plan_sections)
     monkeypatch.setattr(library.Library, "reader_level", lambda *_: "the reader", raising=False)

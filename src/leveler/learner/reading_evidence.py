@@ -4,10 +4,10 @@ The log records what a page showed (the whole paragraphs it was cut from, its wi
 the word spans). Which distinct word each occurrence is evidence about is derived here from the
 units a `PageResolver` gives for the page: those of the per-word record of the text the page
 showed when there is one, else the current analysis of the stored context. Only occurrences
-that are content words there are vocabulary evidence; taps on grammar, titles and names stay in
-the raw log. A word
-shown with an inline English gloss (가운(gown), in rewritten books) is no evidence either way:
-not tapping it says nothing about knowing it.
+that are content words or the book's own words (its names, own_words.py) there are vocabulary
+evidence; taps on grammar and titles stay in the raw log. A word shown with an inline English gloss
+(가운(gown), in rewritten books) is no evidence either way: not tapping it says nothing about
+knowing it.
 """
 
 import logging
@@ -22,10 +22,11 @@ from uuid import UUID
 
 from leveler.books.blocks import PAGE_GROUP
 from leveler.books.rewritten import glossed_word_spans
+from leveler.learner.own_words import as_read
 from leveler.learner.reading_events import ReadingEvent
 from leveler.text.lexicon.table import Resolved
 from leveler.text.lexicon.words import spelled
-from leveler.text.tags import KIND_CONTENT
+from leveler.text.tags import KIND_CONTENT, KIND_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class ResolvedSpan(NamedTuple):
     lemma: str
     kind: str = KIND_CONTENT
     resolved: Resolved | None = None
-    word: str = ""  # set for every content unit
+    word: str = ""  # set for every content unit, and for a name once it is aligned
 
     @classmethod
     def unresolved(cls, start: int, end: int, lemma: str) -> "ResolvedSpan":
@@ -68,14 +69,15 @@ class ReadingEvidence:
 class Alignment(NamedTuple):
     """How a page's stored occurrences map onto the current analysis."""
 
-    # word id -> current unit, for occurrences that are content words now. An unaligned
-    # occurrence gets a unit made from its stored span and lemma, without a resolution.
+    # word id -> current unit, for occurrences that are content words now or names, a name as its
+    # book's own word. An unaligned occurrence gets a unit made from its stored span and lemma,
+    # without a resolution.
     units: dict[str, ResolvedSpan]
     unaligned: list[str]  # no current unit overlaps: the stored lemma is used, as spelled
 
     @property
     def words(self) -> dict[str, str]:
-        """word id -> distinct word, for occurrences that are content words now."""
+        """word id -> distinct word, for the occurrences in `units`."""
         return {word: unit.word for word, unit in self.units.items()}
 
 
@@ -85,7 +87,8 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
     For each stored span, in order of preference: the resolved unit with exactly that span; else
     the overlapping unit that contains the span's first character (a stored span that now covers
     several units belongs to the one it starts in); else the earliest overlapping unit. A span
-    that aligns to a unit that is not content now is left out (never mapped to a content word).
+    that aligns to a unit that is neither content nor a name now is left out (never mapped to a
+    content word).
     With no overlapping unit at all the stored lemma is kept and the occurrence is unaligned.
     """
     units = {}
@@ -100,6 +103,9 @@ def align_occurrences(shown: ReadingEvent, resolved: list[ResolvedSpan]) -> Alig
             units[word_id] = ResolvedSpan.unresolved(start, end, shown.lemmas[word_id])
         elif chosen.kind == KIND_CONTENT:
             units[word_id] = chosen
+        elif chosen.kind == KIND_NAME:
+            own = as_read(chosen.resolved, chosen.kind, shown.book)
+            units[word_id] = chosen._replace(resolved=own, word=own.word)
     return Alignment(units, unaligned)
 
 

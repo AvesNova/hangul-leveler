@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from leveler.app.dictionary import Dictionary
 from leveler.app.passage_flags import PassageFlagBatch, PassageFlags
@@ -44,12 +45,15 @@ from leveler.books.blocks import (
 )
 from leveler.books.glossary.reader import GlossaryRun, shown_units
 from leveler.books.glossary.rewrite_view import glossary_files, load_rewrite_glossary
+from leveler.books.read_before import READ_BEFORE_FILE, BooksReadBefore, NotAnswered
 from leveler.books.rewritten import (
     REWRITE_FILE,
     english_gloss_spans,
     rewrite_source,
+    rewritten_slug,
     section_quiz,
     section_source_chapter,
+    source_book,
 )
 from leveler.books.slug import is_valid_slug
 from leveler.books.word_record import (
@@ -61,6 +65,7 @@ from leveler.books.word_record import (
 from leveler.learner.current import NoObservations
 from leveler.learner.current_strength import FORECAST_MODEL, StrengthLearner, current_strength
 from leveler.learner.observations import Observation
+from leveler.learner.own_words import FORECAST_KINDS, as_read, is_own
 from leveler.learner.reading_events import (
     BookId,
     ReadingBatch,
@@ -85,6 +90,7 @@ from leveler.learner.repeat_curve import (
     units_before,
 )
 from leveler.paths import git_commit
+from leveler.preparation.books import wanted_books
 from leveler.preparation.states import has_record, offered_sections
 from leveler.scheduling.knowledge_start import START_FILE
 from leveler.stored import read_jsonl
@@ -216,6 +222,7 @@ class Reader:
         self.reading_log = ReadingLog(settings.private_repo / "reader")
         self.dev_log = ReadingLog(settings.private_repo / "reader" / "dev")
         self.study_log = self.reading_log.path.parent / STUDY_LOG_FILE
+        self.read_before = BooksReadBefore(settings.private_repo / "reader" / READ_BEFORE_FILE)
         self.card_start = self.settings.observations.parent / START_FILE
         self.dictionary = Dictionary(settings.private_repo)  # read on the first lookup
         self.preparation_lock = Lock()
@@ -322,6 +329,7 @@ class Reader:
                     settings.observations,
                     settings.facts,
                     self.reading_log.path,
+                    self.read_before.path,
                 )
             )
             self.last_learner = self.load_model(model_key, self.block_answers())
@@ -556,6 +564,7 @@ class Reader:
                 events,
                 self.units_of_shown_page,
                 tests,
+                self.read_before,
             )
         except NoObservations:
             return None
@@ -615,9 +624,14 @@ class Reader:
 
     def measurements_by_spelling(self) -> list[ReadingEvidence]:
         """`measurements` with each word named by its spelling: what the bare quiz, which shows
-        a spelling alone, matches its items against."""
+        a spelling alone, matches its items against. A book's own words are never quiz items and
+        are left out: one may be spelled as a word of the dictionary."""
         index = self.lexicon(revision(self.settings.lexicon)).words
-        return [replace(item, word=index.headword(item.word)) for item in self.measurements()]
+        return [
+            replace(item, word=index.headword(item.word))
+            for item in self.measurements()
+            if not is_own(item.word)
+        ]
 
     def units_of_shown_page(self, shown: ReadingEvent) -> list[ResolvedSpan]:
         """The tappable units of the page a "shown" event logged (the `PageResolver` of
@@ -686,8 +700,8 @@ class Reader:
         learner: StrengthLearner,
         record: RecordKey | None = None,
     ) -> dict[str, float]:
-        """The no-tap forecast of each content unit of a chapter (word id -> probability): the
-        one scoring of the reader page. No tap means the gloss stays closed
+        """The no-tap forecast of each content unit and each name of a chapter (word id ->
+        probability): the one scoring of the reader page. No tap means the gloss stays closed
         (neither a lookup nor a check), so 1 - forecast is the chance of a gloss opening. A
         unit's earlier uses are counted in this chapter, in the ones before it (`before`, from
         `page_text`) and in what `learner` knows was read (`StrengthLearner.forecast_reading`).
@@ -695,7 +709,8 @@ class Reader:
         (`record_key`)."""
 
         def placed(index, *text, stored):
-            units = self.placed_content(index, *text, glossary, lexicon_revision, stored)
+            analysed = self.analyse_chapter(index, *text, glossary, lexicon_revision, stored)
+            units = placed_units(analysed, partial(as_read, book=book))
             return units.with_read(learner.read.groups(book, index))
 
         # nearest first, and analysed only as far back as the counts reach
@@ -703,7 +718,7 @@ class Reader:
         chapter = self.analyse_chapter(
             chapter_index, title, body, glossary, lexicon_revision, record
         )
-        keys = [key for key, unit in chapter["units"].items() if unit.kind == tags.KIND_CONTENT]
+        keys = [key for key, unit in chapter["units"].items() if unit.kind in FORECAST_KINDS]
         own = placed(chapter_index, title, body, stored=record)
         no_tap = learner.forecast_reading(units_before(earlier), own.units, book)
         return dict(zip(keys, no_tap, strict=True))
@@ -724,9 +739,6 @@ class Reader:
             chapter_index, title, body, glossary, lexicon_revision, record
         )
         units = chapter["units"]
-        content = {
-            key: unit.resolved for key, unit in units.items() if unit.kind == tags.KIND_CONTENT
-        }
         baselines = {}
         if learner is not None:
             baselines = self.content_forecasts(
@@ -758,19 +770,16 @@ class Reader:
             dict(content_tokens=0, expected_lookups=0.0 if learner else None)
             for _ in chapter["paragraphs"]
         ]
-        for key in content:
+        for key, unit in units.items():
             row = paragraphs[int(key.split(":")[0])]
-            row["content_tokens"] += 1
-            if words[key]["baseline"] is not None:
+            row["content_tokens"] += unit.kind == tags.KIND_CONTENT
+            if words[key]["baseline"] is not None:  # of a content word or a name
                 row["expected_lookups"] += 1 - words[key]["baseline"]
-        for row in paragraphs:
-            count = row["content_tokens"]
-            row["lookup_rate"] = row["expected_lookups"] / count if learner and count else None
         difficulty = {
             "expected_lookups": sum(row["expected_lookups"] for row in paragraphs)
             if learner
             else None,
-            "content_tokens": len(content),
+            "content_tokens": sum(row["content_tokens"] for row in paragraphs),
             "paragraphs": paragraphs,
         }
         paragraph_texts, groups, word_places = chapter["layout"]
@@ -817,34 +826,16 @@ class Reader:
             "baseline_model": FORECAST_MODEL if learner else None,
         }
 
-    def placed_content(
-        self, chapter_index, title, body, glossary, lexicon_revision, record=None
-    ) -> TextUnits:
-        """The content units of a chapter in reading order, each on its page group."""
-        return self.placed_units(
-            self.analyse_chapter(chapter_index, title, body, glossary, lexicon_revision, record)
-        )
-
     def placed_content_once(
         self, chapter_index, title, body, glossary, lexicon_revision, record=None
     ) -> TextUnits:
-        """`placed_content` of a chapter that is not about to be shown: a whole book analysed
-        this way does not push the sections being read out of memory."""
-        return self.placed_units(
-            self._analyse_chapter(chapter_index, title, body, glossary, lexicon_revision, record)
+        """The content units alone (no names) of a chapter in reading order, each on its page
+        group. The chapter is not about to be shown: a whole book analysed this way does not push
+        the sections being read out of memory."""
+        return placed_units(
+            self._analyse_chapter(chapter_index, title, body, glossary, lexicon_revision, record),
+            lambda resolved, kind: resolved if kind == tags.KIND_CONTENT else None,
         )
-
-    @staticmethod
-    def placed_units(chapter: dict) -> TextUnits:
-        """The content units of an analysed chapter, each on its page group, none read."""
-        layout = chapter["layout"]
-        group_of = layout.group_of
-        units = tuple(
-            PlacedUnit(unit.resolved, group_of[key], read=False)
-            for key, unit in chapter["units"].items()
-            if unit.kind == tags.KIND_CONTENT
-        )
-        return TextUnits(units, len(layout.groups))
 
     def analyse_blocks(
         self, blocks: list[Block], glossary: GlossaryRun | None, steps, lexicon_revision
@@ -934,6 +925,18 @@ class Reader:
             "units": units,
             "layout": ChapterLayout(paragraphs, groups, places),
         }
+
+
+def placed_units(chapter: dict, chosen: Callable[[Resolved, str], Resolved | None]) -> TextUnits:
+    """The units of an analysed chapter, each on its page group, none read: what `chosen` makes of
+    each unit and its kind, without those it makes None of."""
+    layout = chapter["layout"]
+    group_of = layout.group_of
+    found = (
+        (chosen(unit.resolved, unit.kind), group_of[key]) for key, unit in chapter["units"].items()
+    )
+    units = tuple(PlacedUnit(unit, group, read=False) for unit, group in found if unit is not None)
+    return TextUnits(units, len(layout.groups))
 
 
 def group_pieces(paragraph: str, start: int, end: int, spans: dict[int, tuple[int, str]]):
@@ -1109,6 +1112,12 @@ def reading_log_of(request: Request) -> ReadingLog:
     return reader.dev_log if request.url.path.startswith("/dev/") else reader.reading_log
 
 
+class ReadBeforeAnswer(BaseModel):
+    """Whether the reader had read the book before, in any language."""
+
+    read_before: bool
+
+
 @router.get("")
 def library(request: Request):
     reader = request.app.state.reader
@@ -1126,22 +1135,32 @@ def library(request: Request):
         if not titles and last_view is None:
             continue  # a book with a reading position stays, its place kept until it is ready
         books[book] = {
+            "answered": reader.read_before.answer(book) is not None,
             "title": book_title(book),
             "chapters": titles,
             # kept when beyond the sections ready now: the reader waits there, not at the start
             "resume": last_view.chapter if last_view else None,
             "first": next((i for i, title in enumerate(titles) if title.startswith("프롤로그")), 0),
         }
+    # A book chosen for reading is not written before the reader was asked whether they had read it
+    # (preparation/states.py), so it is offered before it has a section, to be asked.
+    for source in wanted_books(reader.settings.private_repo):
+        book = rewritten_slug(source)
+        if book not in books and reader.read_before.answer(book) is None:
+            books[book] = {
+                "answered": False,
+                "title": book_title(book),
+                "chapters": [],
+                "resume": None,
+                "first": 0,
+            }
     # Prefer the later log entry when two views have the same timestamp.
     recently_read = [event for book, event in reversed(last_views.items()) if book in books]
     active = max(recently_read, key=lambda event: event.time).book if recently_read else None
     return templates.TemplateResponse(
         request,
         "reader.html",
-        {
-            "data": {"books": books, "active": active},
-            "dev": dev,
-        },
+        {"data": {"books": books, "active": active}, "dev": dev},
         headers=PRIVATE,
     )
 
@@ -1154,6 +1173,8 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
     ready = reader.ready_sections(path) if path else 0
     if not 0 <= chapter < ready:  # a section that is not ready is not served
         raise HTTPException(status_code=404, detail="Chapter unavailable")
+    if reader.read_before.answer(book) is None:  # no page is forecast, or shown, without it
+        raise HTTPException(status_code=409, detail=str(NotAnswered(book)))
     title, body = chapters[chapter]
     data = reader.chapter_data(path, chapter, title, body, reading_log_of(request))
     reader.prepare_ahead(book, chapter + 1)  # the next section is ready before it is asked for
@@ -1161,6 +1182,22 @@ def get_chapter_data(request: Request, book: BookId, chapter: int):
     data["chapters"] = [title for title, _ in chapters[:ready]]
     data["following"] = reader.what_follows(path, chapter)
     return JSONResponse(data, headers=PRIVATE)
+
+
+@router.post("/books/{book}/read-before")
+def answer_read_before(request: Request, book: BookId, answer: ReadBeforeAnswer):
+    """Store whether the reader had read the book before; its preparation goes on with it. An
+    answer stored earlier (given on another device) stands, and is the one returned."""
+    reader = request.app.state.reader
+    if reading_log_of(request) is reader.dev_log:
+        detail = "The dev view stores no answer of the reader: answer in the reading view"
+        raise HTTPException(status_code=403, detail=detail)
+    source = source_book(book)
+    if source not in reader.books():
+        raise HTTPException(status_code=404, detail="Book unavailable")
+    stored = reader.read_before.record(source, answer.read_before, datetime.now(UTC))
+    request.app.state.preparer.page_shown(source)
+    return JSONResponse({"read_before": stored}, headers=PRIVATE)
 
 
 @router.post("/books/{book}/chapters/{chapter}/quiz")

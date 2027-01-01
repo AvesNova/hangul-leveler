@@ -18,7 +18,7 @@ from leveler.preparation.retry import (
 )
 from leveler.preparation.settings import PreparationSettings
 from leveler.rewrite.step_settings import step_settings_path
-from private_repo import current_format_repo
+from private_repo import answer_read_before, current_format_repo
 
 BOOK = "story"
 SETTINGS = PreparationSettings()
@@ -31,6 +31,7 @@ def repo(tmp_path, monkeypatch):
     repo = current_format_repo(tmp_path / "external")
     (repo / "books" / BOOK).mkdir(parents=True)
     write_choice(repo / "books" / BOOK, BookChoice(RETOLD, wanted=True))
+    answer_read_before(repo, BOOK)
     return repo
 
 
@@ -160,7 +161,7 @@ def test_requests_read_what_the_thread_published_and_compute_nothing(repo, monke
         book, reader_book, stop, network, chapter_states, sections = (
             BOOK, f"{BOOK}-rewrite", "the reader's ceiling is reached", [], {}, [],
         )  # fmt: skip
-        resume_at = term_list_replacing = None
+        resume_at = term_list_replacing = unanswered = None
         near_ceilings = []
 
         def to_json(self):
@@ -221,7 +222,7 @@ class _Status:
     def __init__(self, resume_at=None):
         self.book, self.reader_book, self.stop, self.network = BOOK, f"{BOOK}-rewrite", None, []
         self.chapter_states, self.sections, self.resume_at = {}, [], resume_at
-        self.term_list_replacing = None
+        self.term_list_replacing = self.unanswered = None
         self.near_ceilings = []
 
     def to_json(self):

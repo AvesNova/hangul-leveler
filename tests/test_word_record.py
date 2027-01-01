@@ -39,6 +39,7 @@ from leveler.books.word_record import (
     save_record,
     stored_record,
 )
+from leveler.learner.own_words import is_own, own_word
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import NO_TAP, reading_evidence
 from leveler.learner.reading_pages import page_snapshot
@@ -47,7 +48,7 @@ from leveler.rewrite.run import write_book
 from leveler.text import tags
 from leveler.text.lexicon.krdict import KRDICT_FILE
 from leveler.text.lexicon.words import spelled
-from private_repo import current_format_repo
+from private_repo import answer_read_before, current_format_repo
 from test_reading_log import _SNAPSHOT_FIELDS, shown_event, shown_page
 from test_rewrite_meanings import fake_calls, letter_of, listed_units, section_model, words_reply
 
@@ -249,6 +250,7 @@ REWRITE = "story-rewrite"
 def reader_with_dictionary(tmp_path, lexicon_path) -> Reader:
     """A reader on an empty private repository whose data directory holds `KRDICT_ROWS`."""
     private = current_format_repo(tmp_path / "private")
+    answer_read_before(private, "book", "story")
     dictionary = tmp_path / KRDICT_FILE
     dictionary.parent.mkdir(parents=True)
     dictionary.write_text(KRDICT_ROWS, encoding="utf-8")
@@ -417,17 +419,20 @@ def test_the_page_the_evidence_and_the_cards_give_every_position_the_same_kind_a
     (listed_name,) = ids_of(record.units, "민지")
     assert by_code[listed_name].kind == page["words"][listed_name]["kind"] == "name"
 
-    # the evidence of the page read: one outcome per word position, under the recorded word;
-    # the names are no content evidence
+    # the evidence of the page read: one outcome per word position, under the recorded word, and
+    # one per name, under the book's own word (the source book's)
     evidence = reading_evidence([shown, advance], reader.units_of_shown_page)
     assert {row.outcome for row in evidence} == {NO_TAP}
-    assert sorted(row.word for row in evidence) == sorted(
+    names = [own_word("story", "민지"), own_word("story", "토리")]
+    of_dictionary = [row for row in evidence if not is_own(row.word)]
+    assert sorted(row.word for row in of_dictionary) == sorted(
         entry.word for entry in record.units.values() if entry.kind in TRACKED_KINDS
     )
+    assert sorted(row.word for row in evidence if is_own(row.word)) == names
     booked = [row.word for row in evidence]
     assert booked.count(SNOW) == 2 and EYE not in booked
     assert spelled("토리") not in booked and spelled("민지") not in booked
-    assert page["difficulty"]["content_tokens"] == len(evidence)
+    assert page["difficulty"]["content_tokens"] == len(of_dictionary)
 
 
 def test_a_section_read_as_the_book_has_it_gets_a_record_the_page_is_built_from(
