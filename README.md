@@ -259,8 +259,9 @@ and a changed answer is a new line, never an edit. An item's line is written whe
 item before it is on screen; the phone's screen times say when it was. Tests and first cards are
 evidence for the learner model, read from this log (`study/evidence.py`); the results page
 (`/results`) fits an older model on the vocabulary quiz alone and does not count them. The vocabulary quiz leaves
-out the words the blocks have in hand (a card, waiting to be taught, held back). `/study/settings`
-sets the minutes a day and the minutes of Korean outside the app; they and the other settings
+out the words the blocks have in hand (a card, waiting to be taught, held back), and every spelling
+that several words share: it shows a spelling alone, so nobody could say which word an answer is
+about. `/study/settings` sets the minutes a day and the minutes of Korean outside the app; they and the other settings
 (`study/settings.py`) are in `reader/study_settings.json`. `/study/checks` shows what the first of
 these commands prints:
 
@@ -526,8 +527,9 @@ To change a stored format:
 uv run ruff check . && uv run ruff format --check . && uv run pytest
 ```
 
-The tests use only committed data. They do not need the gitignored full Kimchi
-list. `kiwipiepy` is pinned exactly because a different Kiwi model can change
+The tests use only committed data, and give the same result with and without the private data in
+the checkout: their default data folder holds the committed sources alone (`tests/committed_data.py`).
+`kiwipiepy` is pinned exactly because a different Kiwi model can change
 the scores.
 
 The suite also needs `node` on the path (tested with Node 22.22): the study page's

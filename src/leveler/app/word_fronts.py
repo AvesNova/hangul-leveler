@@ -82,7 +82,7 @@ class WordFronts:
         return WORD_CLASSES[self.index.word(word).most_basic_entry.word_class]
 
     def has_homonyms(self, word: str) -> bool:
-        return not is_spelled(word) and len(self.index.words(self.spelling(word))) > 1
+        return not is_spelled(word) and self.index.is_shared(self.spelling(word))
 
     def tables(self) -> str:
         """The digest of the tables a front is drawn from, for the log and the replay."""

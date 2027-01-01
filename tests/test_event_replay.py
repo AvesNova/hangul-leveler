@@ -232,12 +232,18 @@ def test_a_four_button_answer_is_evidence_in_its_own_groups_and_its_first_tap_is
     }
 
 
-def test_an_answer_is_about_the_word_it_was_asked_about_else_the_most_basic_of_its_spelling():
+def test_an_answer_is_about_the_word_it_names_else_the_only_one_of_its_spelling():
     index = index_of(MESH, SNOW, TODAY_NOUN, TODAY_ADVERB)
     shown_alone = replace(observation(0, "눈", "know", True), part_of_speech=tags.NOUN)
-    # a spelling shown alone: the most basic word it can be in its word class (not the first)
-    assert observed_word(shown_alone, index) == index.default("눈", tags.NOUN) == SNOW.identity
-    assert observed_word(replace(shown_alone, part_of_speech=None), index) == SNOW.identity
+    # nobody can say which word of a shared spelling a bare answer is about
+    for part_of_speech in (tags.NOUN, tags.ADV, None):
+        bare = replace(shown_alone, part_of_speech=part_of_speech)
+        with pytest.raises(ValueError, match="several words are spelled '눈'.*" + MESH.identity):
+            observed_word(bare, index)
+        with pytest.raises(ValueError, match="'눈'"):
+            occasions([], [bare], index)
+    # a spelling only one word has, in whatever word class, and one the dictionary does not have
+    assert observed_word(observation(1, "오늘", "know", True), index) == TODAY_NOUN.identity
     assert observed_word(observation(1, "클록", "know", True), index) == spelled("클록")
     # the asker knew which word of the spelling it showed: that word, as its entry is grouped now
     of_a_text = replace(shown_alone, distinct_word=MESH.identity)
@@ -248,9 +254,8 @@ def test_an_answer_is_about_the_word_it_was_asked_about_else_the_most_basic_of_i
     spelled_word = replace(shown_alone, distinct_word=spelled("눈"))
     assert observed_word(spelled_word, index) == spelled("눈")
     # the occasions are booked under the same words
-    booked = occasions([], [shown_alone, of_a_text, adverb], index)
+    booked = occasions([], [of_a_text, adverb], index)
     assert [event.word for event in booked] == [
-        SNOW.identity,
         MESH.identity,
         TODAY_NOUN.identity,
     ]

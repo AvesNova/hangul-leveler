@@ -37,6 +37,12 @@ def test_older_data_must_be_migrated(tmp_path):
     assert "older than the code" in message and "migrated" in message and "README" in message
 
 
+def test_data_with_bare_answers_to_shared_spellings_is_refused(tmp_path):
+    """Format 16 could hold them, and the learner model raises for one (`observed_word`)."""
+    with pytest.raises(DataFormatMismatch, match="older than the code"):
+        check_data_format(current_format_repo(tmp_path, 16))
+
+
 def test_newer_data_needs_newer_code(tmp_path):
     newer = DATA_FORMAT_VERSION + 1
     with pytest.raises(DataFormatMismatch) as error:

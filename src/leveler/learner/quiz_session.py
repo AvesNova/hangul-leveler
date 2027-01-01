@@ -35,6 +35,7 @@ from leveler.learner.quiz_plan import (
 )
 from leveler.learner.quiz_types import QuizType
 from leveler.learner.reading_evidence import ReadingEvidence
+from leveler.text.lexicon.words import WordIndex
 
 QUIZ_SOURCE = "quiz_app_v1"
 MADE_UP_PROBABILITY_KNOWN = 0.0  # made-up words are never known
@@ -47,12 +48,19 @@ PREDICTION_MODEL = "shared_continuous_strength_four_buttons"
 class QuizBank:
     """Everything the session builder draws from."""
 
-    items: list[Item]  # real words of the quiz pool (rank <= 100,000)
+    # real words of the quiz pool: rank <= 100,000, and a spelling that only one word has
+    items: list[Item]
     made_up: list[dict]  # word, pos, base, base_rank
 
     @classmethod
-    def from_bank(cls, bank: Bank) -> QuizBank:
-        items = [i for i in bank.items if design.band_of(i.rank) >= 0]
+    def from_bank(cls, bank: Bank, words: WordIndex) -> QuizBank:
+        """The quiz shows a spelling alone, so one that several words share is not in its pool: an
+        answer to it would be about no word in particular."""
+        items = [
+            item
+            for item in bank.items
+            if design.band_of(item.rank) >= 0 and not words.is_shared(item.word)
+        ]
         return cls(items, bank.pseudos)
 
 
@@ -256,4 +264,5 @@ def load_quiz_bank(lexicon_path: Path, data_dir: Path, cache_path: Path) -> Quiz
     """The item bank (built once, cached) from the lexicon and the private data directory."""
     from leveler.learner.item_bank import load_or_build
 
-    return QuizBank.from_bank(load_or_build(lexicon_path, data_dir, cache_path))
+    bank = load_or_build(lexicon_path, data_dir, cache_path)
+    return QuizBank.from_bank(bank, WordIndex.load(data_dir))

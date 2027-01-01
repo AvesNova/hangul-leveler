@@ -9,11 +9,12 @@ import numpy as np
 import pytest
 from scipy.interpolate import PchipInterpolator
 
+from dictionary_tables import write_headwords
 from leveler.learner import quiz_design as design
 from leveler.learner import validation_draw
 from leveler.learner.current import NoObservations, cache_key, current_model
 from leveler.learner.features import NO_ENTRY, WordFeatures
-from leveler.learner.item_bank import Item
+from leveler.learner.item_bank import Bank, Item
 from leveler.learner.observations import (
     FOUR_BUTTON_SCALE,
     PURPOSE_VALIDATION,
@@ -28,10 +29,13 @@ from leveler.learner.quiz_answers import (
     record_answers,
 )
 from leveler.learner.quiz_plan import SessionPlan
-from leveler.learner.quiz_session import QuizBank, build_session
+from leveler.learner.quiz_session import QuizBank, build_session, load_quiz_bank
 from leveler.learner.quiz_types import QUIZ_TYPES, PathChance, QuizType
 from leveler.learner.screen_times import ScreenAction, ScreenTime, ScreenTimes
+from leveler.text.lexicon.krdict import KRDICT_FILE
+from leveler.text.lexicon.words import WordIndex
 from occasion_simulation import parametric_model
+from test_distinct_words import EYE, SNOW, TODAY_ADVERB, TODAY_NOUN, WEAR, WRITE, index_of
 
 BAND_RANKS = (500, 3000, 12000, 35000, 80000)
 BAND_SIZES = (6, 8, 10, 12, 14)
@@ -491,7 +495,7 @@ def test_session_round_trip_through_json_and_the_log(tmp_path, purpose):
     revived = SessionPlan.from_dict(json.loads(json.dumps(plan.to_dict())))
     assert json.loads(json.dumps(revived.to_dict())) == json.loads(json.dumps(plan.to_dict()))
     log = tmp_path / "learner" / "observations.jsonl"
-    assert record_answers(log, revived, answers, recorded_at=NOW) == len(plan.items)
+    assert record_answers(log, WordIndex(), revived, answers, recorded_at=NOW) == len(plan.items)
     observations = read_observations(log)
     assert [o.word for o in observations] == [i.word for i in plan.items]
     paths = set()
@@ -511,9 +515,72 @@ def test_session_round_trip_through_json_and_the_log(tmp_path, purpose):
         assert recorded.multiple_choice is None and recorded.reveal_protocol is None
     assert {"none", "self_test"} <= paths if purpose == "general" else paths == {"self_test"}
     assert (
-        record_answers(log, revived, answers, recorded_at=NOW) == 0
+        record_answers(log, WordIndex(), revived, answers, recorded_at=NOW) == 0
     )  # resending records nothing new
     assert len(read_observations(log)) == len(plan.items)
+
+
+def test_an_answer_to_a_spelling_several_words_share_is_refused_and_nothing_is_written(tmp_path):
+    plan, answers = plan_and_answers("general")
+    shared = next(item.word for item in plan.items if item.is_real_word)
+    made_up = next(item.word for item in plan.items if not item.is_real_word)
+    index = index_of(
+        replace(EYE, headword=shared),
+        replace(SNOW, headword=shared),
+        # a made-up word is about no word, whatever the dictionary holds
+        replace(WRITE, headword=made_up),
+        replace(WEAR, headword=made_up),
+    )
+    log = tmp_path / "observations.jsonl"
+    with pytest.raises(ValueError, match=f"several words are spelled '{shared}'"):
+        record_answers(log, index, plan, answers, recorded_at=NOW)
+    assert not log.exists()
+    others = [answer for answer in answers if answer.word != shared]
+    assert record_answers(log, index, plan, others, recorded_at=NOW) == len(others)
+
+
+@pytest.mark.parametrize("purpose", ["general", "validation"])
+def test_no_quiz_draws_a_spelling_that_several_words_share(purpose):
+    items = make_items()
+    shared = {item.word for item in items[::3]}
+    two_words = [
+        replace(entry, entry_id=f"{word}-{entry.entry_id}", headword=word)
+        for word in shared
+        for entry in (EYE, SNOW)
+    ]
+    two_classes = [replace(entry, headword=items[1].word) for entry in (TODAY_NOUN, TODAY_ADVERB)]
+    bank = QuizBank.from_bank(Bank(items), index_of(*two_words, *two_classes))
+    assert {item.word for item in bank.items} == {item.word for item in items} - shared
+    model = make_model(items) if QUIZ_TYPES[purpose].needs_model else None
+    # answered before the change, so retests of the validation draw, were they let in
+    history = history_of(sorted(shared))
+    drawn = [
+        item.word
+        for seed in range(50)
+        for item in build_session(
+            QUIZ_TYPES[purpose], bank, history, model, np.random.default_rng(seed), 20, NOW
+        ).items
+    ]
+    assert len(drawn) == 1000 and not set(drawn) & shared
+
+
+def test_the_quiz_bank_is_loaded_without_the_shared_spellings_of_the_dictionary(
+    tmp_path, monkeypatch
+):
+    table = tmp_path / KRDICT_FILE
+    table.parent.mkdir(parents=True)
+    table.write_text(
+        "lemma,pos,homonym,sense,equivalent,definition,level,krdict_id,source\n"
+        "눈,명사,1,1,eye,An organ.,초급,1,test\n"
+        "눈,명사,2,1,snow,Frozen rain.,초급,2,test\n"
+        "학교,명사,1,1,school,A place.,초급,3,test\n",
+        encoding="utf-8",
+    )
+    write_headwords(tmp_path)
+    bank = Bank([Item("눈", "NOUN", 300, "eye"), Item("학교", "NOUN", 400, "school")])
+    monkeypatch.setattr("leveler.learner.item_bank.load_or_build", lambda *paths: bank)
+    loaded = load_quiz_bank(tmp_path / "lexicon.csv", tmp_path, tmp_path / "item_bank.json")
+    assert [item.word for item in loaded.items] == ["학교"]
 
 
 def test_a_made_up_word_keeps_its_drawn_path_but_has_no_follow_up_record():

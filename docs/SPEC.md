@@ -95,8 +95,8 @@ src/leveler/
   as stored with the words of the texts, is refused until the study log is converted
   (`WordIndex.require_canonical`, checked when the study state is loaded).
   An occurrence a stored page has with no unit at its place in the record or the analysis is
-  booked under its stored form as spelled, not under the most basic word of that spelling as a
-  bare quiz answer is (a known difference; no logged occurrence is in that case today).
+  booked under its stored form as spelled, not under a word of the dictionary (a known
+  difference; no logged occurrence is in that case today).
   Code alone gives a unit the word of its dictionary form's most basic entry in the analyser's
   exact word class (`WordIndex.default`); in text that is read, the per-word record says which word
   each position is.
@@ -121,9 +121,10 @@ src/leveler/
   call said. In a retold section the step is the list's last one that ends at or before the
   end of the part of the source the section retells (`rewrite_view.RewriteSection`), not the
   end of the source chapter. No model is called for it.
-- **An answer names its distinct word or none.** `distinct_word` of an observation is the
-  identity the answer is about when the asker knew it (a card of a word of a text), else null: a
-  spelling shown alone (the bare quiz) counts for the most basic word of that spelling.
+- **An answer is about one distinct word.** `distinct_word` of an observation is the identity
+  the answer is about. Null: a spelling was shown alone that only one word has, and the answer is
+  about that word (or the word was made up). An answer without `distinct_word` to a spelling that
+  several words share raises when it is read as evidence, and the server refuses to log one.
 - **The answer scale.** Every vocabulary answer carries a required `answer_scale`, the buttons
   its taps were given on, written right before `answer`: `know_familiar_new` (three buttons:
   `answer` is `know` / `familiar` / `new`, then a reveal question that depends on it) or
@@ -421,7 +422,8 @@ reading log, each fit using only what was known before the page.
   one level back. The flag button sits on every screen of an item and toggles a `flag` line, with
   an optional one-line note; the end-of-session review list marks flagged words. Flags and
   corrections never block the flow.
-- **Quiz item format:** the bare word (KRDict's phrases are in the card's Examples section, closed).
+- **Quiz item format:** the bare word, never a spelling that several words share (KRDict's phrases
+  are in the card's Examples section, closed).
   The path is decided before the answer, whatever is answered (so no answer costs more effort),
   and saved with the answer.
   Multiple choice (right meaning + 4 wrong options) was asked in early quizzes and is no longer

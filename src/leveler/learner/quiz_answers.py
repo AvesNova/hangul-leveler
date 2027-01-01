@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from leveler.learner.event_replay import observed_word
 from leveler.learner.log_annotations import (
     CORRECTABLE_FIELDS,
     FIELD_ANSWER,
@@ -32,6 +33,7 @@ from leveler.learner.quiz_plan import PlannedItem, SessionPlan
 from leveler.learner.quiz_session import QUIZ_SOURCE
 from leveler.learner.quiz_types import SCREEN_REVEAL
 from leveler.learner.screen_times import ScreenTimes
+from leveler.text.lexicon.words import WordIndex
 
 
 @dataclass(frozen=True)
@@ -244,6 +246,7 @@ def learn_later_from_phone(
 
 def record_answers(
     log_path: Path,
+    words: WordIndex,
     plan: SessionPlan,
     answers: Sequence[PhoneAnswer],
     corrections: Sequence[PhoneCorrection] = (),
@@ -256,7 +259,9 @@ def record_answers(
 
     A record already in the log (same id) is skipped, so the phone can resend until the server
     confirms without creating duplicates. A correction, flag or star must concern an answer that is
-    in the log or in this batch; nothing is written if any record is invalid.
+    in the log or in this batch; nothing is written if any record is invalid. An answer that says
+    nothing about a word in particular (`observed_word`: a plan from before shared spellings left
+    the quiz) is invalid: in the log it would stop everything that reads it.
     """
     recorded_at = recorded_at or datetime.now(UTC)
     records: list[Record] = [
@@ -283,6 +288,8 @@ def record_answers(
     observations = {r.id: r for r in recorded.observations} if recorded else {}
     for record in new_records:
         if isinstance(record, Observation):
+            if record.is_real_word:
+                observed_word(record, words)
             observations[record.id] = record
         elif record.target not in observations:
             raise ValueError(f"{record.id!r} refers to an answer that was not recorded")

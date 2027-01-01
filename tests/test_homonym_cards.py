@@ -21,7 +21,10 @@ from leveler.app.settings import AppSettings
 from leveler.app.study_blocks import StudyLogUnreadable
 from leveler.books.word_record import BY_MODEL, SectionRecord, save_record
 from leveler.learner.event_replay import QUIZ, observed_word, occasions
+from leveler.learner.item_bank import Item
+from leveler.learner.quiz_answers import PhoneAnswer
 from leveler.learner.quiz_session import QuizBank
+from leveler.learner.screen_times import ScreenTime, ScreenTimes
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES, WordAnswer, recorded_units
 from leveler.rewrite.run import write_book
 from leveler.scheduling.fsrs7 import Grade
@@ -243,6 +246,22 @@ def test_the_two_words_have_one_front_their_own_cards_and_one_spelling_for_the_q
     assert blocks.words_in_study() == {"눈"}
 
 
+def test_a_bare_answer_to_a_shared_spelling_is_not_logged(homonyms):
+    quiz, log = homonyms.state.quiz, homonyms.state.settings.observations
+    # a plan from before shared spellings left the quiz
+    quiz._bank = QuizBank([Item("눈", tags.NOUN, 500, "eye", "krdict")], [])
+    plan = quiz.start("validation", 1)
+    screens = tuple(
+        ScreenTime(name, "2026-12-03T09:14:00+09:00", "2026-12-03T09:14:01+09:00", 1000, None)
+        for name in plan.items[0].follow_up.screens
+    )
+    times = ScreenTimes("2026-12-03T09:10:00+09:00", "Asia/Seoul", screens)
+    before = log.read_bytes()
+    with pytest.raises(ValueError, match="several words are spelled '눈'"):
+        quiz.record(plan.session_id, [PhoneAnswer("눈", "known", 900, "known", times)], [], [], [])
+    assert log.read_bytes() == before
+
+
 def test_a_cards_first_answer_is_evidence_about_its_distinct_word(homonyms):
     log_with_the_two_cards(homonyms)
     index = word_index(homonyms)
@@ -253,9 +272,8 @@ def test_a_cards_first_answer_is_evidence_about_its_distinct_word(homonyms):
         observation = by_word[word]
         assert (observation.word, observation.answer) == ("눈", first_tap)
         assert observed_word(observation, index) == word
-    # without the distinct word the answer would be booked under the most basic word of the
-    # spelling: both cards under the eye
-    assert observed_word(replace(by_word[SNOW], distinct_word=None), index) == EYE
+    with pytest.raises(ValueError, match="눈"):  # without it, nobody could say which of the two
+        observed_word(replace(by_word[SNOW], distinct_word=None), index)
     quiz = [o for o in occasions([], evidence, index) if o.channel == QUIZ]
     assert sorted(occasion.word for occasion in quiz) == sorted([EYE, SNOW])
     # the fit keeps a strength for each

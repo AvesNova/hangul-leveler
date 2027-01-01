@@ -217,11 +217,9 @@ class Observation:
     kind                       see KINDS
     word, part_of_speech       as tested (part_of_speech is None for made-up words)
     distinct_word              the identity (`text/lexicon/words.py`) of the distinct word the
-                               answer is about, when the asker knew which word of the spelling
-                               it showed (a card of a word of a text); None when a spelling was
-                               shown alone (the answer then counts for the most basic word the
-                               spelling can be, `event_replay.observed_word`) and for made-up
-                               words
+                               answer is about; None for made-up words and when a spelling was
+                               shown alone that only one word has (the answer is about that word,
+                               `event_replay.observed_word`, which raises for a shared spelling)
     is_real_word               False for made-up words, which are "not known" by construction
     base_word                  for a made-up word, the real word it was derived from
     context                    {"phrase": ..., "span": [start, end]} when shown inside a phrase

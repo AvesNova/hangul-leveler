@@ -113,11 +113,17 @@ def _answer_emissions(observation: Observation) -> tuple[list[tuple[str, str]], 
 
 
 def observed_word(observation: Observation, words: WordIndex) -> str:
-    """The distinct word a real-word answer is evidence about: the one it was asked about when
-    the asker knew (a card of a word of a text), else the word of the tested spelling's most
-    basic entry in its word class (`WordIndex.default`)."""
+    """The distinct word a real-word answer is evidence about: the one it names, else the only
+    word of the tested spelling. Raises ValueError for an answer that names no word and was given
+    to a spelling several words share: nobody can say which of them it is about."""
     if observation.distinct_word is not None:
         return words.canonical(observation.distinct_word)
+    if words.is_shared(observation.word):
+        raise ValueError(
+            f"answer {observation.id!r} names no distinct word, and several words are spelled "
+            f"{observation.word!r}: "
+            + ", ".join(word.identity for word in words.words(observation.word))
+        )
     return words.default(observation.word, observation.part_of_speech or "")
 
 

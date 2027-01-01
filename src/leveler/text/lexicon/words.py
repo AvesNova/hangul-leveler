@@ -191,6 +191,10 @@ class WordIndex:
     def words(self, headword: str) -> tuple[DistinctWord, ...]:
         return self.by_headword.get(headword, ())
 
+    def is_shared(self, spelling: str) -> bool:
+        """Whether several distinct words have this spelling, so that it names none of them."""
+        return len(self.words(spelling)) > 1
+
     def candidates(
         self, headword: str, word_class: str, dictionary_classes: Iterable[str] = ()
     ) -> tuple[DistinctWord, ...]:

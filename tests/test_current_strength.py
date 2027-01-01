@@ -244,13 +244,12 @@ def test_two_words_of_one_spelling_keep_their_evidence_apart():
             place=(0, 2 * minutes),
         )
 
-    # two answers about the spelling 눈: a card of "snow" missed, and the spelling shown alone
-    # (the most basic word it can be, the first of the two: "eye") known
-    card_of_snow = replace(
+    # two answers, each about one of the words spelled 눈
+    answer_on_snow = replace(
         observation(0, "눈", "new", True, grade="unrecognized"), distinct_word=snow
     )
-    shown_alone = replace(observation(1, "눈", "know", True, grade="match"), part_of_speech="NOUN")
-    events = occasions([], [card_of_snow, shown_alone], source.lexicon.words)
+    answer_on_eye = replace(observation(1, "눈", "know", True, grade="match"), distinct_word=eye)
+    events = occasions([], [answer_on_snow, answer_on_eye], source.lexicon.words)
     assert [event.word for event in events] == [snow, eye]
     # "eye" is read without a tap, "snow" is looked up every time
     events += [read(eye, "no_tap", minutes) for minutes in range(6)]

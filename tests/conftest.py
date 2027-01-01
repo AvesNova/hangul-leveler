@@ -12,6 +12,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import pytest
 
+import committed_data  # noqa: F401 - sets the data folder, so before anything of leveler
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.model import LearnerModel
 from leveler.text.analyser import Analyser, shared_analyser
@@ -284,8 +285,8 @@ def no_recall_correction(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def reader_pages_stay_out_of_the_real_cache(monkeypatch, tmp_path):
-    """Apps made with the default cache folder would save their built pages among the owner's."""
+def reader_pages_are_built_by_each_test(monkeypatch, tmp_path):
+    """Apps made with the default cache folder would find the pages built in the tests before."""
     from leveler.app.reader import Reader
     from leveler.learner.current import DEFAULT_CACHE_DIR
 

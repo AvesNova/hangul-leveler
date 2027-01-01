@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from leveler.app.computing import LogSignature, log_signature
-from leveler.app.reader import Reader
+from leveler.app.reader import Reader, revision
 from leveler.app.settings import AppSettings
 from leveler.learner.observations import read_observations
 from leveler.learner.quiz_answers import (
@@ -156,10 +156,10 @@ class QuizService:
         skipped. Returns how many were new. Raises ValueError for records that do not fit the
         plan."""
         plan = self.plan(session_id)
+        log = self._settings.observations
+        words = self._reader.lexicon(revision(self._settings.lexicon)).words
         with self._log_lock:
-            return record_answers(
-                self._settings.observations, plan, answers, corrections, flags, learn_later
-            )
+            return record_answers(log, words, plan, answers, corrections, flags, learn_later)
 
     def _prepare_all(self) -> None:
         while True:
