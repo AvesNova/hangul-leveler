@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from dictionary_tables import write_headwords
-from leveler.learner.features import UNKNOWN, WordFeatureSource
+from leveler.learner.features import NO_ENTRY, UNKNOWN, WordFeatureSource
 from leveler.text import tags
 from leveler.text.analyser import READER_MODEL, Morph, shared_analyser, units_from_morphs
 from leveler.text.lexicon.krdict import KRDICT_FILE, STANDARD_HEADWORDS_FILE
@@ -113,19 +113,35 @@ def test_the_default_word_is_that_of_the_most_basic_entry_however_entries_are_jo
 
 
 def test_a_words_class_and_level_come_from_its_most_basic_entry():
-    # one word whose first entry is not its most basic, as the first and as a later word
+    # one word whose most basic entry is neither its first nor its last, as the first and as a
+    # later word
     facts = {"눈": {"pos": "명사", "level": "고급", "origin_kind": "native", "sem": "body > eye"}}
     advanced = replace(EYE, level="고급", headword_key="key")
     basic = DictionaryEntry("9", "눈", "부사", 9, "중급", ("by eye",), "", "key")
+    last = DictionaryEntry("10", "눈", "감탄사", 10, "고급", ("look",), "", "key")
     other = replace(MESH, homonym=0)
     for entries, origin, topic in (
-        ([advanced, basic], "native", "body"),
-        ([other, advanced, basic], UNKNOWN, UNKNOWN),
+        ([advanced, basic, last], "native", "body"),
+        ([other, advanced, basic, last], UNKNOWN, UNKNOWN),
     ):
         index = index_of(*entries)
         source = WordFeatureSource(Lexicon([], words=index), facts)
         features = source.features_of_word_at_rank(index.canonical(basic.identity), 5)
         assert features.facts == (origin, "부사", "중급", topic)
+
+
+def test_a_word_the_facts_file_lacks_still_has_its_own_class_and_level():
+    # the facts file holds no pronouns: the index alone knows this one; "no entry" is for a word
+    # that neither has
+    index = index_of(DictionaryEntry("21", "우리", "대명사", 0, "초급", ("we",)))
+    source = WordFeatureSource(Lexicon([], words=index), {})
+    assert source.features_of_word_at_rank("krdict:21", 5).facts == (
+        UNKNOWN,
+        "대명사",
+        "초급",
+        UNKNOWN,
+    )
+    assert source.features_of_word_at_rank(spelled("클록"), 5).facts == (NO_ENTRY,) * 4
 
 
 def test_a_form_without_an_entry_is_named_by_its_spelling():

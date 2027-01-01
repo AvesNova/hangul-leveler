@@ -58,7 +58,9 @@ from leveler.text.scorer import scored_words, unit_reading_probability
 # 11: a lasting credit for every earlier meeting passed without an opening.
 # 12: a book's own words (names, invented words) are words of the model, with a number for books
 #     read before and one for the others.
-MODEL_VERSION = 12
+# 13: every word with a dictionary entry has its own class and level; "no entry" is for words
+#     without one.
+MODEL_VERSION = 13
 # The name a logged forecast of a page view carries (`ReadingEvent.baseline_model`).
 FORECAST_MODEL = f"shared_continuous_strength_v{MODEL_VERSION}"
 BATCH_WORDS = 2048

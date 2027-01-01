@@ -5,7 +5,8 @@ A word is a distinct word, named by its identity (`text/lexicon/words.py`):
 count spellings, so the distinct words of one spelling share the rank). Its dictionary facts are its
 own where the tables say them per word (word class and learner level, both of its most basic entry);
 origin and topic are known per spelling only, of the spelling's first word, so another word of the
-spelling has them "unknown".
+spelling has them "unknown". So has a first word whose spelling the facts file lacks (it holds
+nouns, action verbs, descriptive verbs and adverbs only).
 
 Features: ln(frequency rank), plus one-hot dictionary facts from KRDict: origin kind,
 part of speech, learner level and broad topic (first part of the semantic category). A word with
@@ -155,11 +156,10 @@ class WordFeatureSource:
         headword = index.headword(word)
         found = index.word(word)
         of_spelling = word_features(rank, headword, self.facts)
-        first_of_spelling = found is not None and found is index.words(headword)[0]
-        if found is None or (first_of_spelling and headword not in self.facts):
+        if found is None:
             return of_spelling
         origin = topic = UNKNOWN
-        if first_of_spelling:
+        if headword in self.facts and found is index.words(headword)[0]:
             origin, _, _, topic = of_spelling.facts
         entry = found.most_basic_entry
         return WordFeatures(rank, (origin, entry.word_class, entry.level, topic))

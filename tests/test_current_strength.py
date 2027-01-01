@@ -189,8 +189,8 @@ def test_the_version_was_raised_for_the_terms_of_the_model():
     """A change of the reading scale's terms is a new version: cached fits are made again, and
     page views and retold sections name what forecast them. Change both here together."""
     terms = tuple(field.name for field in fields(RepeatCurve))
-    assert (MODEL_VERSION, terms) == (12, ("shift", "lasting", "decay"))
-    assert FORECAST_MODEL == "shared_continuous_strength_v12"
+    assert (MODEL_VERSION, terms) == (13, ("shift", "lasting", "decay"))
+    assert FORECAST_MODEL == "shared_continuous_strength_v13"
 
 
 def test_a_word_of_a_text_is_scored_after_the_meetings_of_the_log(lexicon):
