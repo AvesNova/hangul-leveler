@@ -8,8 +8,8 @@ from leveler.data_format import DATA_FORMAT_VERSION, DataFormatMismatch, check_d
 from private_repo import current_format_repo
 
 
-def test_the_code_expects_the_format_with_the_books_read_before():
-    assert DATA_FORMAT_VERSION == 19
+def test_the_code_expects_the_format_with_the_closing_of_glosses():
+    assert DATA_FORMAT_VERSION == 20
 
 
 def test_a_matching_version_passes(tmp_path):

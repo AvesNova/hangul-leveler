@@ -265,8 +265,9 @@ def unit_outcomes(view: PageView, alignment: Alignment) -> list[UnitOutcome]:
 
 
 def page_views(events: Iterable[ReadingEvent]) -> list[PageView]:
-    """Every page view in the log that has a "shown" event, in the order the pages were shown."""
-    views = _timed_views(events)
+    """Every page view in the log that has a "shown" event, in the order the pages were shown.
+    The closing of a gloss ("closed") is left out: as a view's last event it would end the view."""
+    views = _timed_views(event for event in events if event.kind != "closed")
     marks_by_section: dict[tuple, list[ReadingEvent]] = {}
     for view in views:
         marks_by_section.setdefault(_section_of(view.shown), []).extend(

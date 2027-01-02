@@ -5,12 +5,16 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from leveler.app.reader import ReadingHistory
 from leveler.learner.reading_events import ReadingEvent
 from leveler.learner.reading_evidence import (
     GROUPS_FOR_OWN_PACE,
+    page_alignment,
     page_views,
     reading_evidence,
 )
+from leveler.learner.reading_tap_summary import interruptions, reading_tap_summary
+from leveler.study.reading_times import page_events
 from leveler.text.lexicon.words import spelled
 from reading_snapshots import page_snapshot_fields, word_per_token_resolver
 from test_reading_log import _SNAPSHOT_FIELDS, shown_event
@@ -354,3 +358,58 @@ def test_enough_time_follows_the_readers_own_pace():
     )
     views = page_views(long + quick)
     assert [one.counted_groups for one in views] == [GROUPS_FOR_OWN_PACE, 0]
+
+
+def test_the_closing_of_a_gloss_changes_nothing_that_is_read_from_the_log():
+    bare = dict(baseline=None, **dict.fromkeys(_SNAPSHOT_FIELDS))
+    turned = view(0, 2, seconds=6, at=0, taps=(0, 1))
+    swiped = view(2, 4, seconds=6, at=10, left_by=SWIPE, taps=(3,))
+    again = view(2, 4, seconds=6, at=20, taps=(2,))
+    # the last view: its last event but the closing is a tap, half way
+    last = view(0, 2, seconds=6, at=30, left_by=SWIPE, taps=(1,))
+    events, closings = [], []
+    for event in [*turned, *swiped, *again, *last]:
+        events.append(event)
+        if event.kind != "tap":
+            continue
+        at_once = dict(kind="gloss", meaning_shown=True, construction=None)
+        events.append(event.model_copy(update={**at_once, "id": uuid4()}))
+        for after, kind in ((1, "undo" if event.word == WORD_IDS[3] else "check"), (1.5, "closed")):
+            moment = dict(
+                time=event.time + timedelta(seconds=after),
+                elapsed_ms=event.elapsed_ms + after * 1000,
+            )
+            page = dict(start=event.start, end=event.end, visit=VISIT, page_view=event.page_view)
+            made = shown_event(kind=kind, word=event.word, **page, **moment, **bare)
+            (closings if kind == "closed" else events).append(made)
+    assert len(closings) == 5
+    with_closings = [*events, *closings]  # also the last event of the log
+
+    def read_from(log: list[ReadingEvent]) -> dict:
+        views, history = page_views(log), ReadingHistory()
+        for event in log:
+            history.apply(event)
+        return {
+            "views": views,
+            "seconds": [one.seconds_on_screen for one in views],
+            "evidence": reading_evidence(log, word_per_token_resolver),
+            "memories": [
+                page_events(one, page_alignment(one.shown, word_per_token_resolver))
+                for one in views
+            ],
+            "taps": reading_tap_summary(log),
+            "interruptions": interruptions(log),
+            "bookmark and marks": history.chapter(events[0].book, 0, events[0].version),
+        }
+
+    without = read_from(events)
+    assert without["evidence"] and sum(without["seconds"]) > 0
+    assert read_from(with_closings) == without
+
+
+def test_a_closing_names_the_word_of_its_gloss():
+    bare = dict(baseline=None, **dict.fromkeys(_SNAPSHOT_FIELDS))
+    assert shown_event(kind="closed", word="0:0", **bare).word == "0:0"
+    for refused in ({}, {"word": "0:0", "meaning_shown": True}):
+        with pytest.raises(ValueError):
+            shown_event(kind="closed", **refused, **bare)

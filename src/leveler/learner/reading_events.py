@@ -36,7 +36,12 @@ class ReadingEvent(BaseModel):
     elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
     # undo: the tap was a misclick (counts as no tap); check: the reader tapped, saw the gloss
     # and marked it "just checking" (not totally sure: between a lookup and no tap).
-    kind: Literal["shown", "advance", "tap", "gloss", "undo", "check", "hidden", "visible"]
+    # closed: the gloss of `word`, opened by the last gloss event before it in this page view, was
+    # closed. It is evidence of nothing and ends no view (`reading_evidence.page_views` drops it).
+    # There is none when the page was left with the gloss open, nor before data format 20.
+    kind: Literal[
+        "shown", "advance", "tap", "gloss", "closed", "undo", "check", "hidden", "visible"
+    ]
     page_view: UUID
     start: int = Field(ge=0)
     end: int = Field(gt=0)
@@ -74,7 +79,7 @@ class ReadingEvent(BaseModel):
     def validate_event(self):
         if self.start >= self.end:
             raise ValueError("A page must contain text")
-        if (self.kind in {"tap", "gloss", "undo", "check"}) != (self.word is not None):
+        if (self.kind in {"tap", "gloss", "closed", "undo", "check"}) != (self.word is not None):
             raise ValueError("Word events must identify an occurrence")
         if self.construction is not None and (
             self.kind not in {"tap", "undo", "check"} or self.word not in self.construction

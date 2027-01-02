@@ -1,5 +1,6 @@
-// The question before a book on the reader's page (static/reader.js), run on a stand-in for the
-// browser: when it is asked, what is on the screen with it, and that the reading clock stands.
+// The reader's page (static/reader.js), run on a stand-in for the browser. The question before a
+// book: when it is asked, what is on the screen with it, and that the reading clock stands. The
+// gloss: each opening is logged, and its closing once, however it closes.
 // Run by tests/test_read_before.py with `node --test`.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -12,7 +13,9 @@ registerHooks({ // the page's scripts name each other by their address on the se
     next(name.startsWith("/static/") ? new URL(name.slice(1), APP).href : name, context),
 });
 
-// An element of the page, as far as the reader uses one. Everything is laid out on one page.
+let eojeolPerPage = Infinity; // how the stand-in lays the text out; each page is 300 wide
+
+// An element of the page, as far as the reader uses one.
 class PageElement {
   constructor({ id, hidden = false } = {}) {
     Object.assign(this, {
@@ -34,7 +37,12 @@ class PageElement {
   querySelector() { return null; }
   querySelectorAll() { return []; }
   closest() { return this.dataset.readBefore ? this : null; }
-  getBoundingClientRect() { return { left: 0, top: 0, bottom: 10, width: 300, height: 500 }; }
+  contains(other) { return other === this; }
+  focus() {}
+  getBoundingClientRect() {
+    const left = 300 * Math.floor((this.dataset.index ?? 0) / eojeolPerPage);
+    return { left, top: 0, bottom: 10, width: 300, height: 500 };
+  }
   addEventListener(kind, listener) { (this.listeners[kind] ??= []).push(listener); }
   fire(kind, event = { target: this }) {
     return Promise.all((this.listeners[kind] ?? []).map((listener) => listener(event)));
@@ -50,33 +58,44 @@ class PageElement {
 const settled = () => new Promise((resolve) => { setImmediate(() => setImmediate(resolve)); });
 const html = readFileSync(new URL("templates/reader.html", APP), "utf-8");
 
-// One section of a book, of one eojeol.
-const section = (book, chapter) => ({
+// One section of a book, of `eojeol` eojeol of one word each.
+const section = (book, chapter, eojeol = 1) => ({
   book, chapter, version: "v", position: 0, marks: [], checks: [], quiz: null, following: "unknown",
   chapters: [0, 1].map((number) => `${book} section ${number}`),
   baseline_model: null, analysis_version: "a",
-  paragraphs: [[[[`${book} text`, "0:0"]]]],
-  words: { "0:0": { kind: "content", lemma: "말", baseline: 0.5 } },
+  paragraphs: [places(eojeol).map(([word]) => [[`${book} text`, word]])],
+  words: Object.fromEntries(places(eojeol).map(([word]) => [word, {
+    kind: "content", lemma: "말", baseline: 0.5, label: "noun", meanings: ["word"],
+    meaning_found: true, description: null,
+  }])),
   layout: {
     separator: "\n",
-    paragraphs: [{ text: "말", length: 1 }],
-    groups: [{ paragraph: 0, start: 0, end: 1 }],
-    words: { "0:0": { paragraph: 0, start: 0, end: 1, surface: "말" } },
+    paragraphs: [{ text: Array(eojeol).fill("말").join(" "), length: 2 * eojeol - 1 }],
+    groups: places(eojeol).map(([, place]) => place),
+    words: Object.fromEntries(places(eojeol).map(([word, place]) => [word, { ...place, surface: "말" }])),
   },
 });
+// [word id, place] of each eojeol of a paragraph of `count`, each one syllable long.
+function places(count) {
+  return Array.from({ length: count }, (_, index) =>
+    [`0:${2 * index}`, { paragraph: 0, start: 2 * index, end: 2 * index + 1 }]);
+}
 
 let opened = 0;
 
 // Opens the page on `active`. `one` and `two` have two sections, `empty` has none yet; only `one`
 // has an answer, and the server holds one for the books of `answeredElsewhere` too. `held`: what
-// the server waits for before it sends a section.
-async function openReader(active, { answeredElsewhere = {}, held = null } = {}) {
+// the server waits for before it sends a section. `eojeol`: of each section, `perPage` on a page.
+async function openReader(
+  active, { answeredElsewhere = {}, held = null, eojeol = 1, perPage = Infinity } = {},
+) {
+  eojeolPerPage = perPage;
   const books = {
     one: { answered: true, title: "One", chapters: section("one", 0).chapters, first: 0 },
     two: { answered: false, title: "Two", chapters: section("two", 0).chapters, first: 0 },
     empty: { answered: false, title: "Empty", chapters: [], first: 0 },
   };
-  const page = { now: 0, events: [], posted: [], asked: [], elements: new Map() };
+  const page = { now: 0, events: [], posted: [], asked: [], elements: new Map(), listeners: {} };
   for (const [tag, id] of html.matchAll(/<[^<>]*\bid="([^"]+)"[^<>]*>/g)) {
     page.elements.set(id, new PageElement({ id, hidden: /\shidden[\s>]/.test(tag) }));
   }
@@ -101,13 +120,13 @@ async function openReader(active, { answeredElsewhere = {}, held = null } = {}) 
     page.asked.push([book, Number(chapter)]);
     await held;
     if (given[book] === undefined || chapter > 1) return reply(given[book] === undefined ? 409 : 404);
-    return reply(200, section(book, Number(chapter)));
+    return reply(200, section(book, Number(chapter), eojeol));
   };
   const later = setTimeout;
   const globals = {
     document: {
       hidden: false, title: "", fonts: { ready: Promise.resolve(), addEventListener() {} },
-      addEventListener() {},
+      addEventListener: (kind, listener) => { (page.listeners[kind] ??= []).push(listener); },
       getElementById: (id) => element(id) ?? null,
       querySelector: () => ({ content: "v1" }),
       createElement: () => new PageElement(),
@@ -120,7 +139,10 @@ async function openReader(active, { answeredElsewhere = {}, held = null } = {}) 
     },
     performance: { now: () => page.now },
     getComputedStyle: () => ({ columnGap: "0", fontSize: "20" }),
-    ResizeObserver: class { observe() {} },
+    ResizeObserver: class {
+      constructor(resized) { page.resized = resized; }
+      observe() {}
+    },
     fetch: serve,
     setTimeout: (...given) => later(...given).unref(), // a retry keeps no test running
   };
@@ -151,6 +173,23 @@ async function openReader(active, { answeredElsewhere = {}, held = null } = {}) 
     status: element("reader-status").textContent,
   });
   page.element = element;
+  page.press = (key) => page.listeners.keydown.forEach((listener) => listener({ key }));
+  // A tap on the eojeol `index`; the browser hands a click to the reading surface first.
+  page.tap = async (index) => {
+    const button = element("reading-text").children[0].children[0].children
+      .filter((child) => child instanceof PageElement)[index].children[0];
+    let stopped = false;
+    const click = {
+      target: button, detail: 1, preventDefault() {},
+      stopImmediatePropagation() { stopped = true; },
+    };
+    await element("reading-surface").fire("click", click);
+    if (!stopped) await button.fire("click", click);
+    await settled();
+  };
+  // The events logged so far, but for the pages shown: [kind, word, reading clock].
+  page.log = () => page.events.filter(({ kind }) => kind !== "shown")
+    .map(({ kind, word, elapsed_ms: at }) => [kind, word, at]);
   return page;
 }
 
@@ -230,4 +269,90 @@ test("the reading clock stands while the question is shown", async () => {
   await page.answer("no");
   const shown = page.events.filter(({ kind }) => kind === "shown");
   assert.deepEqual(shown.map(({ book, elapsed_ms: at }) => [book, at]), [["one", 0], ["two", 1000]]);
+});
+
+const OPENED = [["tap", "0:0", 1000], ["gloss", "0:0", 1000]];
+
+// The page with the gloss of its first word opened at 1000, and the clock at 3000.
+async function openGloss(options = {}) {
+  const page = await openReader("one", { eojeol: 2, ...options });
+  page.now = 1000;
+  await page.tap(0);
+  assert.deepEqual(page.log(), OPENED);
+  assert.equal(page.element("reading-gloss").hidden, false);
+  page.now = 3000;
+  return page;
+}
+
+test("a gloss closed by hand is logged once, after what closed it", async () => {
+  const closed = ["closed", "0:0", 3000];
+  const ways = {
+    "close-gloss": [closed],
+    "undo-lookup": [["undo", "0:0", 3000], closed],
+    "check-lookup": [["check", "0:0", 3000], closed],
+    "open-reader-menu": [closed],
+  };
+  for (const [button, logged] of Object.entries(ways)) {
+    const page = await openGloss();
+    await page.element(button).fire("click");
+    page.press("Escape"); // nothing is open any more
+    await settled();
+    assert.deepEqual(page.log(), [...OPENED, ...logged], button);
+    assert.equal(page.element("reading-gloss").hidden, true);
+  }
+  const page = await openGloss();
+  page.press("Escape");
+  page.press("Escape");
+  await settled();
+  assert.deepEqual(page.log(), [...OPENED, closed]);
+});
+
+test("a tap outside a gloss closes it, and the next opens the other word's", async () => {
+  const page = await openGloss();
+  await page.tap(1);
+  page.now = 4000;
+  await page.tap(1);
+  page.now = 5000;
+  await page.tap(0);
+  assert.deepEqual(page.log(), [
+    ...OPENED, ["closed", "0:0", 3000], ["tap", "0:2", 4000], ["gloss", "0:2", 4000],
+    ["closed", "0:2", 5000],
+  ]);
+});
+
+test("a page turn closes the gloss, in the view of the page it was on", async () => {
+  for (const perPage of [1, Infinity]) { // to the next page, and to the next section
+    const page = await openGloss({ perPage });
+    page.press("ArrowRight");
+    await settled();
+    assert.deepEqual(page.log(), [...OPENED, ["advance", undefined, 3000], ["closed", "0:0", 3000]]);
+    const [first, ...later] = page.events.filter(({ kind }) => kind === "shown");
+    assert.equal(later.length, 1);
+    const closed = page.events.find(({ kind }) => kind === "closed");
+    assert.deepEqual([closed.page_view, closed.chapter], [first.page_view, 0]);
+  }
+});
+
+test("a new layout closes the gloss, on the page as it was laid out before", async () => {
+  for (const perPage of [Infinity, 1]) { // the same pages again, and other pages
+    const page = await openGloss();
+    eojeolPerPage = perPage;
+    page.resized();
+    page.resized();
+    await settled();
+    assert.deepEqual(page.log(), [...OPENED, ["closed", "0:0", 3000]]);
+    const shown = page.events.filter(({ kind }) => kind === "shown");
+    assert.equal(shown.length, perPage === 1 ? 2 : 1);
+    const { page_view: view, start, end } = page.events.find(({ kind }) => kind === "closed");
+    assert.deepEqual([view, start, end], [shown[0].page_view, 0, 2]);
+  }
+});
+
+test("nothing is closed where no gloss was open", async () => {
+  const page = await openReader("one", { eojeol: 2, perPage: 1 });
+  page.press("Escape");
+  page.press("ArrowRight");
+  await page.element("open-reader-menu").fire("click");
+  await settled();
+  assert.deepEqual(page.log(), [["advance", undefined, 0]]);
 });

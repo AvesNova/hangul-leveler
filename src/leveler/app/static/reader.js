@@ -348,10 +348,15 @@ async function openChapter(book, chapter, position = "resume") {
 
 let layoutPending = false;
 
+// Every way a gloss closes comes through here, while its page is still the current one: the log
+// gets one "closed" for each "gloss" (none when the page is left with the gloss open).
 function closeGloss(restoreFocus = false) {
-  if (restoreFocus && opened) opened.focus({ preventScroll: true });
-  opened = undefined;
-  gloss.hidden = true;
+  if (opened) {
+    if (restoreFocus) opened.focus({ preventScroll: true });
+    record("closed", { word: opened.dataset.word });
+    opened = undefined;
+    gloss.hidden = true;
+  }
   if (layoutPending) {
     layoutPending = false;
     paginate();
@@ -432,6 +437,8 @@ function paginate() {
     layoutPending = true;
     return;
   }
+  layoutPending = false; // this is the layout that was due
+  closeGloss();
   flow.style.transform = "";
   const left = flow.getBoundingClientRect().left;
   // CSS column dimensions include fractional pixels.
@@ -448,7 +455,6 @@ function paginate() {
   if (pages.length === measured.length && pages.every((page, index) =>
     page.start === measured[index].start && page.offset === measured[index].offset)) {
     flow.style.transform = `translateX(${-pages[current].offset}px)`;
-    closeGloss();
     return;
   }
   pages = measured;
@@ -623,6 +629,7 @@ function recordMark(kind, word, units) {
 // A tap looks the word up. Reopening a word marked "just checking" shows it again without a new
 // tap; the check button then shows pressed, and pressing it again turns the check into a tap.
 function tap(word, button) {
+  closeGloss();
   const units = lookupUnits(word);
   const checked = state.marked[word] === "check";
   if (!checked) {

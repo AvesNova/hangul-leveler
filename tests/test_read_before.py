@@ -126,7 +126,7 @@ def test_the_question_is_asked_before_the_first_page_and_once(app):
 
 
 def test_the_page_asks_by_name_shows_no_other_book_with_it_and_stops_the_clock():
-    run_with_node("reader_page.test.mjs", 7)
+    run_with_node("reader_page.test.mjs", 12)
 
 
 def test_what_is_no_answer_of_the_reader_is_not_stored(app):
