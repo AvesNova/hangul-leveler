@@ -276,6 +276,7 @@ def test_the_counts_by_hand():
         eojeol_read=150,
         reading_days=2,
         reading_seconds=120.0 + 600.0 + 30.0,
+        eojeol_per_minute=150 / 12,  # without the 30 seconds in which nothing new was read
         cards=1,
         card_answers=2,
         tests=1,
@@ -296,6 +297,20 @@ def test_eojeol_read_are_also_shown_in_pages(phone, monkeypatch):
     page = body(phone)
     assert '<span class="value">276,000</span> <span class="label">eojeol read</span>' in page
     assert '<span class="value">1,200</span> <span class="label">pages</span>' in page
+
+
+def test_the_reading_pace_is_shown_once_there_is_reading_time(phone, monkeypatch):
+    results = phone.app.state.results
+    counts = results.activity(ZONE)
+    assert counts.eojeol_per_minute > 0
+    for pace, shown in ((41.6, True), (None, False)):
+        of_pace = replace(counts, eojeol_per_minute=pace)
+        monkeypatch.setattr(results, "activity", lambda time_zone, found=of_pace: found)
+        figure = '<span class="value">42</span> <span class="label">eojeol/min</span>'
+        assert (figure in body(phone)) == ("eojeol/min" in body(phone)) == shown
+    log = StudyLog()
+    for views in ([], [View(NOW, 0, 30.0)], [View(NOW, 10, 0.0)]):
+        assert activity(views, log.state, [], ZONE).eojeol_per_minute is None
 
 
 def test_the_level_is_the_first_rank_where_the_chance_is_below_half():

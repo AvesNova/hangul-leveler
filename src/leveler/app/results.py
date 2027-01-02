@@ -37,7 +37,7 @@ from leveler.learner.item_bank import MAX_RANK
 from leveler.learner.observations import Observation, read_observations
 from leveler.learner.quiz_design import RANK_BANDS, band_of
 from leveler.learner.reading_evidence import PageView
-from leveler.study.reading_pace import counted_seconds
+from leveler.study.reading_pace import counted_seconds, eojeol_per_minute
 from leveler.study.state import ACTION_TEST, StudyState
 from leveler.study.study_day import study_day
 
@@ -59,6 +59,9 @@ class Activity:
     eojeol_read: int  # eojeol of text read for the first time
     reading_days: int  # days on which some were
     reading_seconds: float  # every page view, each up to a longest time (`counted_seconds`)
+    # over the views that read new text alone, so not `eojeol_read` by `reading_seconds`, which
+    # has the time of every view; None without reading time
+    eojeol_per_minute: float | None
     cards: int  # words that have a card now
     card_answers: int  # a word's first card and every later showing of it
     tests: int  # words shown in the blocks without their meaning
@@ -85,6 +88,7 @@ def activity(
         eojeol_read=sum(view.counted_groups for view in read),
         reading_days=len({study_day(view.completed_at, time_zone) for view in read}),
         reading_seconds=sum(map(counted_seconds, views)),
+        eojeol_per_minute=eojeol_per_minute(views),
         cards=len(state.cards),
         card_answers=sum(item.action != ACTION_TEST for item in answers),
         tests=sum(item.action == ACTION_TEST for item in answers),

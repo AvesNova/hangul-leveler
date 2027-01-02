@@ -44,6 +44,14 @@ def counted_seconds(view: PageView) -> float:
     return min(view.seconds_on_screen, LONGEST_VIEW_SECONDS)
 
 
+def eojeol_per_minute(views: Sequence[PageView]) -> float | None:
+    """Eojeol first read in `views` by the minutes of those same views, those without new text left
+    out of both; here and on the results page. None without any reading time."""
+    read = [view for view in views if view.first_reading]
+    seconds = sum(map(counted_seconds, read))
+    return 60.0 * sum(view.counted_groups for view in read) / seconds if seconds > 0 else None
+
+
 def reading_pace(views: Sequence[PageView], now: datetime) -> ReadingPace:
     """The pace at `now` (`views`: `reading_evidence.page_views` of the whole log)."""
     read = [view for view in views if view.first_reading and view.completed_at <= now]
@@ -52,8 +60,8 @@ def reading_pace(views: Sequence[PageView], now: datetime) -> ReadingPace:
     if not eojeol:
         return ReadingPace(FIRST_EOJEOL_PER_DAY, FIRST_EOJEOL_PER_MINUTE)
     since_first = (now - min(view.completed_at for view in read)) / timedelta(days=1)
-    seconds = sum(counted_seconds(view) for view in recent)
+    per_minute = eojeol_per_minute(recent)
     return ReadingPace(
         eojeol / min(max(since_first, LEAST_DAYS), PACE_DAYS),
-        60.0 * eojeol / seconds if seconds > 0 else FIRST_EOJEOL_PER_MINUTE,
+        FIRST_EOJEOL_PER_MINUTE if per_minute is None else per_minute,
     )

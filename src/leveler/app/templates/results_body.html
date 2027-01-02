@@ -34,6 +34,9 @@
                "on {:,} days".format(activity.reading_days)) }}
     {{- figure("{:,}".format(activity.pages_read), "pages") }}
     {{- figure(duration(activity.reading_seconds), "reading") }}
+    {%- if activity.eojeol_per_minute is not none %}
+    {{- figure("{:,.0f}".format(activity.eojeol_per_minute), "eojeol/min") }}
+    {%- endif %}
   </section>
   <h2>Cards</h2>
   <section class="figures">
