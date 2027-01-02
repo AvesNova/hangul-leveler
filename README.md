@@ -100,8 +100,10 @@ English novel, 230 eojeol each) and adds up the chance known now of
 every distinct word of the dictionary, of every word class (words that share a spelling each count;
 particles, endings and affixes are no words), the study blocks' own, with the learner model fitted
 last; it starts no fit and waits for none. Its charts by study day are made in
-`src/leveler/app/progress.py`; the words known on an earlier day are what the model fitted last makes
-of the evidence of that day, not what the page said then.
+`src/leveler/app/progress.py`. Only memories move the line of the words known: a word counts its
+recall from the day its memory began. On the days before, it counts one chance, which the model
+fitted last gives it on the evidence up to and with the answer or lookup that began the memory. A
+word without a memory counts its chance now on every day.
 
 Between two sections of a book the reader asks "How was it?" (ease and enjoyment) and then the
 comprehension quiz. Flashcards have a page of their own (`/study`, "Study blocks" below).

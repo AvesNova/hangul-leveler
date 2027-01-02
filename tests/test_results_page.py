@@ -355,16 +355,25 @@ def test_the_words_known_by_day_end_at_the_pages_total_and_follow_the_logs(phone
     assert rows[-1]["words"] == pytest.approx(results.vocabulary(now).words_known, abs=0.1)
     assert [row["day"] for row in rows] == [row["day"] for row in before]
 
-    # the cards are of the study day three days ago: the days before it stay as they were
-    assert rows[:-4] == before[:-4]
-    memories = results.numbers.logs.memories(now).memories
-    (prior,) = learner.recall_without_evidence([taught])
-    for place in (-4, -2):
-        end = end_of_study_day(now + timedelta(days=place + 1), ZONE)
-        recalls = [
-            retrievability(memories[word].state, days_since_review(memories[word], end))
-            for word in (taught, outside)
-        ]
+    # the cards are of the study day three days ago: before it only the word outside the list, which
+    # counts on every day now, and the answer of the first card make a difference, the same each day
+    logs, pair = results.numbers.logs, (taught, outside)
+    memories = logs.memories(now).memories
+    cards = [event for event in logs.cards(now).evidence if event.word in pair]
+    believing = learner.with_evidence(cards, learner.count_readings([]))
+    features = [learner.source.features_of_word(word) for word in pair]
+    at_first = believing.recall(pair, features).sum()
+    prior = learner.recall([taught], features[:1])[0]
+    for place in range(-len(rows), 0):
+        end = min(end_of_study_day(now + timedelta(days=place + 1), ZONE), now)
+        known = (
+            at_first
+            if place < -4
+            else sum(
+                retrievability(memories[word].state, days_since_review(memories[word], end))
+                for word in pair
+            )
+        )
         gained = rows[place]["words"] - before[place]["words"]
-        assert gained == pytest.approx(sum(recalls) - prior, abs=0.11)
+        assert gained == pytest.approx(known - prior, abs=0.11)
     assert phone.app.state.reader.last_learner is learner  # no fit

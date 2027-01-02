@@ -1,6 +1,6 @@
-"""The rows of the results page's charts of progress, on small made-up logs, and the learner model's
-chance known as the evidence came in."""
+"""The rows of the results page's charts of progress, on small made-up logs."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -13,8 +13,11 @@ from leveler.learner.current_strength import fit_strength_learner
 from leveler.learner.event_replay import FOUR_BUTTON_FIRST_GROUP, QUIZ, READING, Occasion
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.proportions import wilson_interval
+from leveler.scheduling.fsrs7 import Grade, retrievability
 from leveler.study.state import StudyState
-from study_lines import FAIL, NOW, PASS, ZONE, StudyLog
+from leveler.study.study_day import end_of_study_day
+from leveler.study.word_memory import WordEvent, WordMemory, word_memory
+from study_lines import FAIL, NOW, PASS, PLAIN_START, ZONE, StudyLog
 
 DAY = timedelta(days=1)
 LATE = datetime(2026, 12, 1, 18, 30, tzinfo=UTC)  # 03:30 on 2 December in Seoul: still 1 December
@@ -116,14 +119,16 @@ def test_without_data_there_is_no_chart():
 
 @pytest.fixture(scope="module")
 def evidence(lexicon) -> list[Occasion]:
-    """Quiz answers and reading of a few words over ten days, by time."""
+    """Quiz answers and reading of a few words over ten days, by time. Half of the words are
+    known better, so that both kinds of evidence tell the model something."""
     draw, found = np.random.default_rng(3), []
     ranked = [word for word, entries in lexicon.by_lemma.items() if any(e.rank for e in entries)]
     words = [lexicon.words.default(spelling, "") for spelling in ranked[:60]]
     for number in range(600):
-        at, word = NOW + number * DAY / 60, words[draw.integers(len(words))]
+        at, word = NOW + number * DAY / 60, words[row := draw.integers(len(words))]
+        known = draw.random() < (0.9 if row < len(words) / 2 else 0.2)
         if number % 3:
-            outcome = ("tap", "check", "no_tap")[draw.choice(3, p=(0.2, 0.1, 0.7))]
+            outcome = "no_tap" if known else ("tap", "check")[draw.integers(2)]
             book = ("one", "two")[number > 300]
             counts = {"repeat_count": int(draw.integers(4)), "passed_meetings": number // 60}
             counts["place"] = (0, number)
@@ -132,32 +137,91 @@ def evidence(lexicon) -> list[Occasion]:
                 Occasion(word, READING, at, at, outcome == "no_tap", emissions, book, **counts)
             )
         else:
-            answer = ("known", "unknown")[draw.integers(2)]
+            answer = "known" if known else "unknown"
             emissions = ((FOUR_BUTTON_FIRST_GROUP, answer),)
             found.append(Occasion(word, QUIZ, at, at, answer == "known", emissions))
     return found
 
 
-def test_the_chance_by_part_is_that_of_a_learner_with_the_evidence_up_to_it(lexicon, evidence):
-    source = WordFeatureSource(lexicon, {})
-    learner = fit_strength_learner(source, evidence)
-    parts = [(event.at - NOW).days for event in evidence]
-    rows = learner.recall_by_part(evidence, parts)
-    assert rows == sorted(rows) and {part for _, part, _ in rows} == set(range(10))
-    assert {(word, part) for word, part, _ in rows} == {
-        (event.word, part) for event, part in zip(evidence, parts, strict=True)
+def remembered(event: WordEvent, *later: WordEvent) -> WordMemory:
+    return word_memory([event, *later], {(event.word, event.id): 0.5}, PLAIN_START)
+
+
+def words_known(chances, learner, evidence, memories, now) -> list[float]:
+    rows = progress.words_known_by_day(chances, learner, evidence, memories, now, ZONE)
+    return [row["words"] for row in rows]
+
+
+@pytest.fixture(scope="module")
+def learner(lexicon, evidence):
+    return fit_strength_learner(WordFeatureSource(lexicon, {}), evidence)
+
+
+def chance_on(learner, evidence: list[Occasion], word: str) -> float:
+    believing = learner.with_evidence(evidence, learner.count_readings(evidence))
+    return believing.recall([word], [learner.source.features_of_word(word)])[0]
+
+
+def test_when_evidence_came_in_does_not_move_the_words_known(learner, evidence):
+    now = NOW + 10 * DAY
+    taught, *others = dict.fromkeys(event.word for event in evidence)
+    memories = {taught: remembered(WordEvent(taught, "card", NOW + 4 * DAY, Grade.GOOD, "card"))}
+    chances = {word: chance_on(learner, evidence, word) for word in others}
+    chances[taught] = retrievability(memories[taught].state, 6.0)
+    line = words_known(chances, learner, evidence, memories, now)
+    assert len(line) == 11 and line[-1] == pytest.approx(sum(chances.values()), abs=0.051)
+
+    # the same evidence of the other words, all of it on the first day or all but one on the last
+    first, last = evidence[0].at, now - timedelta(minutes=1)
+    for at in (first, last):
+        moved = [
+            event if event.word == taught or number == 0 else replace(event, at=at)
+            for number, event in enumerate(evidence)
+        ]
+        assert words_known(chances, learner, moved, memories, now) == line
+    # without a memory the line is flat
+    assert len(set(words_known(chances, learner, evidence, {}, now))) == 1
+
+
+def test_a_word_is_constant_until_its_memory_begins_and_then_follows_the_recall(learner, evidence):
+    now, began, reviewed = (NOW + days * DAY for days in (10, 4.5, 7))
+    # every word alike: the sum over them shows what the rounding of a row would hide of one
+    memories = {
+        word: remembered(
+            WordEvent(word, "first", began, Grade.AGAIN, "card"),
+            WordEvent(word, "second", reviewed, Grade.GOOD, "card"),
+        )
+        for word in {event.word for event in evidence}
     }
-    for end in (0, 4, 9):
-        before = [event for event, part in zip(evidence, parts, strict=True) if part <= end]
-        then = learner.with_evidence(before, learner.count_readings(before))
-        chances = [(word, chance) for word, part, chance in rows if part == end]
-        words = [word for word, _ in chances]
-        expected = then.recall(words, [source.features_of_word(word) for word in words])
-        assert [chance for _, chance in chances] == pytest.approx(expected, abs=1e-9)
-    unseen = lexicon.words.default("하다", "")
-    assert unseen not in learner.rows
-    nothing = learner.with_evidence([], learner.count_readings([]))
-    assert learner.recall_without_evidence([unseen]) == pytest.approx(
-        nothing.recall([unseen], [source.features_of_word(unseen)])
-    )
-    assert learner.recall_by_part([], []) == []
+    until = [event for event in evidence if event.at <= began]
+    assert 0 < len(until) < len(evidence)
+    before = progress.chances_before_memories(learner, evidence, memories)
+    assert before == pytest.approx([chance_on(learner, until, word) for word in memories])
+
+    line = words_known({}, learner, evidence, memories, now)
+    assert line[:4] == [round(before.sum(), 1)] * 4
+    steps = next(iter(memories.values())).steps
+    for number in range(4, 11):
+        end = min(end_of_study_day(NOW + number * DAY, ZONE), now)
+        step = [step for step in steps if step.event.at <= end][-1]
+        recall = retrievability(step.state, (end - step.last_review) / DAY)
+        assert line[number] == pytest.approx(len(memories) * recall, abs=0.051)
+    assert line[4] > line[5] > line[6] < line[7]  # it fades until the review
+
+
+def test_the_event_that_began_a_memory_is_evidence_from_before_it(learner, evidence):
+    word = evidence[0].word
+    at = NOW + 20 * DAY
+    quiz = next(event for event in evidence if event.channel == QUIZ)
+    lookup = next(event for event in evidence if event.emissions == (("reading", "tap"),))
+    # a phone whose clock is ahead of the server's shows the word after the server has the answer
+    answer = replace(quiz, word=word, at=at + timedelta(seconds=30), observation="answer")
+    other_answer = replace(answer, observation="other")
+    tap = replace(lookup, word=word, at=at)
+    later_tap = replace(tap, at=at + timedelta(seconds=1))
+    began = WordEvent(word, "answer", at, Grade.AGAIN, "quiz")
+    for counted, left_out in ((answer, other_answer), (tap, later_tap)):
+        events = [*evidence, counted, left_out]
+        (before,) = progress.chances_before_memories(learner, events, {word: remembered(began)})
+        assert before == pytest.approx(chance_on(learner, [*evidence, counted], word), abs=1e-12)
+        assert before != pytest.approx(chance_on(learner, evidence, word), abs=1e-6)

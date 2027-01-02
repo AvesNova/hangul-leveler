@@ -292,16 +292,13 @@ class StrengthLearner:
     def count_readings(self, events: Sequence[Occasion]) -> CountedReadings:
         """The reading outcomes among `events`, for `with_evidence`. Reading in a book the fit does
         not know counts under the offset such a book is forecast with (`book_slot`)."""
-        # the text read keeps the book each use was in
-        placed = self._in_books_of_the_fit(events)
-        return replace(CountedReadings.of(placed, self.books), read=TextRead.of(events))
-
-    def _in_books_of_the_fit(self, events: Sequence[Occasion]) -> list[Occasion]:
         latest = self.books[-1] if self.books else None
-        return [
+        placed = [
             event if event.book is None or event.book in self.books else replace(event, book=latest)
             for event in events
         ]
+        # the text read keeps the book each use was in
+        return replace(CountedReadings.of(placed, self.books), read=TextRead.of(events))
 
     def with_evidence(
         self, events: Sequence[Occasion], readings: CountedReadings
@@ -312,7 +309,7 @@ class StrengthLearner:
         evidence, not an addition, so nothing counts twice; this learner itself when it was fitted
         on the same."""
         answers = [event for event in events if event.channel == QUIZ]
-        words, evidence = _evidence(answers, readings.counts, self.books)
+        words, evidence = _evidence(answers, readings, self.books)
         if (
             words == list(self.rows)
             and np.array_equal(evidence.quiz, self.evidence.quiz)
@@ -333,42 +330,6 @@ class StrengthLearner:
         digest = hashlib.sha256(self.fingerprint.encode())
         digest.update(design.beliefs())
         return design.learner(self.fit, digest.hexdigest())
-
-    def recall_without_evidence(self, words: Sequence[str]) -> np.ndarray:
-        """The chance known of each word before any evidence about the word itself."""
-        none = np.zeros((len(words), len(self.books) + 1, len(EMISSIONS)))
-        return self.fit.quiz_readout(
-            self.lexical.transform(words), Evidence.first_meetings(none)
-        ).recall
-
-    def recall_by_part(
-        self, events: Sequence[Occasion], parts: Sequence[int]
-    ) -> list[tuple[str, int, float]]:
-        """The chance known as the evidence came in, with the fitted parameters left as they are.
-        `parts` says for each of `events` which part of the time it belongs to, numbered in order.
-        A row (word, part, chance) for each word and part with evidence about it, by word and part:
-        the chance on all its evidence up to the end of the part."""
-        numbers: dict[tuple[str, int], str] = {}  # each word's part counted as a word of its own
-        in_parts = [
-            replace(event, word=numbers.setdefault((event.word, part), str(len(numbers))))
-            for event, part in zip(self._in_books_of_the_fit(events), parts, strict=True)
-        ]
-        answers = [event for event in in_parts if event.channel == QUIZ]
-        names, evidence = _evidence(answers, reading_cells(in_parts, self.books), self.books)
-        if not names:
-            return []
-        key_of = {number: key for key, number in numbers.items()}
-        keys = [key_of[name] for name in names]
-        order = sorted(range(len(keys)), key=keys.__getitem__)
-        words = [keys[row][0] for row in order]
-        first = np.array([at == 0 or words[at - 1] != word for at, word in enumerate(words)])
-        every_word = [word for word, starts in zip(words, first, strict=True) if starts]
-        recall = self.fit.recall_as_evidence_adds_up(
-            self.lexical.transform(every_word)[np.cumsum(first) - 1],
-            Evidence(evidence.quiz[order], evidence.reading.of_words(order)),
-            first,
-        )
-        return [(*keys[row], chance) for row, chance in zip(order, recall.tolist(), strict=True)]
 
     def words_believed_otherwise(self, other: StrengthLearner) -> list[str]:
         """The words whose evidence or lasting count differs between two learners of the same
@@ -437,11 +398,10 @@ class _Design:
 
 
 def _evidence(
-    answers: Sequence[Occasion], reading: Counter[ReadingCell], books: tuple[str, ...]
+    answers: Sequence[Occasion], readings: CountedReadings, books: tuple[str, ...]
 ) -> tuple[list[str], Evidence]:
-    """The words with evidence, sorted, and the evidence of each. `answers`: quiz occasions;
-    `reading`: the `reading_cells` of the reading outcomes."""
-    quiz = word_emission_counts(answers)
+    """The words with evidence, sorted, and the evidence of each. `answers`: quiz occasions."""
+    quiz, reading = word_emission_counts(answers), readings.counts
     words = sorted(
         {word for word, values in quiz.items() if values.any()} | {word for word, *_ in reading}
     )
@@ -462,7 +422,7 @@ def _design(source: WordFeatureSource, events: Sequence[Occasion]) -> _Design:
     books = evidence_books(events)
     answers = [event for event in events if event.channel == QUIZ]
     readings = CountedReadings.of(events, books)
-    words, evidence = _evidence(answers, readings.counts, books)
+    words, evidence = _evidence(answers, readings, books)
     if not words:
         raise NoObservations("need at least one completed reading or real-word quiz observation")
     lexical = LexicalDesign(source, words)
