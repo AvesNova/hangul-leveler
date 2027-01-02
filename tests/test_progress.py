@@ -58,9 +58,25 @@ def test_reading_by_study_day_has_a_row_for_every_day_up_to_today():
     assert by_day(progress.eojeol_by_day(VIEWS, "UTC", TODAY), "eojeol")["12-01"] == 400
 
 
-def test_the_pace_of_a_day_is_over_its_new_text_and_needs_five_minutes():
-    # 2 minutes on the first day are too few; on the second, 300 eojeol in the 10 that count
-    assert by_day(progress.pace_by_day(VIEWS, ZONE), "pace") == {"12-02": 30.0}
+def test_the_pace_is_of_the_typical_view_of_new_text_and_needs_five_minutes():
+    # 2 minutes on the first day are too few; with the second day's view that counts 10 minutes,
+    # the median of 1.2 and 2 seconds an eojeol
+    assert by_day(progress.pace_by_day(VIEWS, ZONE), "pace") == {"12-02": 37.5}
+    # one long pause among quick pages does not move it
+    views = [view(NOW, 100, 100.0)] * 3 + [view(NOW, 10, 600.0)]
+    assert [row["pace"] for row in progress.pace_by_day(views, ZONE)] == [60.0]
+
+
+def test_the_pace_is_over_the_seven_study_days_ending_on_each_day_of_reading():
+    views = [
+        view(NOW, 100, 400.0),  # 4 seconds an eojeol
+        view(NOW + 6 * DAY, 200, 400.0),  # 2: with the first, a median of 3
+        view(NOW + 7 * DAY, 400, 400.0),  # 1: the first is out, a median of 1.5
+        view(NOW + 20 * DAY, 100, 299.0),  # alone in its window, and too little
+    ]
+    rows = progress.pace_by_day(views, ZONE)
+    assert [row["pace"] for row in rows] == [15.0, 20.0, 40.0]
+    assert len({row["day"] for row in rows}) == 3
 
 
 def test_page_views_by_their_length():

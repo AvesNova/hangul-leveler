@@ -2,7 +2,7 @@
 
 By study day (`study_day.py`): the eojeol read, the minutes read, the minutes on cards and tests and
 the words known, every day from the first one with anything to count up to today; and the reading
-pace, on the days that have one.
+pace of the last `PACE_WINDOW_DAYS` days, on the days of reading that have one.
 Over the whole log: how long page views lasted, and whether the tests came out as forecast.
 Each function gives no rows when there is nothing to show.
 """
@@ -24,12 +24,13 @@ from leveler.learner.reading_evidence import PageView
 from leveler.scheduling.card_memory import SECONDS_PER_DAY
 from leveler.scheduling.fsrs7_arrays import MemoryStates, retrievabilities
 from leveler.study.checks import forecast_items
-from leveler.study.reading_pace import counted_seconds, eojeol_per_minute
+from leveler.study.reading_pace import counted_seconds, typical_eojeol_per_minute
 from leveler.study.state import ACTION_TEST, StudyState
 from leveler.study.study_day import end_of_study_day, study_day
 from leveler.study.word_memory import WordMemory
 
-# a day with less reading of new text has no pace: one page would decide it
+PACE_WINDOW_DAYS = 7  # study days a point of the reading pace is taken over
+# a window with less reading of new text has no pace: one page would decide it
 LEAST_SECONDS_OF_PACE = 300.0
 VIEW_BIN_SECONDS = 10
 LAST_VIEW_BIN = 180  # the last bar holds every view this long or longer
@@ -74,17 +75,25 @@ def reading_minutes_by_day(views: Sequence[PageView], time_zone: str, today: dat
 
 
 def pace_by_day(views: Sequence[PageView], time_zone: str) -> list[dict]:
-    """Rows day, pace: eojeol a minute (`eojeol_per_minute`) on each day with enough reading of new
-    text."""
+    """Rows day, pace: on each study day with reading of new text, the typical eojeol a minute
+    (`typical_eojeol_per_minute`) of the `PACE_WINDOW_DAYS` study days ending on it, if they hold
+    enough reading. The last row is the page's pace figure."""
     by_day: dict[date, list[PageView]] = defaultdict(list)
     for view in views:
         if view.first_reading:
             by_day[study_day(view.completed_at, time_zone)].append(view)
-    return [
-        {"day": _day(day), "pace": round(eojeol_per_minute(read), 1)}
-        for day, read in sorted(by_day.items())
-        if sum(map(counted_seconds, read)) >= LEAST_SECONDS_OF_PACE
-    ]
+    rows = []
+    for day in sorted(by_day):
+        window = [
+            view
+            for back in range(PACE_WINDOW_DAYS)
+            for view in by_day.get(day - timedelta(days=back), ())
+        ]
+        if sum(map(counted_seconds, window)) < LEAST_SECONDS_OF_PACE:
+            continue
+        if (pace := typical_eojeol_per_minute(window)) is not None:
+            rows.append({"day": _day(day), "pace": round(pace, 1)})
+    return rows
 
 
 def card_minutes_by_day(state: StudyState, today: date) -> list[dict]:
