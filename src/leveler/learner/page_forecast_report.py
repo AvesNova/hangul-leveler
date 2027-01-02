@@ -29,6 +29,7 @@ import numpy as np
 from scipy.stats import spearmanr
 
 from leveler.learner.page_forecast import OccurrenceForecast, PageForecast
+from leveler.learner.proportions import wilson_interval
 
 KOREA = timezone(timedelta(hours=9))
 FORECASTS: dict[str, Callable[[OccurrenceForecast], float | None]] = {
@@ -290,7 +291,7 @@ def _bands(
             continue
         group = groups[key]
         lookups, checks = (sum(o.tapped for o in group), sum(o.checked for o in group))
-        low, high = _wilson(lookups + checks, len(group))
+        low, high = wilson_interval(lookups + checks, len(group))
         lines.append(
             f"| {key} | {len(group)} | {lookups} | {sum(o.forecast_tap for o in group):.1f} | "
             f"{checks} | {sum(o.forecast_check for o in group):.1f} | "
@@ -300,20 +301,6 @@ def _bands(
         )
     lines += ["", "Forecast columns are chronological unless marked in-sample."]
     return lines
-
-
-def _wilson(successes: int, trials: int, z: float = 1.96) -> tuple[float, float]:
-    """Wilson score interval for a binomial proportion."""
-    if not trials:
-        return (0.0, 1.0)
-    rate = successes / trials
-    centre = (rate + z * z / (2 * trials)) / (1 + z * z / trials)
-    half = (
-        z
-        * np.sqrt(rate * (1 - rate) / trials + z * z / (4 * trials * trials))
-        / (1 + z * z / trials)
-    )
-    return (centre - half, centre + half)
 
 
 def _ratings(occurrences: Sequence[OccurrenceForecast]) -> list[str]:

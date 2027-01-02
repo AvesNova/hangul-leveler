@@ -72,7 +72,8 @@ prints. To have the server started at login and started again whenever it ends, 
 systemd user unit `tools/hangul-leveler.service` (its first lines say how). Pages: home, the
 quiz (a `general` and a developer `validation` quiz type, each with 20 / 40 / 80 words or a
 number of your choice), the reader, the study blocks and results (words known, what was read and studied and for how long,
-the chance known by rank, answers by rank band; tap near a dot to see its word). Pages and charts follow the phone's light or dark setting. The installed app stays
+each also by study day, the chance known by rank, answers by rank band, how the tests came out
+against their forecast; tap near a dot to see its word). Pages and charts follow the phone's light or dark setting. The installed app stays
 upright when the phone is turned (the manifest's `orientation`); a page in a browser tab turns
 with the phone. In the reader, pressing and holding a word and then dragging highlights a
 passage to flag as odd or wrong; after the finger is lifted, a tap on another word moves the end
@@ -98,7 +99,9 @@ theme live in `src/leveler/app/chart_theme.py`. The results page
 English novel, 230 eojeol each) and adds up the chance known now of
 every distinct word of the dictionary, of every word class (words that share a spelling each count;
 particles, endings and affixes are no words), the study blocks' own, with the learner model fitted
-last; it starts no fit and waits for none.
+last; it starts no fit and waits for none. Its charts by study day are made in
+`src/leveler/app/progress.py`; the words known on an earlier day are what the model fitted last makes
+of the evidence of that day, not what the page said then.
 
 Between two sections of a book the reader asks "How was it?" (ease and enjoyment) and then the
 comprehension quiz. Flashcards have a page of their own (`/study`, "Study blocks" below).

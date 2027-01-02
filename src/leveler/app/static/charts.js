@@ -7,7 +7,9 @@ const darkQuery = matchMedia("(prefers-color-scheme: dark)");
 
 async function drawChart(element) {
   const scheme = darkQuery.matches ? "dark" : "light";
-  const response = await fetch(`${element.dataset.specUrl}?scheme=${scheme}`);
+  const time_zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const query = new URLSearchParams({ scheme, time_zone });
+  const response = await fetch(`${element.dataset.specUrl}?${query}`);
   const specification = await response.json();
   const result = await vegaEmbed(element, specification, { actions: false });
   element.vegaView?.finalize();

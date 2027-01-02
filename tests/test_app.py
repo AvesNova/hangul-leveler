@@ -26,7 +26,9 @@ from leveler.learner.observations import (
 )
 from leveler.scheduling.knowledge_start import START_FILE
 from private_repo import current_format_repo
-from study_lines import PLAIN_START
+from study_lines import PLAIN_START, ZONE
+
+IN_SEOUL = f"time_zone={ZONE}"  # the query of a chart
 
 
 @pytest.fixture(scope="module")
@@ -89,14 +91,16 @@ def test_replies_are_compressed_for_a_client_that_accepts_it(client):
     assert compressed.content == plain.content  # the client unpacks it
     assert compressed.num_bytes_downloaded < len(plain.content) / 2  # bytes on the wire
     # a JSON reply too, once it is large enough to be worth it; a small one is left alone
-    chart = client.get("/results/charts/chance_known.json", headers={"Accept-Encoding": "gzip"})
+    chart = client.get(
+        f"/results/charts/chance_known.json?{IN_SEOUL}", headers={"Accept-Encoding": "gzip"}
+    )
     assert len(chart.content) >= 1000 and chart.headers["content-encoding"] == "gzip"
     small = client.get("/app-version", headers={"Accept-Encoding": "gzip"})
     assert "content-encoding" not in small.headers
 
 
 def test_chart_specifications(client):
-    chart = client.get("/results/charts/chance_known.json").json()
+    chart = client.get(f"/results/charts/chance_known.json?{IN_SEOUL}").json()
     answered = chart["datasets"]["answered"]
     # the committed answers are on the old three buttons: shown as what they were
     assert answered and {row["answer"] for row in answered} <= {"old: know", "old: new"}
@@ -107,9 +111,9 @@ def test_chart_specifications(client):
     assert all(0 <= row["height"] <= 1 and row["details"] for row in answered)
     assert chart["config"]["legend"]["orient"] == "bottom" and chart["width"] == "container"
     assert {row["dot_id"] for row in answered} == set(range(len(answered)))
-    bands = client.get("/results/charts/bands.json").json()["data"]["values"]
+    bands = client.get(f"/results/charts/bands.json?{IN_SEOUL}").json()["data"]["values"]
     assert len(bands) == 15 and sum(row["count"] for row in bands) == len(answered)
-    assert client.get("/results/charts/nothing.json").status_code == 404
+    assert client.get(f"/results/charts/nothing.json?{IN_SEOUL}").status_code == 404
 
 
 def test_answers_of_the_two_scales_are_never_counted_or_drawn_as_one():
@@ -200,12 +204,13 @@ def test_a_session_is_summarised_on_the_scale_it_was_answered_on():
 
 
 def test_chart_colours_follow_the_requested_scheme(client):
-    light = client.get("/results/charts/chance_known.json?scheme=light").text
-    dark = client.get("/results/charts/chance_known.json?scheme=dark").text
+    light = client.get(f"/results/charts/chance_known.json?{IN_SEOUL}&scheme=light").text
+    dark = client.get(f"/results/charts/chance_known.json?{IN_SEOUL}&scheme=dark").text
     assert "var(--" not in light and "var(--" not in dark
     assert PALETTES["light"]["ink"] in light and PALETTES["dark"]["ink"] in dark
     assert PALETTES["dark"]["ink"] not in light
-    assert client.get("/results/charts/chance_known.json?scheme=sepia").status_code == 422
+    unknown = client.get(f"/results/charts/chance_known.json?{IN_SEOUL}&scheme=sepia")
+    assert unknown.status_code == 422
     assert resolve_colours({"a": ["var(--ink)", "plain"]}, "dark") == {
         "a": [PALETTES["dark"]["ink"], "plain"]
     }

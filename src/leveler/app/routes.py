@@ -78,20 +78,22 @@ def results_body(request: Request, time_zone: str):
     context = {
         "activity": page.activity(time_zone),
         "vocabulary": page.vocabulary(),
+        "activity_charts": page.activity_charts(time_zone),
         "fit_awaited": not page.reader.fitted,
     }
     return templates.TemplateResponse(request, "results_body.html", context)
 
 
 @router.get("/results/charts/{name}.json")
-def chart_specification(request: Request, name: str, scheme: str = SCHEMES[0]):
+def chart_specification(request: Request, name: str, time_zone: str, scheme: str = SCHEMES[0]):
     """A chart specification with the colours of `scheme` ("light" or "dark")."""
-    vocabulary = request.app.state.results.vocabulary()
-    if vocabulary is None or name not in vocabulary.chart_specs:
+    check_time_zone(time_zone)
+    specification = request.app.state.results.chart(name, time_zone)
+    if specification is None:
         raise HTTPException(status_code=404, detail=f"no chart {name!r} (yet)")
     if scheme not in SCHEMES:
         raise HTTPException(status_code=422, detail=f"unknown colour scheme {scheme!r}")
-    return JSONResponse(resolve_colours(vocabulary.chart_specs[name], scheme))
+    return JSONResponse(resolve_colours(specification, scheme))
 
 
 @router.post("/backup", status_code=202)

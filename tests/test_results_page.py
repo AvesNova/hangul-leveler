@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -26,6 +27,7 @@ from leveler.scheduling.fsrs7 import retrievability
 from leveler.stored import append_jsonl
 from leveler.study.chance_known import days_since_review
 from leveler.study.state import LONGEST_ANSWER_SECONDS
+from leveler.study.study_day import end_of_study_day, study_day
 from leveler.text.lexicon.krdict import KRDICT_FILE
 from occasion_simulation import observation
 from private_repo import answer_read_before
@@ -68,6 +70,15 @@ def body(phone: Phone) -> str:
     reply = phone.client.get("/results/body", params={"time_zone": ZONE})
     assert reply.status_code == 200, reply.text
     return " ".join(reply.text.split())
+
+
+def drawn(page: str) -> list[str]:
+    """The names of the charts the page asks for, in order."""
+    return re.findall(r'data-spec-url="/results/charts/(\w+)\.json"', page)
+
+
+def chart(phone: Phone, name: str, time_zone: str = ZONE):
+    return phone.client.get(f"/results/charts/{name}.json", params={"time_zone": time_zone})
 
 
 def add_first_cards(phone: Phone, words: list[str], at: datetime) -> None:
@@ -163,16 +174,23 @@ def test_the_total_is_the_study_blocks_chance_of_every_word(phone):
 def test_the_page_starts_no_fit_and_moves_with_an_answer_and_the_next_fit(phone):
     page = body(phone)
     assert "not ready yet" in page and 'hx-trigger="load delay:3s"' in page
-    assert "eojeol read" in page and "data-spec-url" not in page  # the counts need no model
+    # the counts and the charts of reading need no model
+    assert "eojeol read" in page and drawn(page) == ["eojeol_read", "minutes_read", "view_lengths"]
     assert phone.app.state.reader.last_learner is None  # the page started no fit
-    assert phone.client.get("/results/charts/bands.json").status_code == 404
+    assert chart(phone, "bands").status_code == chart(phone, "words_known").status_code == 404
+    assert chart(phone, "test_calibration").status_code == 404  # no test yet
 
     phone.prepare()
     results, model = phone.app.state.results, phone.app.state.reader
     fitted = model.last_learner
     assert "not ready yet" not in body(phone)
     # static/charts.js draws what lies inside an element that was swapped in
-    assert body(phone).startswith("<div>") and body(phone).count("data-spec-url") == 2
+    assert body(phone).startswith("<div>") and drawn(body(phone)) == [
+        "words_known", "known_by_band", "chance_known", "bands",
+        "eojeol_read", "minutes_read", "view_lengths",
+    ]  # fmt: skip
+    for name in drawn(body(phone)):
+        assert chart(phone, name).status_code == 200, name
 
     shown = results.vocabulary()
     assert f'<span class="value">{shown.words_known:,.0f}</span>' in body(phone)
@@ -248,6 +266,7 @@ def test_without_any_evidence_the_page_says_so_and_does_not_ask_again(phone, mon
 
 def test_an_unknown_time_zone_is_refused_and_the_page_sends_its_own(phone):
     assert phone.client.get("/results/body", params={"time_zone": "Nowhere"}).status_code == 422
+    assert chart(phone, "eojeol_read", "Nowhere").status_code == 422
     page = phone.client.get("/results").text
     assert 'hx-get="/results/body"' in page and "resolvedOptions().timeZone" in page
 
@@ -320,3 +339,32 @@ def test_the_level_is_the_first_rank_where_the_chance_is_below_half():
     assert level_rank(chance_by_rank(ranks, np.full(MAX_RANK, 0.9))) == MAX_RANK
     # a bin of a few words does not decide it
     assert level_rank(chance_by_rank(ranks, np.where(ranks < 4, 0.1, 0.9))) == MAX_RANK
+
+
+def test_the_words_known_by_day_end_at_the_pages_total_and_follow_the_logs(phone):
+    phone.prepare()
+    results, learner = phone.app.state.results, phone.app.state.reader.last_learner
+    now = phone.now + timedelta(days=3)
+    before = results.words_known_chart(ZONE, now)["data"]["values"]
+    taught, outside = "krdict:4", learner.source.lexicon.words.default(UNRANKED, "")
+    add_first_cards(phone, [taught, outside], phone.now)
+    rows = results.words_known_chart(ZONE, now)["data"]["values"]
+    days = [datetime.fromisoformat(row["day"]) for row in rows]
+    assert days[-1].date() == study_day(now, ZONE)
+    assert {b - a for a, b in zip(days, days[1:], strict=False)} == {timedelta(days=1)}
+    assert rows[-1]["words"] == pytest.approx(results.vocabulary(now).words_known, abs=0.1)
+    assert [row["day"] for row in rows] == [row["day"] for row in before]
+
+    # the cards are of the study day three days ago: the days before it stay as they were
+    assert rows[:-4] == before[:-4]
+    memories = results.numbers.logs.memories(now).memories
+    (prior,) = learner.recall_without_evidence([taught])
+    for place in (-4, -2):
+        end = end_of_study_day(now + timedelta(days=place + 1), ZONE)
+        recalls = [
+            retrievability(memories[word].state, days_since_review(memories[word], end))
+            for word in (taught, outside)
+        ]
+        gained = rows[place]["words"] - before[place]["words"]
+        assert gained == pytest.approx(sum(recalls) - prior, abs=0.11)
+    assert phone.app.state.reader.last_learner is learner  # no fit

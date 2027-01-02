@@ -381,6 +381,15 @@ def _add_both_ways(
     table[np.ix_(columns, rows)] += block.T
 
 
+def normalised(scores: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The log of the sum of each row of exp(`scores`), and the rows divided by their sums."""
+    highest = scores.max(axis=1, keepdims=True)
+    posterior = np.exp(scores - highest)
+    total = posterior.sum(axis=1, keepdims=True)
+    posterior /= total
+    return (highest + np.log(total))[:, 0], posterior
+
+
 class EvidenceLikelihood:
     """The likelihood of one body of evidence. `quiz` and `reading` are those of `Evidence`, `quiz`
     as floats, `books` the number of books the model has an offset for, `log_weights` the log prior
@@ -395,11 +404,10 @@ class EvidenceLikelihood:
         cells = ReadingCells.of(reading)
         self.reading = _Reading(cells, books) if len(cells.word) else None
 
-    def posterior(
-        self, strengths: np.ndarray, readout: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """The log-likelihood of each word and its posterior over the nodes, (words, nodes), at the
-        strengths of the nodes, (words, nodes), and the readout parameters (`ParameterLayout`)."""
+    def scores(self, strengths: np.ndarray, readout: np.ndarray) -> np.ndarray:
+        """(words, nodes): the log prior weight of each node plus the log-likelihood of the word's
+        evidence there, at the strengths of the nodes, (words, nodes), and the readout parameters
+        (`ParameterLayout`)."""
         intercepts, slopes = readout[: len(EMISSIONS)], np.zeros(len(EMISSIONS))
         slopes[SLOPE_INDEX] = readout[len(EMISSIONS) : len(EMISSIONS) + len(SLOPE_INDEX)]
         scores = np.tile(self.log_weights, (len(strengths), 1))
@@ -407,11 +415,14 @@ class EvidenceLikelihood:
             group.add_log_likelihood(scores, strengths, intercepts, slopes)
         if self.reading is not None:
             self.reading.add_log_likelihood(scores, strengths, readout)
-        highest = scores.max(axis=1, keepdims=True)
-        posterior = np.exp(scores - highest)
-        total = posterior.sum(axis=1, keepdims=True)
-        posterior /= total
-        return (highest + np.log(total))[:, 0], posterior
+        return scores
+
+    def posterior(
+        self, strengths: np.ndarray, readout: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """The log-likelihood of each word and its posterior over the nodes, (words, nodes), from
+        the `scores` at the same arguments."""
+        return normalised(self.scores(strengths, readout))
 
     def derivatives(self, posterior: np.ndarray, readout_scores: np.ndarray) -> _WordSums:
         """The derivatives of l(w, n) at the arguments of the last call of `posterior`, which

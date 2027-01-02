@@ -64,6 +64,7 @@ from leveler.learner.strength_likelihood import (
     SLOPE_INDEX,
     EvidenceLikelihood,
     StrengthObjective,
+    normalised,
     option_probabilities,
 )
 
@@ -221,6 +222,11 @@ class StrengthModel:
 
     def _posterior(self, lexical: np.ndarray, evidence: Evidence) -> tuple[np.ndarray, np.ndarray]:
         """The strengths at each node and the posterior over nodes of each word."""
+        strengths, scores = self._scores(lexical, evidence)
+        return strengths, normalised(scores)[1]
+
+    def _scores(self, lexical: np.ndarray, evidence: Evidence) -> tuple[np.ndarray, np.ndarray]:
+        """The strengths at each node and the scores of the nodes (`EvidenceLikelihood.scores`)."""
         strengths = self._strengths(lexical)
         likelihood = EvidenceLikelihood(
             np.asarray(evidence.quiz, dtype=float),
@@ -228,8 +234,7 @@ class StrengthModel:
             len(self.offsets),
             self.log_weights,
         )
-        readout = self._readout_parameters(self.offsets)
-        return strengths, likelihood.posterior(strengths, readout)[1]
+        return strengths, likelihood.scores(strengths, self._readout_parameters(self.offsets))
 
     def _readout_parameters(self, offsets: Sequence[float]) -> np.ndarray:
         """The readout parameters in the layout of a fit (`ParameterLayout`), with these offsets."""
@@ -297,8 +302,26 @@ class StrengthModel:
     def quiz_readout(self, lexical: np.ndarray, evidence: Evidence) -> Readout:
         """The chance known of each word (module docstring) and its posterior variance."""
         strengths, posterior = self._posterior(lexical, evidence)
-        _, _, options = option_probabilities(FIRST_OF_FOUR, strengths, self.intercepts, self.slopes)
-        known = options[KNOWN_OPTION]
+        known = self._known(strengths)
         mean = np.einsum("wn,wn->w", posterior, known)
         variance = np.einsum("wn,wn->w", posterior, (known - mean[:, None]) ** 2)
         return Readout(mean, variance)
+
+    def _known(self, strengths: np.ndarray) -> np.ndarray:
+        """The chance known at each strength."""
+        _, _, options = option_probabilities(FIRST_OF_FOUR, strengths, self.intercepts, self.slopes)
+        return options[KNOWN_OPTION]
+
+    def recall_as_evidence_adds_up(
+        self, lexical: np.ndarray, evidence: Evidence, first: np.ndarray
+    ) -> np.ndarray:
+        """The chance known of words whose evidence came in parts. Each row is one part: the rows of
+        a word follow one another in order of time, and `first` marks the first of each. A row's
+        chance is on the evidence of the word's rows up to and with it: the log-likelihoods of the
+        parts add up at every node, so each part is worked out once."""
+        strengths, scores = self._scores(lexical, evidence)
+        added = np.cumsum(scores - self.log_weights, axis=0)
+        before = np.vstack((np.zeros(len(self.nodes)), added))[np.flatnonzero(first)]
+        since_first = added - before[np.cumsum(first) - 1]
+        posterior = normalised(self.log_weights + since_first)[1]
+        return np.einsum("wn,wn->w", posterior, self._known(strengths))

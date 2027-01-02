@@ -1,10 +1,10 @@
 """The numbers and charts of the results page.
 
-Two parts, both as of the moment of the request. `Activity` counts what the reader did.
+Three parts, all as of the moment of the request. `Activity` counts what the reader did.
 `Vocabulary` adds up the chance known of words, which is the study blocks' own
 (`StudyNumbers.chance_known`): the recall now of a word that has a memory, the learner model's
 chance of any other, with the parameters fitted last (`Reader.last_learner`). The page never fits
-and never waits for a fit.
+and never waits for a fit. The charts of progress (`progress.py`) show the same over the days.
 
 Words are counted by meaning: each distinct word (`text/lexicon/words.py`) once, with its one
 chance, also when several share a spelling. The words are those of the dictionary list and every
@@ -27,7 +27,7 @@ from threading import Lock
 
 import numpy as np
 
-from leveler.app import charts
+from leveler.app import charts, progress
 from leveler.app.chart_theme import ANSWER_STYLES, SCALE_LABELS, answer_label, short_number
 from leveler.app.reader import Reader, revision
 from leveler.app.study_numbers import StudyNumbers
@@ -49,6 +49,10 @@ LEAST_WORDS_OF_LEVEL = 5  # a bin with fewer words does not decide the level
 # Korean text with the same content. It is not a page of a Korean novel, and not a page of the
 # phone reader.
 EOJEOL_PER_PAGE = 230
+# the charts that need the learner model: one that the page's body only announces, because it is
+# worked out when it is drawn, and those of `Vocabulary`
+WORDS_KNOWN_CHART = "words_known"
+VOCABULARY_CHARTS = ("known_by_band", "chance_known", "bands")
 JITTER = 0.015  # vertical, only to separate dots that would overlap
 
 
@@ -107,6 +111,35 @@ class Vocabulary:
     chart_specs: dict[str, dict]
 
 
+def activity_charts(
+    views: Sequence[PageView], state: StudyState, time_zone: str, now: datetime
+) -> dict[str, dict]:
+    """The specifications of the charts of reading and of the blocks that have anything to show."""
+    today = study_day(now, time_zone)
+    eojeol = progress.eojeol_by_day(views, time_zone, today)
+    minutes = progress.reading_minutes_by_day(views, time_zone, today)
+    pace = progress.pace_by_day(views, time_zone)
+    lengths = progress.views_by_length(views)
+    card_minutes = progress.card_minutes_by_day(state, today)
+    calibration = progress.test_calibration(state)
+    found = {}
+    if eojeol:
+        found["eojeol_read"] = charts.day_bars_chart(eojeol, "eojeol", "eojeol read")
+    if minutes:
+        found["minutes_read"] = charts.day_bars_chart(minutes, "minutes", "minutes read")
+    if pace:
+        found["pace"] = charts.day_line_chart(pace, "pace", "eojeol per minute", from_zero=True)
+    if lengths:
+        found["view_lengths"] = charts.view_lengths_chart(lengths)
+    if card_minutes:
+        found["card_minutes"] = charts.day_bars_chart(
+            card_minutes, "minutes", "minutes on cards and tests"
+        )
+    if calibration:
+        found["test_calibration"] = charts.test_calibration_chart(calibration)
+    return found
+
+
 def dictionary_words(source: WordFeatureSource) -> dict[str, int]:
     """The page's list (module docstring) in order of frequency rank: each distinct word with the
     rank of its spelling, which every word of a spelling shares."""
@@ -139,6 +172,7 @@ def vocabulary(
         level=level_rank(curve),
         chart_specs={
             "chance_known": charts.chance_known_chart(curve, answered_rows(latest, chances)),
+            "known_by_band": charts.words_by_band_chart(known_by_band(dictionary, chances)),
             "bands": charts.band_counts_chart(band_rows(latest)),
         },
     )
@@ -161,6 +195,40 @@ class ResultsPage:
         now, logs = datetime.now(UTC), self.numbers.logs
         quiz = self._quiz_answers(revision(self.reader.settings.observations))
         return activity(logs.page_views(now), logs.cards(now).state, quiz, time_zone)
+
+    def activity_charts(self, time_zone: str) -> dict[str, dict]:
+        now, logs = datetime.now(UTC), self.numbers.logs
+        return activity_charts(logs.page_views(now), logs.cards(now).state, time_zone, now)
+
+    def words_known_chart(self, time_zone: str, now: datetime | None = None) -> dict | None:
+        """The words known by study day; None without a learner model or any evidence."""
+        learner = self.reader.last_learner
+        if learner is None:
+            return None
+        now, logs = now or datetime.now(UTC), self.numbers.logs
+        with self._lock:
+            words = tuple(self._dictionary(learner.source))
+            chances = self.numbers.chance_known(words, now, learner)
+        rows = progress.words_known_by_day(
+            dict(zip(words, chances.tolist(), strict=True)),
+            learner,
+            [*logs.quiz(now).evidence, *logs.cards(now).evidence, *logs.reading(now).evidence],
+            logs.memories(now).memories,
+            now,
+            time_zone,
+        )
+        return (
+            charts.day_line_chart(rows, "words", "words known", from_zero=False) if rows else None
+        )
+
+    def chart(self, name: str, time_zone: str) -> dict | None:
+        """The specification of one chart of the page; None when it has nothing to show."""
+        if name == WORDS_KNOWN_CHART:
+            return self.words_known_chart(time_zone)
+        if name in VOCABULARY_CHARTS:
+            found = self.vocabulary()
+            return None if found is None else found.chart_specs[name]
+        return self.activity_charts(time_zone).get(name)
 
     def vocabulary(self, now: datetime | None = None) -> Vocabulary | None:
         """As of `now` (default: this moment). None without a learner model: none fitted yet, or no
@@ -268,6 +336,17 @@ def band_label(band: int) -> str:
     """Short axis label of a rank band, e.g. "1k-5k"."""
     low, high = RANK_BANDS[band]
     return f"{short_number(low - 1) if low > 1 else 1}\u2013{short_number(high)}"
+
+
+def known_by_band(dictionary: Mapping[str, int], chances: Mapping[str, float]) -> list[dict]:
+    """Rows band, words: the sum of the chance known over the list's words of each rank band."""
+    known = [0.0] * len(RANK_BANDS)
+    for word, rank in dictionary.items():
+        known[band_of(rank)] += chances[word]
+    return [
+        {"band": band_label(band), "words": round(float(words), 1)}
+        for band, words in enumerate(known)
+    ]
 
 
 def band_rows(latest: Sequence[WordAnswer]) -> list[dict]:

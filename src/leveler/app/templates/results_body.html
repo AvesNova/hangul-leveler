@@ -13,6 +13,13 @@
   {%- set minutes = (seconds / 60) | round | int %}
   {%- if minutes >= 60 %}{{ minutes // 60 }} h {% endif %}{{ minutes % 60 }} min
 {%- endmacro %}
+{%- macro chart(title, name) %}
+  <h3>{{ title }}</h3>
+  <div class="chart" data-spec-url="/results/charts/{{ name }}.json"></div>
+{%- endmacro %}
+{%- macro activity_chart(title, name) %}
+  {%- if name in activity_charts %}{{ chart(title, name) }}{% endif %}
+{%- endmacro %}
 <div>
   <h2>Words</h2>
   {% if vocabulary %}
@@ -22,6 +29,10 @@
     {{- figure("{:,}".format(vocabulary.level), "frequency rank",
                "where the chance known falls below half") }}
   </section>
+  {{- chart("Words known", "words_known") }}
+  {{- chart("Words known by frequency rank", "known_by_band") }}
+  {{- chart("Chance known by frequency rank", "chance_known") }}
+  {{- chart("Latest answers by frequency rank", "bands") }}
   {% elif fit_awaited %}
   <p class="note" hx-get="/results/body" hx-trigger="load delay:3s" hx-target="#results">The
     learner model is not ready yet.</p>
@@ -38,6 +49,10 @@
     {{- figure("{:,.0f}".format(activity.eojeol_per_minute), "eojeol/min") }}
     {%- endif %}
   </section>
+  {{- activity_chart("Eojeol read", "eojeol_read") }}
+  {{- activity_chart("Minutes read", "minutes_read") }}
+  {{- activity_chart("Reading pace", "pace") }}
+  {{- activity_chart("Time on a page", "view_lengths") }}
   <h2>Cards</h2>
   <section class="figures">
     {{- figure("{:,}".format(activity.cards), "words with a card") }}
@@ -46,15 +61,11 @@
     {{- figure(duration(activity.card_seconds), "on cards and tests",
                "on {:,} days".format(activity.card_days)) }}
   </section>
+  {{- activity_chart("Minutes on cards and tests", "card_minutes") }}
+  {{- activity_chart("Tests against their forecast", "test_calibration") }}
   <h2>Quiz</h2>
   <section class="figures">
     {{- figure("{:,}".format(activity.quiz_answers), "answers",
                "{:,} on made-up words".format(activity.made_up_answers)) }}
   </section>
-  {% if vocabulary %}
-  <h2>Chance known by frequency rank</h2>
-  <div class="chart" data-spec-url="/results/charts/chance_known.json"></div>
-  <h2>Latest answers by frequency rank</h2>
-  <div class="chart" data-spec-url="/results/charts/bands.json"></div>
-  {% endif %}
 </div>
