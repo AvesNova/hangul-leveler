@@ -6,11 +6,12 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from chapter_quizzes import store_quiz
 from glossary_runs import write_active_run
 from leveler.app.main import create_app
+from leveler.app.preparer import _messages
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import reader_chapters, text_version
-from leveler.books.glossary.reader import GlossaryRun, names_up_to
 from leveler.books.glossary.store import glossary_dir, set_active
 from leveler.books.read_before import READ_BEFORE_FILE
 from leveler.cli import main
@@ -25,6 +26,7 @@ from leveler.preparation.outcomes import (
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
+    CHAPTER_QUIZ,
     QUESTIONS,
     RECORD,
     RETELLING,
@@ -38,16 +40,17 @@ from leveler.preparation.states import (
     FAILED_STATE,
     NOT_STARTED,
     ON_PAGE_VIEW,
+    PASSED,
     RECORD_WITHOUT_MODEL,
     SKIPPED,
     STOPPED,
     WAITING,
     WAITING_FOR_NETWORK,
-    base_resolver,
     book_status,
     offered_sections,
 )
 from leveler.rewrite.breaks import save_ratings
+from leveler.rewrite.chapter_quiz import ChapterQuizFileError
 from leveler.rewrite.prepared import fingerprint
 from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID
 from leveler.rewrite.roles import DEFAULT_ROLES
@@ -55,18 +58,20 @@ from leveler.rewrite.run import write_book
 from leveler.rewrite.sections import book_chapters
 from private_repo import answer_read_before, current_format_repo
 from records import write_code_records
+from test_reading_log import shown_event
 
 PUBLISHED_VERSION = "fe6fc32380560d78"  # see test_the_text_a_published_section_has_is_pinned
 SOURCE = "# 첫 장\n\n민지가 학교에 갔다.\n\n# 둘째 장\n\n아침이다.\n\n# 셋째 장\n\n밤이다.\n"
 
 
-def section(chapter: int, number: int, text: str) -> dict:
+def section(chapter: int, number: int, text: str, count: int = 1) -> dict:
     return {
         "id": f"ch{chapter:02d}-s{number:02d}-{chapter}{number}",
         "title": f"{chapter}-{number}",
         "level": "at level",
         "lost_facts": 0,
-        "quiz": [],
+        "number": number,
+        "count": count,
         "paragraphs": [text],
     }
 
@@ -84,8 +89,8 @@ def app(tmp_path, lexicon_path):
     answer_read_before(private, "story")
     write_active_run(source, ["민지"], through_chapter=1)
     sections = [
-        section(0, 1, "민지가 학교에 갔다."),
-        section(0, 2, "민지가 웃었다."),
+        section(0, 1, "민지가 학교에 갔다.", count=2),
+        section(0, 2, "민지가 웃었다.", count=2),
         section(1, 1, "아침이다."),
     ]
     write_book(private / "books", "story", tmp_path / "run", sections)
@@ -161,17 +166,14 @@ def test_a_chapter_whose_breaks_are_rated_has_planned_rows(app):
     assert failed.parts[QUESTIONS].state == STOPPED and "refused" in failed.parts[QUESTIONS].reason
     assert failed.parts[RETELLING].state == WAITING and not failed.ready
     # a preparation stored with the writer's present fingerprint is done
-    lexicon = app.state.reader.settings.lexicon
-    glossary = GlossaryRun.load(private / "books" / "story" / "book.md")
-    names = names_up_to(glossary, lambda: base_resolver(lexicon))(2)
     prepared = private / "rewrites" / "story" / "reading" / "prepared"
-    record = {"section_id": failed.section_id, "fingerprint": fingerprint(DEFAULT_ROLES, names)}
+    record = {"section_id": failed.section_id, "fingerprint": fingerprint(DEFAULT_ROLES)}
     (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
-    after = book_status(private, "story", lexicon=lexicon).sections[-1]
+    after = book_status(private, "story").sections[-1]
     assert after.parts[QUESTIONS].state == DONE
     record["fingerprint"] = {"older": True}
     (prepared / f"{failed.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
-    after = book_status(private, "story", lexicon=lexicon).sections[-1]
+    after = book_status(private, "story").sections[-1]
     assert after.parts[QUESTIONS].state == STOPPED
 
 
@@ -184,15 +186,13 @@ def test_a_failed_retelling_is_not_tried_again_before_the_answer_about_the_book(
     set_active(glossary_dir(private / "books" / "story" / "book.md"), "20260101-000000-test", 2)
     planned = book_status(private, "story").sections[-1]
     note_failure(private, "story", RETELLING, POSSIBLY_PAID, "lost", section=planned.section_id)
-    glossary = GlossaryRun.load(private / "books" / "story" / "book.md")
-    names = names_up_to(glossary, lambda: base_resolver(app.state.reader.settings.lexicon))(2)
-    record = {"section_id": planned.section_id, "fingerprint": fingerprint(DEFAULT_ROLES, names)}
+    store_quiz(private / "books" / "story" / "book.md", 2)  # its chapter's last section
+    record = {"section_id": planned.section_id, "fingerprint": fingerprint(DEFAULT_ROLES)}
     prepared = private / "rewrites" / "story" / "reading" / "prepared"
     (prepared / f"{planned.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
 
     def retelling():
-        status = book_status(private, "story", lexicon=app.state.reader.settings.lexicon)
-        return status.sections[-1].parts[RETELLING]
+        return book_status(private, "story").sections[-1].parts[RETELLING]
 
     assert retelling().state == FAILED_STATE
     (private / "reader" / READ_BEFORE_FILE).unlink()
@@ -418,9 +418,9 @@ def test_the_status_command_and_route_say_the_same(app, capsys):
     main(["prepare", "status", "story", "--private-repo", str(private)])
     text = capsys.readouterr().out
     assert "story (retold, read as story-rewrite): 2 of 3 sections ready" in text
-    assert "     0 [+_++++] ch00-s01-01 ready\n" in text  # no break ratings: not started
+    assert "     0 [+_.++++] ch00-s01-01 ready\n" in text  # no break ratings: not started
     assert f"         record done: {RECORD_WITHOUT_MODEL}\n" in text
-    assert "     2 [+_++_.] ch01-s01-11" in text
+    assert "     2 [+_.++_.] ch01-s01-11" in text
     main(["prepare", "status", "story", "--private-repo", str(private), "--json"])
     printed = json.loads(capsys.readouterr().out)
     client = TestClient(app)
@@ -452,3 +452,86 @@ def test_the_chapters_before_the_reading_began_are_skipped(app):
     status = book_status(private, "story")
     assert status.chapter_states[BREAKS][0].state == SKIPPED
     assert status.chapter_states[BREAKS][1].state == NOT_STARTED
+
+
+def quiz_state(private, chapter):
+    return book_status(private, "story").chapter_states[CHAPTER_QUIZ][chapter]
+
+
+def test_the_last_section_of_a_chapter_waits_for_the_chapters_quiz(app):
+    private = app.state.reader.settings.private_repo
+    source = private / "books" / "story" / "book.md"
+    rate_breaks(private, 2)
+    set_active(glossary_dir(source), "20260101-000000-test", 2)
+
+    def retelling():
+        planned = book_status(private, "story").sections[-1]
+        return planned.parts[RETELLING]
+
+    planned = book_status(private, "story").sections[-1]
+    record = {"section_id": planned.section_id, "fingerprint": fingerprint(DEFAULT_ROLES)}
+    prepared = private / "rewrites" / "story" / "reading" / "prepared"
+    (prepared / f"{planned.section_id}.json").write_text(json.dumps(record), encoding="utf-8")
+    assert quiz_state(private, 2).state == NOT_STARTED and retelling().state == WAITING
+    # a quiz that failed but is tried again holds it; one that stopped is gone on without
+    note_failure(private, "story", CHAPTER_QUIZ, POSSIBLY_PAID, "lost", chapter=2)
+    assert quiz_state(private, 2).state == FAILED_STATE and retelling().state == WAITING
+    note_failure(private, "story", CHAPTER_QUIZ, PERMANENT, "refused", chapter=2)
+    assert quiz_state(private, 2).state == STOPPED and retelling().state == NOT_STARTED
+    store_quiz(source, 2)
+    assert quiz_state(private, 2).state == DONE and retelling().state == NOT_STARTED
+    store_quiz(source, 2, answers="")  # a chapter of which no question was kept: made all the same
+    assert quiz_state(private, 2).state == DONE and retelling().state == NOT_STARTED
+
+
+def test_a_quiz_that_stopped_is_said_in_the_status_and_on_the_home_page(app, capsys):
+    private = app.state.reader.settings.private_repo
+    write_choice(private / "books" / "story", BookChoice(RETOLD, wanted=True))
+    note_failure(private, "story", CHAPTER_QUIZ, PERMANENT, "the model refused", chapter=1)
+    main(["prepare", "status", "story", "--private-repo", str(private)])
+    printed = capsys.readouterr().out
+    assert "at work: nothing\n" in printed and "the model refused" in printed
+    (message,) = [m for m in _messages(book_status(private, "story")) if CHAPTER_QUIZ in m]
+    assert "(chapter 1)" in message and "the model refused" in message
+
+
+def test_a_chapter_the_reader_finished_gets_no_quiz_and_one_being_read_does(app):
+    private = app.state.reader.settings.private_repo
+    reader = private / "reader"
+
+    def show(number):
+        with (reader / "events.jsonl").open("a", encoding="utf-8") as log:
+            event = shown_event(book="story-rewrite", chapter=number)
+            log.write(event.model_dump_json(exclude_none=True) + "\n")
+
+    assert quiz_state(private, 0).state == WAITING  # for its breaks, in this made-up book
+    show(1)  # the last section of chapter 0: its end is still to come
+    # an earlier section of the chapter had a quiz of its own: the chapter's is made all the same
+    asked = {"book": "story-rewrite", "section": "ch00-s01-01"}
+    (reader / "section_quizzes.jsonl").write_text(json.dumps(asked) + "\n", encoding="utf-8")
+    assert quiz_state(private, 0).state == WAITING
+    # its last section was asked one: nothing more is asked at the chapter's end
+    asked["section"] = "ch00-s02-02"
+    (reader / "section_ratings.jsonl").write_text(json.dumps(asked) + "\n", encoding="utf-8")
+    assert (quiz_state(private, 0).state, quiz_state(private, 0).reason) == (SKIPPED, PASSED)
+    (reader / "section_ratings.jsonl").unlink()
+    show(2)  # the next chapter
+    assert (quiz_state(private, 0).state, quiz_state(private, 0).reason) == (SKIPPED, PASSED)
+    assert quiz_state(private, 1).state == WAITING
+
+
+def test_a_quiz_is_done_whatever_made_it_and_only_for_the_text_it_was_written_from(app):
+    private = app.state.reader.settings.private_repo
+    source = private / "books" / "story" / "book.md"
+    store_quiz(source, 0)
+    (private / "reader" / "step_settings.json").write_text(
+        json.dumps({"quiz_writer.model": "claude-opus-5-5"}), encoding="utf-8"
+    )
+    assert quiz_state(private, 0).state == DONE
+    changed = SOURCE.replace("민지가 학교에 갔다.", "민지가 집에 갔다.")
+    source.write_text(changed, encoding="utf-8")
+    assert quiz_state(private, 0).state != DONE
+    path = source.parent / "chapter_quizzes" / "ch00.json"
+    path.write_text("{", encoding="utf-8")  # half a file is no quiz, and no silence either
+    with pytest.raises(ChapterQuizFileError, match="ch00.json is malformed"):
+        quiz_state(private, 0)

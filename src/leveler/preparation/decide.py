@@ -13,6 +13,8 @@ whose prerequisites are done, within its part's depth (depth.py), by its route.
       model: the reader is never kept from a section whose text exists)
     - the chapter parts (term list, break ratings) are asked of the chapter of the section at
       their depth; a chapter not yet cut counts as many sections as its length makes
+    - a chapter's quiz goes by the place of the chapter's last section, which needs it: of an
+      already published chapter too, until the reader is past it
     - money: a piece started reserves its ceiling, so the work under way can never pass the
       reader's or the book's ceiling together (`BookStatus.money_left`, after what the work under
       way reserves); the pieces nearest the reader are given the money first, and a piece that
@@ -25,7 +27,14 @@ import math
 from dataclasses import dataclass
 
 from leveler.preparation.depth import ahead, route
-from leveler.preparation.parts import BREAKS, PARTS, RECORD, RETELLING, TERM_LIST
+from leveler.preparation.parts import (
+    BREAKS,
+    CHAPTER_QUIZ,
+    PARTS,
+    RECORD,
+    RETELLING,
+    TERM_LIST,
+)
 from leveler.preparation.settings import PreparationSettings
 from leveler.preparation.states import (
     AT_ONCE,
@@ -107,6 +116,13 @@ def decide(
             if part == TERM_LIST and pieces:
                 pieces = pieces[-1:]  # the list is extended through the last chapter due
             distances = [_first_section(status, chapter_sections, c) - position for c, _ in pieces]
+        elif part == CHAPTER_QUIZ:
+            pieces, distances = [], []
+            for chapter, state in enumerate(status.chapter_states[part]):
+                last = status.last_section(chapter)
+                if last is not None and position <= last <= depth and is_due(state, page_view):
+                    pieces.append((chapter, state))
+                    distances.append(last - position)
         else:
             rows = [
                 (section, section.parts[part])

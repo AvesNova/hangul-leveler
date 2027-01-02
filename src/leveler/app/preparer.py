@@ -73,7 +73,7 @@ log = logging.getLogger(__name__)
 
 class Preparer:
     def __init__(self, settings: AppSettings, start: Start = start_process, prober: Probe = probe):
-        self.private_repo, self.lexicon = settings.private_repo, settings.lexicon
+        self.private_repo = settings.private_repo
         self.inputs = (
             Inputs(settings.private_repo, settings.lexicon, settings.observations, settings.facts)
             if settings.prepare_books
@@ -305,7 +305,7 @@ class Preparer:
         statuses, messages, resumes = {}, [], []
         for book in self.chosen(last_shown):
             try:
-                status = book_status(self.private_repo, book, self.settings, lexicon=self.lexicon)
+                status = book_status(self.private_repo, book, self.settings)
             except Exception as error:  # the other books are published all the same
                 log.exception("preparation status of %s failed", book)
                 messages.append(f"The preparation status of {book} cannot be read: {error}.")

@@ -32,6 +32,8 @@ What a change does to work already there:
 
 - A role that makes the questions (`prepared.PREPARATION_ROLES`): the questions prepared for
   sections not yet published are out of date, so they are made, and paid for, again.
+- `quiz_writer` or `quiz_filter`: a chapter that has its quiz keeps it; only the quizzes still to be
+  made are made with the new settings.
 - `terms` or `recall`: an accepted active list stays and is extended with the new settings. An
   active run that failed acceptance is replaced by a new one, from the first chapter, after a
   change of `terms`; after a change of `recall` alone the same run goes on. A run that is not
@@ -59,6 +61,7 @@ from leveler.errors import Refusal
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
+    CHAPTER_QUIZ,
     PARTS,
     QUESTIONS,
     RECORD,
@@ -68,6 +71,7 @@ from leveler.preparation.parts import (
 from leveler.preparation.settings import ALWAYS, AUTO, NEVER
 
 from . import roles
+from .chapter_quiz import QUIZ_ROLES
 from .prepared import PREPARATION_ROLES
 from .providers import BATCH_PROVIDERS, PROVIDERS, check_price
 from .roles import DEFAULT_ROLES, LOOP_ROLES, ROLE_SETTINGS, RoleSettings
@@ -82,6 +86,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")  # those the Anthropic SDK a
 PART_ROLES: dict[str, tuple[str, ...]] = {
     TERM_LIST: (roles.TERMS, roles.RECALL),
     BREAKS: (roles.SEGMENTER,),
+    CHAPTER_QUIZ: QUIZ_ROLES,
     QUESTIONS: PREPARATION_ROLES,
     RETELLING: LOOP_ROLES,
     AMBIGUITY: (roles.AMBIGUITY,),

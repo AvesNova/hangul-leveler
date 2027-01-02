@@ -86,7 +86,8 @@ def write_retelling(private: Path) -> None:
             "title": f"장 ({number + 1}/{len(SECTIONS)})",
             "level": "at level",
             "lost_facts": 0,
-            "quiz": [],
+            "number": number + 1,
+            "count": len(SECTIONS),
             "paragraphs": paragraphs,
         }
         for number, paragraphs in enumerate(SECTIONS)

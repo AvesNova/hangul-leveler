@@ -30,6 +30,7 @@ from leveler.preparation.outcomes import FAILED, MADE_WITHOUT_MODEL, read_outcom
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
+    CHAPTER_QUIZ,
     PARTS,
     QUESTIONS,
     RECORD,
@@ -43,7 +44,7 @@ from leveler.rewrite.breaks import save_ratings
 from leveler.rewrite.difficulty import Budget as RetellingBudget
 from leveler.rewrite.paid import CallLog
 from leveler.rewrite.plan import SectionPlan
-from leveler.rewrite.prompts import PROMPT_VERSION
+from leveler.rewrite.prompts import FACTS_SYSTEM, PROMPT_VERSION
 from leveler.rewrite.providers import (
     PERMANENT,
     Completion,
@@ -194,7 +195,7 @@ def models_of(pipeline, monkeypatch, part: str) -> list[str]:
 
     status = pipeline.status()
     planned = next(s.section_id for s in status.sections if not s.published)
-    piece = {TERM_LIST: 0, BREAKS: 13, QUESTIONS: planned, RETELLING: planned}.get(
+    piece = {TERM_LIST: 0, BREAKS: 13, CHAPTER_QUIZ: 0, QUESTIONS: planned, RETELLING: planned}.get(
         part, status.sections[0].section_id
     )
     with monkeypatch.context() as patch:
@@ -333,11 +334,11 @@ def test_a_question_role_changed_makes_the_questions_of_unread_sections_again(pi
     assert pipeline.status().sections[7].parts[QUESTIONS].state == DONE and pipeline.check() == []
     set_steps(pipeline.repo, rewriter__model=OTHER_MODEL)  # it makes no questions
     assert pipeline.check() == []
-    set_steps(pipeline.repo, quiz_writer__model=OTHER_MODEL)
+    set_steps(pipeline.repo, fact_writer__model=OTHER_MODEL)
     assert [item.split()[1] for item in pipeline.check()] == [QUESTIONS]
     stored = pipeline.run_dir / "prepared" / f"{pipeline.status().sections[7].section_id}.json"
     made_by = json.loads(stored.read_text())["fingerprint"]["roles"]
-    assert made_by["quiz_writer"]["model"] == OTHER_MODEL
+    assert made_by["fact_writer"]["model"] == OTHER_MODEL
     assert pipeline.check() == []  # once
 
 
@@ -396,9 +397,9 @@ def test_questions_made_while_their_role_was_changed_are_done_then_made_again(
     changed = []
 
     def model(system, messages):
-        if not changed:
+        if not changed and system.startswith(FACTS_SYSTEM[:40]):
             changed.append(True)
-            set_steps(pipeline.repo, quiz_writer__model=OTHER_MODEL)
+            set_steps(pipeline.repo, fact_writer__model=OTHER_MODEL)
         return _model(system, messages)
 
     monkeypatch.setattr(roles, "make_provider", lambda name, m, **o: FakeProvider(m, fn=model))

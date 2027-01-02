@@ -5,14 +5,25 @@
 
 const KEPT = 12; // sections; the oldest saved are dropped beyond this
 const STORE = "sections";
+// Raised when the form of a section changes: the copies kept in the old form are dropped, and
+// fetched again when they are opened.
+const VERSION = 2;
 
 const database = new Promise((resolve, reject) => {
-  const request = indexedDB.open("reader-sections", 1);
+  const request = indexedDB.open("reader-sections", VERSION);
   request.onupgradeneeded = () => {
-    request.result.createObjectStore(STORE).createIndex("saved", "saved");
+    const opened = request.result;
+    if (opened.objectStoreNames.contains(STORE)) opened.deleteObjectStore(STORE);
+    opened.createObjectStore(STORE).createIndex("saved", "saved");
   };
-  request.onsuccess = () => resolve(request.result);
+  request.onsuccess = () => {
+    // a page of a later version, in another tab, may raise the version
+    request.result.onversionchange = () => request.result.close();
+    resolve(request.result);
+  };
   request.onerror = () => reject(request.error);
+  // another tab still holds the old version open: this visit goes without kept copies
+  request.onblocked = () => reject(new Error("The kept sections are in use by an older page"));
 });
 database.catch(() => {}); // storage may be unavailable (private browsing): the network still works
 
@@ -21,11 +32,13 @@ const finished = (request) => new Promise((resolve, reject) => {
   request.onerror = () => reject(request.error);
 });
 
-// The content stored under `key`, or null.
+// The content stored under `key`, or null (also for one that lacks `chapter_end`, which is to be
+// fetched again: without it the end of a chapter would pass unasked).
 export async function storedChapter(key) {
   try {
     const store = (await database).transaction(STORE).objectStore(STORE);
-    return (await finished(store.get(key)))?.content ?? null;
+    const content = (await finished(store.get(key)))?.content;
+    return content?.chapter_end === undefined ? null : content;
   } catch {
     return null;
   }

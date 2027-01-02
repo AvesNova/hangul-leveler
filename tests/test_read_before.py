@@ -126,7 +126,11 @@ def test_the_question_is_asked_before_the_first_page_and_once(app):
 
 
 def test_the_page_asks_by_name_shows_no_other_book_with_it_and_stops_the_clock():
-    run_with_node("reader_page.test.mjs", 12)
+    run_with_node("reader_page.test.mjs", 21)
+
+
+def test_sections_kept_on_the_device_in_an_older_form_are_dropped():
+    run_with_node("reader_store.test.mjs", 3)
 
 
 def test_what_is_no_answer_of_the_reader_is_not_stored(app):

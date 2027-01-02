@@ -7,8 +7,9 @@ library.py     books, names list and learner model, through the reader
 prompts.py     every prompt and reply schema
 roles.py       the default model of each role; every call made and logged
 step_settings.py  the model and settings of every step as the owner set them
-questions.py   fact checks and the held-out quiz: written, filtered, answered
-loop.py        one section: facts, quiz, the retelling's passes and checks, the attempt that stands
+questions.py   fact checks and quiz questions: written, checked or filtered, answered
+chapter_quiz.py  the held-out quiz of a chapter: its chain, the questions asked, its file
+loop.py        one section: facts, the retelling's passes and checks, the attempt that stands
 run.py         a run: sections in order, run directory, the rewritten book
 providers.py   anthropic / openai-compatible / fake behind one interface
 cli.py         `leveler rewrite breaks|sections|run|meanings`

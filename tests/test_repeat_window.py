@@ -84,8 +84,8 @@ def _write_rewrite(settings: AppSettings, second_section: str, second_source: st
         encoding="utf-8",
     )
     sections = [
-        {"id": section_id(chapter, number, text), "title": f"{chapter}-{number}", "quiz": []}
-        for chapter, number, text in texts
+        {"id": section_id(*text), "title": f"{text[0]}-{text[1]}", "ends_chapter": ends_chapter}
+        for text, ends_chapter in zip(texts, (False, True, True), strict=True)
     ]
     sources = [[SCHOOL, HOME], [told_from], [SCHOOL]]
     records = [

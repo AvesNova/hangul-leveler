@@ -34,6 +34,7 @@ from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
     CHAPTER_PARTS,
+    CHAPTER_QUIZ,
     QUESTIONS,
     RECORD,
     RETELLING,
@@ -130,9 +131,7 @@ def do_work(inputs: Inputs, book: str, work: Work) -> None:
         if not held:
             print(f"{book}: {work.part} is being done by another process", file=sys.stderr)
             return
-        status = book_status(
-            inputs.private_repo, book, settings, lexicon=inputs.lexicon, holding=work.part
-        )
+        status = book_status(inputs.private_repo, book, settings, holding=work.part)
         work = _still_due(status, work)
         if not work.pieces:  # decided before another process did it, or it stopped since
             print(f"{book}: {work.part}: nothing is due any more", file=sys.stderr)
@@ -148,7 +147,7 @@ def do_work(inputs: Inputs, book: str, work: Work) -> None:
 
         with reusing_paid_work():
             _run_part(inputs, settings, status, work, fail)
-        after = book_status(inputs.private_repo, book, settings, lexicon=inputs.lexicon)
+        after = book_status(inputs.private_repo, book, settings)
         missing = [p for p in work.pieces if p not in noted and not _done(after, work.part, p)]
         if replacing is not None:  # one chapter of the new run a piece: getting on is enough
             reached = _replacement_chapter(source_path)
@@ -192,10 +191,14 @@ def _direct_needed(
     inputs: Inputs, settings, status: BookStatus, part: str, pieces: tuple
 ) -> Callable[[], bool]:
     """Whether the batched calls of `pieces` of `part` must now be direct: the reader came close
-    to the first of them (asked at every call and poll). The chapter parts stay in batches."""
-    numbers = {section.section_id: section.number for section in status.sections}
-    found = [numbers[piece] for piece in pieces if piece in numbers]
-    if part in CHAPTER_PARTS or not found:
+    to the first of them (asked at every call and poll); a chapter's quiz goes by the chapter's
+    last section. The term list and the breaks stay in batches."""
+    if part == CHAPTER_QUIZ:
+        numbers = {chapter: status.last_section(chapter) for chapter in pieces}
+    else:
+        numbers = {section.section_id: section.number for section in status.sections}
+    found = [numbers[piece] for piece in pieces if numbers.get(piece) is not None]
+    if part in (TERM_LIST, BREAKS) or not found:
         return lambda: False
     first = min(found)
 
@@ -309,6 +312,8 @@ def _run_part(inputs: Inputs, settings, status: BookStatus, work: Work, fail) ->
             inputs, "rewrite", "breaks", book, "--chapter", str(chapter),
             "--max-cost", f"{left[chapter]:.4f}",
         ))  # fmt: skip
+    elif part == CHAPTER_QUIZ:
+        each(lambda chapter: _chapter_quiz(inputs, status, chapter, left[chapter]))
     elif part == QUESTIONS:
         each(lambda section_id: _questions(inputs, status, section_id, left[section_id]))
     elif part == RETELLING:
@@ -346,29 +351,54 @@ def _rewrite_info(inputs: Inputs, reader_book: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _questions(inputs: Inputs, status: BookStatus, section_id: str, max_cost: float) -> None:
-    """The fact chain and the quiz of planned section `section_id`, stored for its retelling
-    (rewrite/prepared.py)."""
+def _calls(inputs: Inputs, book: str, part: str, max_cost: float):
+    """The calls of one piece of `part`, logged in the book's reading run, booked in its ledger and
+    stopped at `max_cost` US dollars."""
     from leveler.books.glossary.calls import Budget as SpendCeiling
     from leveler.preparation.ledger import Booking
-    from leveler.rewrite.library import Library
-    from leveler.rewrite.loop import Context, prepare_section
-    from leveler.rewrite.prepared import PREPARED_DIR, fingerprint, store_preparation
     from leveler.rewrite.roles import Calls
     from leveler.rewrite.step_settings import step_settings
 
+    run_dir = inputs.private_repo / "rewrites" / book / READING_RUN
+    run_dir.mkdir(parents=True, exist_ok=True)
+    roles = step_settings(inputs.private_repo).roles
+    booking = Booking(inputs.private_repo, book, part)
+    return Calls(roles, run_dir, SpendCeiling(max_cost), booking=booking)
+
+
+def _chapter_quiz(inputs: Inputs, status: BookStatus, chapter: int, max_cost: float) -> None:
+    """The quiz of source `chapter`, stored with the book (rewrite/chapter_quiz.py)."""
+    from leveler.paths import git_commit
+    from leveler.rewrite.chapter_quiz import make_chapter_quiz, store_chapter_quiz
+    from leveler.rewrite.library import Library
+    from leveler.rewrite.sections import book_chapters
+
     library = Library(inputs.app_settings())
     path = library.book_path(status.book)
+    paragraphs = book_chapters(path)[chapter].paragraphs
+    calls = _calls(inputs, status.book, CHAPTER_QUIZ, max_cost)
+    quiz = make_chapter_quiz(calls, chapter, paragraphs, library.names(path)(chapter))
+    store_chapter_quiz(path.parent, chapter, paragraphs, quiz, calls, git_commit())
+    print(
+        f"quiz of chapter {chapter}: {len(quiz.shown)} questions shown of "
+        f"{len(quiz.filtered.kept)} kept and {len(quiz.filtered.questions)} written, "
+        f"${quiz.cost_usd:.3f}{calls.reuse_note()}"
+    )
+
+
+def _questions(inputs: Inputs, status: BookStatus, section_id: str, max_cost: float) -> None:
+    """The fact checks of planned section `section_id`, stored for its retelling
+    (rewrite/prepared.py)."""
+    from leveler.rewrite.loop import prepare_section
+    from leveler.rewrite.prepared import PREPARED_DIR, fingerprint, store_preparation
+
+    path = inputs.private_repo / "books" / status.book / "book.md"
     planned = planned_sections(path, _rewrite_info(inputs, status.reader_book))
     section = next(s for s in planned if s.id == section_id)
-    names = library.names(path)(section.chapter)
-    run_dir = inputs.private_repo / "rewrites" / status.book / READING_RUN
-    run_dir.mkdir(parents=True, exist_ok=True)
-    booking = Booking(inputs.private_repo, status.book, QUESTIONS)
-    roles = step_settings(inputs.private_repo).roles
-    calls = Calls(roles, run_dir, SpendCeiling(max_cost), booking=booking)
-    preparation = prepare_section(calls, section, Context(path.parent.name, names))
-    store_preparation(run_dir / PREPARED_DIR, section, fingerprint(roles, names), preparation)
+    calls = _calls(inputs, status.book, QUESTIONS, max_cost)
+    preparation = prepare_section(calls, section)
+    directory = calls.directory / PREPARED_DIR
+    store_preparation(directory, section, fingerprint(calls.roles), preparation)
     print(f"prepared {section_id}: ${preparation.cost_usd:.3f}{calls.reuse_note()}")
 
 
@@ -473,7 +503,7 @@ def check(
     _count_calls_left_behind(inputs, settings, book, log)  # its money is counted all the same
     if book not in chosen_books(inputs.private_repo, settings.books_at_once, last_shown):
         return []
-    status = book_status(inputs.private_repo, book, settings, lexicon=inputs.lexicon)
+    status = book_status(inputs.private_repo, book, settings)
     reader = _reader_position(inputs.private_repo, status.reader_book)
     source_path = inputs.private_repo / "books" / book / "book.md"
     held: list[str] = []

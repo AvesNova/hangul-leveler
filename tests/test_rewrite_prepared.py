@@ -21,11 +21,11 @@ from test_rewrite_loop import BUDGET, MADE_BY, SOURCE, _arm, _calls, _scorer
 
 SECTION = Section(0, "장", 1, 1, SOURCE)
 CONTEXT = Context("책", ("민지",))
-CURRENT = fingerprint(DEFAULT_ROLES, CONTEXT.names)
+CURRENT = fingerprint(DEFAULT_ROLES)
 
 
 def _preparation(tmp_path) -> Preparation:
-    return prepare_section(_calls(tmp_path), SECTION, CONTEXT)
+    return prepare_section(_calls(tmp_path), SECTION)
 
 
 def _retold(tmp_path, preparation=None):
@@ -44,7 +44,7 @@ def test_a_preparation_reads_back_from_its_file_as_it_was_made(tmp_path):
     assert stored["section_id"] == SECTION.id and stored["fingerprint"] == CURRENT
     assert stored["cost_usd"] == made.cost_usd and "made" in stored
     loaded = load_preparation(tmp_path / "prepared", SECTION, CURRENT)
-    assert loaded == made and loaded.facts == made.facts and loaded.quiz == made.quiz
+    assert loaded == made and loaded.facts == made.facts
     assert [p.name for p in (tmp_path / "prepared").iterdir()] == [f"{SECTION.id}.json"]
 
 
@@ -54,7 +54,7 @@ def test_a_section_with_a_stored_preparation_makes_no_preparation_call_and_the_s
     calls, own = _retold(tmp_path / "own")
     stored = Preparation.from_json(json.loads(json.dumps(_preparation(tmp_path / "p").to_json())))
     calls_with, with_stored = _retold(tmp_path / "with", stored)
-    for role in ("fact_writer", "fact_auditor", "quiz_writer"):
+    for role in ("fact_writer", "fact_auditor"):
         assert role in calls.providers and role not in calls_with.providers
     own_record = section_record(own, MADE_BY, calls.budget.spent)
     cost = calls_with.budget.spent + with_stored.prepared_cost
@@ -75,19 +75,19 @@ def test_a_stored_preparations_cost_counts_against_the_sections_cost_limit(tmp_p
     assert result.prepared_cost == 0.5 and calls.budget.spent < 0.5  # not spent by these calls
 
 
-def test_a_preparation_made_by_other_settings_prompts_or_names_is_not_used(tmp_path):
+def test_a_preparation_made_by_other_settings_or_prompts_is_not_used(tmp_path):
     made = _preparation(tmp_path / "p")
     directory = tmp_path / "prepared"
     store_preparation(directory, SECTION, CURRENT, made)
     other_model = {**DEFAULT_ROLES, "fact_writer": RoleSettings(model="another-model")}
-    assert load_preparation(directory, SECTION, fingerprint(other_model, CONTEXT.names)) is None
-    assert load_preparation(directory, SECTION, fingerprint(DEFAULT_ROLES, ("someone",))) is None
+    assert load_preparation(directory, SECTION, fingerprint(other_model)) is None
     changed_prompt = json.loads(json.dumps(CURRENT))
-    changed_prompt["prompts"]["quiz"] = "0123456789ab"
+    changed_prompt["prompts"]["facts"] = "0123456789ab"
     assert load_preparation(directory, SECTION, changed_prompt) is None
-    # the rewriter's settings are no part of a preparation
-    rewriter = {**DEFAULT_ROLES, "rewriter": RoleSettings(model="another-model")}
-    assert load_preparation(directory, SECTION, fingerprint(rewriter, CONTEXT.names)) == made
+    # the rewriter's settings are no part of a preparation, nor those of the chapter's quiz
+    for role in ("rewriter", "quiz_writer"):
+        others = {**DEFAULT_ROLES, role: RoleSettings(model="another-model")}
+        assert load_preparation(directory, SECTION, fingerprint(others)) == made
     other_section = Section(0, "장", 1, 1, ("다른 글",))
     assert load_preparation(directory, other_section, CURRENT) is None
     store_preparation(directory, SECTION, changed_prompt, made)  # replaced by a newer one
@@ -103,7 +103,7 @@ def test_a_file_that_does_not_parse_or_lacks_a_field_raises(tmp_path):
     path.write_text('{"section_id": ')
     with pytest.raises(PreparationFileError, match="malformed"):
         load_preparation(directory, SECTION, CURRENT)
-    for field in ("cost_usd", "quiz_written", "fact_audits", "fingerprint"):
+    for field in ("cost_usd", "facts_written", "fact_audits", "fingerprint"):
         path.write_text(json.dumps({k: v for k, v in good.items() if k != field}))
         with pytest.raises(PreparationFileError, match="malformed"):
             load_preparation(directory, SECTION, CURRENT)

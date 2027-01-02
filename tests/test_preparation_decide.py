@@ -6,6 +6,8 @@ from leveler.preparation.decide import WITHOUT_MODEL, Work, decide
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
+    CHAPTER_PARTS,
+    CHAPTER_QUIZ,
     PARTS,
     QUESTIONS,
     RECORD,
@@ -32,10 +34,11 @@ SETTINGS = PreparationSettings()
 
 def book(published: int, planned: int, chapters: int = 20, per_chapter: int = 2) -> BookStatus:
     """`published` sections with every part done, then `planned` ones whose questions may start
-    (their chapter parts done), `per_chapter` sections to a source chapter."""
+    (their chapter parts done, the quizzes too), `per_chapter` sections to a source chapter."""
     chapters_cut = (published + planned + per_chapter - 1) // per_chapter
     states = [PartState(DONE)] * chapters_cut + [PartState(NOT_STARTED)] * (chapters - chapters_cut)
-    status = BookStatus("story", "story-rewrite", RETOLD, {TERM_LIST: states, BREAKS: list(states)})
+    chapter_states = {part: list(states) for part in CHAPTER_PARTS}
+    status = BookStatus("story", "story-rewrite", RETOLD, chapter_states)
     for number in range(published + planned):
         done = number < published
         parts = {part: PartState(DONE if done else WAITING) for part in PARTS}
@@ -160,3 +163,20 @@ def test_a_chapter_before_the_one_the_reading_began_at_is_never_due():
         section.source_chapter += 1  # the reading began at chapter 1 (chapter 0: front matter)
     status.chapter_states[BREAKS][0] = PartState(NOT_STARTED)
     assert 0 not in due(status, reader=None).get(BREAKS, Work(BREAKS, (), ())).pieces
+
+
+def test_a_chapters_quiz_goes_by_the_place_of_the_chapters_last_section():
+    status = book(published=10, planned=6)  # two sections to a chapter: chapter 2 ends with 5
+    status.chapter_states[CHAPTER_QUIZ] = [PartState(NOT_STARTED)] * 20
+    work = due(status, reader=5)  # depth of the quizzes: 5 + 8 = 13
+    # the chapters of published sections too, not those behind the reader, nor one with no section
+    assert work[CHAPTER_QUIZ].pieces == (2, 3, 4, 5, 6)
+    assert work[CHAPTER_QUIZ].routes == (DIRECT, DIRECT, BATCH, BATCH, BATCH)
+    assert due(status, reader=6)[CHAPTER_QUIZ].pieces == (3, 4, 5, 6)
+
+
+def test_a_chapters_quiz_reserves_its_own_ceiling():
+    status = book(published=10, planned=0)
+    status.chapter_states[CHAPTER_QUIZ] = [PartState(NOT_STARTED)] * 20
+    status.money_left = 2.5 * SETTINGS.ceilings(RETOLD)[CHAPTER_QUIZ]
+    assert due(status, reader=0)[CHAPTER_QUIZ].pieces == (0, 1)

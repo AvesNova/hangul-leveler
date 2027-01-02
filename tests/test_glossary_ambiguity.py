@@ -423,7 +423,7 @@ def rewritten(tmp_path):
     activate_for_whole_book(source, store.run_id)
     records = [
         {"id": f"ch0{chapter}-s00-x", "title": "장", "level": "at level",
-         "lost_facts": 0, "quiz": [], "paragraphs": [SKY]}
+         "lost_facts": 0, "number": 1, "count": 1, "paragraphs": [SKY]}
         for chapter in (0, 1)
     ]  # fmt: skip
     return write_book(tmp_path / "books", "story", tmp_path / "run", records)
@@ -475,7 +475,8 @@ def retold_with_descriptions(tmp_path, section_ids: list[str]) -> GlossaryRun:
     activate_for_whole_book(source, store.run_id)
     assert GlossaryRun.load(source).step_of_block == {(0, 0): 1, (0, 1): 2, (0, 2): 2}
     records = [
-        {"id": identifier, "title": "장", "level": "at level", "lost_facts": 0, "quiz": [],
+        {"id": identifier, "title": "장", "level": "at level", "lost_facts": 0,
+         "number": number, "count": len(section_ids),
          "paragraphs": [f"도윤이 {number}번 문을 보았다."]}
         for number, identifier in enumerate(section_ids, 1)
     ]  # fmt: skip

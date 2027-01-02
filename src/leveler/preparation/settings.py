@@ -7,7 +7,11 @@ end): breaks 2.3 minutes in a batch and 0.5 direct; questions 5.7 and 1.8; retel
 ambiguity 1.6 and 0.1; record 0.6 direct (a batch is assumed to take as long as the ambiguity
 answers'). A record's cost is of one section of the 2026-12-26 rehearsal, its words and its
 grammar calls ($0.028 in a batch, twice that direct): the ledger's earlier records had no grammar
-call. The term list was never timed per chapter: 5 minutes is a guess. The reading pace is
+call. The term list was never timed per chapter: 5 minutes is a guess. The questions were timed
+and priced when each section's questions held a quiz too, so theirs are upper bounds. A chapter
+quiz's cost is the test of 2027-01-02 (40 questions on each of two chapters, $0.017 in batches,
+twice that direct); its minutes are a guess from the 48,000 tokens its writer writes. The reading
+pace is
 the fast end of the owner's page views (the gaps between opening one section and the next are
 24 to 40 minutes when read in one sitting); a faster pace prepares further ahead.
 """
@@ -21,6 +25,7 @@ from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
     CHAPTER_PARTS,
+    CHAPTER_QUIZ,
     PARTS,
     QUESTIONS,
     RECORD,
@@ -58,6 +63,7 @@ def _parts() -> dict[str, PartCost]:
     return {
         TERM_LIST: PartCost(5.0, 5.0, 0.033, 0.033),  # direct only so far
         BREAKS: PartCost(2.3, 0.5, 0.070, 0.078),
+        CHAPTER_QUIZ: PartCost(8.0, 6.0, 0.017, 0.034),
         QUESTIONS: PartCost(5.7, 1.8, 0.0084, 0.0159),
         RETELLING: PartCost(25.1, 9.1, 0.0369, 0.0802),
         AMBIGUITY: PartCost(1.6, 0.1, 0.0008, 0.0013),
@@ -72,6 +78,9 @@ def _ceilings() -> dict[str, float]:
     return {
         TERM_LIST: 0.25,
         BREAKS: 0.50,
+        # six times its direct cost: room for a writer's reply and an option repair that both
+        # reach the output limit ($0.05 each, direct), with the filters after them
+        CHAPTER_QUIZ: 0.20,
         QUESTIONS: 0.15,
         RETELLING: 0.40,
         AMBIGUITY: 0.05,
@@ -94,7 +103,7 @@ class PreparationSettings:
     batching: dict[str, str] = field(default_factory=lambda: dict.fromkeys(PARTS, AUTO))
     ceilings_usd: dict[str, float] = field(default_factory=_ceilings)
     # The retelling of a book read as written (no rewriter call: one fact check of the source
-    # text, often a stored reply, and the quiz's answers; under a cent so far)
+    # text, often a stored reply; under a cent so far)
     as_written_retelling_usd: float = 0.05
     # Every part of every book of the reader (one reader: all the books) in the last
     # `reader_window_hours`, the work under way counted at its pieces' ceilings

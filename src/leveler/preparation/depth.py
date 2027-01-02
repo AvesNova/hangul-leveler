@@ -23,8 +23,9 @@ may be reached a little late.
 The owner may set a part to go always or never in batches (`batching`, rewrite/step_settings.py):
 the route is then that one at any distance. The depths stay as they are.
 
-Per-chapter parts (term list, break ratings) are asked of the chapter of the section at their
-depth: the chapter is their smallest step.
+The term list and the break ratings are asked of the chapter of the section at their depth: the
+chapter is their smallest step. A chapter's quiz is needed by the chapter's last section, whose
+distance is the quiz's.
 
 With the settings' numbers this is what the constants it replaced decided: the retelling is
 started up to 7 sections ahead and made directly within 2; the next section's questions up to 8

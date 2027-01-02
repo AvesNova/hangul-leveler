@@ -41,7 +41,7 @@ from leveler.books.glossary.store import (
 )
 from leveler.books.glossary.terms import KIND_NAME, Term, TermList
 from leveler.books.word_record import SectionRecord, save_record
-from leveler.cli import main
+from leveler.cli import load_lexicon, main
 from leveler.preparation import work
 from leveler.preparation.books import AS_WRITTEN, RETOLD, BookChoice, read_choice, write_choice
 from leveler.preparation.ledger import ledger_path
@@ -55,9 +55,18 @@ from leveler.preparation.outcomes import (
     note_outcome,
     read_outcomes,
 )
-from leveler.preparation.parts import AMBIGUITY, BREAKS, QUESTIONS, RECORD, RETELLING, TERM_LIST
+from leveler.preparation.parts import (
+    AMBIGUITY,
+    BREAKS,
+    CHAPTER_QUIZ,
+    QUESTIONS,
+    RECORD,
+    RETELLING,
+    TERM_LIST,
+)
 from leveler.preparation.retry import network_state
 from leveler.preparation.settings import check_settings
+from leveler.preparation.spending import spending
 from leveler.preparation.states import (
     DONE,
     FAILED_STATE,
@@ -67,20 +76,27 @@ from leveler.preparation.states import (
     SKIPPED,
     STOPPED,
     WAITING_FOR_NETWORK,
-    base_resolver,
     book_status,
 )
 from leveler.rewrite import library as library_module
 from leveler.rewrite import meanings, roles
 from leveler.rewrite.attempt import AS_WRITTEN_ATTEMPT
 from leveler.rewrite.breaks import ratings_path, save_ratings
+from leveler.rewrite.chapter_quiz import QUIZ_ROLES, chapter_quiz_path, load_chapter_quiz
 from leveler.rewrite.meanings import DEFAULT_LANGUAGES
 from leveler.rewrite.mend import MEND_SYSTEM, note_lost_quotes
 from leveler.rewrite.plan import SectionPlan
 from leveler.rewrite.planned import PlanArm
 from leveler.rewrite.prepared import PREPARED_DIR
-from leveler.rewrite.prompts import PLAN_REWRITER_SYSTEM
-from leveler.rewrite.providers import FREE, PERMANENT, POSSIBLY_PAID, FakeProvider, ProviderError
+from leveler.rewrite.prompts import ANSWER_BLIND_SYSTEM, PLAN_REWRITER_SYSTEM, QUIZ_SYSTEM
+from leveler.rewrite.providers import (
+    FREE,
+    PERMANENT,
+    POSSIBLY_PAID,
+    Completion,
+    FakeProvider,
+    ProviderError,
+)
 from leveler.rewrite.retelling import AS_WRITTEN_PASSES
 from leveler.rewrite.roles import DEFAULT_ROLES, Calls
 from leveler.rewrite.run import (
@@ -92,6 +108,8 @@ from leveler.rewrite.run import (
 )
 from leveler.rewrite.sections import SectionSizes, book_chapters, cut_sections
 from leveler.stored import read_jsonl
+from leveler.text.analyser import READER_MODEL, shared_analyser
+from leveler.text.resolver import Resolver
 from private_repo import answer_read_before, current_format_repo
 from test_reading_log import shown_event
 from test_rewrite_loop import MADE_BY, _model, _scorer
@@ -151,8 +169,11 @@ class Pipeline:
                 return books_dir / slug / "book.md" if slug != BOOK else source
 
             def names(self, glossary_book):  # the active list's, as the writer's
+                listed = GlossaryRun.load(source)
                 lexicon = self.settings.lexicon
-                return names_up_to(GlossaryRun.load(source), lambda: base_resolver(lexicon))
+                return names_up_to(
+                    listed, lambda: Resolver(shared_analyser(READER_MODEL), load_lexicon(lexicon))
+                )
 
         def without_model(reader, book, chapter):
             texts = reader_chapters(books_dir / book / "book.md")
@@ -354,7 +375,7 @@ def test_a_list_of_another_text_is_replaced_by_itself_and_published_sections_kee
     pipeline.source.write_text(text.replace("문단13이 끝났다.", "문단13이 끝났다!"), "utf-8")
     status = pipeline.status()
     assert status.term_list_replacing and status.ready_sections == 7
-    assert status.sections[7].parts[QUESTIONS].state != DONE  # made with the old list's names
+    assert status.sections[7].parts[QUESTIONS].state == DONE  # made from the source text alone
     assert any("waits: the active term list" in line for line in pipeline.trouble())
 
     work_items = pipeline.check()
@@ -364,8 +385,8 @@ def test_a_list_of_another_text_is_replaced_by_itself_and_published_sections_kee
     assert (line["old_run"], line["first_section"]) == (old_run, 7)
     assert "another text" in line["reason"]
     status = pipeline.status()
-    assert status.sections[7].parts[QUESTIONS].state == DONE  # asked again, by itself
-    assert [item.split()[1] for item in work_items].count(QUESTIONS) == 1
+    # nothing already made is made again, neither the questions nor the quizzes
+    assert not {QUESTIONS, CHAPTER_QUIZ} & {item.split()[1] for item in work_items}
 
     pipeline.page_view(3)  # sections 7 to 10 are prepared with the new list
     assert pipeline.ready() == 11
@@ -547,8 +568,8 @@ def test_a_book_read_as_written_is_prepared_alike_with_its_text_as_it_is(pipelin
     published = reader_chapters(pipeline.repo / "books" / READER_BOOK / "book.md")
     shown = [body.strip().split("\n\n") for _, body in published]
     assert shown == source[: len(shown)] and "{조용히}" in shown[0][0]
-    info = json.loads((pipeline.repo / "books" / READER_BOOK / "rewrite.json").read_text())
-    assert all(section["quiz"] for section in info["sections"])  # its quiz, as any section's
+    for chapter in range(7):  # its chapters have their quizzes, as a retold book's
+        assert load_chapter_quiz(pipeline.source.parent, chapter)["questions"]
 
 
 def test_a_section_read_as_written_is_published_only_as_its_source():
@@ -931,3 +952,89 @@ def test_a_work_being_started_is_at_work_until_it_holds_its_lock(pipeline, monke
     locks.mark_starting(pipeline.repo, BOOK, RETELLING, ["s2"])
     monkeypatch.setattr(locks, "STARTING_SECONDS", 0.0)  # one that never got there
     assert locks.at_work(pipeline.repo, BOOK, RETELLING) is None
+
+
+# --- the quizzes of the chapters ---
+
+
+def quiz_work(items: list[str]) -> list[str]:
+    return [item for item in items if item.split()[1] == CHAPTER_QUIZ]
+
+
+def test_every_chapter_has_its_quiz_before_its_last_section_is_published(pipeline, monkeypatch):
+    retell, seen = pipeline._retell, []
+
+    def watched(arguments, chosen):
+        for chapter in chosen:  # a section to a chapter: each is its chapter's last
+            seen.append(chapter_quiz_path(pipeline.source.parent, chapter).is_file())
+        retell(arguments, chosen)
+
+    monkeypatch.setattr(pipeline, "_retell", watched)
+    pipeline.check()
+    assert pipeline.ready() == 7 and seen and all(seen)
+    lines = read_jsonl(ledger_path(pipeline.repo, BOOK))
+    booked = {line["label"].split("/")[0] for line in lines if line["part"] == CHAPTER_QUIZ}
+    assert booked == {f"ch{chapter:02d}-quiz" for chapter in range(8)}
+    assert spending(pipeline.repo, BOOK, [], None).of(CHAPTER_QUIZ, 3) > 0
+
+
+def test_the_quizzes_missing_of_an_already_prepared_book_are_made_and_nothing_is_retold(
+    pipeline,
+):
+    """As after an update from a code that made a quiz with each section: the sections are
+    published, the reader is in the middle of them, and no chapter has a quiz."""
+    pipeline.check()
+    pipeline.page_view(3)
+    assert pipeline.ready() == 11
+    shutil.rmtree(pipeline.source.parent / "chapter_quizzes")
+    text = (pipeline.repo / "books" / READER_BOOK / "book.md").read_bytes()
+    pipeline.preparer.started(pipeline.last_shown())  # the server starts
+    done = pipeline.run()
+    assert done and quiz_work(done) == done  # quizzes alone
+    quizzes = sorted((pipeline.source.parent / "chapter_quizzes").iterdir())
+    # from the chapter being read to the last one within depth; the finished ones get none
+    assert [path.name for path in quizzes] == [f"ch{chapter:02d}.json" for chapter in range(3, 12)]
+    assert (pipeline.repo / "books" / READER_BOOK / "book.md").read_bytes() == text
+    assert pipeline.check() == []  # once
+
+
+def test_a_quiz_is_not_made_again_when_its_roles_change(pipeline):
+    pipeline.check()
+    settings = {f"{role}.model": "claude-opus-5-5" for role in QUIZ_ROLES}
+    path = pipeline.repo / "reader" / "step_settings.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    assert pipeline.check() == []
+
+
+def test_a_quiz_that_reaches_its_ceiling_stops_loudly_and_the_reading_goes_on(
+    pipeline, monkeypatch
+):
+    """Each call is checked against the quiz's own ceiling before it is sent."""
+    from dataclasses import replace
+
+    from leveler.app import preparer as preparer_module
+    from leveler.preparation.settings import PreparationSettings
+
+    asked = []
+    usual = PreparationSettings()
+    small = replace(usual, ceilings_usd={**usual.ceilings_usd, CHAPTER_QUIZ: 0.002})
+    for module in (work, preparer_module):
+        monkeypatch.setattr(module, "preparation_settings", lambda: small)
+
+    def model(system, messages):
+        asked.append(system)
+        reply = _model(system, messages)
+        return Completion(reply, DEFAULT_ROLES["quiz_writer"].model, "end_turn", usage)
+
+    usage = {"input_tokens": 1000, "output_tokens": 2000}  # $0.0011 a call
+    monkeypatch.setattr(roles, "make_provider", lambda name, m, **o: FakeProvider(m, fn=model))
+    pipeline.check()
+    written = [system for system in asked if system.startswith(QUIZ_SYSTEM[:40])]
+    assert len(written) == 8 and ANSWER_BLIND_SYSTEM not in asked  # no call after the first
+    status = pipeline.status()
+    assert {state.state for state in status.chapter_states[CHAPTER_QUIZ][:8]} == {STOPPED}
+    assert pipeline.ready() == 7  # the last sections are not held by it
+    told = pipeline.trouble()
+    assert any(f"ceilings_usd[{CHAPTER_QUIZ!r}]" in message for message in told)
+    assert pipeline.check(page_view=True) == []  # not tried again by itself

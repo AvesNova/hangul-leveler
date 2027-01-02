@@ -73,7 +73,7 @@ def format_status(status: BookStatus) -> str:
     for part, states in status.counts().items():
         unit = "chapters" if part in CHAPTER_PARTS else "sections"
         counted = ", ".join(f"{state} {count}" for state, count in states.items()) or "none"
-        lines.append(f"  {part:<10} {unit:<9} {counted}")
+        lines.append(f"  {part:<12} {unit:<9} {counted}")
     without_model = sum(
         section.parts[RECORD].reason is not None
         and section.parts[RECORD].state == DONE

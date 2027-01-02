@@ -16,10 +16,11 @@ import pytest
 from leveler.cli import main
 from leveler.preparation import work
 from leveler.preparation.ledger import ledger_path, read_ledger
-from leveler.preparation.parts import QUESTIONS
+from leveler.preparation.parts import CHAPTER_QUIZ, QUESTIONS
 from leveler.preparation.settings import PreparationSettings
 from leveler.preparation.work import start_process
 from leveler.rewrite import roles
+from leveler.rewrite.chapter_quiz import QUIZZES_DIR
 from leveler.rewrite.prepared import PREPARED_DIR, load_preparation, store_preparation
 from leveler.rewrite.prompts import ANSWER_FROM_TEXT_SYSTEM, PLAN_REWRITER_SYSTEM
 from leveler.rewrite.providers import Completion, FakeProvider
@@ -97,6 +98,7 @@ def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(
             asked.append((system, json.dumps(messages, ensure_ascii=False)))
             retold = any(s.startswith(PLAN_REWRITER_SYSTEM[:40]) for s, _ in asked)
             checking = system.startswith(ANSWER_FROM_TEXT_SYSTEM[:40])
+            checking = checking and "Did 민지" in asked[-1][1]  # not the filter of a quiz
             if crash and checking and not retold and not crashed:
                 crashed.append(asked[-1])  # asked for, never answered
                 raise RuntimeError("the process was stopped")
@@ -119,9 +121,11 @@ def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(
                 main(["prepare", "retry", BOOK, "--private-repo", str(pipeline.repo)])
                 pipeline.check()  # started again: every reply of the first process is reused
             assert pipeline.ready() == 7  # no piece stopped at its ceiling
+            quizzes = pipeline.source.parent / QUIZZES_DIR
             prepared = {
                 path.name: json.loads(path.read_text())
-                for path in (pipeline.run_dir / PREPARED_DIR).iterdir()
+                for directory in (pipeline.run_dir / PREPARED_DIR, quizzes)
+                for path in directory.iterdir()
             }
             ledger = read_ledger(ledger_path(pipeline.repo, BOOK))
         return Counter(asked), crashed, prepared, ledger
@@ -131,9 +135,13 @@ def test_a_piece_stopped_midway_and_started_again_pays_for_nothing_twice(
     # costliest section's questions cost, and room for one more call (the ceiling's check)
     sections = Counter()
     for line in whole_ledger:
-        assert line["part"] == QUESTIONS
+        assert line["part"] in (QUESTIONS, CHAPTER_QUIZ)
+        if line["part"] == CHAPTER_QUIZ:
+            continue
         sections[line["label"].split("/")[0]] += line["cost_usd"]
-    tight = max(sections.values()) + max(line["cost_usd"] for line in whole_ledger)
+    tight = max(sections.values()) + max(
+        line["cost_usd"] for line in whole_ledger if line["part"] == QUESTIONS
+    )
     assert tight < PreparationSettings().ceilings_usd[QUESTIONS]
     again, crashed, prepared, ledger = prepare(tmp_path / "stopped", True, tight)
     # the two processes together asked what one uninterrupted preparation asks, made the same

@@ -1,7 +1,7 @@
 import { reloadIfOutOfDate } from "/static/app_version.js";
 import { postEvents } from "/static/reader_events.js";
 import { base, stateKey } from "/static/reader_mode.js";
-import { leaveSectionQuiz, openQuiz, quizOpen, quizPending } from "/static/reader_quiz.js";
+import { endPending, leaveQuiz, openQuiz, quizOpen } from "/static/reader_quiz.js";
 import { passageFlags, sendFlags } from "/static/passage_flag.js";
 import { storeChapter, storedChapter } from "/static/reader_store.js";
 import { syncButton } from "/static/sync.js";
@@ -20,9 +20,11 @@ const readBefore = element("read-before"); // "Have you read … before?", asked
 const visit = crypto.randomUUID();
 const cache = new Map(); // section -> the request for it, made during this visit
 const fetched = new Map(); // section -> its content, once a request of this visit has answered
+const askedEnds = new Map(); // section -> the chapter's end this visit asked about, and its version
 const NEXT_RETRY_MS = 20000;
+const NEWEST_END_MS = 2000; // how long a page turn waits for the newest copy of a chapter's end
 let nextRetry;
-let endingSection = false; // between the last page turn and the quiz it opens
+let endingSection = false; // between the last page turn and what it opens
 const queueKey = stateKey("events");
 const resumeKey = (book) => stateKey(`${book}:resume`);
 
@@ -138,6 +140,20 @@ function record(kind, fields = {}) {
 
 const sectionKey = (book, chapter) => `${base}:${book}:${chapter}`;
 
+// The server may have sent `content` before it had the answers this visit gave at its chapter's
+// end: they stand. While the questions are on the screen the end being asked stays the one in use.
+function keepAnswersGiven(key, content) {
+  const asked = askedEnds.get(key);
+  if (!asked || !content.chapter_end || asked.version !== content.version) return;
+  const { end } = asked, newest = content.chapter_end;
+  if (quizOpen() && sectionKey(data.book, data.chapter) === key) {
+    content.chapter_end = end;
+    return;
+  }
+  newest.rated ||= end.rated;
+  if (newest.quiz === end.quiz) newest.answered = { ...newest.answered, ...end.answered };
+}
+
 // Asks the server for a section. Its answer replaces what this visit and this device hold of
 // the section; while it is on its way, and if it fails, the earlier copy stays in use.
 function fetchChapter(book, chapter) {
@@ -145,6 +161,10 @@ function fetchChapter(book, chapter) {
   const request = fetch(`${base}/books/${book}/chapters/${chapter}`).then((response) => {
     if (!response.ok) throw new Error("Chapter unavailable");
     return response.json();
+  }).then((content) => {
+    if (content.chapter_end === undefined) throw new Error("A section without chapter_end");
+    keepAnswersGiven(key, content);
+    return content;
   });
   request.then((content) => {
     // A section written while this page was open is in the list from now on.
@@ -188,8 +208,19 @@ function useFresh(shown, fresh) {
   if (fresh.version !== shown.version) {
     void openChapter(fresh.book, fresh.chapter); // the section was written again since
   } else {
-    shown.quiz = fresh.quiz; // answers given on another device are not asked for again
+    shown.chapter_end = fresh.chapter_end; // answers given on another device are not asked again
   }
+}
+
+// A chapter's quiz may have been made while its last section was read: a chapter's end without
+// questions is asked for once more, and the copy in hand stands when no answer comes in time.
+async function newestChapterEnd(section) {
+  if (section.chapter_end === null || section.chapter_end.questions.length) return;
+  const limit = new Promise((resolve) => { setTimeout(resolve, NEWEST_END_MS); });
+  const fresh = await Promise.race([
+    fetchChapter(section.book, section.chapter).catch(() => {}), limit,
+  ]);
+  if (fresh?.version === section.version) section.chapter_end = fresh.chapter_end;
 }
 
 // A section's content for showing now: what this visit fetched, else the copy kept on this
@@ -529,8 +560,8 @@ function turn(direction) {
         closeGloss();
       }
     };
-    // The end of a section, going forward: "How was it?" and the comprehension quiz (while
-    // unanswered), then the next section.
+    // The end of a section, going forward: the next section. Where a chapter ends with it, "How
+    // was it?" and the chapter's comprehension quiz come first (while unanswered).
     if (direction > 0) {
       closeGloss();
       keepNextReady(); // again while the quiz is answered: the newest copy of what comes next
@@ -539,10 +570,14 @@ function turn(direction) {
       // scripts; the reader comes back to this page and turns it again.
       // (The events still to send are kept in this browser, so a reload loses none.)
       endingSection = true;
-      void reloadIfOutOfDate().then(() => {
+      void reloadIfOutOfDate().then(() => newestChapterEnd(section)).then(() => {
         endingSection = false;
         if (!readBefore.hidden) return; // another book was chosen meanwhile
-        if (quizPending(section.quiz)) {
+        if (endPending(section.chapter_end)) {
+          askedEnds.set(
+            sectionKey(section.book, section.chapter),
+            { version: section.version, end: section.chapter_end },
+          );
           openQuiz(section, () => {
             syncReadingClock();
             go();
@@ -706,11 +741,11 @@ element("close-gloss").addEventListener("click", () => closeGloss(true));
 element("open-reader-menu").addEventListener("click", () => {
   closeGloss();
   flags.cancel();
-  const sectionQuizOpen = quizOpen();
-  element("stop-quiz").hidden = !sectionQuizOpen;
+  const openNow = quizOpen();
+  element("stop-quiz").hidden = !openNow;
   // Sync ends in a reload, which would drop an open quiz (as an app update never reloads over
   // it); with nothing open the reader comes back to this page.
-  element("sync").hidden = sectionQuizOpen;
+  element("sync").hidden = openNow;
   menu.showModal();
   syncReadingClock();
 });
@@ -723,7 +758,7 @@ syncButton(element("sync"), (text) => {
 // Later, in the quiz: the reading goes on and the questions not yet answered stay unasked.
 element("stop-quiz").addEventListener("click", () => {
   menu.close();
-  leaveSectionQuiz();
+  leaveQuiz();
 });
 menu.addEventListener("click", (event) => {
   const button = event.target.closest("[data-chapter]");
@@ -909,7 +944,7 @@ void sendFlags();
 let askedAbout; // the book the question is about, while it is shown
 
 function askReadBefore(book) {
-  leaveSectionQuiz();
+  leaveQuiz();
   opening += 1; // a section still on its way is not opened under the question
   loading = false;
   closeGloss();

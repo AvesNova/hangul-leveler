@@ -236,21 +236,21 @@ main:has(.reader) {
 }
 .reader-chapters button:hover, .reader-chapters button[aria-current] { background: var(--reader-mark); }
 
-/* The comprehension quiz after a rewritten section, over the page. The whole step fits one
+/* The questions at a chapter's end, over the page. The whole step fits one
    screen without scrolling: progress and question on top, the options in the middle (the only
    part that scrolls, if the text is unusually long), and a bottom bar that is always there.
    The Next button and the misclick link are hidden with visibility, so they keep their space
    and nothing jumps when an answer is given. Heights follow the panel, which is as tall as the
    reader (svh, see the top of this file). */
-.section-quiz { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden;
+.chapter-quiz { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden;
   padding: 0.6rem 0.9rem 0.5rem; background: var(--paper, #fff);
   display: flex; flex-direction: column; gap: 0.45rem; }
-.section-quiz[hidden] { display: none; }
-.section-quiz .progress { padding-top: 0; font-size: 0.8rem; }
+.chapter-quiz[hidden] { display: none; }
+.chapter-quiz .progress { padding-top: 0; font-size: 0.8rem; }
 .quiz-question { flex: none; font-size: 1rem; line-height: 1.35; font-weight: 600; margin: 0; }
-.section-quiz .choices { display: grid; grid-auto-rows: max-content; flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start;
+.chapter-quiz .choices { display: grid; grid-auto-rows: max-content; flex: 1 1 auto; min-height: 0; overflow-y: auto; align-content: start;
   gap: 0.35rem; overscroll-behavior: contain; }
-.section-quiz .choices .choice { min-height: 2.5rem; padding: 0.3rem 0.7rem; text-align: left;
+.chapter-quiz .choices .choice { min-height: 2.5rem; padding: 0.3rem 0.7rem; text-align: left;
   font-size: 0.9rem; line-height: 1.3; }
 .choice.right { border-color: var(--know); background: var(--know); color: var(--on-answer); }
 .choice.wrong { border-color: var(--new); background: var(--new); color: var(--on-answer); }

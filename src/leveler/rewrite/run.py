@@ -3,13 +3,14 @@ rewritten book the reader shows.
 
   <private repo>/rewrites/<book>/<run id>/
       calls/           every model call (roles.py), a file per section; prompts/ the system prompts
-      sections.jsonl   one record per finished section: questions, attempts, the chosen one
-                       (`quiz_written`: the quiz the filters saw, after the option repair;
-                       `quiz_written_before_option_repair`: as the writer first wrote it)
-                       and what made it (`made_by`, made_by.py)
+      sections.jsonl   one record per finished section: fact checks, attempts, the chosen one
+                       and what made it (`made_by`, made_by.py). The records of data format 20
+                       and before also hold a quiz of the section (`quiz`, `quiz_...`), kept
+                       and not read: a quiz is of a chapter (chapter_quiz.py)
   <private repo>/books/<book>-rewrite/
       book.md          the run's finished sections in book order, one chapter each
-      rewrite.json     source book, run, and each section's id, title, level, lost facts and quiz
+      rewrite.json     source book, run, and each section's id, title, level, lost facts and
+                       whether it is the last of its source chapter (`ends_chapter`)
 
 A rerun with the same run directory skips the sections already in sections.jsonl, so an
 interrupted run resumes. Every file here is written through `leveler.stored`, so a writer
@@ -66,22 +67,6 @@ def section_record(result: SectionResult, made_by: MadeBy, cost: float) -> dict:
             {**g.to_json(), **({} if audit is None else {"audit": audit.to_json()})}
             for g, audit in zip(result.facts_written, result.fact_audits, strict=True)
         ],
-        "quiz_written": [f.to_json() for f in result.quiz_written.questions],
-        "quiz_written_before_option_repair": [
-            q.to_json() for q in result.quiz_option_repair.written
-        ],
-        "quiz_option_repair": {
-            "flagged": result.quiz_option_repair.flagged,
-            "replaced": result.quiz_option_repair.replaced,
-        },
-        "quiz_names": result.quiz_names,
-        "quiz_filter": {
-            **result.quiz_written.counts(),
-            **result.quiz_option_repair.counts(),
-            "masks": result.quiz_written.masks,
-        },
-        "quiz": [g.question.to_json() for g in result.quiz_answers],
-        "quiz_model_answers": [g.answered for g in result.quiz_answers],
         "attempts": [a.summary(made_by.budget, result.source) for a in result.attempts],
         "chosen": result.chosen,
         "level": result.level,
@@ -158,7 +143,9 @@ def write_book(books_dir: Path, source_slug: str, run_dir: Path, records: list[d
                 "title": r["title"],
                 "level": r["level"],
                 "lost_facts": r["lost_facts"],
-                "quiz": r["quiz"],
+                # It stays so: when a chapter is cut again, only the text after its finished
+                # sections is, and after this one there is none.
+                "ends_chapter": r["number"] == r["count"],
             }
             for r in records
         ],
@@ -239,7 +226,7 @@ def rewrite_sections(
         preparation = (
             None
             if prepared_dir is None
-            else load_preparation(prepared_dir, section, fingerprint(calls.roles, context.names))
+            else load_preparation(prepared_dir, section, fingerprint(calls.roles))
         )
         progress(f"{section.id} ({section.title}): {section.eojeol} eojeol ...")
         result = rewrite_section(
@@ -266,7 +253,6 @@ def rewrite_sections(
             f"{len(final.problems)} budget problems ({final.kind}), "
             f"{final.failed_facts} lost facts, "
             f"attempt {result.chosen + 1} of {len(result.attempts)}, "
-            f"quiz {sum(g.correct for g in result.quiz_answers)}/{len(result.quiz_answers)}, "
             f"${record['cost_usd']:.2f} (run ${calls.budget.spent:.2f}){calls.reuse_note()}"
         )
         on_finished(_finished(sections, done))

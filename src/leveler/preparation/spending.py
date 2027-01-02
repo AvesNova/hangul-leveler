@@ -4,11 +4,11 @@ reader in a window of time over all their books (`reader_spending`). The ceiling
 with these (states.py, decide.py).
 
 The pieces a ledger line is counted for: a section id (questions, retelling, ambiguity, record),
-a source chapter (breaks), or for the term list the step of its run (`<run id>/step-N`): the
-list is extended a step at a time, and a step that stopped is asked again in the same run, so
-its tries add up whichever chapter the reader is at. A term list's recall calls count for the
-book only, and a possibly paid failure of the list counts for the step it failed in (its
-`step`).
+a source chapter (breaks, chapter quiz), or for the term list the step of its run
+(`<run id>/step-N`): the list is extended a step at a time, and a step that stopped is asked again
+in the same run, so its tries add up whichever chapter the reader is at. A term list's recall
+calls count for the book only, and a possibly paid failure of the list counts for the step it
+failed in (its `step`).
 
 What a piece's work may spend (`Spending.room`) is its ceiling less its possibly paid charges
 only: its ledger lines have stored replies, which the work replays at their recorded cost
@@ -33,12 +33,14 @@ from leveler.preparation.outcomes import FAILED, piece_of, read_outcomes
 from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
+    CHAPTER_QUIZ,
     EXPERIMENT,
     QUESTIONS,
     RECORD,
     RETELLING,
     TERM_LIST,
 )
+from leveler.rewrite.chapter_quiz import chapter_of_label
 from leveler.rewrite.meanings import GRAMMAR, WORDS
 from leveler.rewrite.paid import CALLS_DIRECTORY
 
@@ -53,6 +55,8 @@ def ledger_piece(line: dict, section_ids: list[str]) -> str | int | None:
     part, label = line["part"], line["label"]
     if part in (RETELLING, QUESTIONS, AMBIGUITY):
         return label.split("/")[0]
+    if part == CHAPTER_QUIZ:
+        return chapter_of_label(label)
     if part in (RECORD, BREAKS):
         match = (_RECORD_LABEL if part == RECORD else _BREAKS_LABEL).match(label)
         if match is None:

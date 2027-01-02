@@ -105,8 +105,9 @@ recall from the day its memory began. On the days before, it counts one chance, 
 fitted last gives it on the evidence up to and with the answer or lookup that began the memory. A
 word without a memory counts its chance now on every day.
 
-Between two sections of a book the reader asks "How was it?" (ease and enjoyment) and then the
-comprehension quiz. Flashcards have a page of their own (`/study`, "Study blocks" below).
+At the end of a chapter of a book the reader asks "How was it?" (ease and enjoyment) and then the
+chapter's comprehension quiz; between its sections the reading just goes on. Flashcards have a page
+of their own (`/study`, "Study blocks" below).
 
 Every item, here and in the vocabulary quiz, is the same one or two screens:
 
@@ -459,7 +460,8 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   section has cost `--section-cost` (default 0.30) no further pass starts and the text it has
   is the retelling, so `--max-cost` is only the emergency stop.
 - **Models:** every model call belongs to a role. The loop's roles are `rewriter`, `editor`,
-  `fact_writer`, `fact_auditor`, `quiz_writer`, `quiz_filter`, `checker` and `answerer`;
+  `fact_writer`, `fact_auditor` and `checker`; the quiz of a chapter, which the preparation makes, has
+  `quiz_writer` and `quiz_filter`;
   `breaks` has the role `segmenter`, `meanings` has `glosser`, `ambiguity` has `ambiguity`, and
   `books glossary run` has `terms` and `recall`; `study translate-phrases` has
   `phrase_translator`. Every role's default is in one table,
@@ -493,7 +495,7 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   Work can be stopped at any moment (a crash, a kill, a reboot, a power cut) and costs nothing
   twice. Files are written whole or appended in one piece (`src/leveler/stored.py`; half a line
   left at the end of a log is set aside in `<log>.incomplete`). Every call's record in
-  `calls/<section>.jsonl` carries a digest of its request, and work started again answers the same
+  `calls/<section>.jsonl` (of a chapter's quiz, `calls/chNN-quiz.jsonl`) carries a digest of its request, and work started again answers the same
   request from the log instead of the model, so it goes on from the call the other one stopped
   at; each batch submitted is noted in `batches.jsonl`, and a batch a stopped process was still
   waiting for is collected by the next (`src/leveler/rewrite/paid.py`). A reused reply counts
@@ -501,7 +503,7 @@ leveler rewrite pairs --compare LABEL=RUN_DIR LABEL=RUN_DIR COUNT   # add pairs 
   Calls logged there carry `"batch": true` when a batch served them. A batch takes about
   70 to 100 seconds whatever its size and batches submitted together take no longer than one, so
   calls that do not depend on each other go out together from threads (each its own one-request
-  batch): a section's fact chain and quiz chain (and the quiz's closed-book and open-book answers), the chunk calls of a chapter's meanings, and its word and grammar meanings
+  batch): the closed-book and open-book answers of a chapter's quiz, the chunk calls of a chapter's meanings, and its word and grammar meanings
   (`rewrite meanings`; the passage carries no cache marker there, as no call could read another's
   cache), and the fact check of each attempt, which runs while the next `ease` is written.
 - **Output:** a run is a directory `rewrites/<book>/<timestamp>/` in the private repository, with

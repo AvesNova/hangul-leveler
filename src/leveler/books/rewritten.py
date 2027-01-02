@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 REWRITE_FILE = "rewrite.json"
@@ -73,16 +74,30 @@ def run_directory(private_repo: Path, source_slug: str, named: str) -> Path:
     return Path(named) if Path(named).is_absolute() and not here.is_dir() else here
 
 
-def section_quiz(book_path: Path, chapter: int) -> dict | None:
-    """The held-out quiz of chapter `chapter` of a rewritten book: {"section": id,
-    "questions": [{question, options, answer, paragraphs}]}, or None (not rewritten, no quiz)."""
+@dataclass(frozen=True)
+class ChapterEnding:
+    """The last section of a source chapter."""
+
+    source_chapter: int
+    section_id: str
+
+
+def chapter_ending(book_path: Path, number: int) -> ChapterEnding | None:
+    """The source chapter that ends with section `number` of the rewritten book at `book_path`;
+    None for any other section, and for a book that is not rewritten."""
     info = book_path.parent / REWRITE_FILE
     if not info.is_file():
         return None
     sections = json.loads(info.read_text(encoding="utf-8"))["sections"]
-    if not 0 <= chapter < len(sections) or not sections[chapter].get("quiz"):
+    if not 0 <= number < len(sections) or not sections[number]["ends_chapter"]:
         return None
-    return {"section": sections[chapter]["id"], "questions": sections[chapter]["quiz"]}
+    section = sections[number]["id"]
+    return ChapterEnding(source_chapter_of(section), section)
+
+
+def source_chapter_of(section: str) -> int:
+    """The source chapter a section was cut from, read from its id (`ch03-s02-...` is 3)."""
+    return int(re.match(r"ch(\d+)-", section).group(1))
 
 
 def section_source_chapter(book_path: Path, chapter: int) -> int | None:
@@ -92,4 +107,4 @@ def section_source_chapter(book_path: Path, chapter: int) -> int | None:
     if not info.is_file():
         return None
     sections = json.loads(info.read_text(encoding="utf-8"))["sections"]
-    return int(re.match(r"ch(\d+)-", sections[chapter]["id"]).group(1))
+    return source_chapter_of(sections[chapter]["id"])

@@ -12,7 +12,8 @@
                          runs, or the probe of the provider it waits for failed; the reason is
                          shown
     skipped              by design: the ambiguity answers of a book with no term list, the
-                         chapters before the one the reading began at
+                         chapters before the one the reading began at, the quiz of a chapter
+                         the reader finished without one
     waiting              a prerequisite is not done, or the reader was not asked yet whether they
                          had read the book before (the retelling), or the reader's or the book's
                          ceiling is reached, or what they leave is less than the piece's ceiling
@@ -27,9 +28,12 @@ Where each part's "done" comes from:
                 (`BookStatus.term_list_replacing`), and the sections prepared with it keep
                 what they have
     breaks      `books/<book>/breaks/chNN.json` holds ratings of the chapter's present paragraphs
+    chapter_quiz  `books/<book>/chapter_quizzes/chNN.json` holds the quiz of the chapter's present
+                text (with whatever settings it was made); skipped for a chapter the reader
+                finished without one
     questions   `rewrites/<book>/reading/prepared/<section id>.json` made with the present
-                fingerprint (rewrite/prepared.py), or the section is published (its facts and
-                quiz are in its record)
+                fingerprint (rewrite/prepared.py), or the section is published (its facts are in
+                its record)
     retelling   the section is in the published rewritten book (`rewrite.json`)
     ambiguity   a record of the section in the rewritten book's `glossary/ambiguity.jsonl`, made
                 with the active list, or the section's per-word record (made after the answers)
@@ -55,7 +59,6 @@ app and the status).
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -70,9 +73,14 @@ from leveler.books.glossary.store import (
     list_of_another_text,
 )
 from leveler.books.read_before import READ_BEFORE_FILE, BooksReadBefore, NotAnswered
-from leveler.books.rewritten import REWRITE_FILE, rewrite_source, rewritten_slug, run_directory
+from leveler.books.rewritten import (
+    REWRITE_FILE,
+    rewrite_source,
+    rewritten_slug,
+    run_directory,
+    source_chapter_of,
+)
 from leveler.books.word_record import load_record
-from leveler.paths import DATA_DIR
 from leveler.preparation.books import RETOLD, read_choice
 from leveler.preparation.locks import at_work
 from leveler.preparation.outcomes import (
@@ -88,6 +96,7 @@ from leveler.preparation.parts import (
     AMBIGUITY,
     BREAKS,
     CHAPTER_PARTS,
+    CHAPTER_QUIZ,
     PARTS,
     PREREQUISITES,
     QUESTIONS,
@@ -119,6 +128,7 @@ STOPPED = "stopped"
 SKIPPED = "skipped"
 STATES = (DONE, RUNNING, FAILED_STATE, WAITING_FOR_NETWORK, STOPPED, SKIPPED, WAITING, NOT_STARTED)
 NO_TEXT = "the chapter has no text to read: it makes no section"
+PASSED = "the reader finished the chapter before it had a quiz"
 FINISHED = (DONE, SKIPPED)  # a prerequisite in one of these lets the part after it go on
 
 # When a failed piece is tried again
@@ -223,6 +233,11 @@ class BookStatus:
                 break
             count += 1
         return count
+
+    def last_section(self, chapter: int) -> int | None:
+        """The place in the reader's book of the last section of source `chapter`; None for a
+        chapter with no row."""
+        return max((s.number for s in self.sections if s.source_chapter == chapter), default=None)
 
     @property
     def published_sections(self) -> int:
@@ -394,13 +409,11 @@ def book_status(
     book: str,
     settings: PreparationSettings | None = None,
     *,
-    lexicon: Path = DATA_DIR / "lexicon.csv",
     moment: datetime | None = None,
     holding: str | None = None,
 ) -> BookStatus:
     """The state of every part of `book` (a source book or its rewritten copy) for its reader.
-    `holding`: a part whose lock the caller holds, whose pieces are judged as if not running.
-    `lexicon`: the writer's, which the names of a chapter depend on."""
+    `holding`: a part whose lock the caller holds, whose pieces are judged as if not running."""
     settings = settings or preparation_settings()
     moment = moment or datetime.now(UTC)
     source = source_book_of(private_repo, book)
@@ -454,7 +467,6 @@ def book_status(
         context,
         private_repo,
         replacing is None,
-        lexicon,
     )
     if status.sections:  # the reading began at the chapter of its first section
         began = min(section.source_chapter for section in status.sections)
@@ -616,6 +628,8 @@ def _ceiling_uses(status: BookStatus, context: _Context) -> list[CeilingUse]:
 def _chapter_states(
     source_path: Path, through: int | None, context: _Context
 ) -> dict[str, list[PartState]]:
+    """The states of the term list and the breaks of every chapter (those of the quizzes need the
+    sections: `_quiz_states`)."""
     from leveler.rewrite.breaks import has_ratings
     from leveler.rewrite.sections import book_chapters
 
@@ -628,6 +642,45 @@ def _chapter_states(
                 states[part].append(PartState(SKIPPED, NO_TEXT))
             else:
                 states[part].append(context.state(part, index, done, []))
+    return states
+
+
+def _quiz_states(
+    status: BookStatus,
+    source_path: Path,
+    section_ids: list[str],
+    last_sections: dict[int, int],
+    context: _Context,
+    private_repo: Path,
+) -> list[PartState]:
+    """The state of the quiz of every source chapter. `section_ids`: the sections published and
+    planned, in order; `last_sections`: source chapter -> the place of its last one."""
+    from leveler.rewrite.ahead import asked_by_section, sections_shown
+    from leveler.rewrite.chapter_quiz import has_chapter_quiz
+    from leveler.rewrite.sections import book_chapters
+
+    shown = sections_shown(private_repo / "reader" / "events.jsonl", status.reader_book)
+    asked = asked_by_section(private_repo / "reader")
+
+    def finished(chapter: int) -> bool:
+        """Whether the reader went on after the chapter's last section, or was asked that
+        section's own quiz or rating, as until data format 20."""
+        last = last_sections.get(chapter)
+        return last is not None and (
+            (last in shown and max(shown) > last)
+            or (status.reader_book, section_ids[last]) in asked
+        )
+
+    states = []
+    for index, chapter in enumerate(book_chapters(source_path)):
+        done = has_chapter_quiz(source_path.parent, index, chapter.paragraphs)
+        needs = [status.chapter_states[part][index] for part in (TERM_LIST, BREAKS)]
+        state = context.state(CHAPTER_QUIZ, index, done, needs)
+        if not done and not chapter.paragraphs:
+            state = PartState(SKIPPED, NO_TEXT)
+        elif state.state not in (DONE, RUNNING) and finished(index):
+            state = PartState(SKIPPED, PASSED)
+        states.append(state)
     return states
 
 
@@ -683,11 +736,10 @@ def _retold_sections(
     context: _Context,
     private_repo: Path,
     list_usable: bool,
-    lexicon: Path,
 ) -> None:
     """The rows of the book's sections. `list_usable`: the active list is of the present text;
-    when it is not, nothing made with it counts for new work (answers, prepared questions), so
-    the pieces that read it wait for the list's replacement."""
+    when it is not, no answer made with it counts for new work, and the pieces that read it wait
+    for the list's replacement."""
     ids = [section["id"] for section in published["sections"]]
     answers = BooksReadBefore(private_repo / "reader" / READ_BEFORE_FILE)
     unanswered = str(NotAnswered(status.book)) if answers.answer(status.book) is None else None
@@ -706,22 +758,26 @@ def _retold_sections(
     planned = [
         section.id for section in planned_sections(source_path, published) if section.id not in ids
     ]
-    prepared = (
-        _prepared(source_path, private_repo / "rewrites" / status.book, planned, lexicon)
-        if list_usable
-        else set()
+    prepared = _prepared(source_path, private_repo / "rewrites" / status.book, planned)
+    last_sections = {source_chapter_of(row): number for number, row in enumerate([*ids, *planned])}
+    status.chapter_states[CHAPTER_QUIZ] = _quiz_states(
+        status, source_path, [*ids, *planned], last_sections, context, private_repo
     )
     for number, section_id in enumerate([*ids, *planned]):
         is_published = number < len(ids)
-        chapter = int(re.match(r"ch(\d+)-", section_id).group(1))
-        parts = {part: _chapter_part(status, part, chapter) for part in (TERM_LIST, BREAKS)}
+        chapter = source_chapter_of(section_id)
+        parts = {part: _chapter_part(status, part, chapter) for part in CHAPTER_PARTS}
+        before_questions = [parts[TERM_LIST], parts[BREAKS]]
         parts[QUESTIONS] = context.state(
-            QUESTIONS, section_id, is_published or section_id in prepared, [*parts.values()]
+            QUESTIONS, section_id, is_published or section_id in prepared, before_questions
         )
         before = status.sections[-1].parts[RETELLING] if status.sections else PartState(DONE)
-        parts[RETELLING] = context.state(
-            RETELLING, section_id, is_published, [*parts.values(), before]
-        )
+        prerequisites = [*before_questions, parts[QUESTIONS], before]
+        quiz = parts[CHAPTER_QUIZ]
+        # without a quiz that stopped: the reader is never kept from the text for it
+        if number == last_sections[chapter] and quiz.state != STOPPED:
+            prerequisites.append(quiz)
+        parts[RETELLING] = context.state(RETELLING, section_id, is_published, prerequisites)
         if unanswered and parts[RETELLING].state in (NOT_STARTED, FAILED_STATE):
             parts[RETELLING] = PartState(WAITING, unanswered)
             status.unanswered = unanswered
@@ -756,41 +812,19 @@ def _retold_sections(
         section.ready = all(section.parts[part].state in FINISHED for part in READER_NEEDS)
 
 
-def _prepared(source_path: Path, rewrites: Path, planned: list[str], lexicon: Path) -> set[str]:
+def _prepared(source_path: Path, rewrites: Path, planned: list[str]) -> set[str]:
     """The planned sections whose stored preparation was made with the fingerprint the writer
     has now (a file of an older one is not used by the writer)."""
-    from leveler.books.glossary.reader import ChapterBeyondList, GlossaryRun, names_up_to
     from leveler.rewrite.prepared import fingerprint
     from leveler.rewrite.step_settings import settings_for_book
 
-    # as the writer's (`Library.names`)
-    names = names_up_to(GlossaryRun.load(source_path), lambda: base_resolver(lexicon))
-    roles = settings_for_book(source_path).roles
-    current: dict[int, dict | None] = {}
+    current = fingerprint(settings_for_book(source_path).roles)
     done = set()
     for section_id in planned:
         path = rewrites / READING_RUN / PREPARED_DIR / f"{section_id}.json"
-        if not path.is_file():
-            continue
-        chapter = int(re.match(r"ch(\d+)-", section_id).group(1))
-        if chapter not in current:
-            try:
-                current[chapter] = fingerprint(roles, names(chapter))
-            except ChapterBeyondList:
-                current[chapter] = None
-        record = json.loads(path.read_text(encoding="utf-8"))
-        if current[chapter] is not None and record["fingerprint"] == current[chapter]:
+        if path.is_file() and json.loads(path.read_text("utf-8"))["fingerprint"] == current:
             done.add(section_id)
     return done
-
-
-def base_resolver(lexicon: Path):
-    """The reader's analyser and the lexicon, both shared by the whole process, with no names."""
-    from leveler.cli import load_lexicon
-    from leveler.text.analyser import READER_MODEL, shared_analyser
-    from leveler.text.resolver import Resolver
-
-    return Resolver(shared_analyser(READER_MODEL), load_lexicon(lexicon))
 
 
 def _prepared_sections(reading: str, reader_path: Path, published: int) -> int:

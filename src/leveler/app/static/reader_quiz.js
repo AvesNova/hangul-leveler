@@ -1,8 +1,8 @@
-// The comprehension quiz after a section of a rewritten book: one question at a time, five
-// options and "I don't know". Each answer is posted at once; the server grades and logs it and
+// The end of a chapter of the source book: "How was it?" (ease and enjoyment, 1 to 5), asked once,
+// then the chapter's comprehension quiz, if it has one: one question at a time, five options and
+// "I don't know". Each answer is posted at once; the server grades and logs it and
 // returns the key, so right and wrong are shown before the next question. A misclick can be
 // changed (the new answer replaces the old one in the log). Nothing is graded here.
-// Before the first question the reader is asked once "How was it?" (ease and enjoyment, 1 to 5).
 "use strict";
 
 import { base } from "/static/reader_mode.js";
@@ -18,18 +18,18 @@ export function quizOpen() {
 }
 
 // Leaves the open quiz for the reading; the reader's menu offers it while a quiz is open.
-export function leaveSectionQuiz() {
+export function leaveQuiz() {
   if (open) leave();
 }
 
-export function pendingQuestions(quiz) {
-  if (!quiz) return [];
-  return quiz.questions.map((_, number) => number).filter((n) => !(n in quiz.answered));
+function pendingQuestions(end) {
+  return end.questions.map((_, number) => number).filter((n) => !(n in end.answered));
 }
 
-// Whether the section's end still has something to ask: "How was it?" or a question.
-export function quizPending(quiz) {
-  return Boolean(quiz) && (!quiz.rated || pendingQuestions(quiz).length > 0);
+// Whether a section's end still has something to ask: "How was it?" or a question. `end` is the
+// section's `chapter_end`, null for a section that is not the last of its chapter.
+export function endPending(end) {
+  return end !== null && (!end.rated || pendingQuestions(end).length > 0);
 }
 
 function setText(id, text) {
@@ -41,15 +41,16 @@ function scrollOptionsToTop() {
   element("quiz-choices").scrollTop = 0;
 }
 
-// Shows the quiz of `content` (a chapter's data) over the page; `finished()` runs on Continue.
+// Asks what is pending at the chapter's end that section `content` is, over the page;
+// `finished()` runs when nothing is left to ask or to show.
 export function openQuiz(content, finished) {
-  const quiz = content.quiz;
-  const panel = element("section-quiz");
+  const end = content.chapter_end;
+  const panel = element("chapter-quiz");
   const choices = element("quiz-choices");
   const next = element("quiz-next");
   const misclick = element("quiz-misclick");
   const url = `${base}/books/${encodeURIComponent(content.book)}/chapters/${content.chapter}/quiz`;
-  const queue = pendingQuestions(quiz);
+  const queue = pendingQuestions(end);
   let position = 0;
   open = true;
   panel.hidden = false;
@@ -61,11 +62,11 @@ export function openQuiz(content, finished) {
   };
 
   const showResults = () => {
-    const answers = Object.values(quiz.answered);
+    const answers = Object.values(end.answered);
     const right = answers.filter((a) => a.choice === a.key).length;
     setText("quiz-position", "Done");
     element("quiz-bar").style.width = "100%";
-    setText("quiz-question", `You answered ${right} of ${quiz.questions.length} right.`);
+    setText("quiz-question", `You answered ${right} of ${end.questions.length} right.`);
     choices.replaceChildren();
     scrollOptionsToTop();
     setText("quiz-outcome", "");
@@ -81,7 +82,7 @@ export function openQuiz(content, finished) {
       return;
     }
     const number = queue[position];
-    const question = quiz.questions[number];
+    const question = end.questions[number];
     const shownAt = performance.now();
     let previous = null; // the answer a misclick fix replaces
     setText("quiz-position", `Question ${position + 1} of ${queue.length}`);
@@ -100,6 +101,7 @@ export function openQuiz(content, finished) {
       setText("quiz-outcome", "Saving…");
       const body = {
         id: crypto.randomUUID(),
+        quiz: end.quiz,
         question: number,
         choice,
         response_ms: Math.round(performance.now() - shownAt),
@@ -120,7 +122,7 @@ export function openQuiz(content, finished) {
         enable(true);
         return;
       }
-      quiz.answered[number] = { choice, key: result.key, id: result.id };
+      end.answered[number] = { choice, key: result.key, id: result.id };
       previous = result.id;
       for (const button of buttons) {
         const letter = button.dataset.letter || null;
@@ -159,9 +161,9 @@ export function openQuiz(content, finished) {
   };
 
   // "How was it?", asked once, before the questions (so the score cannot colour it): how easy
-  // the section was and how much the reader enjoyed it, each from 1 to 5, saved together.
+  // the chapter was and how much the reader enjoyed it, each from 1 to 5, saved together.
   const HOW_IT_WAS = [
-    ["ease", "How easy was this section?", ["Very hard", "Hard", "OK", "Easy", "Very easy"]],
+    ["ease", "How easy was this chapter?", ["Very hard", "Hard", "OK", "Easy", "Very easy"]],
     ["enjoyment", "How much did you enjoy it?",
       ["Not at all", "A little", "It was fine", "Liked it", "Loved it"]],
   ];
@@ -198,9 +200,9 @@ export function openQuiz(content, finished) {
           for (const other of buttons) other.disabled = false;
           return;
         }
-        quiz.rated = true;
+        end.rated = true;
         if (queue.length) ask();
-        else close(); // the questions were answered before: nothing more to show
+        else close(); // no quiz, or its questions were answered before: nothing more to show
       };
       return button;
     });
@@ -209,6 +211,6 @@ export function openQuiz(content, finished) {
   };
 
   leave = close;
-  if (quiz.rated) ask();
+  if (end.rated) ask();
   else askHowItWas();
 }

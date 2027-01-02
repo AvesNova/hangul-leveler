@@ -1,10 +1,10 @@
-"""Every prompt of the rewrite loop, and the JSON schemas of its structured replies.
+"""Every prompt of the rewrite loop and of the chapter quiz, and the JSON schemas of their replies.
 
-Roles (docs/SPEC.md, Rewriter): the fact writer and the quiz writer read the source section
-(the quiz writer also evens out the options of questions whose answer stands out by length);
+Roles (docs/SPEC.md, Rewriter): the fact writer reads the source section; the quiz writer reads
+the source chapter (and evens out the options of questions whose answer stands out by length);
 the quiz filters answer the quiz without the text (closed book) and with the source (open
 book); the rewriter writes the section and mends it; the checker answers the fact checks
-from the rewrite alone; the final answerer answers the quiz from the final rewrite.
+from the rewrite alone.
 
 Prompt order serves caching (loop.py): the system prompt is fixed per role for a run, and in
 the rewriter's messages what is shared by every section of a chapter (the book and its names)
@@ -380,23 +380,23 @@ FACTS_AUDIT_SCHEMA = {
 }
 
 QUIZ_SYSTEM = """\
-You write a multiple-choice comprehension quiz about one section of a Korean novel. An adult \
-learner answers it after reading a simplified rewrite of the section, to measure how well they \
+You write a multiple-choice comprehension quiz about one chapter of a Korean novel. An adult \
+learner answers it after reading a simplified rewrite of the chapter, to measure how well they \
 understood the story; it also checks that the rewrite kept the story.
 
 Write {count} questions in simple English, each with five options A to E and exactly one \
 correct. Ask about understanding, not single words. Most questions should ask about \
-specific things in this section that common sense cannot work out: who did or said what, what \
+specific things in this chapter that common sense cannot work out: who did or said what, what \
 happened next or in what order, what a character chose, found or learned, which of two similar \
 moments happened. At most a quarter may ask why someone acted or felt as they did, and only \
-where the section gives a reason a sensible guess would miss. Wrong options \
+where the chapter gives a reason a sensible guess would miss. Wrong options \
 should tempt a careless reader or one who missed a sentence, and be clearly wrong to one who \
 understood: no trick questions, no "all of the above".
 
-The quiz will be tested on someone who has not read the section: seeing only the question and \
+The quiz will be tested on someone who has not read the chapter: seeing only the question and \
 its five options, they should find all five about equally likely. So every option must fit \
 the question's wording and the story's world equally well, with similar length and detail. \
-Build the wrong options from things that really are in the section: another character's \
+Build the wrong options from things that really are in the chapter: another character's \
 action, a detail from a different moment, a true event given the wrong cause. Never let the \
 question's own words point to the answer, and never make the wrong options absurd or \
 off-topic.
@@ -432,18 +432,18 @@ QUIZ_SCHEMA = {
 }
 
 QUIZ_OPTIONS_SYSTEM = """\
-You repair multiple-choice comprehension questions about one section of a Korean novel. An \
-adult learner answers them after reading a simplified rewrite of the section. In each question \
+You repair multiple-choice comprehension questions about one chapter of a Korean novel. An \
+adult learner answers them after reading a simplified rewrite of the chapter. In each question \
 you are given, the correct option is clearly longer than the four wrong ones, so someone who \
-has not read the section can pick it by its length alone.
+has not read the chapter can pick it by its length alone.
 
 Rewrite the five options of each question so that all five have similar length and detail and \
 none stands out. You may shorten the correct option, lengthen the wrong ones, or both. The \
 question itself stays as it is. Keep the meaning of the correct option and keep it under the \
-same letter: it must still be the one correct answer, with nothing added that the section \
+same letter: it must still be the one correct answer, with nothing added that the chapter \
 does not state. Keep every wrong option wrong, tempting to a careless reader and clearly \
 wrong to one who understood. Build what you add to a wrong option from things that really are \
-in the section: another character's action, a detail from a different moment, a true event \
+in the chapter: another character's action, a detail from a different moment, a true event \
 given the wrong cause. Never make a wrong option absurd or off-topic.
 
 Write in simple English and spell names as the questions spell them. Each option is final \

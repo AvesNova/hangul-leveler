@@ -11,10 +11,15 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from chapter_quizzes import store_quiz
 from glossary_runs import write_active_run
+from leveler.app.chapter_end import (
+    ChapterQuizAnswers,
+    ChapterRating,
+    ChapterRatings,
+)
 from leveler.app.main import create_app
 from leveler.app.reader import FROM_DISK, revision
-from leveler.app.section_quiz import SectionRating, SectionRatings
 from leveler.app.settings import AppSettings
 from leveler.books.blocks import split_chapters
 from leveler.books.rewritten import REWRITE_FILE
@@ -32,7 +37,7 @@ def listed_in_reading_view(book, reader):
     """Make a test book count as rewritten (its own source), with its sections ready (each with
     its per-word record); the reading view lists only those."""
     count = len(split_chapters(book.read_text(encoding="utf-8"), "책"))
-    sections = [{"id": f"ch{index:02d}-s01-x"} for index in range(count)]
+    sections = [{"id": f"ch{index:02d}-s01-x", "ends_chapter": True} for index in range(count)]
     info = {"source_book": book.parent.name, "sections": sections}
     (book.parent / REWRITE_FILE).write_text(json.dumps(info), encoding="utf-8")
     answer_read_before(reader.settings.private_repo, book.parent.name)
@@ -346,7 +351,7 @@ def test_decomposed_hangul_and_zero_width_text_keeps_spans_and_layout_in_agreeme
     assert {word["lemma"] for word in data["words"].values()} >= {"학교"}
 
 
-def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
+def test_rewritten_book_names_and_glosses(tmp_path, lexicon_path):
     from leveler.rewrite.run import write_book
 
     private = current_format_repo(tmp_path / "external")
@@ -364,13 +369,13 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     source.parent.mkdir(parents=True)
     source.write_text("# 장\n\n민지가 학교에 갔다.", encoding="utf-8")
     write_active_run(source, ["민지"])
-    question = {"question": "Where?", "options": list("vwxyz"), "answer": "C", "paragraphs": [1]}
     record = {
         "id": "ch00-s01-x",
         "title": "장 (1/1)",
         "level": "at level",
         "lost_facts": 0,
-        "quiz": [question, {**question, "answer": "A"}],
+        "number": 1,
+        "count": 1,
         "paragraphs": ["민지가 가운(gown)을 입고 학교에 갔다."],
     }
     write_book(private / "books", "story", tmp_path / "run", [record])
@@ -441,83 +446,178 @@ def test_rewritten_book_names_glosses_and_section_quiz(tmp_path, lexicon_path):
     shown = client.get(url).json()
     assert shown["context"] == {particle: "to"}
     assert shown["constructions"] == {particle: {"form": "에", "group": [particle]}}
-    quiz = data["quiz"]
-    assert quiz["section"] == "ch00-s01-x" and quiz["answered"] == {}
-    assert "answer" not in quiz["questions"][0]
 
-    answer = {"id": "a1", "question": 0, "choice": "B", "time": datetime.now(UTC).isoformat()}
-    reply = client.post(f"{url}/quiz", json=answer).json()
+
+CHAPTER_TEXT = "민지가 학교에 갔다."
+
+
+@pytest.fixture
+def retold(tmp_path, lexicon_path):
+    """A client of a retold book of two source chapters: the first in two sections, the second in
+    one; no chapter has a quiz yet."""
+    from leveler.rewrite.run import write_book
+
+    private = current_format_repo(tmp_path / "external")
+    settings = AppSettings(
+        lexicon=lexicon_path,
+        private_repo=private,
+        data_dir=tmp_path,
+        observations=tmp_path / "no-observations.jsonl",
+        prepare_plans_on_startup=False,
+    )
+    client = TestClient(create_app(settings))
+    client.source = private / "books" / "story" / "book.md"
+    client.source.parent.mkdir(parents=True)
+    client.source.write_text(f"# 하나\n\n{CHAPTER_TEXT}\n\n# 둘\n\n아침이다.\n", encoding="utf-8")
+    write_active_run(client.source, ["민지"])
+    records = [
+        {
+            "id": f"ch{chapter:02d}-s{number:02d}-x", "title": f"장 ({number}/{count})",
+            "level": "at level", "lost_facts": 0, "number": number, "count": count,
+            "paragraphs": [CHAPTER_TEXT],
+        }
+        for chapter, number, count in ((0, 1, 2), (0, 2, 2), (1, 1, 1))
+    ]  # fmt: skip
+    write_book(private / "books", "story", tmp_path / "run", records)
+    answer_read_before(private, "story")
+    write_code_records(client.app.state.reader, "story-rewrite")
+    client.logs = private / "reader"
+    client.logs.mkdir(exist_ok=True)
+    return client
+
+
+def section_url(number: int) -> str:
+    return f"/reader/books/story-rewrite/chapters/{number}"
+
+
+RATING = {"id": "r1", "ease": 4, "enjoyment": 5, "time": "2026-12-16T12:00:00Z"}
+NOTHING_ANSWERED = {"rated": False, "quiz": None, "questions": [], "answered": {}}
+
+
+def test_only_the_last_section_of_a_chapter_asks_for_a_rating_and_the_chapters_quiz(retold):
+    store_quiz(retold.source, 0)
+    ends = [retold.get(section_url(number)).json()["chapter_end"] for number in range(3)]
+    assert ends[0] is None  # the reader goes straight on
+    assert ends[1]["rated"] is False and ends[1]["answered"] == {}
+    assert ends[1]["questions"] == [
+        {"question": f"question {number}?", "options": list("vwxyz")} for number in (0, 1)
+    ]  # without the key
+    assert ends[2] == NOTHING_ANSWERED  # a chapter without a quiz: the rating only
+    for what, body in (("rating", RATING), ("quiz", {**ANSWER, "quiz": ends[1]["quiz"]})):
+        assert retold.post(f"{section_url(0)}/{what}", json=body).status_code == 404
+    assert retold.post(f"{section_url(2)}/quiz", json={**ANSWER, "quiz": "x"}).status_code == 404
+    store_quiz(retold.source, 1, answers="")  # made, but no question was kept
+    end = retold.get(section_url(2)).json()["chapter_end"]
+    assert end["questions"] == [] and end["rated"] is False
+    assert not list(retold.logs.glob("*_quizzes.jsonl"))
+
+
+ANSWER = {"id": "a1", "question": 0, "choice": "B", "time": "2026-12-16T12:00:00Z"}
+
+
+def test_a_chapters_quiz_is_graded_on_the_server_and_a_misclick_replaced(retold):
+    store_quiz(retold.source, 0)
+    url = section_url(1)
+    answer = {**ANSWER, "quiz": retold.get(url).json()["chapter_end"]["quiz"]}
+    reply = retold.post(f"{url}/quiz", json=answer).json()
     assert reply == {"key": "C", "correct": False, "id": "a1"}
-    assert client.post(f"{url}/quiz", json=answer).json()["id"] == "a1"  # a retry is logged once
+    assert retold.post(f"{url}/quiz", json=answer).json()["id"] == "a1"  # a retry is logged once
     fixed = {**answer, "id": "a2", "choice": "C", "replaces": "a1"}
-    assert client.post(f"{url}/quiz", json=fixed).json()["correct"] is True
-    assert client.post(f"{url}/quiz", json={**answer, "question": 9}).status_code == 404
-    assert client.post(f"{url}/quiz", json={**answer, "choice": "Z"}).status_code == 422
+    assert retold.post(f"{url}/quiz", json=fixed).json()["correct"] is True
+    assert retold.post(f"{url}/quiz", json={**answer, "question": 9}).status_code == 404
+    assert retold.post(f"{url}/quiz", json={**answer, "quiz": "another"}).status_code == 404
+    assert retold.post(f"{url}/quiz", json={**answer, "choice": "Z"}).status_code == 422
+    unknown = {**answer, "id": "a3", "question": 1, "choice": None}  # "I don't know"
+    assert retold.post(f"{url}/quiz", json=unknown).json()["correct"] is False
 
-    log = private / "reader" / "section_quizzes.jsonl"
-    assert [json.loads(line)["id"] for line in log.read_text().splitlines()] == ["a1", "a2"]
-    answered = client.get(url).json()["quiz"]["answered"]
-    assert answered == {"0": {"choice": "C", "key": "C", "id": "a2"}}
-
-    # "How was it?": asked once, a retry is logged once, a line of another form is refused
-    assert client.get(url).json()["quiz"]["rated"] is False
-    rating = {"id": "r1", "ease": 4, "enjoyment": 5, "time": "2026-12-16T12:00:00Z"}
-    assert client.post(f"{url}/rating", json=rating).json() == {"ease": 4, "enjoyment": 5}
-    client.post(f"{url}/rating", json=rating)
-    assert client.post(f"{url}/rating", json={**rating, "ease": 6}).status_code == 422
-    ratings = private / "reader" / "section_ratings.jsonl"
-    logged = [json.loads(line) for line in ratings.read_text().splitlines()]
-    assert [(line["id"], line["ease"], line["enjoyment"]) for line in logged] == [("r1", 4, 5)]
-    assert client.get(url).json()["quiz"]["rated"] is True
-    with ratings.open("a", encoding="utf-8") as file:
-        file.write(json.dumps(OLD_RATING) + "\n")
-    with pytest.raises(ValueError, match="section_ratings.jsonl, line 2: not a rating"):
-        client.get(url)
+    logged = (retold.logs / "chapter_quizzes.jsonl").read_text().splitlines()
+    lines = [json.loads(line) for line in logged]
+    assert [(line["id"], line["source_chapter"], line["key"]) for line in lines] == [
+        ("a1", 0, "C"), ("a2", 0, "C"), ("a3", 0, "A"),
+    ]  # fmt: skip
+    assert retold.get(url).json()["chapter_end"]["answered"] == {
+        "0": {"choice": "C", "key": "C", "id": "a2"},
+        "1": {"choice": None, "key": "A", "id": "a3"},
+    }
 
 
-OLD_RATING = {
-    "id": "r0", "time": "2026-12-13T12:00:00+00:00", "book": "story-rewrite", "chapter": 0,
-    "section": "ch00-s01-x", "rating": "ok",
-}  # fmt: skip
-PRESENT_RATING = {
-    **{name: value for name, value in OLD_RATING.items() if name != "rating"},
+def test_a_chapter_is_rated_once(retold):
+    url = section_url(2)
+    assert retold.post(f"{url}/rating", json=RATING).json() == {"ease": 4, "enjoyment": 5}
+    retold.post(f"{url}/rating", json=RATING)
+    # another device still asked for it: answered with the first, which stands
+    second = retold.post(f"{url}/rating", json={**RATING, "id": "r2", "ease": 1})
+    assert (second.status_code, second.json()) == (200, {"ease": 4, "enjoyment": 5})
+    assert retold.post(f"{url}/rating", json={**RATING, "ease": 6}).status_code == 422
+    (line,) = (retold.logs / "chapter_ratings.jsonl").read_text().splitlines()
+    logged = json.loads(line)
+    assert (logged["id"], logged["source_chapter"], logged["ease"]) == ("r1", 1, 4)
+    assert retold.get(url).json()["chapter_end"]["rated"] is True
+    assert retold.get(section_url(1)).json()["chapter_end"]["rated"] is False
+
+
+def test_a_chapter_partly_read_with_quizzes_by_section_still_gets_its_own(retold):
+    """The logs of the sections' own quizzes and ratings stay as they are. A chapter whose
+    earlier section was asked is asked at its end; one whose last section was is not again."""
+    store_quiz(retold.source, 0)
+    store_quiz(retold.source, 1)
+    old = {"book": "story-rewrite", "section": "ch00-s01-x"}
+    quizzes, ratings = (retold.logs / f"section_{kind}.jsonl" for kind in ("quizzes", "ratings"))
+    for log in (quizzes, ratings):
+        log.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    assert retold.get(section_url(0)).json()["chapter_end"] is None
+    assert len(retold.get(section_url(1)).json()["chapter_end"]["questions"]) == 2
+    for log, section in ((quizzes, "ch00-s02-x"), (ratings, "ch01-s01-x")):  # either is enough
+        with log.open("a", encoding="utf-8") as file:
+            file.write(json.dumps({**old, "section": section}) + "\n")
+    before = quizzes.read_bytes(), ratings.read_bytes()
+    assert retold.get(section_url(1)).json()["chapter_end"] is None
+    assert retold.get(section_url(2)).json()["chapter_end"] is None
+    assert (quizzes.read_bytes(), ratings.read_bytes()) == before
+
+
+LOGGED_RATING = {
+    "id": "r0", "time": "2026-12-13T12:00:00Z", "book": "story-rewrite", "source_chapter": 0,
     "ease": 4, "enjoyment": 5,
 }  # fmt: skip
 
 
 def without(field: str) -> dict:
-    return {name: value for name, value in PRESENT_RATING.items() if name != field}
+    return {name: value for name, value in LOGGED_RATING.items() if name != field}
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        OLD_RATING,
-        *(without(field) for field in PRESENT_RATING),
-        {**PRESENT_RATING, "rating": "ok"},  # both forms at once
-        {**PRESENT_RATING, "ease": 6},
-        {**PRESENT_RATING, "enjoyment": 0},
-        {**PRESENT_RATING, "ease": None},
-        {**PRESENT_RATING, "ease": "4"},
-        {**PRESENT_RATING, "enjoyment": 4.0},
+        *(without(field) for field in LOGGED_RATING),
+        {**LOGGED_RATING, "section": "ch00-s01-x"},  # a field too many
+        {**LOGGED_RATING, "ease": 6},
+        {**LOGGED_RATING, "enjoyment": 0},
+        {**LOGGED_RATING, "ease": None},
+        {**LOGGED_RATING, "ease": "4"},
+        {**LOGGED_RATING, "enjoyment": 4.0},
         [],
     ],
 )
-def test_a_rating_line_of_any_form_but_the_present_one_is_refused(tmp_path, line):
-    log = tmp_path / "section_ratings.jsonl"
-    log.write_text(json.dumps(PRESENT_RATING) + "\n", encoding="utf-8")
-    ratings = SectionRatings(log)
-    assert ratings.rated("story-rewrite", "ch00-s01-x")
-    assert not ratings.rated("story-rewrite", "ch00-s02-x")
-    assert not ratings.rated("other-rewrite", "ch00-s01-x")
-    log.write_text(f"{json.dumps(PRESENT_RATING)}\n{json.dumps(line)}\n", encoding="utf-8")
+def test_a_rating_line_of_any_other_form_is_refused(tmp_path, line):
+    ratings = ChapterRatings(tmp_path)
+    log = tmp_path / "chapter_ratings.jsonl"
+    log.write_text(json.dumps(LOGGED_RATING) + "\n", encoding="utf-8")
+    assert ratings.rated("story-rewrite", 0)
+    assert not ratings.rated("story-rewrite", 1) and not ratings.rated("other-rewrite", 0)
+    log.write_text(f"{json.dumps(LOGGED_RATING)}\n{json.dumps(line)}\n", encoding="utf-8")
     stored = log.read_bytes()
-    with pytest.raises(ValueError, match="section_ratings.jsonl, line 2: not a rating"):
-        ratings.rated("story-rewrite", "ch00-s01-x")
-    new = SectionRating(id="r9", ease=3, enjoyment=3, time="2026-12-16T12:00:00Z")
-    with pytest.raises(ValueError, match="line 2: not a rating"):
-        ratings.record("story-rewrite", 0, "ch00-s01-x", new)
+    with pytest.raises(ValueError, match="chapter_ratings.jsonl, line 2: not a line of it"):
+        ratings.rated("story-rewrite", 0)
+    with pytest.raises(ValueError, match="line 2: not a line of it"):
+        ratings.record("story-rewrite", 0, ChapterRating(**RATING))
     assert log.read_bytes() == stored
+
+
+def test_an_answer_line_of_another_form_is_refused(tmp_path):
+    (tmp_path / "chapter_quizzes.jsonl").write_text('{"id": "a1"}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="chapter_quizzes.jsonl, line 1: not a line of it"):
+        ChapterQuizAnswers(tmp_path).answers("story-rewrite", "ch00-x")
 
 
 def test_stored_marks_go_to_the_units_that_now_hold_their_positions():
@@ -706,7 +806,8 @@ def test_a_section_says_what_follows_it(tmp_path, lexicon_path):
             "title": f"장 ({number}/2)",
             "level": "at level",
             "lost_facts": 0,
-            "quiz": [],
+            "number": number,
+            "count": 1,
             "paragraphs": ["민지가 학교에 갔다."],
         }
 

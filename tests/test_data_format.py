@@ -9,7 +9,7 @@ from private_repo import current_format_repo
 
 
 def test_the_code_expects_the_format_with_the_closing_of_glosses():
-    assert DATA_FORMAT_VERSION == 20
+    assert DATA_FORMAT_VERSION == 21
 
 
 def test_a_matching_version_passes(tmp_path):

@@ -533,20 +533,16 @@ words stay whatever it is, and their expected taps are taken off it first.
 ### The loop, per section (`rewrite/loop.py`)
 
 In normal use the steps are not run by hand: the server prepares a wanted book piece by piece
-(term list, paragraph-break ratings, questions, retelling, ambiguity answers, per-word record;
+(term list, paragraph-break ratings, chapter quiz, questions, retelling, ambiguity answers, per-word record;
 `src/leveler/preparation/`, `docs/preparation.md`). A book read as written goes through the same
 pipeline with its source paragraphs as the text.
 
-Steps 1 and 2 read nothing of each other, so they are made at the same time (`prepare_section`):
-fact writer, then the checker on the source, then the audit; beside them quiz writer, then the
-option repair, then the closed-book and open-book answers (also at the same time). In batches
-every call is its own one-request batch, so a section waits for the longer chain, not the sum.
-
-The preparation reads only the source section and the book's names, so in the reading run the
+The fact checks (step 1, `prepare_section`) are made from the source section alone: fact writer, then
+the checker on the source, then the audit. So in the reading run the
 questions of the sections ahead are made by work of their own, one section deeper than the
 retelling (docs/preparation.md), and stored as `<run>/prepared/<section id>.json`
-(`rewrite/prepared.py`: the parts, what they cost, and a fingerprint of the roles' settings, the
-digests of their prompts and schemas and the book's names). The writer of the next section starts
+(`rewrite/prepared.py`: the facts, what they cost, and a fingerprint of the roles' settings and the
+digests of their prompts and schemas). The writer of the next section starts
 at its draft when the file's fingerprint is current; its cost counts for that section (its record
 and its cost limit) as if the section had made it. The sections ahead are planned around the
 finished ones, as their writer will plan them, so the section ids match; a chapter is cut once
@@ -565,25 +561,7 @@ its breaks are rated. A failed preparation is noted with its kind and tried agai
    audited fact with its verdict. Only story and character facts gate: a detail is still answered on
    every attempt and recorded (`failed_details`), but it is not a lost fact, is not asked again,
    is never sent to `fix`, is not counted by the referee and does not change a section's level.
-2. **Held-out quiz** (quiz writer, sees the source): twenty A–E questions in English on causes,
-   motives, sequence and reveals, and the names as it spelled them. A question whose correct
-   option stands out by length (strictly the longest, at least 1.25 times and at least 8
-   characters longer than the longest wrong option; `rewrite/option_lengths.py`) goes back to
-   the quiz writer once, with the source, to have its five options evened out; a repair that
-   is malformed or changes the answer letter is not used, and the record keeps the quiz as
-   first written (`quiz_written_before_option_repair`) and the counts before and after. Kept only if a model guesses
-   it wrong without the text (closed book) and answers it right with the source (open book); the
-   first eight kept are the quiz. In the closed-book test only, every name and invented term
-   (the chapter's names list and the writer's spellings) is replaced by an invented placeholder,
-   the same one throughout, and the model is told the story is unpublished: in run-01 and run-02
-   Haiku got 13 and 16 of 20 right without the text against 4 by chance, most likely from memory
-   of the published novel (`rewrite/masking.py`). The section record counts the questions each
-   filter dropped. The rewriter never sees it. The reader asks it when the owner turns past the section's
-   last page (one question at a time, A–E or "I don't know", right or wrong shown after each,
-   a misclick can be changed; "Stop the quiz" in the menu goes back to reading and leaves the rest
-   unasked); answers are graded on the server and
-   logged in `reader/section_quizzes.jsonl` in the private repo.
-3. **Retelling** (`rewrite/retelling.py`, `rewrite/planned.py`): a sequence of passes over the
+2. **Retelling** (`rewrite/retelling.py`, `rewrite/planned.py`): a sequence of passes over the
    section, by default `draft`, up to ten `ease`, `fix`, `natural`, up to two `ease`, `fix`,
    `natural`, `fix` (`retelling.DEFAULT_PASSES`, `--passes` to change). `draft` retells the whole section from
    the vocabulary plan. `ease` has one job, the difficulty: it is sent only the words to tell
@@ -615,7 +593,28 @@ its breaks are rated. A failed preparation is noted with its kind and tried agai
    cost limit is read before each pass and may lag by checks still out); the passes aim at
    85% of every band and cap (`Budget.rewriter_aim`), and the section's level uses the
    full budget.
-   A model answers the quiz from the final text; the owner answers it after reading.
+
+**The held-out quiz of a chapter** (`rewrite/chapter_quiz.py`) belongs to a chapter of the source book,
+not to a section, and is a part of the preparation of its own (`docs/preparation.md`). The quiz
+writer sees the chapter's source text and writes 40 A–E questions (`QUIZ_WRITTEN`) in English on causes,
+motives, sequence and reveals, and the names as it spelled them. A question whose correct
+option stands out by length (strictly the longest, at least 1.25 times and at least 8
+characters longer than the longest wrong option; `rewrite/option_lengths.py`) goes back to
+the quiz writer once, with the source, to have its five options evened out; a repair that
+is malformed or changes the answer letter is not used. A question is kept only if a model guesses
+it wrong without the text (closed book) and answers it right with the source (open book). In the
+closed-book test only, every name and invented term
+(the chapter's names list and the writer's spellings) is replaced by an invented placeholder,
+the same one throughout, and the model is told the story is unpublished: in run-01 and run-02
+Haiku got 13 and 16 of 20 right without the text against 4 by chance, most likely from memory
+of the published novel (`rewrite/masking.py`). Of two chapters, 40 questions written left 13 to 20
+kept, 20 written only 5 to 10.
+
+The reader is asked at most ten of the questions kept (`QUIZ_SHOWN`), spread over the chapter and in
+reading order: a question lies where the first source paragraph it names begins, and while there
+are more than ten, one of the two that lie closest together goes. The quiz is stored once, as
+`books/<book>/chapter_quizzes/chNN.json`, with every question written, the filters' answers, the
+questions as first written and what made it. The rewriter never sees it.
 
 Everything is logged per run in `rewrites/<book>/<run>/` in the private repo: every call with
 its full messages, reply, usage and cost, and one record per section. The record says what made
@@ -664,13 +663,12 @@ the private repository (`rewrite/step_settings.py`); every default is Anthropic'
 |---|---|---|---|
 | Fact writer | source section | — | medium, thinking |
 | Fact auditor | source section, the fact checks with their marked answers | — | high, thinking |
-| Quiz writer | source section | fact checks | high, thinking |
+| Quiz writer | source chapter | fact checks | high, thinking |
 | Quiz filters | quiz, names masked (closed book); quiz and source (open book) | — | none |
 | Rewriter | context, source, vocabulary plan; at `ease` and `fix` its rewrite and the check results (lost facts included) | quiz | high, thinking |
 | Editor (`natural`) | the retelling, the names, the words to keep | source, quiz, fact checks, reader's level | high, thinking |
 | Code checks | rewrite, learner model | — | no model |
 | Checker | rewrite (or source, to vet the fact checks) and the fact checks | quiz | none |
-| Final answerer | final rewrite and quiz | source, fact checks | none |
 | Segmenter (once per chapter) | the source chapter | — | none (Sonnet 5.5) |
 | Glosser (per-word record) | the section's text and numbered units | — | none |
 | Term list, recall check, ambiguity | the book's text (`docs/glossary.md`) | — | xhigh, high, high; thinking |
@@ -768,11 +766,20 @@ and the preparation writes no section (`docs/preparation.md`). A book chosen for
 therefore offered in the reader, for the question, before it has a section. The dev view shows the
 question and stores no answer.
 
-### Between sections
+### At the end of a section and of a chapter
 
-At the end of a published section (retold or as written) the reader asks "How was it?" (ease and enjoyment), then the
-held-out comprehension quiz (multiple choice, in English). The next section is fetched while this
-one is read; how far ahead a book is prepared is in `docs/preparation.md`.
+Past the last page of a section the reader goes straight on to the next section, which is fetched
+while this one is read (how far ahead a book is prepared is in `docs/preparation.md`). Past the last
+section of a source chapter (retold or as written; `ends_chapter` in `rewrite.json`) the reader first
+asks "How was it?" (ease and enjoyment) and then the chapter's held-out quiz (above), one question at
+a time: A–E or "I don't know", right or wrong shown after each, a misclick can be changed; "Stop the
+quiz" in the menu goes back to reading and leaves the rest unasked. A chapter without a quiz is rated
+only. The answers are graded on the server (`app/chapter_end.py`) and logged in
+`reader/chapter_quizzes.jsonl`, the ratings in `reader/chapter_ratings.jsonl` of the private repo.
+
+Until data format 20 each section had a quiz and a rating of its own. Their logs
+(`section_quizzes.jsonl`, `section_ratings.jsonl`) and the quizzes in the sections' records are kept
+and no longer shown; a chapter whose last section was asked that way is asked nothing more.
 
 ## 7. Decisions log (with reasons)
 

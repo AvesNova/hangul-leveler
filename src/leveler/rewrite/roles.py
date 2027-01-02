@@ -32,11 +32,10 @@ REWRITER = "rewriter"
 EDITOR = "editor"
 FACT_WRITER = "fact_writer"
 FACT_AUDITOR = "fact_auditor"
-QUIZ_WRITER = "quiz_writer"
-QUIZ_FILTER = "quiz_filter"
 CHECKER = "checker"
-ANSWERER = "answerer"
 # The roles below are not of the loop.
+QUIZ_WRITER = "quiz_writer"  # writes a chapter's quiz, repairs its options (chapter_quiz.py)
+QUIZ_FILTER = "quiz_filter"  # answers the quiz without the text, and with it
 SEGMENTER = "segmenter"  # rates a chapter's paragraph breaks (breaks.py)
 GLOSSER = "glosser"  # the per-word record's words and grammar (meanings.py)
 AMBIGUITY = "ambiguity"  # the ambiguity pass, of a source book and of a rewritten book
@@ -62,10 +61,7 @@ LOOP_ROLES = (
     EDITOR,
     FACT_WRITER,
     FACT_AUDITOR,
-    QUIZ_WRITER,
-    QUIZ_FILTER,
     CHECKER,
-    ANSWERER,
 )
 
 
@@ -77,10 +73,12 @@ DEFAULT_ROLES = {
     EDITOR: RoleSettings(effort="high", thinking=True, max_tokens=64000),
     FACT_WRITER: RoleSettings(effort="medium", thinking=True, max_tokens=48000),
     FACT_AUDITOR: RoleSettings(effort="high", thinking=True, max_tokens=48000),
-    QUIZ_WRITER: RoleSettings(effort="high", thinking=True, max_tokens=48000),
-    QUIZ_FILTER: RoleSettings(),
     CHECKER: RoleSettings(),
-    ANSWERER: RoleSettings(),
+    # A quiz of 40 questions took about 39,000 tokens of thinking on average before the reply, and
+    # two of five calls were cut off at 48,000 (two chapters, 2027-01-02). The limit is twice that
+    # one, below the model's own 128,000: only the tokens written are paid for.
+    QUIZ_WRITER: RoleSettings(effort="high", thinking=True, max_tokens=96_000),
+    QUIZ_FILTER: RoleSettings(),
     # chosen on one chapter (breaks.py): Haiku did not use the whole scale
     SEGMENTER: RoleSettings(model="claude-sonnet-5-5", max_tokens=32_000),
     GLOSSER: RoleSettings(max_tokens=32_000),

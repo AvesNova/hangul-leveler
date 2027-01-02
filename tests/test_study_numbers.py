@@ -91,8 +91,8 @@ def reader(tmp_path, lexicon_path, learner_args) -> Reader:
     records = [
         {
             "id": f"ch00-s{number + 1:02d}-x", "chapter": 0, "title": f"하나 ({number + 1}/2)",
-            "level": "at level", "lost_facts": 0, "quiz": [], "paragraphs": retold,
-            "source": source,
+            "level": "at level", "lost_facts": 0, "number": number + 1, "count": 2,
+            "paragraphs": retold, "source": source,
         }
         for number, (retold, source) in enumerate(zip(RETOLD, sources, strict=True))
     ]  # fmt: skip

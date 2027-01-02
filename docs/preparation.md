@@ -6,20 +6,48 @@ ahead and by which route, what a failure does, and where every paid call is reco
 
 ## Parts
 
-`preparation/parts.py`. Two parts belong to a chapter of the source book, four to a section of
-the text the reader reads:
+`preparation/parts.py`. Three parts belong to a chapter of the source book, four to a section
+of the text the reader reads:
 
 | Part | Of | Needs | Done when |
 |---|---|---|---|
 | `term_list` | chapter | the book | the active list (`glossary/active`) reaches the chapter and was made from the book's present text |
 | `breaks` | chapter | the book | `breaks/chNN.json` rates the chapter's present paragraphs |
+| `chapter_quiz` | chapter | term list, breaks | `chapter_quizzes/chNN.json` holds the quiz of the chapter's present text, whatever settings it was made with |
 | `questions` | section | term list, breaks | `rewrites/<book>/reading/prepared/<id>.json` was made with the writer's present fingerprint, or the section is published |
-| `retelling` | section | term list, breaks, questions, the section before | the section is in `rewrite.json` |
+| `retelling` | section | term list, breaks, questions, the section before; the chapter's last section also its chapter quiz (or its stop) | the section is in `rewrite.json` |
 | `ambiguity` | section | term list, retelling | a record of the section in the rewritten book's `glossary/ambiguity.jsonl` made with the active list, or a `nothing_to_ask` outcome of that list (no term in it is ambiguous, so there is nothing to store), or its per-word record when no failure of the answers is noted; skipped for a book with no term list |
 | `record` | section | retelling, ambiguity (or its stop) | the per-word record of the section's present text (`books/word_record.py`); one made without a model says so |
 
 The only series is the retelling: a section's retelling needs the one before (its context), so
 one rewriter works on a book. Everything else runs as soon as its prerequisites are done.
+
+## The quiz of a chapter
+
+One quiz per source chapter (`rewrite/chapter_quiz.py`, SPEC §5), asked when the reader turns past the
+chapter's last section. It is made once and stored whole with the source book, as
+`books/<book>/chapter_quizzes/chNN.json`; a change of its roles or prompts makes no quiz again. The
+last section of a chapter is not published before its quiz is made, so the reader never comes to a
+chapter's end before it. A quiz that stopped (its ceiling, a permanent failure) is shown like any
+stopped piece, in the status and on the home page, and holds nothing up: the last section is
+retold and the chapter is rated without a quiz. A quiz of which the filters kept no question is
+made too, and is empty.
+
+A quiz that waits for money is not one that stopped: it holds the chapter's last section until it
+is made. A piece starts only when its whole ceiling fits in the money left, and a quiz's is $0.20
+while the retelling of a section of a book read as written is $0.05, so near the reader's or the
+book's ceiling a chapter's last section can wait although its own retelling would fit. Meanwhile
+the reader comes to the end of the section before it and is told "The next section is not written
+yet." (in the source's last chapter: "No further section is written yet. This may be the end of the
+book."); nothing there names the quiz. The status and the home page show the quiz as `waiting`
+(`held`), with its ceiling, the money left and when it goes on, and the section's retelling as
+`waiting`.
+
+The quizzes missing of a book already prepared are made by the same rule as any part, with
+nothing retold: every check of the book finds the chapters without one whose last section is at
+most 8 sections after the one being read, published or not. A chapter the reader has finished
+(a later section was shown, or its last section was asked a quiz or a rating of its own, as until
+data format 20) gets none (`skipped`).
 
 ## When the term list is replaced
 
@@ -44,10 +72,11 @@ The preparation makes such a run by itself in two cases, and otherwise extends t
 
 - **The list is of another text** (`store.list_of_another_text`). In the product a reader who adds
   a changed text gets a new copy of the book, so it happens only in development. Such a list is
-  done for no chapter, so nothing that reads it starts: the questions, retelling, ambiguity
-  answers and record of every section wait, and the status says why in one line
-  (`term_list_replacing`, on the home page too). Answers and prepared questions made with it no
-  longer count. The run is made through the chapter due in one piece, as any extension.
+  done for no chapter, so nothing waiting for it starts: the chapter quizzes, and the questions,
+  retelling, ambiguity answers and record of every section, wait, and the status says why in one line
+  (`term_list_replacing`, on the home page too). Answers made with it no longer count;
+  questions and quizzes already made do (the questions are made from the source text alone, and a
+  quiz is made once). The run is made through the chapter due in one piece, as any extension.
 - **An extension of the list failed acceptance** (`RunNotAccepted`) **and the terms role's settings
   or the prompt have changed since** (they are not those of the run's last step; a changed setting
   also needs `leveler prepare retry`, as the piece has stopped). Until then the
@@ -72,8 +101,7 @@ At a replacement `glossary/replacements.jsonl` gets one line: the old run, the n
 `first_section` (the number of sections published until then: the first one prepared with the new
 list) and the reason. The line is written before the pointer, and not written again when the last
 line already names the same two runs, so a process stopped between the two leaves a log that the
-next try completes. The questions of planned sections, which hold the old list's names in their
-fingerprint, are then asked again by themselves where the names changed.
+next try completes.
 
 **A replacement never reaches back into published sections.** Their per-word records are frozen
 and are what the page, the cards and the learner read; their ambiguity part stays done by the
@@ -93,7 +121,7 @@ book before, in any language (SPEC §3), and a section is planned and scored bef
 opened. So the retelling of a book, also of one read as written, waits until the reader has
 answered; the status and the home page say so, and nothing is assumed. The reader lists a wanted
 book without an answer even when it has no section yet, asks there, and the answer starts a check
-of the book. The term list, breaks and questions, which forecast nothing, are made meanwhile.
+of the book. The term list, breaks, quizzes and questions, which forecast nothing, are made meanwhile.
 
 Both readings go through the same pipeline into the reader's book `books/<book>-rewrite/` (the
 name is kept for both): cut into sections, questions, ambiguity answers, per-word record, the
@@ -103,8 +131,8 @@ its pass `as_written` makes the section's source paragraphs the text, with no re
 publishing they must be exactly the source's, in order, braces kept as text, or the piece fails
 with the reason: `run.published_text`); the
 facts of the questions are still checked on that text (a reply stored for the same request,
-such as the questions' own check of the source, is reused) and its quiz answered, so the
-section has its quiz and its level like any other. On a three-chapter invented story (384
+such as the questions' own check of the source, is reused), so the section has its level like any
+other, and its chapters have their quizzes. On a three-chapter invented story (384
 eojeol) the three retellings asked four small calls in all ($0.0007); the whole preparation of
 the three sections cost $0.063.
 
@@ -130,7 +158,7 @@ preparing it: `leveler books wanted SLUG yes`.
 | `failed` | the latest failure is tried again: at once (free with the network back; permanent of other code) or on a page view (possibly paid) |
 | `waiting_for_network` | a free failure while its provider's requests fail; since when, and the probes tried |
 | `stopped` | the piece's ceiling is reached, or a permanent failure of the code that runs, or the probe of the provider it waits for failed other than as a request; the reason is shown, with what lets it go on |
-| `skipped` | by design (no term list: no ambiguity answers; the chapters before the one the reading began at; a chapter with no text) |
+| `skipped` | by design (no term list: no ambiguity answers; the chapters before the one the reading began at; a chapter with no text; the quiz of a chapter the reader finished without one) |
 | `waiting` | a prerequisite is not done (a record also goes on after an ambiguity pass that stopped), or the reader was not asked yet whether they had read the book before (the retelling, below), or the reader's or the book's ceiling is reached, or what they leave is less than the piece's ceiling (`held`): the reason says when it goes on |
 | `not_started` | none of these |
 
@@ -138,7 +166,7 @@ The rows of a retold book are its published sections, then the sections planned 
 whose breaks are rated (cut as the writer cuts them), numbered on from them; a book to retell
 with nothing published yet has only planned rows. The chapter parts are counted per chapter. A
 source chapter with no text to read (a title page: 4 of the 11 books stored as written begin
-with one) makes no section and blocks nothing: its term list and breaks are `skipped`, and the
+with one) makes no section and blocks nothing: its chapter parts are `skipped`, and the
 status names it (`empty_chapters`).
 
     leveler prepare status SLUG [--json]     # the same as GET /preparation/SLUG
@@ -207,9 +235,10 @@ longest chain of parts from `part` to the record:
 A part is started for a section at most `ahead(part)` sections after the one being read;
 section `d` after it is made by batch (half price, no time limit) unless the reader would wait.
 The staggering falls out: the questions go one section deeper than the retelling (8 against 7),
-the chapter parts are asked of the chapter of the section at their depth (an uncut chapter
-counts as the sections its length makes). With the present numbers the retelling is
-made up to 7 sections ahead and directly within 2, the questions up to 8 and directly within 3; the
+the term list and the breaks are asked of the chapter of the section at their depth (an uncut
+chapter counts as the sections its length makes), and a chapter's quiz goes by the place of the
+chapter's last section, as that one needs it. With the present numbers the retelling is
+made up to 7 sections ahead and directly within 2, the questions and quizzes up to 8 and directly within 3; the
 ambiguity answers and records are direct within 2.
 The learner model's view of how far ahead the book is written (`rolling_origin.SECTIONS_AHEAD`)
 is `ahead(retelling)`, 7.
@@ -235,6 +264,8 @@ started with. In short:
 
 - a changed role that makes questions puts the questions prepared for sections not yet published
   out of date: they are made, and paid for, again;
+- a changed role of the quizzes (`quiz_writer`, `quiz_filter`) counts for the quizzes still to be
+  made only;
 - after a change of `terms` or `recall` an accepted list is extended with the new settings; an
   active run that failed is replaced after a change of `terms` only (a change of `recall` alone
   goes on with the same run); a run not active yet is given up for a new one after either;
@@ -252,7 +283,9 @@ page until the file is mended.
 
 Every piece has a ceiling in US dollars over all its tries (settings: about five times its median
 direct cost; the retelling's is the owner's $0.40 a section, and a book read as written has a
-retelling ceiling of its own, `as_written_retelling_usd`, $0.05, since it calls no rewriter). The
+retelling ceiling of its own, `as_written_retelling_usd`, $0.05, since it calls no rewriter). A
+chapter quiz's is $0.20, about six times its direct cost of $0.034 ($0.017 in batches): room for a
+writer's reply and an option repair that both reach the output limit, with the filters after them. The
 term list's piece is the step
 of its run the list goes on with (`<run>/step-N`): a step that stopped is asked again in the same
 run, so its tries add up whichever chapter the reader is at. Its work is one command, though:
@@ -279,7 +312,7 @@ with `--prepare`, unless for either reading:
 
 - every piece's ceiling fits in the reader's window (`reader_usd_per_window`);
 - `book_base_usd` >= a first section with its chapter at the parts' median direct costs (`parts`:
-  $0.264) + the largest piece ceiling ($0.50, the breaks): $0.76 <= $1.00;
+  $0.298) + the largest piece ceiling ($0.50, the breaks): $0.80 <= $1.00;
 - `book_usd_per_section` >= a section without its chapter's parts at median costs ($0.153):
   $0.15 <= $0.20, so at median costs the room does not shrink from section to section.
 
@@ -295,6 +328,10 @@ at their recorded cost, so a run started again spends, decides (the retelling's 
 included) and reports exactly as the run it continues would have; the ledger's total is never
 counted on top of the replays. A possibly paid failure of the term list is charged to the step
 it failed in, so a new step starts with nothing charged.
+
+Known fault, to be fixed on its own: a reply cut off at the output limit is paid for but is not
+counted against its piece's ceiling and is tried again after a code update, so a piece can pass its
+ceiling by the cost of such replies (bounded by the book's and the reader's ceilings).
 
 Reservations: a piece started reserves what it was given, so the work under
 way together can never take the reader or the book past a ceiling; a check gives the money left
@@ -312,13 +349,13 @@ Known and left as is:
   reader's edge that fails mid-stream about 5 times ($0.08 each) reaches the $0.40 ceiling and
   stops that section until the ceiling is raised.
 - Sections never cross chapters (`rewrite/sections.py`), so a book whose chapters are far
-  shorter than a section gets one small section per chapter, each with its own quiz and the
+  shorter than a section gets one small section per chapter, each chapter with its own quiz and the
   fixed costs of every part (the-hand-in-the-darkness: 11 chapters of 66 to 231 words;
   online-short-stories: 18 chapters, 10 of them under 100 words). At the parts' median costs
-  such a section of a book read as written (both of those) costs about $0.18 with its chapter's
-  parts, under the $0.20 the book's ceiling grows by; of a retold book about $0.26, more than
-  that, so a retold book of such chapters loses about $0.06 of room a section and its next
-  chapter's breaks ($0.50) stop fitting after about 8 sections.
+  such a section of a book read as written (both of those) costs about $0.22 with its chapter's
+  parts and of a retold book about $0.30, more than the $0.20 the book's ceiling grows by, so a
+  retold book of such chapters loses about $0.10 of room a section and its next chapter's breaks
+  ($0.50) stop fitting after about 5 sections.
 - The book's ceiling grows only as sections are prepared: a book whose spending outruns $0.20 a
   section (about 1.4 times the pilot's) ends `waiting` until the owner raises the setting.
 - The reader's and the book's ceilings are not reserved atomically between the server's thread
@@ -394,7 +431,7 @@ a change that would make every record stale fails the suite and needs a stored-f
 Every paid call goes through one function (`rewrite/paid.py` `paid_call`), whichever pass makes
 it: the rewrite loop's `Calls`, and the term list's, recall check's and ambiguity pass's
 attempts. As soon as a reply is in hand its full record is appended to its label's
-file in its directory's `calls/` (one per section; with `prompts/`), and a batch it submits is noted in `batches.jsonl`, so a process
+file in its directory's `calls/` (one per section, and one per chapter quiz, `chNN-quiz`; with `prompts/`), and a batch it submits is noted in `batches.jsonl`, so a process
 stopped at any moment loses no paid reply: inside `reusing_paid_work` the next process is
 answered from the log and collects owed batches. The preparation runs inside it, and so do the
 typed commands that go on with work; those that ask for new answers (`rewrite breaks --again`,

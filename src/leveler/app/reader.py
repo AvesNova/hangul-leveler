@@ -21,16 +21,15 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from leveler.app.chapter_end import (
+    ChapterQuizAnswers,
+    ChapterRating,
+    ChapterRatings,
+    QuizAnswer,
+    shown_chapter_end,
+)
 from leveler.app.dictionary import Dictionary
 from leveler.app.passage_flags import PassageFlagBatch, PassageFlags
-from leveler.app.section_quiz import (
-    LETTERS,
-    QuizAnswer,
-    SectionQuizzes,
-    SectionRating,
-    SectionRatings,
-    shown_quiz,
-)
 from leveler.app.settings import AppSettings
 from leveler.app.templating import templates
 from leveler.app.unit_popups import UnitPopups
@@ -48,10 +47,11 @@ from leveler.books.glossary.rewrite_view import glossary_files, load_rewrite_glo
 from leveler.books.read_before import READ_BEFORE_FILE, BooksReadBefore, NotAnswered
 from leveler.books.rewritten import (
     REWRITE_FILE,
+    ChapterEnding,
+    chapter_ending,
     english_gloss_spans,
     rewrite_source,
     rewritten_slug,
-    section_quiz,
     section_source_chapter,
     source_book,
 )
@@ -96,6 +96,9 @@ from leveler.learner.repeat_curve import (
 from leveler.paths import git_commit
 from leveler.preparation.books import wanted_books
 from leveler.preparation.states import has_record, offered_sections
+from leveler.rewrite.ahead import asked_by_section
+from leveler.rewrite.chapter_quiz import load_chapter_quiz
+from leveler.rewrite.option_lengths import LETTERS
 from leveler.scheduling.knowledge_start import START_FILE
 from leveler.stored import read_jsonl
 from leveler.study.evidence import evidence_answers
@@ -576,21 +579,14 @@ class Reader:
     def chapter_data(
         self, path: Path, chapter: int, title: str, body: str, log: ReadingLog | None = None
     ):
-        """A chapter as the reader shows it, with the bookmark, marks and quiz answers of `log`
-        (real reading unless given)."""
+        """A chapter as the reader shows it, with the bookmark, the marks and the answers at a
+        source chapter's end of `log` (real reading unless given)."""
         log = log or self.reading_log
         book = path.parent.name
         data = self.page(path, chapter, title, body)
         with log.lock:
             position, marks, checks = log.history.chapter(book, chapter, data["version"])
         marks, checks = marks_on_current_units(data["layout"]["words"], marks, checks)
-        quiz = section_quiz(path, chapter)
-        shown = None
-        if quiz:
-            section = quiz["section"]
-            shown = shown_quiz(
-                quiz, log.quizzes.answers(book, section), log.ratings.rated(book, section)
-            )
         return {
             **data,
             "book": book,
@@ -598,8 +594,20 @@ class Reader:
             "position": position,
             "marks": marks,
             "checks": checks,
-            "quiz": shown,
+            "chapter_end": self.chapter_end(path, chapter, log),
         }
+
+    def chapter_end(self, path: Path, section: int, log: ReadingLog) -> dict | None:
+        """What is asked when the reader turns past section `section` of the book at `path`
+        (`chapter_end.shown_chapter_end`): None unless a source chapter ends with it, and for a
+        section that `log` shows was asked a quiz or a rating of its own."""
+        ending = chapter_ending(path, section)
+        book = path.parent.name
+        if ending is None or (book, ending.section_id) in asked_by_section(log.path.parent):
+            return None
+        quiz = load_chapter_quiz(rewrite_source(path).parent, ending.source_chapter)
+        answered = log.quizzes.answers(book, quiz["id"]) if quiz else {}
+        return shown_chapter_end(quiz, answered, log.ratings.rated(book, ending.source_chapter))
 
     def what_follows(self, path: Path, chapter: int) -> str:
         """What comes after section `chapter` of the reader's book at `path`: "written" (the
@@ -981,15 +989,15 @@ def flag_glosses(pieces: list[list], start: int, glosses: list[tuple[int, int]])
 
 
 class ReadingLog:
-    """One append-only reading log (`events.jsonl`), the events it refused, the section quiz
-    answers and the flagged passages, in one directory, with the bookmarks and marks restored
-    from it."""
+    """One append-only reading log (`events.jsonl`), the events it refused, the chapters' ratings
+    and quiz answers and the flagged passages, in one directory, with the bookmarks and marks
+    restored from it."""
 
     def __init__(self, directory: Path):
         self.path = directory / "events.jsonl"
         self.refused_path = directory / "refused_events.jsonl"
-        self.quizzes = SectionQuizzes(directory / "section_quizzes.jsonl")
-        self.ratings = SectionRatings(directory / "section_ratings.jsonl")
+        self.quizzes = ChapterQuizAnswers(directory)
+        self.ratings = ChapterRatings(directory)
         self.flags = PassageFlags(directory)
         self.lock = Lock()
 
@@ -1204,32 +1212,39 @@ def answer_read_before(request: Request, book: BookId, answer: ReadBeforeAnswer)
     return JSONResponse({"read_before": stored}, headers=PRIVATE)
 
 
+def _chapter_ending(request: Request, book: str, section: int) -> tuple[Path, ChapterEnding]:
+    """The path of `book` and the source chapter that ends with its section `section`; 404 when
+    none does."""
+    path = request.app.state.reader.books().get(book)
+    ending = chapter_ending(path, section) if path else None
+    if ending is None:
+        raise HTTPException(status_code=404, detail="No chapter ends here")
+    return path, ending
+
+
 @router.post("/books/{book}/chapters/{chapter}/quiz")
 def answer_quiz(request: Request, book: BookId, chapter: int, answer: QuizAnswer):
-    """Grade and log one answer of a section's quiz; returns the key."""
-    reader = request.app.state.reader
-    path = reader.books().get(book)
-    quiz = section_quiz(path, chapter) if path else None
-    if quiz is None or not 0 <= answer.question < len(quiz["questions"]):
+    """Grade and log one answer to the quiz of the source chapter that ends with section
+    `chapter`; returns the key."""
+    path, ending = _chapter_ending(request, book, chapter)
+    quiz = load_chapter_quiz(rewrite_source(path).parent, ending.source_chapter)
+    if quiz is None or quiz["id"] != answer.quiz:
         raise HTTPException(status_code=404, detail="Quiz unavailable")
+    if not 0 <= answer.question < len(quiz["questions"]):
+        raise HTTPException(status_code=404, detail="Question unavailable")
     if answer.choice is not None and answer.choice not in LETTERS:
         raise HTTPException(status_code=422, detail="Choice must be A-E or null")
-    record = reading_log_of(request).quizzes.record(book, chapter, quiz, answer)
-    return JSONResponse(
-        {"key": record["key"], "correct": record["correct"], "id": record["id"]}, headers=PRIVATE
-    )
+    line = reading_log_of(request).quizzes.record(book, ending.source_chapter, quiz, answer)
+    return JSONResponse({"key": line.key, "correct": line.correct, "id": line.id}, headers=PRIVATE)
 
 
 @router.post("/books/{book}/chapters/{chapter}/rating")
-def rate_section(request: Request, book: BookId, chapter: int, rating: SectionRating):
-    """Log the answers to "How was it?" (ease and enjoyment, 1 to 5), asked once at its end."""
-    reader = request.app.state.reader
-    path = reader.books().get(book)
-    quiz = section_quiz(path, chapter) if path else None
-    if quiz is None:
-        raise HTTPException(status_code=404, detail="Section unavailable")
-    reading_log_of(request).ratings.record(book, chapter, quiz["section"], rating)
-    return JSONResponse({"ease": rating.ease, "enjoyment": rating.enjoyment}, headers=PRIVATE)
+def rate_chapter(request: Request, book: BookId, chapter: int, rating: ChapterRating):
+    """Log the answers to "How was it?" (ease and enjoyment, 1 to 5) about the source chapter
+    that ends with section `chapter`; returns the rating that stands, the chapter's first."""
+    _, ending = _chapter_ending(request, book, chapter)
+    line = reading_log_of(request).ratings.record(book, ending.source_chapter, rating)
+    return JSONResponse({"ease": line.ease, "enjoyment": line.enjoyment}, headers=PRIVATE)
 
 
 def last_shown(reader: Reader) -> dict[str, datetime]:

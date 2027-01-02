@@ -1,6 +1,7 @@
 // The reader's page (static/reader.js), run on a stand-in for the browser. The question before a
 // book: when it is asked, what is on the screen with it, and that the reading clock stands. The
-// gloss: each opening is logged, and its closing once, however it closes.
+// gloss: each opening is logged, and its closing once, however it closes. The end of a section: the
+// next one at once, or the questions at a chapter's end.
 // Run by tests/test_read_before.py with `node --test`.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -55,12 +56,14 @@ class PageElement {
   }
 }
 
+const realTimeout = setTimeout; // the page is given one of its own
 const settled = () => new Promise((resolve) => { setImmediate(() => setImmediate(resolve)); });
 const html = readFileSync(new URL("templates/reader.html", APP), "utf-8");
 
 // One section of a book, of `eojeol` eojeol of one word each.
 const section = (book, chapter, eojeol = 1) => ({
-  book, chapter, version: "v", position: 0, marks: [], checks: [], quiz: null, following: "unknown",
+  book, chapter, version: "v", position: 0, marks: [], checks: [], chapter_end: null,
+  following: "unknown",
   chapters: [0, 1].map((number) => `${book} section ${number}`),
   baseline_model: null, analysis_version: "a",
   paragraphs: [places(eojeol).map(([word]) => [[`${book} text`, word]])],
@@ -86,8 +89,14 @@ let opened = 0;
 // Opens the page on `active`. `one` and `two` have two sections, `empty` has none yet; only `one`
 // has an answer, and the server holds one for the books of `answeredElsewhere` too. `held`: what
 // the server waits for before it sends a section. `eojeol`: of each section, `perPage` on a page.
+// `chapterEnd(asked)`: what the first section holds as its chapter's end at the `asked`th request
+// (or a promise of it: the server answers when it is kept). `wait`: how long a timer of the page
+// waits, in ms, for one set for `ms`.
 async function openReader(
-  active, { answeredElsewhere = {}, held = null, eojeol = 1, perPage = Infinity } = {},
+  active, {
+    answeredElsewhere = {}, held = null, eojeol = 1, perPage = Infinity, chapterEnd = () => null,
+    wait = (ms) => ms,
+  } = {},
 ) {
   eojeolPerPage = perPage;
   const books = {
@@ -95,7 +104,7 @@ async function openReader(
     two: { answered: false, title: "Two", chapters: section("two", 0).chapters, first: 0 },
     empty: { answered: false, title: "Empty", chapters: [], first: 0 },
   };
-  const page = { now: 0, events: [], posted: [], asked: [], elements: new Map(), listeners: {} };
+  const page = { now: 0, events: [], posted: [], asked: [], answers: [], elements: new Map(), listeners: {} };
   for (const [tag, id] of html.matchAll(/<[^<>]*\bid="([^"]+)"[^<>]*>/g)) {
     page.elements.set(id, new PageElement({ id, hidden: /\shidden[\s>]/.test(tag) }));
   }
@@ -111,6 +120,12 @@ async function openReader(
       page.events.push(...body.events);
       return reply(200, {});
     }
+    const answered = url.match(/^\/reader\/books\/one\/chapters\/0\/(quiz|rating)$/);
+    if (answered) {
+      page.answers.push([answered[1], body]);
+      if (answered[1] === "rating") return reply(200, {});
+      return reply(200, { key: "B", correct: body.choice === "B", id: body.id });
+    }
     const [, book, what, chapter] = url.match(/^\/reader\/books\/(\w+)\/([\w-]+)\/?(\d*)$/);
     if (what === "read-before") {
       page.posted.push([book, body.read_before]);
@@ -120,9 +135,13 @@ async function openReader(
     page.asked.push([book, Number(chapter)]);
     await held;
     if (given[book] === undefined || chapter > 1) return reply(given[book] === undefined ? 409 : 404);
-    return reply(200, section(book, Number(chapter), eojeol));
+    const content = section(book, Number(chapter), eojeol);
+    if (book === "one" && Number(chapter) === 0) {
+      content.chapter_end = await chapterEnd(page.asked.filter(([, number]) => number === 0).length);
+    }
+    return reply(200, content);
   };
-  const later = setTimeout;
+  const later = realTimeout;
   const globals = {
     document: {
       hidden: false, title: "", fonts: { ready: Promise.resolve(), addEventListener() {} },
@@ -144,7 +163,7 @@ async function openReader(
       observe() {}
     },
     fetch: serve,
-    setTimeout: (...given) => later(...given).unref(), // a retry keeps no test running
+    setTimeout: (run, ms) => later(run, wait(ms)).unref(), // a retry keeps no test running
   };
   for (const [name, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -173,6 +192,25 @@ async function openReader(
     status: element("reader-status").textContent,
   });
   page.element = element;
+  // The questions at a chapter's end: null when they are not on the screen.
+  page.quiz = () => (element("chapter-quiz").hidden ? null : element("quiz-question").textContent);
+  page.choose_option = async (index) => {
+    element("quiz-choices").children[index].onclick();
+    await settled();
+  };
+  page.next = async (button = "quiz-next") => {
+    element(button).onclick();
+    await settled();
+  };
+  // Every page of this file shares the quiz's script: a test that leaves a quiz open stops it.
+  page.stopQuiz = async () => {
+    await element("stop-quiz").fire("click");
+    await settled();
+  };
+  page.turn = async () => {
+    page.press("ArrowRight");
+    await settled();
+  };
   page.press = (key) => page.listeners.keydown.forEach((listener) => listener({ key }));
   // A tap on the eojeol `index`; the browser hands a click to the reading surface first.
   page.tap = async (index) => {
@@ -355,4 +393,129 @@ test("nothing is closed where no gloss was open", async () => {
   await page.element("open-reader-menu").fire("click");
   await settled();
   assert.deepEqual(page.log(), [["advance", undefined, 0]]);
+});
+
+const chapterEnd = (questions, changes = {}) => ({
+  rated: false, quiz: questions.length ? "ch00-1234" : null, answered: {},
+  questions: questions.map((question) => ({ question, options: ["v", "w", "x", "y", "z"] })),
+  ...changes,
+});
+
+test("a section that does not end its chapter is followed by the next with nothing between", async () => {
+  const page = await openReader("one");
+  const before = page.asked.length;
+  await page.turn();
+  assert.equal(page.quiz(), null);
+  assert.equal(page.screen().text, "one text");
+  assert.equal(page.screen().header, "one section 1");
+  assert.deepEqual(page.answers, []);
+  // and nothing of the section left is asked for again on the way
+  assert.equal(page.asked.slice(before).filter(([, number]) => number === 0).length, 0);
+});
+
+test("a chapter's end asks how it was, then the quiz, a question at a time", async () => {
+  const page = await openReader("one", { chapterEnd: () => chapterEnd(["first?", "second?"]) });
+  await page.turn();
+  assert.equal(page.quiz(), "How easy was this chapter?");
+  await page.choose_option(3);
+  assert.equal(page.quiz(), "How much did you enjoy it?");
+  await page.choose_option(4);
+  assert.equal(page.quiz(), "first?");
+  const [[kind, rating]] = page.answers;
+  assert.deepEqual([kind, rating.ease, rating.enjoyment], ["rating", 4, 5]);
+
+  assert.equal(page.element("quiz-choices").children.length, 6);
+  assert.equal(page.element("quiz-choices").children[5].textContent, "I don't know");
+  await page.choose_option(0);
+  assert.equal(page.element("quiz-outcome").textContent, "Not quite: the answer is B.");
+  await page.next("quiz-misclick"); // it was a misclick
+  await page.choose_option(1);
+  assert.equal(page.element("quiz-outcome").textContent, "Right.");
+  const [, [, wrong], [, right]] = page.answers;
+  assert.deepEqual([wrong.quiz, wrong.question, wrong.choice, wrong.replaces],
+    ["ch00-1234", 0, "A", null]);
+  assert.deepEqual([right.question, right.choice, right.replaces], [0, "B", wrong.id]);
+
+  await page.next();
+  assert.equal(page.quiz(), "second?");
+  await page.choose_option(5);
+  assert.equal(page.answers.at(-1)[1].choice, null);
+  await page.next();
+  assert.equal(page.quiz(), "You answered 1 of 2 right.");
+  await page.next(); // Continue
+  assert.deepEqual([page.quiz(), page.screen().header], [null, "one section 1"]);
+});
+
+test("a chapter without a quiz is rated and the reading goes on", async () => {
+  const page = await openReader("one", { chapterEnd: () => chapterEnd([]) });
+  await page.turn();
+  await page.choose_option(2);
+  await page.choose_option(2);
+  assert.deepEqual([page.quiz(), page.screen().header], [null, "one section 1"]);
+  assert.deepEqual(page.answers.map(([kind]) => kind), ["rating"]);
+});
+
+test("a chapter's end that was rated and answered is not asked again", async () => {
+  const answered = { 0: { choice: "A", key: "B", id: "x" } };
+  const end = chapterEnd(["first?"], { rated: true, answered });
+  const page = await openReader("one", { chapterEnd: () => end });
+  await page.turn();
+  assert.deepEqual([page.quiz(), page.screen().header], [null, "one section 1"]);
+});
+
+test("stopping the quiz leaves the rest unasked and goes on", async () => {
+  const end = chapterEnd(["first?", "second?"], { rated: true });
+  const page = await openReader("one", { chapterEnd: () => end });
+  await page.turn();
+  assert.equal(page.quiz(), "first?");
+  await page.element("open-reader-menu").fire("click");
+  assert.equal(page.element("stop-quiz").hidden, false);
+  await page.stopQuiz();
+  assert.deepEqual([page.quiz(), page.screen().header], [null, "one section 1"]);
+  assert.deepEqual(page.answers, []);
+});
+
+test("a quiz made while the chapter's last section was read is asked at its end", async () => {
+  // the first answer of the server was given before the quiz was made
+  const made = (asked) => chapterEnd(asked === 1 ? [] : ["first?"], { rated: true });
+  const page = await openReader("one", { chapterEnd: made });
+  await page.turn();
+  assert.equal(page.quiz(), "first?");
+  await page.stopQuiz();
+});
+
+for (const when of ["while it is rated", "after it was rated"]) {
+  test(`a copy of the section that comes late, ${when}, does not ask the rating again`, async () => {
+    let arrive;
+    const late = new Promise((resolve) => { arrive = resolve; });
+    // the second copy left the server before the rating reached it, and has a quiz by now
+    const sent = (asked) => (asked === 2 ? late : chapterEnd([]));
+    const wait = (ms) => (ms === 2000 ? 0 : ms); // the page turn's wait for the newest copy is over
+    const page = await openReader("one", { chapterEnd: sent, wait });
+    await page.turn();
+    await new Promise((resolve) => { realTimeout(resolve, 20); });
+    assert.equal(page.quiz(), "How easy was this chapter?");
+    const arrives = async () => { arrive(chapterEnd(["first?"])); await settled(); };
+    await page.choose_option(3);
+    if (when === "while it is rated") await arrives();
+    await page.choose_option(4);
+    assert.deepEqual([page.quiz(), page.screen().header], [null, "one section 1"]);
+    if (when === "after it was rated") await arrives();
+
+    page.press("ArrowLeft");
+    await settled();
+    assert.equal(page.screen().header, "one section 0");
+    await page.turn();
+    await new Promise((resolve) => { realTimeout(resolve, 20); });
+    // the quiz that the late copy brought is asked, unless the rating was still on the screen
+    assert.equal(page.quiz(), when === "after it was rated" ? "first?" : null);
+    if (page.quiz()) await page.stopQuiz();
+    assert.deepEqual(page.answers.map(([kind]) => kind), ["rating"]);
+  });
+}
+
+test("a section without the field chapter_end is an error, not a section without an end", async () => {
+  const page = await openReader("one", { chapterEnd: () => undefined });
+  assert.match(page.screen().status, /Couldn.t open chapter/);
+  assert.notEqual(page.screen().text, "one text");
 });

@@ -1,4 +1,4 @@
-"""The reader's position in a book, from the reader's event log, and the book's reading run.
+"""Where the reader is in a book, from the reader's logs, and the book's reading run.
 
 A book's reading run (`<private repo>/rewrites/<book>/reading`) is the one run the reader's
 book is published from: the preparation adds one section to it at a time
@@ -12,11 +12,15 @@ from datetime import datetime
 from pathlib import Path
 
 from leveler.learner.reading_events import ReadingEvent
+from leveler.stored import read_jsonl
 
 # Written with the retelling's defaults: the passes (retelling.DEFAULT_PASSES), the plan's
 # settings (plan.PlanSettings), what the rewriter is told of the reader (level.DEFAULT_PARTS)
 # and the models as they are set (step_settings.py).
 READING_RUN = "reading"
+
+# The closed logs of the quizzes and ratings each section had of its own until data format 20.
+SECTION_LOGS = ("section_quizzes.jsonl", "section_ratings.jsonl")
 
 
 def _shown_events(events_path: Path, book: str | None) -> Iterator[ReadingEvent]:
@@ -50,3 +54,20 @@ def last_shown_chapter(events_path: Path, book: str) -> int | None:
         if latest is None or event.time >= latest.time:
             latest = event
     return None if latest is None else latest.chapter
+
+
+def sections_shown(events_path: Path, book: str) -> set[int]:
+    """The chapters (0-based: the sections of a retold book) of `book` with a `shown` event in the
+    reader's event log."""
+    return {event.chapter for event in _shown_events(events_path, book)}
+
+
+def asked_by_section(reader_directory: Path) -> set[tuple[str, str]]:
+    """(the book the reader reads, section id) of every section that was asked a quiz question or
+    a rating of its own (`SECTION_LOGS` in `reader_directory`): a chapter that ends with such a
+    section is asked nothing more."""
+    return {
+        (line["book"], line["section"])
+        for name in SECTION_LOGS
+        for line in read_jsonl(reader_directory / name)
+    }

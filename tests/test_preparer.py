@@ -167,7 +167,7 @@ def test_requests_read_what_the_thread_published_and_compute_nothing(repo, monke
         def to_json(self):
             return {"book": BOOK}
 
-    def status_of(private_repo, book, settings, lexicon):
+    def status_of(private_repo, book, settings):
         statuses.append(book)
         return Status()
 
@@ -234,7 +234,7 @@ def _thread_with(preparer, monkeypatch, statuses, last_shown=dict):
 
     checks = []
 
-    def status_of(private_repo, book, settings, lexicon):
+    def status_of(private_repo, book, settings):
         return statuses.pop(0) if len(statuses) > 1 else statuses[0]
 
     published = []

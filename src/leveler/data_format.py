@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-DATA_FORMAT_VERSION = 20
+DATA_FORMAT_VERSION = 21
 FORMAT_VERSION_FILE = "FORMAT_VERSION"
 
 

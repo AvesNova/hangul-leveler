@@ -234,7 +234,7 @@ def test_app_chapter_shows_the_glossary_reader_view(tmp_path, lexicon_path):
     reader, source = make_reader(tmp_path, lexicon_path, text=f"# 장\n\n{text}\n")
     section = {
         "id": section_id(0, 1, text), "title": "장", "level": "at level", "lost_facts": 0,
-        "quiz": [], "paragraphs": [text],
+        "number": 1, "count": 1, "paragraphs": [text],
     }  # fmt: skip
     book = write_book(source.parent.parent, "book", tmp_path / "run", [section])
     title, body = reader.chapters(book)[0]

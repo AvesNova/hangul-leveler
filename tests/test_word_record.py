@@ -286,7 +286,8 @@ def retold_book(reader: Reader, paragraphs: list[str]) -> Path:
         "title": "장 (1/1)",
         "level": "at level",
         "lost_facts": 0,
-        "quiz": [],
+        "number": 1,
+        "count": 1,
         "paragraphs": paragraphs,
     }
     write_book(reader.books_dir, "story", reader.settings.private_repo / "run", [section])

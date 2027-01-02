@@ -1,4 +1,4 @@
-"""Fact checks and the held-out quiz of a section: writing, filtering and answering them.
+"""The fact checks of a section and the held-out quiz of a chapter: writing and answering them.
 
 Fact checks (yes/no or A-D, in Korean) are written from the source and answered by the checker
 from the rewrite alone; a wrong or not_stated answer is a lost fact, sent back to the rewriter. A
@@ -11,18 +11,19 @@ knowledge or the options) and a model with the source answers it right (open boo
 it is ambiguous or wrongly keyed). Before the filters, questions whose correct option stands
 out by its length (option_lengths.py) go back to the quiz writer once, to even out their
 options. The closed-book model sees the story's names replaced by
-placeholders (masking.py), so it cannot answer from memory of the published novel. The quiz
-is answered once by a model from the final rewrite and later by the owner after reading.
+placeholders (masking.py), so it cannot answer from memory of the published novel. The steps
+in their order, and which of the questions kept the reader is asked, are in chapter_quiz.py.
 
 Answers are one word each, so grading is a string comparison in code.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 
 from .masking import mask_names
-from .option_lengths import answer_stands_out, merge_repairs, repair_listing, standing_out
+from .option_lengths import LETTERS, answer_stands_out, merge_repairs, repair_listing, standing_out
 from .prompts import (
     ANSWER_BLIND_SYSTEM,
     ANSWER_FROM_TEXT_SYSTEM,
@@ -38,7 +39,6 @@ from .prompts import (
     numbered,
 )
 from .roles import (
-    ANSWERER,
     CHECKER,
     FACT_AUDITOR,
     FACT_WRITER,
@@ -51,8 +51,6 @@ from .sections import Section
 from .together import run_together
 
 EOJEOL_PER_FACT = 40  # dense while the loop is being checked; can be cut later
-QUIZ_WRITTEN = 20
-QUIZ_KEPT = 8
 NOT_STATED = "not_stated"
 OK = "ok"
 NOT_JUDGED = "not_judged"  # the audit's reply gave no verdict for the fact
@@ -94,7 +92,7 @@ def question_list(questions: list[Question]) -> str:
     lines = []
     for number, question in enumerate(questions, 1):
         lines.append(f"{number}. {question.question}")
-        for letter, option in zip("ABCDE", question.options, strict=False):
+        for letter, option in zip(LETTERS, question.options, strict=False):
             lines.append(f"   {letter}. {option}")
     return "\n".join(lines)
 
@@ -118,15 +116,20 @@ def write_facts(calls: Calls, section: Section) -> list[Question]:
     ]
 
 
+def _chapter_message(paragraphs: Sequence[str]) -> str:
+    return f"<chapter>\n{numbered(paragraphs)}\n</chapter>"
+
+
 def write_quiz(
-    calls: Calls, section: Section, count: int = QUIZ_WRITTEN
+    calls: Calls, label: str, paragraphs: Sequence[str], count: int
 ) -> tuple[list[Question], list[str]]:
-    """The questions, and the names as the writer spelled them in the questions."""
+    """`count` questions on the chapter of these source `paragraphs`, and the names as the writer
+    spelled them in the questions. `label`: what the quiz's calls are logged under."""
     reply = calls.json(
         QUIZ_WRITER,
         QUIZ_SYSTEM.format(count=count),
-        [{"role": "user", "content": _source_message(section)}],
-        section.id,
+        [{"role": "user", "content": _chapter_message(paragraphs)}],
+        label,
         QUIZ_SCHEMA,
     )
     questions = [Question.from_json(q) for q in reply["questions"] if q["options"]]
@@ -149,43 +152,26 @@ class OptionRepair:
             "option_repairs_replaced": len(self.replaced),
         }
 
-    def to_json(self) -> dict:
-        return {
-            "written": [q.to_json() for q in self.written],
-            "questions": [q.to_json() for q in self.questions],
-            "flagged": self.flagged,
-            "replaced": self.replaced,
-            "names": self.names,
-        }
 
-    @classmethod
-    def from_json(cls, data: dict) -> OptionRepair:
-        return cls(
-            [Question.from_json(q) for q in data["written"]],
-            [Question.from_json(q) for q in data["questions"]],
-            list(data["flagged"]),
-            list(data["replaced"]),
-            list(data["names"]),
-        )
-
-
-def repair_option_lengths(calls: Calls, section: Section, quiz: list[Question]) -> OptionRepair:
+def repair_option_lengths(
+    calls: Calls, label: str, paragraphs: Sequence[str], quiz: list[Question]
+) -> OptionRepair:
     """The quiz with the options rewritten of every question whose correct option stands out
     by length: one call to the quiz writer, made only when a question is flagged, and never
     repeated (a question still flagged afterwards is counted, in `FilteredQuiz.counts`). A
     reply cut off at the output limit repairs nothing: the quiz stays as written, since a
-    flaw in the quiz must not stop the section from being written."""
+    flaw in some options must not cost the chapter its quiz."""
     flagged = standing_out(quiz)
     if not flagged:
         return OptionRepair(quiz, quiz, [], [], [])
     listing = repair_listing(quiz, flagged)
-    content = f"{_source_message(section)}\n\n<questions>\n{listing}\n</questions>"
+    content = f"{_chapter_message(paragraphs)}\n\n<questions>\n{listing}\n</questions>"
     try:
         reply = calls.json(
             QUIZ_WRITER,
             QUIZ_OPTIONS_SYSTEM,
             [{"role": "user", "content": content}],
-            section.id,
+            label,
             QUIZ_OPTIONS_SCHEMA,
         )
     except ReplyCutOff:
@@ -198,9 +184,9 @@ def repair_option_lengths(calls: Calls, section: Section, quiz: list[Question]) 
 def answer(
     calls: Calls,
     role: str,
-    section_id: str,
+    label: str,
     questions: list[Question],
-    passage: list[str] | tuple[str, ...] | None,
+    passage: Sequence[str] | None,
 ) -> list[str]:
     """One answer per question; `passage` None answers blind (closed book)."""
     if not questions:
@@ -211,9 +197,7 @@ def answer(
     else:
         system = ANSWER_FROM_TEXT_SYSTEM
         content = f"<passage>\n{numbered(passage)}\n</passage>\n\n{listing}"
-    reply = calls.json(
-        role, system, [{"role": "user", "content": content}], section_id, ANSWERS_SCHEMA
-    )
+    reply = calls.json(role, system, [{"role": "user", "content": content}], label, ANSWERS_SCHEMA)
     by_number = {item["number"]: item["answer"] for item in reply["answers"]}
     return [by_number.get(number, NOT_STATED) for number in range(1, len(questions) + 1)]
 
@@ -323,8 +307,10 @@ class QuizFilter:
         """The right option is longer than every wrong one: a tell a guesser can use (logged,
         not filtered; in the first two sections it held for 26 of 40 questions, chance 8)."""
         lengths = [len(option) for option in self.question.options]
-        right = "ABCDE".index(self.question.answer)
-        return all(lengths[right] > length for i, length in enumerate(lengths) if i != right)
+        right = LETTERS.index(self.question.answer)
+        return right < len(lengths) and all(
+            lengths[right] > length for i, length in enumerate(lengths) if i != right
+        )
 
     def to_json(self) -> dict:
         return {
@@ -335,11 +321,6 @@ class QuizFilter:
             "answer_stands_out": answer_stands_out(self.question),
         }
 
-    @classmethod
-    def from_json(cls, data: dict) -> QuizFilter:
-        """The inverse of `to_json`; the two derived flags in it are computed again."""
-        return cls(Question.from_json(data), data["closed_book"], data["open_book"])
-
 
 @dataclass
 class FilteredQuiz:
@@ -349,13 +330,6 @@ class FilteredQuiz:
     @property
     def kept(self) -> list[Question]:
         return [f.question for f in self.questions if f.kept]
-
-    def to_json(self) -> dict:
-        return {"questions": [f.to_json() for f in self.questions], "masks": self.masks}
-
-    @classmethod
-    def from_json(cls, data: dict) -> FilteredQuiz:
-        return cls([QuizFilter.from_json(f) for f in data["questions"]], dict(data["masks"]))
 
     def counts(self) -> dict:
         """How many questions each filter dropped (a question can fail both)."""
@@ -374,28 +348,23 @@ class FilteredQuiz:
 
 
 def closed_book_answers(
-    calls: Calls, section_id: str, quiz: list[Question], names: list[str]
+    calls: Calls, label: str, quiz: list[Question], names: Iterable[str]
 ) -> tuple[list[str], dict[str, str]]:
     """Answers without the text, with every name masked; and the masks used."""
     masked, masks = mask_names(quiz, names)
-    return answer(calls, QUIZ_FILTER, section_id, masked, None), masks
+    return answer(calls, QUIZ_FILTER, label, masked, None), masks
 
 
 def filter_quiz(
-    calls: Calls, section: Section, quiz: list[Question], names: list[str]
+    calls: Calls, label: str, paragraphs: Sequence[str], quiz: list[Question], names: Iterable[str]
 ) -> FilteredQuiz:
+    """The quiz with the answers of a model without the text and of one with it."""
     # the two askings read nothing of each other: they go out together
     (closed, masks), opened = run_together(
         [
-            lambda: closed_book_answers(calls, section.id, quiz, names),
-            lambda: answer(calls, QUIZ_FILTER, section.id, quiz, section.paragraphs),
+            lambda: closed_book_answers(calls, label, quiz, names),
+            lambda: answer(calls, QUIZ_FILTER, label, quiz, paragraphs),
         ]
     )
     filters = [QuizFilter(q, c, o) for q, c, o in zip(quiz, closed, opened, strict=True)]
     return FilteredQuiz(filters, masks)
-
-
-def final_answers(
-    calls: Calls, section_id: str, quiz: list[Question], rewrite: list[str]
-) -> list[Graded]:
-    return grade(quiz, answer(calls, ANSWERER, section_id, quiz, rewrite))

@@ -416,8 +416,8 @@ def test_the_reader_opens_no_card_block(phone):
         html = client.get(page).text
         for gone in ("word-block", "study-now", "stop-cards", "change-last-answer", "answer-row"):
             assert gone not in html
-        # what stays: the questions after a section, and their way out in the menu
-        assert 'id="section-quiz"' in html
+        # what stays: the questions at a chapter's end, and their way out in the menu
+        assert 'id="chapter-quiz"' in html
         menu = html.split('<dialog id="reader-menu"')[1].split("</dialog>")[0]
         assert 'id="stop-quiz"' in menu
     script = client.get("/static/reader.js").text
