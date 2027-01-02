@@ -1,8 +1,17 @@
 """Bare fronts against phrases: the seconds of an item and the share passed, from the log; and the
 tests failed by the sense their phrase uses.
 
-The answers of one word are alike, and within a block they have the same front, so the ranges are
-over words: the words are drawn again with replacement (bootstrap), each with all its answers.
+How likely the bare word is differs by word, with the number of its phrases, and so do the words
+themselves. A plain mean of each kind would compare words with few phrases to words with many.
+So the fair comparison takes only draws in which both kinds could come, and weights each answer by
+one over the chance of the kind that was drawn (inverse probability weighting): of both kinds the
+weighted answers then stand for the same draws. The means are weighted sums over the sum of the
+weights. They assume that `chance_bare` is the true chance, which it is by construction. A word
+with at most `fronts_not_repeated` + 1 fronts soon has a single one left to draw and drops out, so
+the comparison is mostly about words with many phrases.
+
+The answers of one word are alike, and within a study day they have the same front, so the ranges
+are over words: the words are drawn again with replacement (bootstrap), each with all its answers.
 """
 
 from __future__ import annotations
@@ -12,7 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from leveler.study.fronts import BARE, PHRASE, WHY_COIN, Sense
+from leveler.study.fronts import BARE, PHRASE, Sense
 from leveler.study.state import ACTION_TEST, Item, StudyState
 
 RESAMPLES = 2000
@@ -49,40 +58,50 @@ def items_with_drawn_front(state: StudyState) -> list[Item]:
     return [item for item in state.answered() if "chance" in (item.shown.get("front") or {})]
 
 
-def decided_by_the_coin(item: Item) -> bool:
-    """Whether a coin chose between the two kinds for this very showing. Only such answers compare
-    the kinds fairly: a kind of front kept from earlier in the block comes again because of its
-    answer (a failed test is taught, a failed card repeated), and without a coin the words
-    differ."""
+def both_kinds_could_come(item: Item) -> bool:
+    """Whether the front was drawn for this very showing, and either kind could come. Only such
+    answers compare the kinds fairly: a kind of front kept from earlier comes again because of its
+    answer (a failed test is taught, a failed card repeated), and where one kind alone could come
+    the words differ."""
     front = item.shown["front"]
-    return front["why"] == WHY_COIN and front["first_in_block"]
+    return front["first_in_span"] and 0 < front["chance_bare"] < 1
 
 
-def compare_fronts(items: Sequence[Item]) -> FrontComparison:
-    """The two kinds of front among `items`."""
+def one_over_chance(item: Item) -> float:
+    """The weight of an answer in the fair comparison: one over the chance of its kind of front."""
+    front = item.shown["front"]
+    return 1 / (front["chance_bare"] if front["kind"] == BARE else 1 - front["chance_bare"])
+
+
+def compare_fronts(
+    items: Sequence[Item], weight: Callable[[Item], float] = lambda item: 1.0
+) -> FrontComparison:
+    """The two kinds of front among `items`, each item counted with its `weight`."""
     if not items:
         return FrontComparison(None, None, None, None)
     words = sorted({item.word for item in items})
     rows = {word: row for row, word in enumerate(words)}
-    # (kinds, words, 3): the items, their seconds and their passes
+    counts = np.zeros((2, len(words)), dtype=int)  # (kinds, words)
+    # (kinds, words, 3): the weights, and the weighted seconds and passes
     sums = np.zeros((2, len(words), 3))
     for item in items:
-        kind = (BARE, PHRASE).index(item.shown["front"]["kind"])
-        sums[kind, rows[item.word]] += (1.0, item.counted_seconds, float(item.passed))
+        place = (BARE, PHRASE).index(item.shown["front"]["kind"]), rows[item.word]
+        counts[place] += 1
+        sums[place] += weight(item) * np.array([1.0, item.counted_seconds, float(item.passed)])
     draws = np.random.default_rng(0).multinomial(
         len(words), np.full(len(words), 1 / len(words)), RESAMPLES
     )
     means, resampled, results = [], [], []
-    for of_kind in sums:
-        count = int(of_kind[:, 0].sum())
+    for of_kind, count_of_kind in zip(sums, counts, strict=True):
+        count = int(count_of_kind.sum())
         if not count:
             results.append(None)
             continue
         drawn = draws @ of_kind  # (resamples, 3)
         with np.errstate(invalid="ignore"):  # a resample without items of this kind
             resampled.append(drawn[:, 1:] / drawn[:, :1])
-        means.append(of_kind[:, 1:].sum(axis=0) / count)
-        with_items = int((of_kind[:, 0] > 0).sum())
+        means.append(of_kind[:, 1:].sum(axis=0) / of_kind[:, 0].sum())
+        with_items = int((count_of_kind > 0).sum())
         seconds, passed = _ranges(means[-1], resampled[-1], with_items)
         results.append(FrontResult(count, with_items, seconds, passed))
     differences = (None, None)

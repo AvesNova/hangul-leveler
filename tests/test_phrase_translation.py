@@ -35,7 +35,7 @@ from leveler.rewrite.providers import BATCH_POLL_SECONDS, FakeProvider, cost_usd
 from leveler.rewrite.roles import DEFAULT_ROLES, PHRASE_TRANSLATOR, call_params
 from leveler.stored import append_jsonl, read_jsonl
 from leveler.study.fronts import PHRASE, Phrase, Sense
-from test_fronts import easy, two_senses  # noqa: F401
+from test_fronts import easy, only_phrases, two_senses  # noqa: F401
 from test_study_blocks import lines, session  # noqa: F401
 from test_study_numbers import CHILD, COME, LAUGH, reader  # noqa: F401
 from test_word_record import EYE, SNOW
@@ -655,8 +655,7 @@ def test_a_malformed_or_second_row_raises_at_every_look(translator):
 # ---- the back of a card ------------------------------------------------------------------------
 
 
-def test_the_back_has_the_english_of_its_phrase_once_there_is_one(easy):  # noqa: F811
-    easy.blocks.settings.change({"phrase_front_share": 1.0})
+def test_the_back_has_the_english_of_its_phrase_once_there_is_one(easy, only_phrases):  # noqa: F811
 
     def backs(block):
         """(the phrase, its logged English, the English sent) of the cards for laughing."""

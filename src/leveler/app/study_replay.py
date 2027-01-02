@@ -11,6 +11,9 @@ its words, `learner/reading_evidence.py`); or the dictionary tables or the lexic
 which say what words there are, which have homonyms and which phrases a front is drawn from. Any
 other change of the code, or of the numbers a card's memory starts from, shows as a difference with
 none of them.
+
+A block from before a word kept its front for the study day is refused: its fronts were drawn by
+another rule, which this code does not have.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from leveler.app.reader import Reader
 from leveler.app.study_numbers import StudyNumbers
 from leveler.app.word_fronts import WordFronts
 from leveler.stored import read_jsonl
+from leveler.study.fronts import SPAN_STUDY_DAY
 from leveler.study.next_item import END, ENDS_BY_RULE, next_item
 from leveler.study.state import KIND_BLOCK_END, KIND_ITEM_SHOWN, StudyState
 
@@ -54,8 +58,8 @@ def replay_block(
     reader: Reader, block_id: str, numbers: StudyNumbers | None = None
 ) -> list[ReplayedChoice]:
     """The choices of the block, in order, and its end unless the reader ended it. Raises
-    KeyError for a block that is not in the log, and ValueError for one that was carried over from
-    the earlier log, whose choices were made by other rules."""
+    KeyError for a block that is not in the log, and ValueError for one whose choices were made by
+    other rules: carried over from the earlier log, or older than the rule for fronts."""
     numbers, fronts = numbers or StudyNumbers(reader), WordFronts(reader)
     fits = LearnerFits(reader.settings.cache_dir)
     at_hand = reader.learner_at_hand()
@@ -71,6 +75,11 @@ def replay_block(
             last_model = line.get("model", last_model)
             if last_model is None:
                 raise ValueError(f"block {block_id} was carried over: its choices name no model")
+            if not by_rule and line["front"]["span"] != SPAN_STUDY_DAY:
+                raise ValueError(
+                    f"block {block_id} is older than the rule that the bare word is drawn like any "
+                    "phrase and a word keeps its front for the study day"
+                )
             fingerprint = last_model["fit"]
             if fingerprint not in learners:
                 learners[fingerprint] = fits.load(fingerprint, at_hand.source)

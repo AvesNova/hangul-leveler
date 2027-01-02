@@ -14,6 +14,9 @@ Which words can be asked at all: those with a meaning, except that a word that i
 of its spelling (`WordIndex.default`) needs a phrase that qualifies, since the bare spelling asks
 about the other word. Cards that exist are always shown.
 
+A front is kept for a study day only while the dictionary still has it for the word: after a change
+of the tables, or of the word a card is about, it is drawn anew.
+
 The back: the meaning of the sense the front uses and, for a phrase of another sense, the word's
 first-listed sense (of those with a meaning) beside it, which the page shows weaker. The meaning of
 a sense is its English equivalent, followed by its definition when the equivalent is only a
@@ -32,6 +35,7 @@ from leveler.app.dictionary import DictionarySense
 from leveler.app.phrase_english import PhraseEnglish
 from leveler.app.reader import Reader, revision
 from leveler.study.fronts import (
+    BARE,
     FEWEST_EOJEOL,
     FIRST_SENSE_NOT_FIRST_SHOWING,
     MOST_EOJEOL,
@@ -40,9 +44,9 @@ from leveler.study.fronts import (
     Sense,
     draw_front,
     first_card_front,
-    front_in_block,
+    front_of_study_day,
     kept_front,
-    last_phrases,
+    last_fronts,
     qualifies,
 )
 from leveler.study.next_item import FRONT_STREAM, generator
@@ -176,14 +180,16 @@ class WordFronts:
         settings: StudySettings,
     ) -> dict:
         """The front of the item that follows the block's last one, as the log holds it: the one
-        the word has in this block, or a new draw. `action`: what the item does with the word. A
+        the word has in this study day, or a new draw. `action`: what the item does with the word. A
         card that starts goes by a rule of its own (`first_card_front`)."""
         first_showing = action == ACTION_TEACH
-        earlier = front_in_block(block, word)
+        earlier = front_of_study_day(state, block, word)
+        if earlier is not None and not self._has_front(word, earlier):
+            earlier = None
         if earlier is not None and not first_showing:
             return kept_front(earlier, FIRST_SENSE_NOT_FIRST_SHOWING)
         first_sense, phrases = self.first_sense(word), self.phrases(word)
-        shown_last = last_phrases(state, word, settings.phrases_not_repeated)
+        shown_last = last_fronts(state, word, settings.fronts_not_repeated)
         how = (_chance_known(numbers), settings, generator(block, FRONT_STREAM))
         if earlier is not None:
             return first_card_front(earlier, first_sense, phrases, shown_last, *how)
@@ -196,6 +202,17 @@ class WordFronts:
             first_showing,
             *how,
         ).to_dict()
+
+    def _has_front(self, word: str, front: dict) -> bool:
+        """Whether a logged front is one that the word can have by the dictionary of now."""
+        if front["kind"] == BARE:
+            first = self.first_sense(word)
+            own = (self.spelling(word), first.key() if first else None)
+            return (front["text"], front["sense"]) == own
+        return any(
+            (front["text"], front["sense"]) == (phrase.text, phrase.sense.key())
+            for phrase in self.phrases(word)
+        )
 
     def back(self, word: str, front: dict, gloss: str) -> dict:
         """What the back shows for a front, as the log holds it: `meaning` of the front's sense and

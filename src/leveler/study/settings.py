@@ -43,11 +43,11 @@ class StudySettings:
     days_until_taught: int = 7
     days_ahead: int = 21  # the coming days whose reviews must leave room for a new card
     items_between_showings: int = 2  # other items between two showings of a word in a block
-    # The fronts (`fronts.py`). Of the fronts of a word without homonyms, the share that is a phrase
-    # when one qualifies: its other words are each known with at least this chance.
-    phrase_front_share: float = 0.5
+    # The fronts (`fronts.py`). A phrase qualifies when its other words are each known with at least
+    # this chance.
     phrase_words_known: float = 0.8
-    phrases_not_repeated: int = 3  # the word's last different phrases, left out while others remain
+    # the word's last different fronts, the bare word among them, left out while others remain
+    fronts_not_repeated: int = 3
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -62,7 +62,6 @@ class StudySettings:
         for name in (
             "random_test_share",
             "held_back_share",
-            "phrase_front_share",
             "phrase_words_known",
         ):
             if getattr(self, name) > 1:

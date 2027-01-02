@@ -174,13 +174,14 @@ gives it, with the word marked; only the word is graded (`study/fronts.py`, `app
   (it may be inflected, `text/phrase_target.py`), and each of its other content words has a chance
   known of at least 0.8; a word the numbers do not have counts as not known.
 - A word whose spelling is another distinct word of the dictionary too (a homonym) always gets a
-  phrase. Any other word gets a phrase with chance one half when one qualifies, else the bare word.
-- The phrase is drawn evenly among those that qualify, without the last three shown for the word
-  while others are left. A word keeps its front within a block, but for the next rule, and
-  gets a new draw in the next.
-- On a card's first showing the phrase is drawn from those of the word's first-listed sense when one
-  qualifies, also when the word was tested earlier in the block: the kind of front stays, but a phrase
-  of another sense is replaced. So a front can change once in a block, from the test to the card.
+  phrase when one qualifies. For any other word the bare word is one more front beside the phrases
+  that qualify.
+- The front is drawn evenly among these, without the last three different fronts shown for the word
+  while others are left. A word keeps its front for the study day (4 in the morning to 4 the next), but
+  for the next rule, and gets a new draw on another day. A block belongs to the day it started in.
+- On a card's first showing the phrases are those of the word's first-listed sense when one
+  qualifies, also when the word was tested earlier in the day: the kind of front stays, but a phrase
+  of another sense is replaced. So a front can change once in a day, from the test to the card.
   Tests and later showings draw over all senses. The log says whether this rule applied, and if not
   why.
 - A phrase the dictionary lists under more than one meaning, of the word or of a homonym, is not used:
@@ -188,8 +189,8 @@ gives it, with the word marked; only the word is graded (`study/fronts.py`, `app
 - With no phrase that qualifies the front is bare, for a homonym too, and the log says so. A word
   that is not the most basic one of its spelling is tested and taught only while a phrase qualifies.
 
-The draw has a stream of its own from the block's seed; the front, its chance and the reason are in
-the log with every item and answer.
+The draw has a stream of its own from the block's seed; the front, its chance, the
+chance of the bare word and the reason are in the log with every item and answer.
 
 **The back of a card** shows the dictionary's meaning of the sense its phrase illustrates and under
 it, weaker, the first-listed sense when that says something else. When the phrase writes the word

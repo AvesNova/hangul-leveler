@@ -5,7 +5,9 @@ The log is append-only JSONL, one event per line: `{"id", "kind", "time", ...}`,
 always exactly what the log says. Lines are never rewritten. A kind this module does not know
 raises. The kinds:
 
-    block_start         a block was opened: its length, seed, book, settings and forecasts
+    block_start         a block was opened: its length, seed, book, settings and forecasts; with
+                        `earlier_front_settings`, the settings of the earlier rule for fronts, in
+                        blocks from before data format 19 (`fronts.py`)
     item_shown          an item was decided: the word, what is done with it, front and back, and
                         everything the choice was made from (`app/study_blocks.py`)
     answer              the item was answered: the taps, the seconds of each screen and, for a

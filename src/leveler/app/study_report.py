@@ -27,9 +27,10 @@ from leveler.study.front_checks import (
     LEAST_WORDS,
     FrontComparison,
     Range,
+    both_kinds_could_come,
     compare_fronts,
-    decided_by_the_coin,
     items_with_drawn_front,
+    one_over_chance,
     phrase_tests_by_sense,
 )
 from leveler.study.fronts import BARE, PHRASE, Sense
@@ -111,7 +112,7 @@ def print_checks() -> None:
 FRONT_ROWS = (
     ("tests", ACTION_TEST),
     ("first cards", ACTION_TEACH),
-    ("first reviews in a block", ACTION_REVIEW),
+    ("first reviews of a day", ACTION_REVIEW),
 )
 
 
@@ -162,35 +163,39 @@ def fronts_report(state: StudyState, first_sense: Callable[[str], Sense | None])
     tests by the sense of their phrase. `first_sense`: the first-listed one of a word."""
     items = items_with_drawn_front(state)
     left_out = len(state.answered()) - len(items)
-    fair = [item for item in items if decided_by_the_coin(item)]
-    kept = [item for item in items if not item.shown["front"]["first_in_block"]]
-    no_coin = [
+    fair = [item for item in items if both_kinds_could_come(item)]
+    kept = [item for item in items if not item.shown["front"]["first_in_span"]]
+    one_kind = [
         item
         for item in items
-        if item.shown["front"]["first_in_block"] and not decided_by_the_coin(item)
+        if item.shown["front"]["first_in_span"] and not both_kinds_could_come(item)
     ]
     lines = [
         "Seconds are counted seconds (at most 60 an item). In brackets: 95% ranges over words.",
         f"{len(items)} answers with a drawn front; {left_out} older ones are left out.",
-        "A fair comparison: a coin decided the front for this very showing",
+        "A fair comparison: the front was drawn for this very showing and both kinds could come; "
+        "each answer is weighted by one over the chance of its kind",
     ]
     for name, action in FRONT_ROWS:
         of_action = [item for item in fair if item.action == action]
-        lines += _front_lines(name, compare_fronts(of_action), with_difference=True)
+        lines += _front_lines(
+            name, compare_fronts(of_action, one_over_chance), with_difference=True
+        )
     for title, group, rows in (
         (
-            "Not comparable: the kind of front was kept from earlier in the block, and the word "
-            "came again because of its answer to that kind",
+            "Not comparable: the kind of front was kept from earlier in the study day (before data "
+            "format 19: in the block), and the word came again because of its answer to that kind",
             kept,
             (
-                ("first cards, after a failed test in the block", ACTION_TEACH),
-                ("cards shown again in the block", ACTION_REVIEW),
+                ("first cards, after a failed test", ACTION_TEACH),
+                ("cards shown again", ACTION_REVIEW),
             ),
         ),
         (
-            "Not comparable: no coin, so the words differ (one with homonyms gets a phrase when "
-            "one fits; any word without a fitting phrase stands bare)",
-            no_coin,
+            "Not comparable: one kind alone could come, so the words differ (one with homonyms "
+            "gets a phrase when one fits; a word without a fitting phrase stands bare; of a word "
+            "with few fronts those shown lately are left out)",
+            one_kind,
             FRONT_ROWS,
         ),
     ):
