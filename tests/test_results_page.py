@@ -23,9 +23,8 @@ from leveler.app.results import (
 )
 from leveler.learner.item_bank import MAX_RANK
 from leveler.learner.own_words import is_own, own_word
-from leveler.scheduling.fsrs7 import retrievability
 from leveler.stored import append_jsonl
-from leveler.study.chance_known import days_since_review
+from leveler.study.chance_known import recall_now
 from leveler.study.state import LONGEST_ANSWER_SECONDS
 from leveler.study.study_day import end_of_study_day, study_day
 from leveler.text.lexicon.krdict import KRDICT_FILE
@@ -81,12 +80,12 @@ def chart(phone: Phone, name: str, time_zone: str = ZONE):
     return phone.client.get(f"/results/charts/{name}.json", params={"time_zone": time_zone})
 
 
-def add_first_cards(phone: Phone, words: list[str], at: datetime) -> None:
-    """A passed first card of each word, in a block of their own."""
+def add_first_cards(phone: Phone, words: list[str], at: datetime, answer: str = PASS) -> None:
+    """The first card of each word, in a block of their own."""
     log = StudyLog()
     log.start(at=at)
     for word in words:
-        log.answer(log.show(word, "teach", at), PASS, at)
+        log.answer(log.show(word, "teach", at), answer, at)
     for sight in log.state.answers_seen():
         log.write("first_sight", at, word=sight.word, event=sight.id, read_without_lookup=0.4)
     append_lines(phone, log)
@@ -141,18 +140,15 @@ def test_the_total_is_the_study_blocks_chance_of_every_word(phone):
     # a further noun of a spelling, and the word of a spelling without a rank
     taught, outside = "krdict:4", source.lexicon.words.default(UNRANKED, "")
     assert taught in listed and outside not in listed and not {taught, outside} & memories.keys()
-    before = results.vocabulary(now)
+    before = results.vocabulary(ZONE, now)
     add_first_cards(phone, [taught, outside], now - timedelta(days=1))
 
     def models_chance(word):
         return learner.recall([word], [source.features_of_word(word)])[0]
 
     memories = results.numbers.logs.memories(now).memories
-    recalls = {
-        word: retrievability(memory.state, days_since_review(memory, now))
-        for word, memory in memories.items()
-    }
-    found = results.vocabulary(now)
+    recalls = {word: recall_now(memory, now) for word, memory in memories.items()}
+    found = results.vocabulary(ZONE, now)
     assert found.words_counted == len(listed | memories.keys()) == before.words_counted + 1
     expected = [recalls[w] if w in recalls else models_chance(w) for w in listed | memories.keys()]
     assert found.words_known == pytest.approx(sum(expected), rel=1e-6)
@@ -163,7 +159,7 @@ def test_the_total_is_the_study_blocks_chance_of_every_word(phone):
     )
     assert model.last_learner is learner
     # the recall fades
-    later = results.vocabulary(now + timedelta(days=100))
+    later = results.vocabulary(ZONE, now + timedelta(days=100))
     assert later.words_known < found.words_known
 
     answered = found.chart_specs["chance_known"]["datasets"]["answered"]
@@ -192,41 +188,41 @@ def test_the_page_starts_no_fit_and_moves_with_an_answer_and_the_next_fit(phone)
     for name in drawn(body(phone)):
         assert chart(phone, name).status_code == 200, name
 
-    shown = results.vocabulary()
+    shown = results.vocabulary(ZONE)
     assert f'<span class="value">{shown.words_known:,.0f}</span>' in body(phone)
     assert f"of {shown.words_counted:,} words" in body(phone)
     now = phone.now + timedelta(minutes=5)
-    first = results.vocabulary(now)
-    assert results.vocabulary(now) == first
+    first = results.vocabulary(ZONE, now)
+    assert results.vocabulary(ZONE, now) == first
     listed = tuple(dictionary_words(fitted.source))
-    chances = results.numbers.chance_known(listed, now, fitted)
+    chances = results.numbers.chance_known(listed, now, ZONE, fitted)
     log, word = StudyLog(), listed[np.abs(chances - 0.5).argmin()]  # one the model is unsure of
     log.start(at=phone.now)
     log.test(word, FAIL, phone.now)
     append_lines(phone, log)
     page = body(phone)
     assert '<span class="value">1</span> <span class="label">tests</span>' in page
-    tested = results.vocabulary(now)
+    tested = results.vocabulary(ZONE, now)
     assert tested.words_known != first.words_known
     assert model.last_learner is fitted  # asking for the page did not fit either
     model.learner()
     assert model.last_learner is not fitted
-    assert results.vocabulary(now).words_known != tested.words_known
+    assert results.vocabulary(ZONE, now).words_known != tested.words_known
 
 
 def test_a_page_read_moves_the_words_known(reader, phone):  # noqa: F811
     phone.prepare()
     results, model = phone.app.state.results, phone.app.state.reader
     now = phone.now + timedelta(hours=1)
-    first, read = results.vocabulary(now), results.activity(ZONE)
+    first, read = results.vocabulary(ZONE, now), results.activity(ZONE)
     assert read.eojeol_read > 0 and read.reading_days == 1 and read.reading_seconds > 0
     add_reading(Reader(phone.settings), 1, phone.now)
     later = results.activity(ZONE)
     assert later.eojeol_read > read.eojeol_read and later.reading_seconds > read.reading_seconds
-    after_reading = results.vocabulary(now)
+    after_reading = results.vocabulary(ZONE, now)
     assert after_reading.words_known != first.words_known
     model.learner()
-    assert results.vocabulary(now).words_known != after_reading.words_known
+    assert results.vocabulary(ZONE, now).words_known != after_reading.words_known
 
 
 def test_a_books_own_words_are_nowhere_on_the_page(reader, request):  # noqa: F811
@@ -239,7 +235,7 @@ def test_a_books_own_words_are_nowhere_on_the_page(reader, request):  # noqa: F8
     results, learner = phone.app.state.results, phone.app.state.reader.last_learner
     name, now = own_word("story", "아이"), phone.now + timedelta(hours=1)
     assert name in learner.rows  # the page read is evidence about it
-    first = results.vocabulary(now)
+    first = results.vocabulary(ZONE, now)
     assert first.words_counted == len(dictionary_words(learner.source))
     assert "krdict:103" in dictionary_words(learner.source)
     assert not [word for word in results.numbers.logs.memories(now).memories if is_own(word)]
@@ -251,8 +247,8 @@ def test_a_books_own_words_are_nowhere_on_the_page(reader, request):  # noqa: F8
     later = results.numbers.learner_at(now, learner)
     assert name in learner.words_believed_otherwise(later)
     words = tuple(dictionary_words(learner.source))
-    assert len(results.numbers.chance_known(words, now, learner)) == len(words)
-    assert results.vocabulary(now).words_counted == first.words_counted
+    assert len(results.numbers.chance_known(words, now, ZONE, learner)) == len(words)
+    assert results.vocabulary(ZONE, now).words_counted == first.words_counted
     assert "words known" in body(phone)
 
 
@@ -356,28 +352,41 @@ def test_the_words_known_by_day_end_at_the_pages_total_and_follow_the_logs(phone
     days = [datetime.fromisoformat(row["day"]) for row in rows]
     assert days[-1].date() == study_day(now, ZONE)
     assert {b - a for a, b in zip(days, days[1:], strict=False)} == {timedelta(days=1)}
-    assert rows[-1]["words"] == pytest.approx(results.vocabulary(now).words_known, abs=0.1)
+    assert rows[-1]["words"] == pytest.approx(results.vocabulary(ZONE, now).words_known, abs=0.1)
     assert [row["day"] for row in rows] == [row["day"] for row in before]
 
-    # the cards are of the study day three days ago: before it only the word outside the list, which
-    # counts on every day now, and the answer of the first card make a difference, the same each day
-    logs, pair = results.numbers.logs, (taught, outside)
-    memories = logs.memories(now).memories
-    cards = [event for event in logs.cards(now).evidence if event.word in pair]
-    believing = learner.with_evidence(cards, learner.count_readings([]))
-    features = [learner.source.features_of_word(word) for word in pair]
-    at_first = believing.recall(pair, features).sum()
-    prior = learner.recall([taught], features[:1])[0]
+    # the cards were passed on the study day three days ago: the words were known as well before it
+    memories = results.numbers.logs.memories(now).memories
+    prior = learner.recall([taught], [learner.source.features_of_word(taught)])[0]
     for place in range(-len(rows), 0):
-        end = min(end_of_study_day(now + timedelta(days=place + 1), ZONE), now)
-        known = (
-            at_first
-            if place < -4
-            else sum(
-                retrievability(memories[word].state, days_since_review(memories[word], end))
-                for word in pair
-            )
-        )
+        end = min(end_of_study_day(now + timedelta(days=max(place, -4) + 1), ZONE), now)
+        known = sum(recall_now(memories[word], end) for word in (taught, outside))
         gained = rows[place]["words"] - before[place]["words"]
         assert gained == pytest.approx(known - prior, abs=0.11)
     assert phone.app.state.reader.last_learner is learner  # no fit
+
+
+def test_a_word_failed_and_not_passed_since_counts_the_models_chance_in_the_total_and_the_chart(
+    phone,
+):
+    phone.prepare()
+    results, learner = phone.app.state.results, phone.app.state.reader.last_learner
+    now = phone.now + timedelta(days=3)
+    before = results.words_known_chart(ZONE, now)["data"]["values"]
+    total_before = results.vocabulary(ZONE, now).words_known
+    taught, outside = "krdict:4", learner.source.lexicon.words.default(UNRANKED, "")
+    add_first_cards(phone, [taught, outside], phone.now, FAIL)
+    memories = results.numbers.logs.memories(now).memories
+    assert {taught, outside} <= memories.keys()
+
+    believing, pair = results.numbers.learner_at(now, learner), (taught, outside)
+    features = [learner.source.features_of_word(word) for word in pair]
+    known, prior = believing.recall(pair, features), learner.recall([taught], features[:1])[0]
+    recalls = [recall_now(memories[word], now) for word in pair]
+    assert (abs(known - recalls) > 0.2).all()
+    found = results.vocabulary(ZONE, now)
+    assert found.words_known - total_before == pytest.approx(known.sum() - prior, abs=1e-4)
+    rows = results.words_known_chart(ZONE, now)["data"]["values"]
+    assert rows[-1]["words"] == pytest.approx(found.words_known, abs=0.051)
+    gained = [row["words"] - old["words"] for row, old in zip(rows, before, strict=True)]
+    assert gained == pytest.approx([known.sum() - prior] * len(rows), abs=0.11)

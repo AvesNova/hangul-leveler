@@ -77,7 +77,7 @@ def results_body(request: Request, time_zone: str):
     page = request.app.state.results
     context = {
         "activity": page.activity(time_zone),
-        "vocabulary": page.vocabulary(),
+        "vocabulary": page.vocabulary(time_zone),
         "activity_charts": page.activity_charts(time_zone),
         "fit_awaited": not page.reader.fitted,
     }

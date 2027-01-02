@@ -9,7 +9,7 @@ Each function gives no rows when there is nothing to show.
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
@@ -23,6 +23,7 @@ from leveler.learner.proportions import wilson_interval
 from leveler.learner.reading_evidence import PageView
 from leveler.scheduling.card_memory import SECONDS_PER_DAY
 from leveler.scheduling.fsrs7_arrays import MemoryStates, retrievabilities
+from leveler.study.chance_known import counted_from
 from leveler.study.checks import forecast_items
 from leveler.study.reading_pace import counted_seconds, typical_eojeol_per_minute
 from leveler.study.state import ACTION_TEST, StudyState
@@ -201,14 +202,18 @@ def words_known_by_day(
 ) -> list[dict]:
     """Rows day, words: the words known at the end of each study day, and now for today.
 
-    Only memories move the number. A word counts the recall of its memory from the day the memory
-    began, and on every day before it the one chance of `chances_before_memories`; a word without a
-    memory counts its chance now on every day. So what the learner model finds out about the reader
-    is no gain of words: it changes all days alike.
+    Only learning moves the number. A word whose memory counts (`counted_from`) has its recall from
+    the day of the pass the memory counts from. On every day before, it has one chance: if that pass
+    was the first sight, the recall at the end of its day, since the reader knew the word already;
+    else the learner model's from before the meaning was shown (`chances_before_memories`). Any
+    other word has its chance now on every day. So what is found out about the reader is no gain of
+    words: it changes all days alike.
 
-    `chances`: the chance known now of each word of the page's list; a word outside it counts, on
-    every day, if it has a memory now. `evidence`: all evidence up to now, `memories`: those of now.
+    `chances`: the chance known now of each word the page's total counts, every word with a memory
+    among them (ValueError otherwise). `evidence`: all evidence up to now, `memories`: those of now.
     """
+    if left_out := memories.keys() - chances.keys():
+        raise ValueError(f"{len(left_out)} words with a memory are not among the words counted")
     times = [event.at for event in evidence]
     times += [memory.steps[0].event.at for memory in memories.values()]
     if not times:
@@ -220,13 +225,24 @@ def words_known_by_day(
     ends.append(now)
 
     def day_of(at: datetime) -> int:  # a phone whose clock is ahead dates an event after now
-        return min(bisect_left(ends, at), len(ends) - 1)
+        return min(bisect_right(ends, at), len(ends) - 1)
 
-    before = chances_before_memories(fitted, evidence, memories)
-    known = np.repeat(before[:, None], len(days), axis=1)
-    _put_recalls(known, list(enumerate(memories.values())), ends, day_of)
-    without_memory = sum(chance for word, chance in chances.items() if word not in memories)
-    totals = without_memory + known.sum(axis=0)
+    passes = {word: counted_from(memory, time_zone) for word, memory in memories.items()}
+    counting = {word: memories[word] for word, passed in passes.items() if passed is not None}
+    failed_first = {
+        word: memory
+        for word, memory in counting.items()
+        if passes[word] is not memory.steps[0].event
+    }
+    known = np.zeros((len(counting), len(days)))
+    _put_recalls(known, list(enumerate(counting.values())), ends, day_of)
+    first_day = np.array([day_of(passes[word].at) for word in counting], dtype=int)
+    before = known[np.arange(len(counting)), first_day]
+    was_failed = np.array([word in failed_first for word in counting], dtype=bool)
+    before[was_failed] = chances_before_memories(fitted, evidence, failed_first)
+    known = np.where(np.arange(len(days)) < first_day[:, None], before[:, None], known)
+    same_every_day = sum(chance for word, chance in chances.items() if word not in counting)
+    totals = same_every_day + known.sum(axis=0)
     return [
         {"day": _day(day), "words": round(float(total), 1)}
         for day, total in zip(days, totals, strict=True)

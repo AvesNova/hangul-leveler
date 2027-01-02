@@ -435,7 +435,7 @@ def test_a_front_the_dictionary_no_longer_has_is_drawn_anew(easy, only_phrases):
     fronts = WordFronts(Reader(easy.reader.settings))
     state, settings = easy.blocks.state, StudySettings()
     block = replace(next(reversed(state.blocks.values())), items=[])
-    numbers = easy.blocks.numbers.at(REWRITE, easy.now)
+    numbers = easy.blocks.numbers.at(REWRITE, easy.now, ZONE)
     front = fronts.front(LAUGH, "review", state, block, numbers, settings)
     assert front["first_in_span"] and (front["kind"], front["text"]) == (BARE, "웃다")
 

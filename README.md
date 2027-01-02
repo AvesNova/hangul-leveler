@@ -100,10 +100,11 @@ English novel, 230 eojeol each) and adds up the chance known now of
 every distinct word of the dictionary, of every word class (words that share a spelling each count;
 particles, endings and affixes are no words), the study blocks' own, with the learner model fitted
 last; it starts no fit and waits for none. Its charts by study day are made in
-`src/leveler/app/progress.py`. Only memories move the line of the words known: a word counts its
-recall from the day its memory began. On the days before, it counts one chance, which the model
-fitted last gives it on the evidence up to and with the answer or lookup that began the memory. A
-word without a memory counts its chance now on every day.
+`src/leveler/app/progress.py`. Only learning moves the line of the words known: a word whose memory
+counts ("One memory per word" below) has its recall from the day of the pass it counts from. On the
+days before, it counts one chance: the recall at the end of that day if it was passed at first
+sight, as it was known already, else what the model fitted last gives it on the evidence up to and
+with the answer or lookup that began the memory. Any other word counts its chance now on every day.
 
 Between two sections of a book the reader asks "How was it?" (ease and enjoyment) and then the
 comprehension quiz. Flashcards have a page of their own (`/study`, "Study blocks" below).
@@ -148,8 +149,12 @@ FSRS-7 memory, worked out from the events of all logs in the order of their time
   or a test from *before* the first sight that arrives after the forecast was written down: the forecast
   is not made again, so such an event reaches the learner model and not the memory.
 
-A word with a memory takes its chance known from it, any other word from the learner model. Having a
-memory plans nothing: only a word the blocks chose has due times and a share of the coming days.
+A word takes its chance known from its memory once that *counts*, and from the learner model, with all
+its evidence, until then (`study/chance_known.py`). A memory counts from its first pass, an answer or
+"just checking" graded Good or Hard: from the first sight if that was passed, else from the first pass
+on a later study day, since on the day itself the meaning was just shown. When a card is due and what
+a review is worth go by the memory from the start. Having a memory plans nothing: only a word the
+blocks chose has due times and a share of the coming days.
 
 The Study page (`/study`) opens a block of a length the reader chooses. A block mixes three
 actions: *tests* (the front alone, one tap), *teaching* (choosing a word: its first card) and

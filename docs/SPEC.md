@@ -228,8 +228,12 @@ in `docs/learner_model_design.md` §3.
   instead (the chance the word's gloss stays closed).
 - **The results page** (`/results`, `app/results.py`) never waits for a fit and starts none. *Words
   known* is the sum of the chance known now, one chance a word, the study blocks' own
-  (`StudyNumbers.chance_known`): FSRS's recall for a word that the reader has a memory of, the
-  model's chance for any other, never both. Words are counted by meaning: the list is every distinct
+  (`StudyNumbers.chance_known`): FSRS's recall for a word whose memory counts, the model's chance, on
+  all its evidence, for any other, never both. A memory counts from its first graded pass (Good or
+  Hard): from the first sight of the meaning if that was passed, else from the first pass on a later
+  study day, and never while there is none (`study/chance_known.py: counted_from`); a memory begun by
+  a failure claims more recall than readers turned out to have. The scheduler goes by every memory
+  from its first sight. Words are counted by meaning: the list is every distinct
   word of KRDict whose spelling is among the 100,000 most frequent, of every class that stands as a
   word of its own in writing (nouns and dependent nouns, pronouns, numerals, action and descriptive
   verbs with the auxiliary ones, adverbs, determiners, interjections), not particles, endings,
@@ -240,7 +244,11 @@ in `docs/learner_model_design.md` §3.
   and the next fit moves the words like it. It has no range: the variance of each word leaves out
   the uncertainty of the fitted parameters, which all words share. *Frequency rank* is where the
   chance known, averaged over the list's words of similar rank, first drops below 0.5, in steps of a
-  third.
+  third. The chart of words known by study day moves with learning only. A word whose memory counts
+  has its recall at the end of each day from the day of the pass it counts from, and one chance on
+  every day before: the recall at the end of that day when it was passed at first sight, else the
+  model's on the evidence before the memory began, with the answer or lookup that began it. Any other
+  word has its chance now on every day. The last point is the total.
 - **The page's counts** come from the logs as they are: eojeol read for the first time, and the
   days with any; the same in pages, a rough measure; reading time, the time of every page view with
   the page visible, at most 600 s a view

@@ -24,11 +24,12 @@ from leveler.app.study_numbers import StudyNumbers
 from leveler.app.study_replay import replay_block
 from leveler.learner.quiz_types import SCREENS_WITH_REVEAL, SCREENS_WITHOUT_REVEAL
 from leveler.learner.screen_times import ScreenTimes
-from leveler.scheduling.fsrs7 import Grade, next_state, retrievability
+from leveler.scheduling.fsrs7 import Grade, MemoryState, next_state, retrievability
 from leveler.scheduling.knowledge_start import KnowledgeStart, after_untapped_reading
 from leveler.stored import append_jsonl, read_jsonl
 from leveler.study import review_load
-from leveler.study.state import Item, StudyState, count_lapses
+from leveler.study.chance_known import counted_from
+from leveler.study.state import ACTION_REVIEW, Item, StudyState, count_lapses
 from leveler.study.word_memory import FROM_CARD, FROM_READING, Step
 from leveler.study.word_numbers import WordNumbers
 from study_lines import FAIL, PASS, ZONE
@@ -89,7 +90,7 @@ class Session:
         return self.memories().steps[item.event_id]
 
     def due(self, word: str) -> datetime:
-        return self.blocks.numbers.at(REWRITE, self.now).schedule[word].due
+        return self.blocks.numbers.at(REWRITE, self.now, ZONE).schedule[word].due
 
     def play(self, minutes, answers=lambda item: FAIL):
         """A whole block; its id."""
@@ -298,7 +299,7 @@ def test_teaching_is_planned_with_the_forecast_the_card_starts_from(session):
     first = first_card_without_a_memory(session)
     word, test = first.word, state.tests[first.word][-1]
     # as when the word waited to be taught
-    planned = session.blocks.numbers.at(REWRITE, first.shown_at)
+    planned = session.blocks.numbers.at(REWRITE, first.shown_at, ZONE)
     row = planned.rows[word]
     new_card = review_load.NewCardForecast.of(
         KnowledgeStart(**START), planned.seconds, 21, 0.8, planned.correction
@@ -348,9 +349,9 @@ def test_a_reading_between_a_test_and_the_card(session, looked_up):
         return
     forecast = forecast_of_start(session, first)
     # the same moment, had the section not been read
-    fitted = session.blocks.numbers.at(REWRITE, first.shown_at).fitted
+    fitted = session.blocks.numbers.at(REWRITE, first.shown_at, ZONE).fitted
     session.reader.reading_log.path.write_bytes(readings_before)
-    unread = StudyNumbers(session.reader).at(REWRITE, first.shown_at, fitted=fitted)
+    unread = StudyNumbers(session.reader).at(REWRITE, first.shown_at, ZONE, fitted=fitted)
     assert forecast > reading_forecast(unread, LAUGH)
 
 
@@ -410,24 +411,25 @@ def test_a_tap_gives_a_memory_and_no_review(session):
     """A word looked up while reading has a memory; the blocks plan nothing for it until they
     choose it, which they can do without a test."""
     session.blocks.settings.change({"held_back_share": 0.0, "random_test_share": 0.0})
-    before = session.blocks.numbers.at(REWRITE, session.now)
+    before = session.blocks.numbers.at(REWRITE, session.now, ZONE)
     assert not before.has_memory[before.rows[LAUGH]]
     read_second_section(session, looked_up="웃")
     overview = session.blocks.overview(ZONE)
-    numbers = session.blocks.numbers.at(REWRITE, session.now)
+    numbers = session.blocks.numbers.at(REWRITE, session.now, ZONE)
     row = numbers.rows[LAUGH]
     assert numbers.has_memory[row] and not numbers.chosen[row] and LAUGH not in numbers.schedule
     assert (overview["cards"], overview["due_today"]) == (0, 0)
     assert not any(overview["coming_days_seconds"])
-    # its chance is that of the memory
-    memory = numbers.memories[LAUGH]
-    elapsed = (session.now - memory.last_review).total_seconds() / 86400
-    assert numbers.chance_known[row] == retrievability(memory.state, elapsed)
+    # a tap is no pass: its chance is still the learner model's, with the tap as evidence
+    learner = numbers.learner
+    models = learner.recall([LAUGH], [learner.source.features_of_word(LAUGH)])[0]
+    assert numbers.chance_known[row] == pytest.approx(models)
+    assert models < before.chance_known[before.rows[LAUGH]]
     session.play(4)
     shown = [item for item in session.blocks.state.items.values() if item.word == LAUGH]
     assert shown[0].action == "teach" and not session.blocks.state.tests.get(LAUGH)
     assert session.step_of(shown[0]).recall is not None
-    assert LAUGH in session.blocks.numbers.at(REWRITE, session.now).schedule
+    assert LAUGH in session.blocks.numbers.at(REWRITE, session.now, ZONE).schedule
 
 
 def test_a_reading_that_reaches_the_server_late_changes_the_memory_as_if_it_had_been_there(
@@ -459,10 +461,27 @@ def test_a_test_moves_the_chance_known_of_its_word(session):
     step = session.blocks.start(5, ZONE)
     item = session.blocks.state.items[step.item.id]
     session.answer(step, FAIL)
-    after = session.blocks.numbers.at(REWRITE, session.now)
+    after = session.blocks.numbers.at(REWRITE, session.now, ZONE)
     assert after.chance_known[after.rows[item.word]] < item.shown["forecast"]["chance_known"]
     settings = session.blocks.settings.load()
     assert session.blocks.state.standing(item.word, session.now, settings).kind == "pool"
+
+
+def test_a_review_logs_the_recall_of_its_memory_also_for_a_word_never_passed(
+    no_recall_correction, session
+):
+    session.play(4)  # every answer fails
+    session.now += timedelta(days=1)
+    block = session.play(4)
+    review = next(item for item in block.items if item.action == ACTION_REVIEW)
+    assert counted_from(session.memories().memories[review.word], ZONE) is None
+    logged, memory = review.shown["forecast"], review.shown["memory"]
+    state = MemoryState(memory["stability"], memory["difficulty"], memory["stability_fast"])
+    elapsed = review.shown_at - datetime.fromisoformat(memory["last_review"])
+    recall = retrievability(state, elapsed / timedelta(days=1))
+    assert logged["chance_known"] == pytest.approx(recall)
+    numbers = session.blocks.numbers.at(REWRITE, review.shown_at, ZONE)
+    assert numbers.chance_known[numbers.rows[review.word]] != pytest.approx(recall)
 
 
 def test_a_card_that_fails_too_often_is_dropped(no_recall_correction, session):

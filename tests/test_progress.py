@@ -14,6 +14,7 @@ from leveler.learner.event_replay import FOUR_BUTTON_FIRST_GROUP, QUIZ, READING,
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.proportions import wilson_interval
 from leveler.scheduling.fsrs7 import Grade, retrievability
+from leveler.study.chance_known import with_memories
 from leveler.study.state import StudyState
 from leveler.study.study_day import end_of_study_day
 from leveler.study.word_memory import WordEvent, WordMemory, word_memory
@@ -199,30 +200,104 @@ def test_when_evidence_came_in_does_not_move_the_words_known(learner, evidence):
     assert len(set(words_known(chances, learner, evidence, {}, now))) == 1
 
 
-def test_a_word_is_constant_until_its_memory_begins_and_then_follows_the_recall(learner, evidence):
-    now, began, reviewed = (NOW + days * DAY for days in (10, 4.5, 7))
-    # every word alike: the sum over them shows what the rounding of a row would hide of one
-    memories = {
+def memories_of_all(evidence, *events) -> dict[str, WordMemory]:
+    """The same memory of every word, from (time, grade): the sum over them shows what the rounding
+    of a row would hide of one."""
+    return {
         word: remembered(
-            WordEvent(word, "first", began, Grade.AGAIN, "card"),
-            WordEvent(word, "second", reviewed, Grade.GOOD, "card"),
+            *(WordEvent(word, str(n), at, grade, "card") for n, (at, grade) in enumerate(events))
         )
-        for word in {event.word for event in evidence}
+        for word in dict.fromkeys(event.word for event in evidence)
     }
+
+
+def recalls_by_day(memories, days, now) -> list[float]:
+    """The sum of the recalls at the end of each of these days after NOW."""
+    found, steps = [], next(iter(memories.values())).steps
+    for number in days:
+        end = min(end_of_study_day(NOW + number * DAY, ZONE), now)
+        step = [step for step in steps if step.event.at <= end][-1]
+        recall = retrievability(step.state, (end - step.last_review) / DAY)
+        found.append(pytest.approx(len(memories) * recall, abs=0.051))
+    return found
+
+
+def chances_now(model: dict[str, float], memories, now) -> dict[str, float]:
+    chances = with_memories(list(model.values()), list(model), memories, now, ZONE)
+    return dict(zip(model, chances.tolist(), strict=True))
+
+
+@pytest.fixture(scope="module")
+def model(learner, evidence) -> dict[str, float]:
+    """The learner model's chance of each word, and of one without a memory."""
+    return {event.word: chance_on(learner, evidence, event.word) for event in evidence} | {
+        "never seen": 0.5
+    }
+
+
+def test_a_word_passed_at_first_sight_was_known_as_well_on_the_days_before(
+    learner, evidence, model
+):
+    now = NOW + 10 * DAY
+    memories = memories_of_all(
+        evidence, (NOW + 4 * DAY, Grade.GOOD), (NOW + 4.2 * DAY, Grade.GOOD),
+        (NOW + 7 * DAY, Grade.AGAIN),
+    )  # fmt: skip
+    chances = chances_now(model, memories, now)
+    line = [words - 0.5 for words in words_known(chances, learner, evidence, memories, now)]
+    # at the end of the day of the first sight, with the second answer of that day
+    assert line[:4] == [line[4]] * 4
+    assert line[4:] == recalls_by_day(memories, range(4, 11), now)
+    assert line[4] > line[5] > line[6]
+    assert line[-1] + 0.5 == pytest.approx(sum(chances.values()), abs=0.051)
+
+
+def test_a_word_failed_first_counts_the_model_until_the_day_it_is_passed(learner, evidence, model):
+    now, began = NOW + 10 * DAY, NOW + 4.5 * DAY
+    memories = memories_of_all(
+        evidence, (began, Grade.AGAIN), (began + DAY / 24, Grade.GOOD), (NOW + 7 * DAY, Grade.GOOD)
+    )
     until = [event for event in evidence if event.at <= began]
     assert 0 < len(until) < len(evidence)
     before = progress.chances_before_memories(learner, evidence, memories)
     assert before == pytest.approx([chance_on(learner, until, word) for word in memories])
 
-    line = words_known({}, learner, evidence, memories, now)
-    assert line[:4] == [round(before.sum(), 1)] * 4
-    steps = next(iter(memories.values())).steps
-    for number in range(4, 11):
-        end = min(end_of_study_day(NOW + number * DAY, ZONE), now)
-        step = [step for step in steps if step.event.at <= end][-1]
-        recall = retrievability(step.state, (end - step.last_review) / DAY)
-        assert line[number] == pytest.approx(len(memories) * recall, abs=0.051)
-    assert line[4] > line[5] > line[6] < line[7]  # it fades until the review
+    chances = chances_now(model, memories, now)
+    line = [words - 0.5 for words in words_known(chances, learner, evidence, memories, now)]
+    assert line[:7] == [pytest.approx(before.sum(), abs=0.051)] * 7
+    assert line[7:] == recalls_by_day(memories, range(7, 11), now)
+    assert line[-1] + 0.5 == pytest.approx(sum(chances.values()), abs=0.051)
+
+
+def test_a_word_that_was_never_passed_later_counts_as_one_without_a_memory(
+    learner, evidence, model
+):
+    now = NOW + 10 * DAY
+    failed, same_day = (NOW + 4 * DAY, Grade.AGAIN), (NOW + 4.2 * DAY, Grade.GOOD)
+    for events in ([failed], [failed, same_day], [failed, (NOW + 8 * DAY, Grade.AGAIN)]):
+        memories = memories_of_all(evidence, *events)
+        chances = chances_now(model, memories, now)
+        assert chances == model
+        line = words_known(chances, learner, evidence, memories, now)
+        assert line == [round(sum(model.values()), 1)] * 11
+        assert line == words_known(model, learner, evidence, {}, now)
+
+
+def test_a_pass_at_four_in_the_morning_counts_from_the_day_that_begins_then(
+    learner, evidence, model
+):
+    now, four = NOW + 10 * DAY, end_of_study_day(NOW + 4 * DAY, ZONE)
+    memories = memories_of_all(evidence, (NOW + 4 * DAY, Grade.AGAIN), (four, Grade.GOOD))
+    chances = chances_now(model, memories, now)
+    line = words_known(chances, learner, evidence, memories, now)
+    assert line[:5] == [line[0]] * 5 and line[5] != line[4]
+    assert line[5] - 0.5 == recalls_by_day(memories, [5], now)[0]
+
+
+def test_every_word_with_a_memory_must_be_among_the_words_counted(learner, evidence, model):
+    memories = memories_of_all(evidence, (NOW, Grade.GOOD))
+    with pytest.raises(ValueError, match="not among the words counted"):
+        words_known({"never seen": 0.5}, learner, evidence, memories, NOW + DAY)
 
 
 def test_the_event_that_began_a_memory_is_evidence_from_before_it(learner, evidence):

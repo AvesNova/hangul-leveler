@@ -84,7 +84,7 @@ def replay_block(
             if fingerprint not in learners:
                 learners[fingerprint] = fits.load(fingerprint, at_hand.source)
             fitted = learners[fingerprint]
-            moment = numbers.at(block.book, now, block.settings, fitted or at_hand)
+            moment = numbers.at(block.book, now, block.time_zone, block.settings, fitted or at_hand)
             asked = fronts.can_be_asked(moment, block.settings)
             made = next_item(state, block, moment, asked, now, block.settings)
             front = None

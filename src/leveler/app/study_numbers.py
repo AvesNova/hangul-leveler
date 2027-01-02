@@ -92,12 +92,13 @@ class StudyNumbers:
         self,
         book: str,
         now: datetime,
+        time_zone: str,
         settings: StudySettings | None = None,
         fitted: StrengthLearner | None = None,
     ) -> WordNumbers | None:
-        """The numbers at `now` for a reader of `book`, with the parameters of `fitted` (default:
-        the model at hand); None without a learner model. Raises KeyError for a book that is not
-        in the library."""
+        """The numbers at `now` for a reader of `book` whose study days are those of `time_zone`,
+        with the parameters of `fitted` (default: the model at hand); None without a learner model.
+        Raises KeyError for a book that is not in the library."""
         settings = settings or StudySettings()
         fitted = fitted or self.reader.learner_at_hand()
         if fitted is None:
@@ -126,7 +127,7 @@ class StudyNumbers:
         teaching_gain = gain(lookups, course.rise, half_life)
         learner = self.learner_at(now, fitted)
         read_without_lookup = self._read_without_lookup(fitted, learner, words)
-        chances = self.chance_known(words, now, fitted)
+        chances = self.chance_known(words, now, time_zone, fitted)
         new_card = NewCardForecast.of(
             KnowledgeStart.load(self.reader.card_start),
             seconds,
@@ -197,16 +198,21 @@ class StudyNumbers:
         )
 
     def chance_known(
-        self, words: tuple[str, ...], now: datetime, fitted: StrengthLearner | None = None
+        self,
+        words: tuple[str, ...],
+        now: datetime,
+        time_zone: str,
+        fitted: StrengthLearner | None = None,
     ) -> np.ndarray:
-        """(words,): the chance known at `now` of any distinct words: the recall of a word that has
-        a memory, else the learner model's, with the parameters of `fitted` (default: the model at
-        hand). Raises ValueError without a learner model."""
+        """(words,): the chance known at `now` of any distinct words: the recall of a word whose
+        memory counts (`study/chance_known.py`), else the learner model's, with the parameters of
+        `fitted` (default: the model at hand). Raises ValueError without a learner model."""
         fitted = fitted or self.reader.learner_at_hand()
         if fitted is None:
             raise ValueError("no chance known before the first evidence")
         without_memory = self._recall(fitted, self.learner_at(now, fitted), words)
-        return with_memories(without_memory, words, self.logs.memories(now).memories, now)
+        memories = self.logs.memories(now).memories
+        return with_memories(without_memory, words, memories, now, time_zone)
 
     def learner_at(self, now: datetime, fitted: StrengthLearner) -> StrengthLearner:
         """`fitted` believing what the evidence up to `now` says, whatever it was fitted on."""

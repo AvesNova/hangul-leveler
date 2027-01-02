@@ -58,6 +58,7 @@ from leveler.scheduling.card_memory import card_grade
 from leveler.scheduling.fsrs7 import Grade
 from leveler.stored import append_jsonl
 from leveler.study import state as log
+from leveler.study.chance_known import recall_now
 from leveler.study.checks import MEETINGS_LOGGED
 from leveler.study.next_item import (
     ITEM,
@@ -305,7 +306,8 @@ class StudyBlocks:
             fitted = self.fit_for(self.state.open_block())
             self.take_in_first_sights(now, fitted)
             cards = list(self.state.cards.values())
-        numbers = self.numbers.at(book, now, settings, fitted)
+        # no zone is at hand here, and nothing that is kept depends on it
+        numbers = self.numbers.at(book, now, "UTC", settings, fitted)
         self.fronts.can_be_asked(numbers, settings)
         if cards:
             coming_days(cards, numbers, now, "UTC", settings)
@@ -344,13 +346,18 @@ class StudyBlocks:
         return self.chosen_with or at_hand
 
     def numbers_now(
-        self, book: str, now: datetime, settings: StudySettings, block: Block | None = None
+        self,
+        book: str,
+        now: datetime,
+        time_zone: str,
+        settings: StudySettings,
+        block: Block | None = None,
     ) -> WordNumbers:
         """The numbers to decide with (in `block`, when it is open already), after taking in what
         the reader saw since."""
         fitted = self.fit_for(block)
         self.take_in_first_sights(now, fitted)
-        numbers = self.numbers.at(book, now, settings, fitted)
+        numbers = self.numbers.at(book, now, time_zone, settings, fitted)
         if numbers is None:
             raise NotReady(NO_LEARNER_MODEL)
         return numbers
@@ -403,7 +410,7 @@ class StudyBlocks:
                 "coming_days_seconds": None,
             }
             if readiness == READY:
-                numbers = self.numbers_now(self.book_being_read(), now, settings)
+                numbers = self.numbers_now(self.book_being_read(), now, time_zone, settings)
                 today = cards_today(state, numbers, now, time_zone, settings)
                 ahead = coming_days(state.cards.values(), numbers, now, time_zone, settings)
                 overview |= {
@@ -428,7 +435,7 @@ class StudyBlocks:
                 if not other.ended:
                     self.end(other, END_REPLACED, now)
             book = self.book_being_read()
-            numbers = self.numbers_now(book, now, settings)
+            numbers = self.numbers_now(book, now, time_zone, settings)
             due = cards_today(state, numbers, now, time_zone, settings)
             block_id = uuid4().hex
             self.write(
@@ -631,7 +638,7 @@ class StudyBlocks:
         if self.readiness_for(block.book) == PREPARING:
             return
         # once for both items: that an item was decided says nothing about any word
-        numbers = numbers or self.numbers_now(block.book, now, settings, block)
+        numbers = numbers or self.numbers_now(block.book, now, block.time_zone, settings, block)
         asked = self.fronts.can_be_asked(numbers, settings)
         # looked up each time: the log may have been read again
         while (block := self.state.blocks[block.id]).ahead() is None:
@@ -661,8 +668,11 @@ class StudyBlocks:
         back = None
         if decision.action != ACTION_TEST:
             back = self.fronts.back(word, front, gloss)
+        chance_known = float(numbers.chance_known[row])
+        if decision.action == log.ACTION_REVIEW:  # the recall its gain and seconds are made from
+            chance_known = recall_now(memory, numbers.at)
         forecast = {
-            "chance_known": float(numbers.chance_known[row]),
+            "chance_known": chance_known,
             "gain": float(value.gain[row]),
             "seconds": float(value.seconds[row]),
             "per_second": float(value.per_second[row]),

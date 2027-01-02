@@ -29,6 +29,7 @@ from leveler.scheduling.fsrs7 import Grade, retrievability
 from leveler.scheduling.knowledge_start import START_FILE, KnowledgeStart
 from leveler.stored import append_jsonl
 from leveler.study.answer_times import TeachingCourse
+from leveler.study.chance_known import recall_now
 from leveler.study.general_frequency import RankCurve, word_rates
 from leveler.study.reading_pace import (
     FIRST_EOJEOL_PER_DAY,
@@ -44,7 +45,7 @@ from leveler.text.lexicon.krdict import KRDICT_FILE
 from leveler.text.lexicon.words import spelled
 from occasion_simulation import observation
 from private_repo import current_format_repo
-from study_lines import PASS, StudyLog
+from study_lines import FAIL, PASS, ZONE, StudyLog
 from test_word_record import EYE, KRDICT_ROWS, REWRITE, SNOW, whole_section_read
 
 START = {"passed_shift": 0.1, "passed_slope": 0.5, "failed_shift": -0.2, "failed_slope": 0.4}
@@ -155,7 +156,7 @@ def test_a_section_without_the_writers_record_cannot_be_placed_in_the_source(rea
 def test_the_numbers_of_every_word_by_the_equations(reader, monkeypatch):
     now = read_first_section(reader) + timedelta(hours=1)
     study = StudyNumbers(reader)
-    numbers = study.at(REWRITE, now)
+    numbers = study.at(REWRITE, now, ZONE)
     at = {word: numbers.number(word) for word in (EYE, SEE, CHILD, LAUGH, COME)}
     assert numbers.meetings_in_book[[at[w] for w in (CHILD, LAUGH, COME, EYE, SEE)]].tolist() == [
         1, 1, 1, 1, 0,
@@ -180,13 +181,13 @@ def test_the_numbers_of_every_word_by_the_equations(reader, monkeypatch):
     # a word that is not in the book any more has only its meetings outside
     assert numbers.teaching_gain[at[SEE]] > 0
     assert not numbers.chosen.any() and np.isnan(numbers.review.gain).all()
-    known = study.chance_known(numbers.words, now)
+    known = study.chance_known(numbers.words, now, ZONE)
     assert numbers.chance_known == pytest.approx(known)
 
     # the minutes outside: a word that is not in the book is worth nothing without them
     def gains(minutes):
         settings = StudySettings(outside_minutes_per_day=minutes)
-        return StudyNumbers(reader).at(REWRITE, now, settings).teaching_gain
+        return StudyNumbers(reader).at(REWRITE, now, ZONE, settings).teaching_gain
 
     none, ten, twenty = gains(0.0), gains(10.0), gains(20.0)
     assert none[at[SEE]] == 0 and none[at[CHILD]] > 0
@@ -194,11 +195,11 @@ def test_the_numbers_of_every_word_by_the_equations(reader, monkeypatch):
     assert twenty[at[SEE]] == pytest.approx(2 * ten[at[SEE]]) and ten[at[SEE]] > 0
 
     # another book: its own words ahead, at once
-    other = study.at("other", now)
+    other = study.at("other", now, ZONE)
     counts = {word: other.meetings_in_book[other.number(word)] for word in (CHILD, LAUGH)}
     assert counts == {CHILD: 2, LAUGH: 0}
     with pytest.raises(KeyError):
-        study.at("no-such-book", now)
+        study.at("no-such-book", now, ZONE)
 
 
 def test_a_word_met_and_passed_is_forecast_by_its_meetings(reader):
@@ -216,9 +217,9 @@ def test_a_word_met_and_passed_is_forecast_by_its_meetings(reader):
         assert opened < 0.9 * learner.reading_outcomes([word], [0])[0, TAP_INDEX]
 
     study = StudyNumbers(reader)
-    check(study.at(REWRITE, now), CHILD, 1)
+    check(study.at(REWRITE, now, ZONE), CHILD, 1)
     add_reading(reader, 1, now)
-    later = study.at(REWRITE, now + timedelta(hours=1))
+    later = study.at(REWRITE, now + timedelta(hours=1), ZONE)
     assert later.learner is not fitted
     check(later, CHILD, 2)
     check(later, LAUGH, 1)
@@ -235,7 +236,7 @@ def test_a_word_with_a_card_has_its_recall_and_a_review(reader):
     for line in log.lines:
         append_jsonl(reader.study_log, line)
     study = StudyNumbers(reader)
-    numbers = study.at(REWRITE, now)
+    numbers = study.at(REWRITE, now, ZONE)
     row = numbers.number(COME)
     memory = numbers.memories[COME]
     assert memory.steps[0].state == KnowledgeStart(**START).first_state(Grade.GOOD, 0.4)
@@ -249,8 +250,28 @@ def test_a_word_with_a_card_has_its_recall_and_a_review(reader):
     assert numbers.review.seconds[row] == pytest.approx(
         recall * seconds.review_passed + (1 - recall) * seconds.review_failed
     )
-    known = study.chance_known((COME, CHILD), now)
+    known = study.chance_known((COME, CHILD), now, ZONE)
     assert known == pytest.approx(numbers.chance_known[[row, numbers.number(CHILD)]])
+
+
+def test_a_word_that_was_only_failed_has_the_models_chance_and_its_memorys_review(reader):
+    now = read_first_section(reader) + timedelta(hours=1)
+    add_card(reader, COME, now - timedelta(days=5), FAIL)
+    study = StudyNumbers(reader)
+    numbers = study.at(REWRITE, now, ZONE)
+    row, memory = numbers.number(COME), numbers.memories[COME]
+    recall, seconds = recall_now(memory, now), numbers.seconds
+    features = [numbers.learner.source.features_of_word(COME)]
+    models = numbers.learner.recall([COME], features)[0]
+    assert numbers.chance_known[row] == pytest.approx(models) and models != pytest.approx(recall)
+    assert numbers.teaching.gain[row] == pytest.approx((1 - models) * numbers.teaching_gain[row])
+    # when it is due and what its review is worth stay with the memory
+    assert numbers.schedule[COME] == scheduled(
+        memory.state, memory.last_review, 0.8, memory.fuzz_draw
+    )
+    assert numbers.review.seconds[row] == pytest.approx(
+        recall * seconds.review_passed + (1 - recall) * seconds.review_failed
+    )
 
 
 def add_failed_test(reader: Reader, now, word: str = "웃다") -> None:
@@ -262,38 +283,38 @@ def add_failed_test(reader: Reader, now, word: str = "웃다") -> None:
 def test_an_answer_counts_at_once_and_only_once(reader):
     now = read_first_section(reader)
     study = StudyNumbers(reader)
-    before = study.at(REWRITE, now)
+    before = study.at(REWRITE, now, ZONE)
     fitted = reader.learner()
     assert before.learner_fingerprint == fitted.fingerprint  # the fit's own evidence, no more
     later = now + timedelta(minutes=5)
     add_failed_test(reader, later)
-    after = study.at(REWRITE, later)
+    after = study.at(REWRITE, later, ZONE)
     row = before.number(LAUGH)
     assert after.chance_known[row] < before.chance_known[row]
     others = np.arange(len(before.words)) != row
     assert after.chance_known[others] == pytest.approx(before.chance_known[others])
     assert reader.learner_at_hand() is fitted  # no fit was made for it
-    assert study.at(REWRITE, later).chance_known.tolist() == after.chance_known.tolist()
+    assert study.at(REWRITE, later, ZONE).chance_known.tolist() == after.chance_known.tolist()
     # a fit that holds the answer: it is not added a second time
     refitted = reader.learner()
     assert refitted is not fitted
-    assert study.at(REWRITE, later).learner_fingerprint == refitted.fingerprint
+    assert study.at(REWRITE, later, ZONE).learner_fingerprint == refitted.fingerprint
 
 
 def test_a_moment_in_the_past_has_the_numbers_it_had_then(reader):
     now = read_first_section(reader)
     study = StudyNumbers(reader)
-    then = study.at(REWRITE, now)
+    then = study.at(REWRITE, now, ZONE)
     add_failed_test(reader, now + timedelta(days=1))
     events = whole_section_read(reader, reader.books()[REWRITE], 1)
     late = timedelta(days=2) + now - min(event.time for event in events)
     reader.reading_log.append(
         [event.model_copy(update={"time": event.time + late}) for event in events]
     )
-    today = study.at(REWRITE, now + timedelta(days=3))
+    today = study.at(REWRITE, now + timedelta(days=3), ZONE)
     assert today.meetings_in_book[today.number(LAUGH)] == 0  # read past by now
     for numbers in (study, StudyNumbers(reader)):  # also when nothing was kept from then
-        again = numbers.at(REWRITE, now)
+        again = numbers.at(REWRITE, now, ZONE)
         for name in ("chance_known", "teaching_gain", "meetings_in_book"):
             assert getattr(again, name) == pytest.approx(getattr(then, name))
         assert (again.words, again.pace, again.seconds) == (then.words, then.pace, then.seconds)
@@ -312,11 +333,11 @@ def add_reading(reader: Reader, chapter: int, begin, looked_up: str | None = Non
     )
 
 
-def add_card(reader: Reader, word: str, at) -> None:
+def add_card(reader: Reader, word: str, at, answer: str = PASS) -> None:
     """The first card of a word, in a block of its own."""
     log = StudyLog()
     log.start(at=at)
-    log.answer(log.show(word, "teach", at), PASS, at)
+    log.answer(log.show(word, "teach", at), answer, at)
     (sight,) = log.state.answers_seen()
     log.write("first_sight", at, word=word, event=sight.id, read_without_lookup=0.4)
     reader.study_log.parent.mkdir(parents=True, exist_ok=True)
@@ -346,8 +367,8 @@ def test_kept_values_follow_everything_they_are_made_from(reader, coarse_new_car
     study, settings = StudyNumbers(reader), StudySettings()
 
     def numbers_after(step: str, now):
-        kept = study.at(REWRITE, now, settings)
-        assert_same(kept, StudyNumbers(reader).at(REWRITE, now, settings), step)
+        kept = study.at(REWRITE, now, ZONE, settings)
+        assert_same(kept, StudyNumbers(reader).at(REWRITE, now, ZONE, settings), step)
         return kept
 
     now = first_reading + timedelta(hours=1)
@@ -395,12 +416,14 @@ def test_kept_values_follow_everything_they_are_made_from(reader, coarse_new_car
 
 def test_a_book_is_not_analysed_again_in_a_copy_of_the_data(reader, tmp_path, monkeypatch):
     now = read_first_section(reader)
-    first = StudyNumbers(reader).at(REWRITE, now)
+    first = StudyNumbers(reader).at(REWRITE, now, ZONE)
     copy = tmp_path / "elsewhere"
     shutil.copytree(reader.settings.private_repo, copy, copy_function=shutil.copy)  # new times
     moved = Reader(replace(reader.settings, private_repo=copy))
     monkeypatch.setattr(moved, "placed_content_once", None)  # calling it raises
-    assert StudyNumbers(moved).at(REWRITE, now).teaching_gain == pytest.approx(first.teaching_gain)
+    assert StudyNumbers(moved).at(REWRITE, now, ZONE).teaching_gain == pytest.approx(
+        first.teaching_gain
+    )
 
 
 def test_a_run_named_from_another_folder_is_found_beside_the_books(reader):

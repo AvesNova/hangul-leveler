@@ -2,7 +2,7 @@
 
 Three parts, all as of the moment of the request. `Activity` counts what the reader did.
 `Vocabulary` adds up the chance known of words, which is the study blocks' own
-(`StudyNumbers.chance_known`): the recall now of a word that has a memory, the learner model's
+(`StudyNumbers.chance_known`): the recall now of a word whose memory counts, the learner model's
 chance of any other, with the parameters fitted last (`Reader.last_learner`). The page never fits
 and never waits for a fit. The charts of progress (`progress.py`) show the same over the days.
 
@@ -31,6 +31,7 @@ from leveler.app import charts, progress
 from leveler.app.chart_theme import ANSWER_STYLES, SCALE_LABELS, answer_label, short_number
 from leveler.app.reader import Reader, revision
 from leveler.app.study_numbers import StudyNumbers
+from leveler.learner.current_strength import StrengthLearner
 from leveler.learner.event_replay import observed_word
 from leveler.learner.features import WordFeatureSource
 from leveler.learner.item_bank import MAX_RANK
@@ -207,14 +208,14 @@ class ResultsPage:
         if learner is None:
             return None
         now, logs = now or datetime.now(UTC), self.numbers.logs
-        with self._lock:
-            words = tuple(self._dictionary(learner.source))
-            chances = self.numbers.chance_known(words, now, learner)
+        # taken before the words counted, so that every word with a memory is among those
+        memories = logs.memories(now).memories
+        _, counted, chances, _ = self._words(learner, now, time_zone)
         rows = progress.words_known_by_day(
-            dict(zip(words, chances.tolist(), strict=True)),
+            {word: chances[word] for word in counted},
             learner,
             [*logs.quiz(now).evidence, *logs.cards(now).evidence, *logs.reading(now).evidence],
-            logs.memories(now).memories,
+            memories,
             now,
             time_zone,
         )
@@ -227,25 +228,31 @@ class ResultsPage:
         if name == WORDS_KNOWN_CHART:
             return self.words_known_chart(time_zone)
         if name in VOCABULARY_CHARTS:
-            found = self.vocabulary()
+            found = self.vocabulary(time_zone)
             return None if found is None else found.chart_specs[name]
         return self.activity_charts(time_zone).get(name)
 
-    def vocabulary(self, now: datetime | None = None) -> Vocabulary | None:
+    def vocabulary(self, time_zone: str, now: datetime | None = None) -> Vocabulary | None:
         """As of `now` (default: this moment). None without a learner model: none fitted yet, or no
         evidence to fit one on."""
         learner = self.reader.last_learner
         if learner is None:
             return None
-        now = now or datetime.now(UTC)
+        return vocabulary(*self._words(learner, now or datetime.now(UTC), time_zone))
+
+    def _words(
+        self, learner: StrengthLearner, now: datetime, time_zone: str
+    ) -> tuple[dict[str, int], tuple[str, ...], dict[str, float], list[WordAnswer]]:
+        """The page's list, the words its total counts, the chance known of each of them and of each
+        word with an answer, and the latest answers. The total and every chart are made from it."""
         quiz_revision = revision(self.reader.settings.observations)
         with self._lock:
             dictionary = self._dictionary(learner.source)
             latest = self._latest(learner.source, quiz_revision, self.reader.block_answers())
             counted = words_counted(dictionary, self.numbers.logs.memories(now).memories)
             words = tuple(dict.fromkeys([*counted, *(answer.word for answer in latest)]))
-            chances = self.numbers.chance_known(words, now, learner)
-        return vocabulary(dictionary, counted, dict(zip(words, chances, strict=True)), latest)
+            chances = self.numbers.chance_known(words, now, time_zone, learner)
+        return dictionary, counted, dict(zip(words, chances.tolist(), strict=True)), latest
 
     def _read_quiz_answers(self, _revision: int | None) -> list[Observation]:
         path = self.reader.settings.observations
