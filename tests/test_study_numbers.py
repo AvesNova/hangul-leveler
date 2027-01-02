@@ -5,7 +5,7 @@ import json
 import shutil
 from collections import Counter
 from dataclasses import fields, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +39,7 @@ from leveler.study.reading_pace import (
 )
 from leveler.study.review_load import NewCardForecast, first_week
 from leveler.study.settings import StudySettings
+from leveler.study.study_day import end_of_study_day, study_day
 from leveler.study.value import ActionValue
 from leveler.study.word_numbers import WordNumbers
 from leveler.text.lexicon.krdict import KRDICT_FILE
@@ -278,6 +279,31 @@ def add_failed_test(reader: Reader, now, word: str = "웃다") -> None:
     """One more answer in the quiz log."""
     failed = observation(1, word, "unknown", True, scale=FOUR_BUTTON_SCALE)
     append_records(reader.settings.observations, [replace(failed, time=now.isoformat())])
+
+
+def fail_then_pass(reader: Reader, words: list[str], failed_at, passed_at) -> None:
+    """Two answers to each word in the vocabulary quiz, both with the meaning shown."""
+    index = reader.lexicon(revision(reader.settings.lexicon)).words
+    answers = [
+        replace(
+            observation(0, index.headword(word), tap, True, tap, scale=FOUR_BUTTON_SCALE),
+            id=f"{tap} {word}", time=at.isoformat(), distinct_word=word,
+        )
+        for tap, at in ((FAIL, failed_at), (PASS, passed_at))
+        for word in words
+    ]  # fmt: skip
+    append_records(reader.settings.observations, answers)
+
+
+def answer_in_the_evening_and_the_morning(reader: Reader, words: list[str], after) -> datetime:
+    """Each word failed at 23:00 in Seoul on the study day after `after`, and passed at 05:00: on
+    the next study day there, on the same one in UTC. Returns when it was passed."""
+    four = end_of_study_day(after + timedelta(days=1), ZONE)
+    evening, morning = four - timedelta(hours=5), four + timedelta(hours=1)
+    assert study_day(evening, ZONE) != study_day(morning, ZONE)
+    assert study_day(evening, "UTC") == study_day(morning, "UTC")
+    fail_then_pass(reader, words, evening, morning)
+    return morning
 
 
 def test_an_answer_counts_at_once_and_only_once(reader):

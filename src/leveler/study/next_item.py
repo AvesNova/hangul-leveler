@@ -36,8 +36,9 @@ length.
 
 Two kinds of words wait to be taught: the pool of words that failed a test, and the words that have
 a memory without being chosen, mostly from a lookup while reading (`word_memory.py`). The answer of
-the second kind was seen, and their memory says how well they are known, so they are taught without
-a test: their first showing here is the next review of that memory.
+the second kind was seen, so they are taught without a test: their first showing here is the next
+review of that memory. How well they are known, which their value goes by, the memory says only once
+it holds a pass that counts (`chance_known.py`); of a word only looked up, the learner model does.
 
 A test for teaching is worth its seconds only if the word can be taught soon when it fails. The
 coming days have room for C words (`pool_capacity`), and the waiting words are taught in order of

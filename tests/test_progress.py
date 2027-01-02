@@ -283,6 +283,41 @@ def test_a_word_that_was_never_passed_later_counts_as_one_without_a_memory(
         assert line == words_known(model, learner, evidence, {}, now)
 
 
+def test_each_word_of_the_line_goes_by_its_own_memory(learner, evidence, model):
+    now, first_day = NOW + 10 * DAY, NOW + 4 * DAY
+    # the words the model gives least start from a chance far from the recall of the third
+    by_chance = sorted((word for word in model if word != "never seen"), key=model.get)
+    learned, failed, *_, passed = by_chance
+    events = {
+        passed: [(first_day, Grade.GOOD)],
+        learned: [(first_day, Grade.AGAIN), (NOW + 7 * DAY, Grade.GOOD)],
+        failed: [(first_day, Grade.AGAIN)],
+    }
+    memories = {
+        word: remembered(
+            *(WordEvent(word, str(n), at, grade, "card") for n, (at, grade) in enumerate(of_word))
+        )
+        for word, of_word in events.items()
+    }
+    chances = chances_now({word: model[word] for word in events}, memories, now)
+
+    def recall(word: str, day: int) -> float:
+        end = min(end_of_study_day(NOW + day * DAY, ZONE), now)
+        step = [step for step in memories[word].steps if step.event.at <= end][-1]
+        return retrievability(step.state, (end - step.last_review) / DAY)
+
+    until = [event for event in evidence if event.at <= first_day]
+    before = chance_on(learner, until, learned)
+    assert abs(before - recall(passed, 4)) > 0.2
+    expected = [
+        recall(passed, max(day, 4)) + (before if day < 7 else recall(learned, day)) + model[failed]
+        for day in range(11)
+    ]
+    line = words_known(chances, learner, evidence, memories, now)
+    assert line == pytest.approx(expected, abs=0.051)
+    assert line[-1] == pytest.approx(sum(chances.values()), abs=0.051)
+
+
 def test_a_pass_at_four_in_the_morning_counts_from_the_day_that_begins_then(
     learner, evidence, model
 ):

@@ -28,12 +28,18 @@ from leveler.scheduling.fsrs7 import Grade, MemoryState, next_state, retrievabil
 from leveler.scheduling.knowledge_start import KnowledgeStart, after_untapped_reading
 from leveler.stored import append_jsonl, read_jsonl
 from leveler.study import review_load
-from leveler.study.chance_known import counted_from
+from leveler.study.chance_known import counted_from, recall_now
 from leveler.study.state import ACTION_REVIEW, Item, StudyState, count_lapses
 from leveler.study.word_memory import FROM_CARD, FROM_READING, Step
 from leveler.study.word_numbers import WordNumbers
 from study_lines import FAIL, PASS, ZONE
-from test_study_numbers import LAUGH, START, read_first_section, reader  # noqa: F401
+from test_study_numbers import (  # noqa: F401
+    LAUGH,
+    START,
+    answer_in_the_evening_and_the_morning,
+    read_first_section,
+    reader,
+)
 from test_word_record import REWRITE, whole_section_read
 
 
@@ -465,6 +471,46 @@ def test_a_test_moves_the_chance_known_of_its_word(session):
     assert after.chance_known[after.rows[item.word]] < item.shown["forecast"]["chance_known"]
     settings = session.blocks.settings.load()
     assert session.blocks.state.standing(item.word, session.now, settings).kind == "pool"
+
+
+def test_the_blocks_and_their_replay_go_by_the_study_days_of_the_readers_time_zone(
+    session, monkeypatch
+):
+    morning = answer_in_the_evening_and_the_morning(session.reader, [LAUGH], session.now)
+    session.now = morning + timedelta(hours=1)
+
+    def record(numbers: StudyNumbers) -> list[WordNumbers]:
+        """All that these numbers are asked for from now on."""
+        moments, at = [], numbers.at
+
+        def recorded(*arguments, **named):
+            moments.append(at(*arguments, **named))
+            return moments[-1]
+
+        monkeypatch.setattr(numbers, "at", recorded)
+        return moments
+
+    def check(moments: list[WordNumbers]) -> None:
+        """In each the word has its recall, which the model's chance is not."""
+        assert moments
+        for moment in moments:
+            recall = recall_now(moment.memories[LAUGH], moment.at)
+            assert moment.chance_known[moment.rows[LAUGH]] == pytest.approx(recall)
+            features = [moment.learner.source.features_of_word(LAUGH)]
+            assert moment.learner.recall([LAUGH], features)[0] != pytest.approx(recall, abs=0.01)
+        moments.clear()
+
+    moments = record(session.blocks.numbers)
+    session.blocks.overview(ZONE)
+    check(moments)
+    step = session.blocks.start(5, ZONE)
+    check(moments)
+    session.answer(step, FAIL)  # in the open block
+    check(moments)
+    replayed = StudyNumbers(session.reader)
+    moments = record(replayed)
+    assert replay_block(session.reader, session.blocks.state.open_block().id, replayed)
+    check(moments)
 
 
 def test_a_review_logs_the_recall_of_its_memory_also_for_a_word_never_passed(

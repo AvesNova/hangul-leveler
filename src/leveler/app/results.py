@@ -41,6 +41,7 @@ from leveler.learner.reading_evidence import PageView
 from leveler.study.reading_pace import counted_seconds
 from leveler.study.state import ACTION_TEST, StudyState
 from leveler.study.study_day import study_day
+from leveler.study.word_memory import WordMemory
 
 CURVE_BINS = 40  # equal-width bins of ln rank
 LEAST_WORDS_OF_LEVEL = 5  # a bin with fewer words does not decide the level
@@ -208,9 +209,8 @@ class ResultsPage:
         if learner is None:
             return None
         now, logs = now or datetime.now(UTC), self.numbers.logs
-        # taken before the words counted, so that every word with a memory is among those
-        memories = logs.memories(now).memories
-        _, counted, chances, _ = self._words(learner, now, time_zone)
+        memories = logs.memories(now).memories  # once: a line may come into the logs meanwhile
+        _, counted, chances, _ = self._words(learner, memories, now, time_zone)
         rows = progress.words_known_by_day(
             {word: chances[word] for word in counted},
             learner,
@@ -238,10 +238,16 @@ class ResultsPage:
         learner = self.reader.last_learner
         if learner is None:
             return None
-        return vocabulary(*self._words(learner, now or datetime.now(UTC), time_zone))
+        now = now or datetime.now(UTC)
+        memories = self.numbers.logs.memories(now).memories
+        return vocabulary(*self._words(learner, memories, now, time_zone))
 
     def _words(
-        self, learner: StrengthLearner, now: datetime, time_zone: str
+        self,
+        learner: StrengthLearner,
+        memories: Mapping[str, WordMemory],
+        now: datetime,
+        time_zone: str,
     ) -> tuple[dict[str, int], tuple[str, ...], dict[str, float], list[WordAnswer]]:
         """The page's list, the words its total counts, the chance known of each of them and of each
         word with an answer, and the latest answers. The total and every chart are made from it."""
@@ -249,7 +255,7 @@ class ResultsPage:
         with self._lock:
             dictionary = self._dictionary(learner.source)
             latest = self._latest(learner.source, quiz_revision, self.reader.block_answers())
-            counted = words_counted(dictionary, self.numbers.logs.memories(now).memories)
+            counted = words_counted(dictionary, memories)
             words = tuple(dict.fromkeys([*counted, *(answer.word for answer in latest)]))
             chances = self.numbers.chance_known(words, now, time_zone, learner)
         return dictionary, counted, dict(zip(words, chances.tolist(), strict=True)), latest

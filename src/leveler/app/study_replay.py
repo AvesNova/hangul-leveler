@@ -10,7 +10,9 @@ record reached the server after it, or a change since of the rule for what a pag
 its words, `learner/reading_evidence.py`); or the dictionary tables or the lexicon have changed,
 which say what words there are, which have homonyms and which phrases a front is drawn from. Any
 other change of the code, or of the numbers a card's memory starts from, shows as a difference with
-none of them.
+none of them. So may a block logged before a memory counted only from its first pass
+(`study/chance_known.py`): new work is ranked, and the phrases of its fronts are chosen, by other
+chances known than it had.
 
 A block from before a word kept its front for the study day is refused: its fronts were drawn by
 another rule, which this code does not have.

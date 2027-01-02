@@ -31,7 +31,14 @@ from leveler.text.lexicon.krdict import KRDICT_FILE
 from occasion_simulation import observation
 from private_repo import answer_read_before
 from study_lines import FAIL, NOW, PASS, ZONE, StudyLog
-from test_study_numbers import View, add_reading, read_first_section, reader  # noqa: F401
+from test_study_numbers import (  # noqa: F401
+    View,
+    add_reading,
+    answer_in_the_evening_and_the_morning,
+    fail_then_pass,
+    read_first_section,
+    reader,
+)
 from test_study_routes import Phone
 from test_word_record import KRDICT_ROWS
 
@@ -390,3 +397,46 @@ def test_a_word_failed_and_not_passed_since_counts_the_models_chance_in_the_tota
     assert rows[-1]["words"] == pytest.approx(found.words_known, abs=0.051)
     gained = [row["words"] - old["words"] for row, old in zip(rows, before, strict=True)]
     assert gained == pytest.approx([known.sum() - prior] * len(rows), abs=0.11)
+
+
+def test_the_page_goes_by_the_study_days_of_the_readers_time_zone(phone, monkeypatch):
+    """Words failed late in the evening and passed early the next morning, which are two study days
+    in Seoul and one in UTC, so many that the page's rounded total shows it; and a few failed and
+    passed around noon, which is the other way round."""
+    phone.prepare()
+    results, learner = phone.app.state.results, phone.app.state.reader.last_learner
+    memories = results.numbers.logs.memories(phone.now).memories
+    words = [word for word in dictionary_words(learner.source) if word not in memories][:220]
+    over_night, at_noon = words[:200], words[200:]
+    reader = phone.app.state.reader  # noqa: F811
+    morning = answer_in_the_evening_and_the_morning(reader, over_night, phone.now)
+    failed_at, passed_at = (morning - timedelta(hours=hours) for hours in (19, 15))
+    assert study_day(failed_at, ZONE) == study_day(passed_at, ZONE)
+    assert study_day(failed_at, "UTC") != study_day(passed_at, "UTC")
+    fail_then_pass(reader, at_noon, failed_at, passed_at)
+    phone.now = now = morning + timedelta(hours=1)
+    phone.overview()  # the blocks take the first sights in
+    memories = results.numbers.logs.memories(now).memories
+    believing = results.numbers.learner_at(now, learner)
+    features = [learner.source.features_of_word(word) for word in words]
+    models = dict(zip(words, believing.recall(words, features).tolist(), strict=True))
+    recalls = {word: recall_now(memories[word], now) for word in words}
+    known = {word: (recalls if word in over_night else models)[word] for word in words}
+
+    found, in_utc = (results.vocabulary(zone, now) for zone in (ZONE, "UTC"))
+    over_night_gain = sum(recalls[word] - models[word] for word in over_night)
+    at_noon_gain = sum(models[word] - recalls[word] for word in at_noon)
+    assert abs(at_noon_gain) > 0.2 and abs(over_night_gain + at_noon_gain) > 2
+    gained = found.words_known - in_utc.words_known
+    assert gained == pytest.approx(over_night_gain + at_noon_gain, abs=1e-4)
+
+    # the page and its charts as they are asked for, at that moment
+    for name in ("vocabulary", "words_known_chart"):
+        made = getattr(results, name)
+        monkeypatch.setattr(results, name, lambda time_zone, made=made: made(time_zone, now))
+    assert f'<span class="value">{found.words_known:,.0f}</span>' in body(phone)
+    line = chart(phone, "words_known").json()["data"]["values"]
+    assert line[-1]["words"] == pytest.approx(found.words_known, abs=0.051)
+    dots = chart(phone, "chance_known").json()["datasets"]["answered"]
+    shown = {dot["word"]: dot["details"] for dot in dots}
+    assert all(f"chance known {known[word]:.2f}" in shown[word] for word in words)
